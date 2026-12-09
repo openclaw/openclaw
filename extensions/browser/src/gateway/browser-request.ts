@@ -369,6 +369,7 @@ export async function handleBrowserGatewayRequest({
       if (
         path === "/tabs/open" ||
         path === "/tabs/action" ||
+        path === "/prewarm" ||
         path === "/start" ||
         path === "/stop" ||
         path === "/reset-profile" ||
@@ -413,7 +414,17 @@ export async function handleBrowserGatewayRequest({
   if (!forceHostLocal && typed.target !== "host") {
     try {
       nodeTarget = await resolveBrowserNodeTarget({
-        nodes: () => context.nodeRegistry.listConnected(),
+        nodes: async () => {
+          const catalog = await getOptionalBrowserStateRuntime()?.gateway?.request<{
+            nodes?: Array<{ nodeId: string; displayName?: string }>;
+          }>("node.list", {}, { signal: requestSignal });
+          const names = new Map(catalog?.nodes?.map((node) => [node.nodeId, node.displayName]));
+          // The catalog owns approved names and operator renames. Live sessions
+          // still supply the command surface used by the invocation checks.
+          return context.nodeRegistry
+            .listConnected()
+            .map((node) => Object.assign({}, node, { displayName: names.get(node.nodeId) }));
+        },
         config: cfg,
         profile: resolveRequestedBrowserProfile({ query, body }),
         explicitTarget: explicitNode,

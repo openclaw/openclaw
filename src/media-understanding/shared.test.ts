@@ -63,6 +63,12 @@ it.each([
 );
 beforeEach(() => {
   usesProxy.mockReturnValue(false);
+  // Every provider operation is guarded; tests drive the transport through fetchImpl.
+  guardedFetch.mockImplementation(async (params) => ({
+    response: await params.fetchImpl!(params.url, params.init),
+    finalUrl: params.url,
+    release: async () => {},
+  }));
 });
 
 afterEach(() => {
@@ -313,6 +319,25 @@ describe("provider operation deadlines", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(0, undefined);
   });
+
+  it("downloads response-named URLs under strict admission and releases after the body", async () => {
+    vi.useRealTimers();
+    const release = queueGuardedResponse(new Response("video-bytes"));
+
+    const response = await fetchProviderDownloadResponse({
+      ...downloadOptions(fetch),
+      deadline: makeDeadline(5_000, "video download"),
+    });
+
+    expect(getFirstGuardedFetchCall()).toMatchObject({
+      url: "https://cdn.example.com/video.mp4",
+      mode: "strict",
+      dispatcherPolicy: { mode: "env-proxy" },
+    });
+    expect(release).not.toHaveBeenCalled();
+    expect(await response.text()).toBe("video-bytes");
+    expect(release).toHaveBeenCalledOnce();
+  });
 });
 
 describe("resolveProviderHttpRequestConfig", () => {
@@ -344,7 +369,7 @@ describe("resolveProviderHttpRequestConfig", () => {
       "x-default": "1",
       "user-agent": `openclaw/${VERSION}`,
       originator: "openclaw",
-      version: VERSION,
+      version: VERSION.split(/[-+]/u, 1)[0],
     });
   });
 

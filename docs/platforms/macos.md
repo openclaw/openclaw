@@ -58,6 +58,12 @@ Some releases only ship CLI, evidence, or Windows assets. If the newest release
 has no macOS app asset, use the newest one that does, or build from source with
 [macOS dev setup](/platforms/mac/dev-setup).
 
+If the app reports **OpenClaw app update required**, the app's bundled runtime
+cannot read the local state schema. Choose **Open Downloads** and install a
+compatible app for your Gateway's release channel. If a compatible build is not
+available yet, keep your state and credentials intact and wait for the matching
+installer. Running Doctor with the older app's CLI cannot downgrade the schema.
+
 ## First run
 
 Install and launch **OpenClaw.app**. On a fresh installation with no saved Gateway
@@ -85,8 +91,10 @@ installation step from the flow.
 
 Existing installations and remote connections keep their saved setup. Native AI
 detection only presents available connections; it checks and activates one after
-you select it. A verified existing model opens the normal dashboard without
-replacing the configured route.
+you select it. After verifying a primary model, OpenClaw opens agent chat in your chosen view
+(native or dashboard), ready for your first message. A utility-only model
+opens **Ask OpenClaw** to add a primary model. A verified existing model opens
+the normal dashboard without replacing the configured route.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,
@@ -260,6 +268,8 @@ first-run model setup still runs when needed.
 In the macOS app's embedded dashboard, clicking an external web link opens it as a **Mac tab** in the **Browser** tab of the chat side panel. On non-chat routes, it opens in the shell-level Browser dock. While Settings is open, external links open in the default browser because the Browser panel is hidden. WebKit renders Mac tabs natively, alongside **Agent browser tabs** backed by the Gateway-controlled browser. Older Control UI bundles that still send the legacy `inline` link request open the default browser; current bundles open Mac tabs through the native Browser bridge.
 
 Use the tab strip to select or close a page, the URL bar to navigate, and the back, forward, reload, stop, and **Open in Default Browser** controls to manage the active Mac tab. Stop keeps the current page, including when the next navigation is still starting. When a page fails to load, the tab keeps the address you tried and shows the error with a **Reload** button that retries it. If a page's content keeps quitting, the tab reloads it automatically at most twice, then shows the failure and waits for **Reload**. Opening the same link again reuses its existing tab, including a retained original URL after an initial redirect. Mac tabs belong to each window and survive chat session switches. **Annotate** and **Inspect** capture a one-shot snapshot of a Mac tab for sharing page context with the agent. Navigating that tab to a different URL discards the capture and restores its live view. The window's titlebar back/forward controls and trackpad swipes navigate dashboard history; the Browser panel's controls navigate the active page.
+
+With the page focused in a **Mac tab**, press **⌘F** or **Ctrl+F** to find text in that page. **Return** moves to the next match, **Shift+Return** moves to the previous one, and **Escape** closes the find bar and returns focus to the page.
 
 The titlebar controls follow the app sidebar: while it is expanded, back/forward sit at its right edge next to the sidebar toggle; while it is collapsed, they make way for a search button (opens the command palette) and a new-session button.
 

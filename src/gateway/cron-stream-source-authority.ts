@@ -2,7 +2,6 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -20,11 +19,8 @@ export async function prepareCronStreamSourceAuthority(params: {
 }): Promise<{ isCurrent: () => boolean; release: () => void } | undefined> {
   const { job } = params;
   // Sandbox execution already retains its original operator through the sandbox target owner.
-  const snapshot = job.streamSandbox ? undefined : job.streamOperatorSource;
-  if (
-    !snapshot &&
-    (job.streamSandbox || !job.operatorSource?.source.snapshot.openclawIdPrincipal)
-  ) {
+  const snapshot = job.streamOperatorSource;
+  if (job.streamSandbox) {
     return { isCurrent: () => true, release: () => {} };
   }
   let active = true;
@@ -63,10 +59,9 @@ export async function prepareCronStreamSourceAuthority(params: {
     };
     const { restoreScheduledAutomationOperator } = await import("./operator-run-recovery.js");
     restored = await restoreScheduledAutomationOperator({
+      executionHost: "gateway",
       agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
-      source: { kind: "gateway", snapshot },
-      operatorSource:
-        job.operatorSource && decodeGatewayOperatorRecoverySource(job.operatorSource.source),
+      source: "kind" in snapshot ? snapshot : { kind: "gateway", snapshot },
       context,
       assertCurrent,
     });

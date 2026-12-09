@@ -76,7 +76,7 @@ extension DashboardWindowOwnershipTests {
             let restored = try #require(manager._testController())
             #expect(restored.window === window)
             #expect(restored.canDeliverNativeCommands)
-            try await self.waitForDashboard(restored, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(restored, path: "/chat/main/dashboard/completed")
             #expect(restored._testPendingNativeNavigation == nil)
         }
     }
@@ -102,7 +102,7 @@ extension DashboardWindowOwnershipTests {
         // WebKit can still report the replaced failure page as finished while the restore loads.
         controller.webView(controller.webView, didFinish: nil)
         #expect(controller._testPendingNativeNavigation != nil)
-        try await self.waitForDashboard(controller, path: path)
+        try await self.waitForSessionEntry(controller, path: path)
     }
 
     @Test func `cancelled successor hands queued commands to the document it would have replaced`() async throws {
@@ -215,7 +215,7 @@ extension DashboardWindowOwnershipTests {
             let reopened = try #require(manager._testController())
             #expect(reopened.window === window)
             #expect(reopened.isWindowOpen)
-            try await self.waitForDashboard(reopened, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(reopened, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -237,7 +237,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(controller, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(controller, path: "/chat/main/dashboard/completed")
             #expect(manager._testAuxiliaryWindows().first?.controller === controller)
         }
     }
@@ -263,7 +263,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(controller, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(controller, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -402,7 +402,7 @@ extension DashboardWindowOwnershipTests {
                 #expect(manager._testAuxiliaryWindows().isEmpty)
             } else {
                 let completed = try #require(manager._testAuxiliaryWindows().first?.controller)
-                try await self.waitForDashboard(completed, path: "/chat/main/dashboard/completed")
+                try await self.waitForSessionEntry(completed, path: "/chat/main/dashboard/completed")
                 #expect(opened.webView.url?.path == "/")
             }
         }
@@ -469,7 +469,7 @@ extension DashboardWindowOwnershipTests {
             }
             let restored = try #require(window.windowController as? DashboardWindowController)
             #expect(manager._testController() === restored)
-            try await self.waitForDashboard(restored, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(restored, path: "/chat/main/dashboard/completed")
         }
     }
 
@@ -509,7 +509,7 @@ extension DashboardWindowOwnershipTests {
             await gate.release()
             try await click.value
 
-            try await self.waitForDashboard(clicked, path: "/chat/main/dashboard/completed")
+            try await self.waitForSessionEntry(clicked, path: "/chat/main/dashboard/completed")
             #expect(main.webView.url?.path == "/")
             #expect(other.webView.url?.path == "/")
         }
@@ -653,6 +653,15 @@ extension DashboardWindowOwnershipTests {
     private func waitForDashboard(_ controller: DashboardWindowController, path: String) async throws {
         try await DashboardTestWait.document(controller, "dashboard at \(path)") {
             controller.webView.url?.path == path
+        }
+    }
+
+    /// A private chat document enters the signed-in app through its session entry.
+    private func waitForSessionEntry(_ controller: DashboardWindowController, path: String) async throws {
+        try await DashboardTestWait.document(controller, "session entry for \(path)") {
+            let entry = controller.webView.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+            return entry?.path == "/__openclaw__/session-entry" &&
+                entry?.queryItems == [.init(name: "path", value: path)]
         }
     }
 }

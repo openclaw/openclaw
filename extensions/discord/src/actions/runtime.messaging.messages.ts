@@ -13,6 +13,8 @@ import { buildDiscordTextChunks } from "../send.shared.js";
 import { resolveDiscordChannelId } from "../target-parsing.js";
 import type { DiscordMessagingActionContext } from "./runtime.messaging.shared.js";
 
+const appliedMutation = Symbol.for("openclaw.messageAction.appliedMutation");
+
 function parseDiscordMessageLink(link: string) {
   const match = link
     .trim()
@@ -156,7 +158,14 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
         { content, ...(snapshot ? { allowedMentions: { parse: [] } } : {}) },
         ctx.withOpts(),
       );
-      return jsonResult({ ok: true, message });
+      return Object.assign(jsonResult({ ok: true, message }), {
+        [appliedMutation]: {
+          channelId: message.channel_id,
+          messageId: message.id,
+          accountId: ctx.resolvedAccountId,
+          text: message.content,
+        },
+      });
     }
     case "deleteMessage":
     case "pinMessage":
@@ -176,7 +185,12 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
           ? discordMessagingActionRuntime.pinMessageDiscord
           : discordMessagingActionRuntime.unpinMessageDiscord;
       await mutate(channelId, messageId, ctx.withOpts());
-      return jsonResult({ ok: true });
+      const result = jsonResult({ ok: true });
+      return deleting
+        ? Object.assign(result, {
+            [appliedMutation]: { channelId, messageId, accountId: ctx.resolvedAccountId },
+          })
+        : result;
     }
     case "searchMessages": {
       if (!ctx.isActionEnabled("search")) {

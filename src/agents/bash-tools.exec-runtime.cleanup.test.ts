@@ -1,13 +1,14 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { captureExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
+import * as logger from "../logger.js";
 import type { ManagedRun, RunExit, SpawnInput } from "../process/supervisor/types.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { readBackgroundProcesses } from "./bash-process-observation.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   deleteSession,
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
@@ -38,9 +39,19 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     sessionId: sessionKey,
+    storePath: "/synthetic/sessions.json",
     generation: "test",
   }),
-  enqueueSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
+vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
+  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
+}));
+// mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
+vi.mock("../sessions/owed.js", () => ({
+  owe: async () => {},
+  readPendingOwed: async () => undefined,
+  withhold: async () => {},
 }));
 vi.mock(import("../infra/system-events.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -91,7 +102,6 @@ function createExecOperatorSource(profileId = "exec-guest") {
     profileId,
     scopes: ["operator.write"],
     signal: controller.signal,
-    assertCurrent: () => controller.signal.throwIfAborted(),
     retain,
   });
   return { controller, authority, retain, release };
@@ -374,6 +384,59 @@ const descendantCleanupFailure = "service child cleanup did not complete before 
 
 const unconfirmedCleanupNote = expect.stringContaining("OpenClaw could not confirm");
 
+// A stopped tree can outlive the cleanup deadline (e.g. a process outside it holds its output).
+// The host join may fail with the same expiry, succeed (only the output stayed open), or be absent.
+it.each(["rejects", "succeeds", "absent"] as const)(
+  "keeps the timeout as the result when cleanup then expires (extinction join %s)",
+  async (extinctionJoin) => {
+    const expired = new Error(descendantCleanupFailure);
+    queueRun(undefined, "@1\n", (input) => ({
+      wait: async () => {
+        input.onCancel?.("overall-timeout");
+        throw expired;
+      },
+      ...(extinctionJoin === "absent"
+        ? {}
+        : {
+            waitForExtinction: async () => {
+              if (extinctionJoin === "rejects") {
+                throw expired;
+              }
+            },
+          }),
+    }));
+    const cleanupScope = createAgentCleanupScope();
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    try {
+      await cleanupScope.run(async () => {
+        const run = await runTestExecProcess({
+          command: "sleep 60 --token=synthetic-secret",
+          timeoutSec: 5,
+          sessionKey: "agent:main:cleanup-expiry",
+        });
+        const outcome = await run.promise;
+        assert(outcome.status === "failed");
+        const cleanupWarnings = warn.mock.calls
+          .map(([message]) => message)
+          .filter((message) => message.includes("finalization after process failure"));
+        expect(cleanupWarnings).toHaveLength(1);
+        expect(cleanupWarnings[0]).toContain(
+          `process session ${run.session.id}, agent session agent:main:cleanup-expiry.`,
+        );
+        expect(cleanupWarnings[0]).not.toContain("synthetic-secret");
+        expect(outcome).toMatchObject({ failureKind: "overall-timeout", timedOut: true });
+        expect(outcome.reason).toMatch(/^@1\n\nCommand timed out after 5 seconds\./);
+        const [beforeFailure, ...afterFailure] = outcome.reason.split(descendantCleanupFailure);
+        expect(beforeFailure).toContain("Command timed out");
+        expect(afterFailure).toHaveLength(1);
+      });
+      expect(cleanupScope.outcome).toBe("uncertain");
+    } finally {
+      warn.mockRestore();
+    }
+  },
+);
+
 it.each([
   // A foreground result reports the note as a warning; the output stays the command's own.
   { exitCode: 0, status: "completed", backgrounded: false, aggregated: "@1" },
@@ -435,17 +498,18 @@ it.each([
     return completedReceipt(removal);
   });
   queueRun(() => exit.promise, path === "quiet" ? "" : "retained output\n");
+  const sessionKey = path === "unrouted" ? undefined : "agent:main:main";
   const run = await runTestExecProcess({
     ...notificationRouting,
     command: "context-release",
     scopeKey: "global",
-    sessionKey: path === "unrouted" ? undefined : "agent:main:main",
+    sessionKey,
     onSettledBeforeNotify: () => void observed.push("task"),
   });
   markBackgrounded(run.session);
   const scope = { scopeKeys: ["global"], agentId: "main" };
   if (path === "observed") {
-    acknowledgeNotifyOnExit(run.session);
+    acknowledgeNotifyOnExitFrom(run.session, { agentId: notificationRouting.agentId, sessionKey });
   }
   exit.resolve(createRunExit());
   const outcome = await run.promise;
@@ -617,7 +681,7 @@ describe("operator source lifetime", () => {
       expect(guest.session).toMatchObject({ finalizing: true, exited: false });
       expect(source.release).not.toHaveBeenCalled();
 
-      expect(() => source.authority.assertCurrent()).toThrow("original invitation revoked");
+      expect(source.authority.signal?.aborted).toBe(true);
       expect(staff.session.exited).toBe(false);
       cleanup.release();
       await expect(guest.promise).resolves.toMatchObject({

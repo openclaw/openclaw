@@ -202,7 +202,9 @@ it("preserves explicitly confirmed alias bindings on Enter", async () => {
   });
   await typeText(element, `backup, ${target}`);
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["backup", target]),
+  );
 });
 it("keeps a bare fallback separate from a real alternate model", async () => {
   const existing = "gpt-5.4-mini";
@@ -246,7 +248,9 @@ it("finds and selects a model by its displayed description", async () => {
     "Cafe\u0301 endpoint",
   );
   await pressKey(element, "Enter");
-  expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]);
+  await waitForSolid(() =>
+    expect(props.onChange).toHaveBeenCalledExactlyOnceWith(["fixture/backup"]),
+  );
 });
 it("leaves composing input untouched until the operator confirms the completed value", async () => {
   const { element, props } = await createMultiSelect();

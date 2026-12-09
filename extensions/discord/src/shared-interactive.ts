@@ -191,7 +191,13 @@ function buildDiscordPresentationBlocks(
   agentIds: AgentControlIds,
 ): NonNullable<DiscordComponentMessageSpec["blocks"]> {
   const blocks: NonNullable<DiscordComponentMessageSpec["blocks"]> = [];
-  if (presentation.title) {
+  if (presentation.title && presentation.titleUrl) {
+    const label = presentation.title.replace(/[\\[\]()*_~`|<>]/g, "\\$&");
+    const url = presentation.titleUrl.replace(/[<>]/g, (character) =>
+      encodeURIComponent(character),
+    );
+    blocks.push({ type: "text", text: `**[${label}](<${url}>)**` });
+  } else if (presentation.title) {
     blocks.push({ type: "text", text: presentation.title });
   }
   for (const block of presentation.blocks) {

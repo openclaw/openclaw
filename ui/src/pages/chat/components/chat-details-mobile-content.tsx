@@ -5,10 +5,12 @@ import {
   progressCardNoteSummary,
   progressCardPresentation,
 } from "../../../components/session-progress-card.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { listSubagents, projectProgressCardRuntime } from "../chat-subagent-wait.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
+import { listSubagents } from "../chat-subagent-wait.ts";
 import {
   SessionAutomationMobileList,
   type SessionAutomationMobileListProps,
@@ -44,7 +46,7 @@ import {
   type ChatPullRequestMobileCollectionProps,
   type ChatPullRequestMobileDetailProps,
 } from "./chat-pull-request-mobile.tsx";
-import type { ChatSessionSharingMobileAdapter } from "./chat-session-sharing-mobile-adapter.tsx";
+import type { ChatSessionSharingMobileAdapter } from "./chat-session-sharing-mobile-adapter.ts";
 import {
   ChatSessionAccessMobile,
   ChatSessionSharingMobile,
@@ -55,12 +57,11 @@ import {
   type ChatSessionVersionsMobileProps,
 } from "./chat-session-versions-mobile.tsx";
 import "../../../styles/chat/details.css";
-import {
-  SessionAutomationRead,
-  type SessionAutomationInventory,
-} from "./chat-summary-automations.tsx";
+import { SessionAutomationRead } from "./chat-summary-automations.tsx";
+import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const ChatOutputsMobile = lazy(() => import("./chat-outputs.tsx"), {
   export: "ChatOutputsMobile",

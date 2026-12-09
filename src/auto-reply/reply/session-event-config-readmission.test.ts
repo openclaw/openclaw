@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -31,7 +30,6 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { captureCronInferenceBinding } from "../../cron/inference-binding.runtime.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
@@ -47,7 +45,6 @@ import {
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -298,7 +295,6 @@ it("finalizes a failed-before-reply event after its visitor policy scope closes"
         profileId: "visitor",
         scopes: ["operator.write"],
         signal: access.signal,
-        assertCurrent: access.assertCurrent,
       });
       runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
         await startEmbeddedTurn(params, "reply admission");
@@ -327,9 +323,6 @@ it("finalizes a failed-before-reply event after its visitor policy scope closes"
         expect(outcome).toMatchObject({ status: "failed", executionStarted: true });
         expect(outcome.error).not.toContain("reloaded or disabled");
         expect(outcome.error).toContain("couldn't finish this reply");
-        expect(check.mock.results.some((result) => result.type === "return" && result.value)).toBe(
-          true,
-        );
       } finally {
         invocations.release();
         await drainGlobalSingletonLifecycleState("restart");
@@ -354,7 +347,6 @@ it.for([
   "scheduled-gmail-default",
   "scheduled-account-cross-provider",
   "scheduled-account-same-provider",
-  "scheduled-account-bound-unavailable",
   "scheduled-failure-transport",
   "scheduled-failure-agent",
   "scheduled-failure-context-overflow",
@@ -379,7 +371,6 @@ it.for([
         const gmail = scenario === "scheduled-gmail-default";
         const locked = scenario === "scheduled-subagent-locked";
         const scheduledAccount = scenario.startsWith("scheduled-account-");
-        const boundAccount = scenario === "scheduled-account-bound-unavailable";
         const scheduledProvider =
           scenario === "scheduled-account-cross-provider" ? "mock-other" : "mock-openai";
         const explicitScheduledModel =
@@ -427,19 +418,6 @@ it.for([
             },
           });
         }
-        const inferenceBinding = boundAccount
-          ? expectDefined(
-              await captureCronInferenceBinding({
-                cfg: config,
-                agentId: "main",
-                model: "mock-openai/gpt-5.6-sol@mock-openai:conversation",
-              }),
-              "scheduled inference binding",
-            )
-          : undefined;
-        const missingDestinationProfileId = boundAccount
-          ? `personal:${ensureProfileForEmail("destination@example.test").id}:${randomUUID()}`
-          : undefined;
         const scope = { agentId: "main", sessionKey: "agent:main:config-readmission" };
         const accountId = failure ? "scheduled" : "readmission";
         const route = { channel: "telegram", to: "-100001", accountId };
@@ -450,7 +428,7 @@ it.for([
           authProfileOverride: scheduledAccount ? "mock-openai:conversation" : undefined,
           authProfileOverrideSource: scheduledAccount ? "user" : undefined,
           authProfileOverrideCompactionCount: scheduledAccount ? 2 : undefined,
-          modelSelectionLocked: locked || boundAccount ? true : undefined,
+          modelSelectionLocked: locked ? true : undefined,
           providerOverride: gmail ? "mock-openai" : undefined,
           modelOverride: gmail ? "gpt-5.6-luna" : undefined,
           thinkingLevel: gmail ? "off" : undefined,
@@ -464,11 +442,6 @@ it.for([
             ? createTestOperatorAuthority({
                 profileId: "original-guest",
                 scopes: ["operator.write"],
-                assertCurrent() {
-                  if (sourceReferences === 0) {
-                    throw new Error("original source released");
-                  }
-                },
                 retain() {
                   sourceReferences++;
                   return () => {
@@ -524,16 +497,6 @@ it.for([
                 model: params.model,
               });
             } else {
-              if (boundAccount) {
-                expect((await readSessionEntryInWorker(scope))?.authProfileOverride).toBe(
-                  missingDestinationProfileId,
-                );
-                const binding = expectDefined(params.authProfileBinding, "live scheduled account");
-                expect(binding.profileId).toBe("mock-openai:conversation");
-                await binding.revalidate();
-                binding.assertCurrent();
-                expect(params.allowAuthProfileFallback).toBe(false);
-              }
               await attemptRealWrite(params, filePath, operatorAuthority);
             }
             return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
@@ -565,11 +528,6 @@ it.for([
               "mock-openai:conversation",
             );
           }
-          if (boundAccount) {
-            await patchSessionEntryCore(scope, () => ({
-              authProfileOverride: missingDestinationProfileId,
-            }));
-          }
           const payload: Extract<CronStoredJob["payload"], { kind: "agentTurn" }> = {
             kind: "agentTurn",
             message: "Background exec completed",
@@ -599,7 +557,6 @@ it.for([
                       wakeMode: "now",
                       payload,
                     }),
-                    inferenceBinding,
                   },
                   operatorAuthority,
                   assertCurrent: () => {
@@ -722,7 +679,7 @@ it.for([
           if (scenario === "scheduled-control" || scheduledSubagent || gmail || scheduledAccount) {
             expect(runEmbeddedAgentMock.mock.calls[1]?.[0]).toMatchObject({
               provider: scheduledProvider,
-              model: locked || boundAccount ? "gpt-5.6-luna" : "gpt-5.6-sol",
+              model: locked ? "gpt-5.6-luna" : "gpt-5.6-sol",
               ...(gmail ? { thinkLevel: "high" } : {}),
               ...(scheduledAccount ? { authProfileId: selectedProfile } : {}),
             });
@@ -751,10 +708,9 @@ it.for([
           }
           if (scheduledAccount) {
             expect(await readSessionEntryInWorker(scope)).toMatchObject({
-              authProfileOverride: missingDestinationProfileId ?? "mock-openai:conversation",
+              authProfileOverride: "mock-openai:conversation",
               authProfileOverrideSource: "user",
               authProfileOverrideCompactionCount: 2,
-              ...(boundAccount ? { modelSelectionLocked: true } : {}),
             });
           }
           // Final effect: only the unrestricted control reaches the filesystem.

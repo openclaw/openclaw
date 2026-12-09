@@ -8,6 +8,7 @@ const catalog = {
       workingDetails: "Agent is working. View details",
     },
     composer: {
+      textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
       predictionHint: "Tab to complete",
@@ -39,6 +40,8 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
+      recallUnavailable:
+        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -46,8 +49,6 @@ const catalog = {
       runDone: "Done",
       runInterrupted: "Interrupted",
       localCancellationCaveat: "Cancellation requested; the local model may still be finishing.",
-      compactingContext: "Compacting context",
-      contextCompacted: "Context compacted",
       fallbackActive: "Fallback active: {model}",
       modelFallbackEvent: "Model fallback: {from} → {to}",
       modelRestoredEvent: "Returned to selected model: {from} → {to}",
@@ -83,7 +84,7 @@ const catalog = {
         },
         offlineBlocked: "Reconnect to change tools for this session.",
         adminBlocked: "You need admin access to manage MCP servers.",
-        savingBlocked: "Saving… Try again in a moment.",
+        savingBlocked: "OpenClaw is still saving a tool change. Wait for it to finish.",
       },
       contextUsage: {
         title: "Context usage details",
@@ -115,12 +116,15 @@ const catalog = {
       },
       cameraAccessFailed:
         "Couldn’t access the camera. Check this browser’s camera permission and try again.",
-      cameraBusy: "The camera is busy or unavailable to the browser.",
+      cameraBusy:
+        "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
       cameraFallback: "Camera {number}",
       cameraInput: "Camera",
+      cameraInsecureContext:
+        "Camera access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       cameraListUnsupported: "This browser cannot list cameras.",
       cameraNoneFound: "No camera was found.",
-      cameraPageInactive: "Cameras are unavailable while this page is inactive.",
+      cameraPageInactive: "The browser couldn’t use the camera from this page. Try again.",
       cameraPermissionBlocked:
         "Camera access is blocked. Allow camera access in browser site settings.",
       cameraPreview: "Camera preview",
@@ -129,51 +133,43 @@ const catalog = {
         "Couldn’t access microphones. Check this browser’s microphone permission and try again.",
       microphoneAccessPending:
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
-      microphoneBusy: "Microphone inputs are busy or unavailable to the browser.",
+      microphoneBusy:
+        "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       microphoneInput: "Microphone input",
+      microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
+      microphoneInsecureContext:
+        "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser cannot list microphone inputs.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
-      microphonePageInactive: "Microphone inputs are unavailable while this page is inactive.",
+      microphonePageInactive: "The browser couldn’t use the microphone from this page. Try again.",
       microphonePermissionBlocked:
-        "Microphone access is blocked. Allow it in browser site settings to list inputs.",
+        "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
+      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
+      splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      holdToRecordSetting: "Hold the mic button to dictate",
-      holdToDictate: "Hold to dictate",
-      holdToRecordSettingDescription:
-        "Hold until dictation starts, then release and keep speaking. Tap Stop to insert the transcript.",
-      dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
-      dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
-      dictationFailed: "Couldn’t transcribe your voice.",
-      dictationInterruptedRecovery:
-        "Captured text was inserted. Check your connection and try again.",
+      dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",
       dictationListening: "Listening…",
       dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
-      realtimeTalkCancellationRejected: "Realtime output cancellation was not accepted.",
-      realtimeTalkMissingTurnIdentity: "Realtime output is missing its turn identity.",
-      realtimeTalkRelayUnresponsive:
-        "Talk ended because the Gateway has not acknowledged microphone audio for 30 seconds. Check the connection and start Talk again.",
       realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
       selectedMicrophoneUnavailable:
         "The selected microphone is unavailable. Choose another input or System default.",
       selectedCameraUnavailable:
         "The selected camera is unavailable. Choose another camera or System default.",
-      startVoiceInput: "Start voice input",
-      voiceGestureHint: "Tap for voice chat · Hold to dictate",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
@@ -186,6 +182,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      removeFailed:
+        "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
+      discardFailed:
+        "Couldn’t confirm that your browser discarded this message. If Discard is still available, try it again.",
       draftStorageFailed:
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
@@ -247,14 +247,16 @@ const catalog = {
       empty: "No people found",
       truncated: "Keep typing to find more people.",
       online: "Online",
-      unavailable: "Could not load people. Try again.",
+      invitePending: "Invited · pending",
+      inviteNew: "Invite someone new…",
+      unavailable: "Couldn’t load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
-      selected: "Notify or invite: {names}",
-      invite: "Guest invitations require the session creator or an admin.",
+      invite:
+        "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
       remove: "Remove mention",
       restoreFailed:
         "Mention selection could not be restored. Edit this message and select its recipients again.",
@@ -329,11 +331,14 @@ const catalog = {
         "Could not preview this file. Text previews require UTF-8 files up to 256 KiB. Download it to read the full file.",
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
+      emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Could not attach file. Try again.",
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge: "Too large to send: {names}{more}",
       tooLargeToast: "File too large. Try a smaller file.",
       openOriginal: "Open original",
+      compressionRequired: "Video is too large to send. Compress a copy or remove it.",
+      compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
@@ -345,6 +350,7 @@ const catalog = {
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
+      retryFor: "{action} {name}",
       failureDeliveryFailed: "Delivery failed. Try sending this file again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",

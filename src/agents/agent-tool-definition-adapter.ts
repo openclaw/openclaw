@@ -1,9 +1,14 @@
-import { formatErrorMessage, readErrorName } from "@openclaw/normalization-core/error-coercion";
+import {
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorName,
+} from "@openclaw/normalization-core/error-coercion";
 import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
 /**
  * Owns hook execution, client-tool delegation, result coercion, and safe
  * logging for failed tool calls.
@@ -39,7 +44,9 @@ import { readNodePermissionError } from "./node-permission-error.js";
 import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
+import { isExecLikeToolName } from "./tool-error-summary.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -71,10 +78,13 @@ function buildToolExecutionErrorResult(params: {
   cause?: unknown;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
+  const execDenied =
+    isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
   return jsonResult({
     status: "error",
     tool: params.toolName,
-    error: params.message,
+    error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -230,6 +240,7 @@ export function toToolDefinitions(
       },
     } satisfies ToolDefinition;
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {

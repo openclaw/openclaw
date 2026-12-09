@@ -15,14 +15,17 @@ import { seedAttachedPlacementEnvironment } from "../../../gateway/worker-enviro
 import { createWorkerSessionPlacementGate } from "../../../gateway/worker-environments/placement-worker-gate.js";
 import { prepareWorkerTurnTranscriptSource } from "../../../gateway/worker-environments/worker-turn-transcript-target.js";
 import {
+  emitAgentEvent,
   getAgentEventLifecycleGeneration,
   onAgentEvent,
   rotateAgentEventLifecycleGeneration,
 } from "../../../infra/agent-events.js";
 import {
+  clearAgentRunContext,
   getAgentRunContext,
   getAgentRunContextOwnership,
   getAgentRunContextOwnerStatus,
+  registerAgentRunContext,
 } from "../../../infra/agent-run-registry.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -32,8 +35,11 @@ import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
+import { captureCliMcpStartup, readCliMcpReplay } from "../../cli-runner/completion-mcp-startup.js";
+import { buildPreparedContext } from "../../cli-runner/prepared-context.test-support.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentWaitResult } from "../../run-wait.js";
+import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { prepareSubagentKillSession } from "./subagent-control-session.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -42,7 +48,11 @@ import * as persistence from "./subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
-import { registerSubagentRun, replaceSubagentRunAfterSteerCore } from "./subagent-registry.js";
+import {
+  adoptPausedSubagentRunForFollowUp,
+  registerSubagentRun,
+  replaceSubagentRunAfterSteerCore,
+} from "./subagent-registry.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 import { releaseSubagentRun } from "./subagent-registry.test-helpers.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -107,6 +117,142 @@ function updateRun(
     return { value: undefined, postimages: new Map([[runId, draft]]) };
   });
 }
+
+it("keeps the parent's observed CLI tools for a resumed child but not a new task on its session", async () => {
+  const childSessionKey = "agent:main:subagent:cli-child";
+  const identity = { sessionId: "child", lifecycleRevision: "original" };
+  await register("spawn", childSessionKey, identity.sessionId, {
+    sessionEntry: identity,
+    completionTarget: "parent",
+  });
+  const sessionKey = "agent:main:main";
+  const provider = "qwen-cli";
+  const ctx = buildPreparedContext({ sessionKey, provider });
+  ctx.cliMcpCatalog = { schemaHash: "original-schema", toolsAllow: ["read"] };
+  ctx.systemPromptReport = buildSystemPromptReport({
+    sessionKey,
+    sessionId: ctx.params.sessionId,
+    provider,
+    source: "run",
+    generatedAt: 1,
+    bootstrapMaxChars: 0,
+    systemPrompt: "",
+    skillsPrompt: "",
+    injectedWorkspaceFiles: [],
+    tools: [{ name: "read", parameters: { type: "object" } }],
+  });
+  captureCliMcpStartup(
+    ctx,
+    ["mcp__openclaw__read"],
+    "native",
+  )?.({
+    runId: "spawn",
+    childSessionKey,
+  });
+  const replay = () =>
+    readCliMcpReplay(
+      {
+        kind: "subagent-completion",
+        sourceSessionKey: childSessionKey,
+        sourceSessionId: identity.sessionId,
+        targetSessionKey: sessionKey,
+        targetSessionId: ctx.params.sessionId,
+        provider,
+        model: "fixture",
+      },
+      {
+        sessionId: ctx.params.sessionId,
+        updatedAt: 1,
+        systemPromptReport: ctx.systemPromptReport,
+        cliSessionIds: { [provider]: "native" },
+      },
+      provider,
+    )?.cliToolAvailability;
+  const tools = { native: [], openClaw: ["read"] };
+  expect(replay()).toEqual(tools);
+  await updateRun("spawn", (row) => {
+    row.pauseReason = "sessions_yield";
+    row.execution = { ...row.execution, status: "terminal", endedAt: 1 };
+  });
+  expect(
+    await adoptPausedSubagentRunForFollowUp({
+      childSessionKey,
+      sessionEntry: identity,
+      runId: "resume",
+      task: "continue",
+    }),
+  ).toBe(true);
+  expect(replay()).toEqual(tools);
+  await register("unrelated", childSessionKey, identity.sessionId, { sessionEntry: identity });
+  expect(replay()).toBeUndefined();
+});
+
+it("ignores an unregistered emitter instead of rewriting terminal tasks sharing its session", async () => {
+  const childSessionKey = "agent:main:subagent:unregistered-completion";
+  const sessionId = "unregistered-completion-session";
+  const previousRunId = "unregistered-completion-old";
+  const nextRunId = "unregistered-completion-next";
+  const emitter = "unregistered-completion-emitter";
+  await writeSession(childSessionKey, sessionId);
+  await writeSession("agent:main:main", "unregistered-completion-requester");
+  await register(previousRunId, childSessionKey, sessionId, {
+    spawnMode: "session",
+    expectsCompletionMessage: true,
+  });
+  const freeze = (runId: string, answer: string, endedAt: number) =>
+    updateRun(runId, (draft) => {
+      draft.execution = {
+        ...draft.execution,
+        status: "terminal",
+        endedAt,
+        outcome: { status: "ok" },
+      };
+      draft.completion = { required: true, resultText: answer, capturedAt: endedAt };
+      draft.cleanupHandled = true;
+    });
+  await freeze(previousRunId, "The predecessor answer.", 1);
+  expect(
+    await replaceRun(previousRunId, nextRunId, {
+      expected: subagentRuns.get(previousRunId),
+      allowEndedSource: true,
+      preserveCompletedRun: true,
+    }),
+  ).toBe(true);
+  await freeze(nextRunId, "The successor answer.", 2);
+  await fixture.settle();
+  const before = loadSubagentRegistryFromSqlite();
+  const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
+  const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
+  expect(previousCompletion?.resultText).toBe("The predecessor answer.");
+  expect(nextCompletion?.resultText).toBe("The successor answer.");
+  fixture.capture.mockResolvedValue("An unrelated run's answer.");
+  registerAgentRunContext(emitter, {
+    agentId: "main",
+    sessionKey: childSessionKey,
+    sessionId,
+    lifecycleGeneration: getAgentEventLifecycleGeneration(),
+  });
+  onTestFinished(() => clearAgentRunContext(emitter));
+  const observed = vi.fn();
+  onTestFinished(
+    onAgentEvent((event) => {
+      if (event.runId === emitter) {
+        observed(event);
+      }
+    }),
+  );
+  emitAgentEvent({
+    runId: emitter,
+    stream: "lifecycle",
+    data: { phase: "end", executionSettled: true, status: "ok", startedAt: 3, endedAt: 4 },
+  });
+  await fixture.settle();
+  expect(observed).toHaveBeenCalledOnce();
+  const after = loadSubagentRegistryFromSqlite();
+  expect(after.get(previousRunId)?.completion).toEqual(previousCompletion);
+  expect(after.get(nextRunId)?.completion).toEqual(nextCompletion);
+  expect(fixture.capture).not.toHaveBeenCalled();
+});
 
 it("does not recreate a source released before replacement admission", async () => {
   await register(
@@ -864,3 +1010,120 @@ it.each([
     }
   },
 );
+
+it("reuses a settled terminal-error replacement run id on retry while still rejecting active or non-error collisions", async () => {
+  const childSessionKey = "agent:main:subagent:retry-collision";
+  const otherSessionKey = "agent:main:subagent:retry-collision-other";
+  const sessionId = "retry-collision-session";
+  const pausedRunId = "paused-parent-run";
+  const settleRunId = `announce:requester-settle:main:${childSessionKey}:child-1:yield-1`;
+  await writeSession(childSessionKey, sessionId);
+  await writeSession(otherSessionKey, "retry-collision-other-session");
+
+  await register(pausedRunId, childSessionKey, sessionId, { task: "parent task" });
+  const pausedEndedAt = Date.now();
+  await updateRun(pausedRunId, (draft) => {
+    draft.pauseReason = "sessions_yield";
+    draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt };
+  });
+
+  // Seed a settled terminal-error row at the deterministic settle run id (same child session).
+  await register(settleRunId, childSessionKey, sessionId, { task: "failed attempt" });
+  await updateRun(settleRunId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: pausedEndedAt + 20,
+      outcome: {
+        status: "error",
+        error: "subagent source lifecycle changed before completion delivery",
+      },
+    };
+    draft.endedReason = "subagent-error";
+    draft.cleanupHandled = true;
+  });
+  const failedGeneration = subagentRuns.get(settleRunId)?.generation ?? 0;
+
+  // Retry adopting the paused run with the same deterministic settle run id succeeds cleanly.
+  await expect(
+    replaceRun(pausedRunId, settleRunId, {
+      allowEndedSource: true,
+      preserveRequesterSettleWake: true,
+      task: "retry wake",
+    }),
+  ).resolves.toBe(true);
+
+  const replaced = subagentRuns.get(settleRunId);
+  expect(subagentRuns.has(pausedRunId)).toBe(false);
+  expect(replaced).toMatchObject({
+    runId: settleRunId,
+    taskRunId: pausedRunId,
+    task: "retry wake",
+    execution: { status: "running" },
+    cleanupHandled: false,
+  });
+  expect(replaced?.generation).toBeGreaterThan(failedGeneration);
+
+  // Active (running) collision must still be rejected.
+  const secondPausedId = "paused-parent-run-2";
+  await register(secondPausedId, childSessionKey, sessionId, { task: "second parent" });
+  await updateRun(secondPausedId, (draft) => {
+    draft.pauseReason = "sessions_yield";
+    draft.execution = { ...draft.execution, status: "terminal", endedAt: pausedEndedAt + 30 };
+  });
+  await expect(replaceRun(secondPausedId, settleRunId, { allowEndedSource: true })).rejects.toThrow(
+    "Replacement subagent id already exists",
+  );
+
+  // Terminal ok collision must still be rejected.
+  const okCollisionId = "collision-terminal-ok";
+  await register(okCollisionId, childSessionKey, sessionId, { task: "completed ok" });
+  await updateRun(okCollisionId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: pausedEndedAt + 40,
+      outcome: { status: "ok" },
+    };
+    draft.cleanupHandled = true;
+  });
+  await expect(
+    replaceRun(secondPausedId, okCollisionId, { allowEndedSource: true }),
+  ).rejects.toThrow("Replacement subagent id already exists");
+
+  // Unsettled (cleanupHandled=false) terminal error collision must still be rejected.
+  const unsettledErrorId = "collision-unsettled-error";
+  await register(unsettledErrorId, childSessionKey, sessionId, { task: "unsettled error" });
+  await updateRun(unsettledErrorId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: pausedEndedAt + 50,
+      outcome: { status: "error", error: "transient" },
+    };
+    draft.endedReason = "subagent-error";
+    draft.cleanupHandled = false;
+  });
+  await expect(
+    replaceRun(secondPausedId, unsettledErrorId, { allowEndedSource: true }),
+  ).rejects.toThrow("Replacement subagent id already exists");
+
+  // Terminal error belonging to a different child session must still be rejected.
+  const foreignErrorId = "collision-foreign-error";
+  await register(foreignErrorId, otherSessionKey, "retry-collision-other-session", {
+    task: "other session error",
+  });
+  await updateRun(foreignErrorId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: pausedEndedAt + 60,
+      outcome: { status: "error", error: "other" },
+    };
+    draft.endedReason = "subagent-error";
+    draft.cleanupHandled = true;
+  });
+  await expect(
+    replaceRun(secondPausedId, foreignErrorId, { allowEndedSource: true }),
+  ).rejects.toThrow("Replacement subagent id already exists");
+});

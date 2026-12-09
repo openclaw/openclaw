@@ -40,6 +40,8 @@ const [
   safetyTimeout,
   realSafetyTimeout,
   { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot },
+  { getSessionControllerOperation },
+  { readCompactionAccountingRecorder },
 ] = await Promise.all([
   import("../../auto-reply/reply/session-updates.js"),
   import("../../config/sessions/session-accessor.js"),
@@ -51,6 +53,8 @@ const [
     "./compaction-safety-timeout.js",
   ),
   import("../../config/runtime-snapshot.js"),
+  import("../../sessions/session-controller.js"),
+  import("./run/compaction-accounting-bridge.js"),
 ]);
 
 let restoreTranscriptBridge: (() => void) | undefined;
@@ -70,7 +74,7 @@ const sessionId = "predecessor";
 const sessionKey = "agent:main:queued-successor";
 const owner = { sessionId, lifecycleRevision: "lifecycle", activeWriterRunId: "writer" };
 const successor = { ...owner, sessionId: "successor", previousSessionId: sessionId };
-const hostCommit = { entry: successor, tokensAfter: 40, compactionKind: "context-engine" };
+const hostCommit = { entry: successor, tokensAfter: 40 };
 const unchangedMaintenance = () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
 const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async () => unchangedMaintenance());
 const target = () => ({
@@ -811,4 +815,68 @@ it("preserves a committed maintenance rewrite after cancellation", async () => {
   expect(loadTranscriptEventsSync(target())).not.toEqual(transcriptBefore);
   expect(hookRunner.runAfterCompaction).not.toHaveBeenCalled();
   expect(maybeCompactAgentHarnessSessionMock).not.toHaveBeenCalled();
+});
+
+// A session Stop of a manual compaction: the user's choice, not a failure, and never after commit.
+const stopCompactionTurn = () => getSessionControllerOperation(sessionKey)?.abortByUser();
+const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
+
+it("keeps a stock compaction compacted when Stop arrives after its transcript commit", async () => {
+  contextEngineCompactMock.mockImplementationOnce(async ({ runtimeContext }) => {
+    readCompactionAccountingRecorder(runtimeContext)?.recordCompaction?.({
+      tokensBefore: 120,
+      tokensAfter: 40,
+    });
+    return completed(sessionId);
+  });
+  let stopAccepted: boolean | undefined;
+  maintain.mockImplementationOnce(async () => {
+    stopAccepted = stopCompactionTurn();
+    return unchangedMaintenance();
+  });
+
+  const result = await compact(
+    { ...backendCompactParams(), trigger: "manual" },
+    { preparedSession: { sessionTarget: target(), entry: { ...owner, updatedAt: 1 } } as never },
+  );
+
+  expect(maintain).toHaveBeenCalledOnce();
+  expect(stopAccepted).toBe(false);
+  expect(result).toMatchObject(success);
+});
+
+it("reports a manual compaction stopped during preparation as stopped, not an error", async () => {
+  let stopAccepted: boolean | undefined;
+  const result = await compact(
+    { ...backendCompactParams(), trigger: "manual" },
+    {
+      assertActive: () => {
+        stopAccepted ??= stopCompactionTurn();
+      },
+    },
+  );
+
+  expect(stopAccepted).toBe(true);
+  expect(result).toEqual(stopped);
+  expect(contextEngineCompactMock).not.toHaveBeenCalled();
+});
+
+// Compaction inside a run keeps its failure result exactly as before; only a manual one reads stopped.
+it.each([
+  ["manual", true],
+  ["overflow", false],
+  ["budget", false],
+] as const)("maps a Stop inside a %s compaction (stopped: %s)", async (trigger, readsStopped) => {
+  contextEngineCompactMock.mockImplementationOnce(async ({ abortSignal }) => {
+    expect(stopCompactionTurn()).toBe(true);
+    throw abortSignal?.reason;
+  });
+
+  const result = await compact({ ...backendCompactParams(), trigger });
+  if (readsStopped) {
+    expect(result).toEqual(stopped);
+  } else {
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result.reason).not.toBe(stopped.reason);
+  }
 });

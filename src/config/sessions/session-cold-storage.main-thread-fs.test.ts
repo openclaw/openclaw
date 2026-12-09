@@ -1,10 +1,10 @@
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { expect, it, vi } from "vitest";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
@@ -41,34 +41,7 @@ it.each(["hot", "archived", "maintenance"])(
           await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) });
           expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
         }
-        const calls: Array<{ operation: string; stack: string | undefined }> = [];
-        const restores: Array<() => void> = [];
-        const wrap = (owner: object, name: string, operation = name) => {
-          const original = Reflect.get(owner, name);
-          if (typeof original !== "function") {
-            return;
-          }
-          Reflect.set(
-            owner,
-            name,
-            new Proxy(original, {
-              apply(target, receiver, args) {
-                calls.push({ operation, stack: new Error().stack });
-                return Reflect.apply(target, receiver, args);
-              },
-            }),
-          );
-          restores.push(() => {
-            Reflect.set(owner, name, original);
-          });
-        };
-        for (const name of Object.keys(fs)) {
-          if (name.endsWith("Sync")) {
-            wrap(fs, name);
-          }
-        }
-        wrap(fs.realpathSync, "native", "realpathSync.native");
-        syncBuiltinESMExports();
+        const filesystem = observeMainThreadFs();
         try {
           if (kind === "maintenance") {
             await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) });
@@ -76,10 +49,7 @@ it.each(["hot", "archived", "maintenance"])(
             await restoreSessionColdTranscript(fixture.scope);
           }
         } finally {
-          for (const restore of restores.toReversed()) {
-            restore();
-          }
-          syncBuiltinESMExports();
+          filesystem[Symbol.dispose]();
         }
         if (kind === "maintenance") {
           expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
@@ -87,7 +57,7 @@ it.each(["hot", "archived", "maintenance"])(
           expect(loadTranscriptEventsSync(fixture.scope)).toEqual(events);
           expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
         }
-        expect(calls).toEqual([]);
+        expect(filesystem.stacks()).toEqual([]);
       } finally {
         await closeOpenClawAgentDatabasesAsync();
         gatewayOwner.release();

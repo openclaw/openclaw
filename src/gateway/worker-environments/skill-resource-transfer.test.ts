@@ -211,7 +211,8 @@ async function createStaleSource(sameNamedNode = false) {
       baseDir: "node://worker/skills/stale",
     });
   } else {
-    snapshot.prompt += "\nstale";
+    // The producer advertised the stale skill; the worker catalog must drop its whole entry.
+    snapshot.prompt = formatSkillsCompactForPrompt(snapshot.resolvedSkills!);
   }
   await fs.rm(staleBaseDir, { recursive: true });
   await fs.symlink(path.join(source.workspace, "missing-stale-target"), staleBaseDir, "dir");

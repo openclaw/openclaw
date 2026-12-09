@@ -86,7 +86,10 @@ it("keeps the credential step disabled until its configuration refresh settles",
     // The provider's only way in starts straight from its catalog row.
     await openPicker(page);
     await selectProvider(page, "example");
-    await waitForSolid(() => expect(refreshing).toBe(true));
+    await waitForSolid(() => {
+      expect(refreshing).toBe(true);
+      expect(page.querySelector('input[name="wizard-text"]')).not.toBeNull();
+    });
     const input = page.querySelector<HTMLInputElement>('input[name="wizard-text"]')!;
     const submit = page.querySelector<HTMLButtonElement>(
       '.wizard-step__form button[type="submit"]',
@@ -183,6 +186,7 @@ it("refreshes the connected provider without reloading usage or replacing other 
 });
 
 it("keeps rows and offers retry when refreshing saved sign-in status fails", async () => {
+  const warning = "Couldn’t refresh provider status. Select Retry to check again.";
   const { context, request, answer } = loginHarness();
   const originalRequest = request.getMockImplementation()!;
   let failStatus = false;
@@ -198,11 +202,7 @@ it("keeps rows and offers retry when refreshing saved sign-in status fails", asy
   const existingRows = page.querySelectorAll("[data-provider-id]");
   failStatus = true;
   answer.resolve({ done: true, status: "done" });
-  await waitForSolid(() =>
-    expect(page.renderRoot.textContent).toContain(
-      "Sign-in saved, but refreshing status failed. Retry",
-    ),
-  );
+  await waitForSolid(() => expect(page.renderRoot.textContent).toContain(warning));
   expect(page.querySelectorAll("[data-provider-id]")).toEqual(existingRows);
   expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
   failStatus = false;
@@ -217,7 +217,7 @@ it("keeps rows and offers retry when refreshing saved sign-in status fails", asy
   await waitForSolid(() =>
     expect(page.querySelector('[data-provider-id="example"]')).not.toBeNull(),
   );
-  expect(page.renderRoot.textContent).not.toContain("refreshing status failed");
+  expect(page.renderRoot.textContent).not.toContain(warning);
   expect(
     request.mock.calls.filter(([method]) => ["usage.status", "sessions.usage"].includes(method)),
   ).toHaveLength(supplementalCalls);

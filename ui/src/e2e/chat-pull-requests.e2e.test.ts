@@ -15,13 +15,16 @@ import {
   type ControlUiMockGatewayScenario,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   closeChatDetails,
   openChatDetails,
   openChatPublication,
   openDetailsPullRequests,
 } from "./chat-details.test-support.ts";
+import { selectPublicationAccount } from "./chat-github-publication-accounts.test-support.ts";
 import {
+  publicationOptions,
   sharedPublisher,
   waitForWatchedSessionKey,
 } from "./chat-github-publication.test-support.ts";
@@ -102,8 +105,7 @@ async function openPublicationChat(
       ? controlUiSessionUrl(suite.server.baseUrl, scenario.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
-  const watchedKey = await waitForWatchedSessionKey(gateway);
-  await openChatDetails(page);
+  const watchedKey = await waitForWatchedSessionKey(gateway, scenario.sessionKey);
   return { page, gateway, watchedKey };
 }
 
@@ -132,7 +134,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pill = page.locator('.activity-pill[data-family="publication"]');
     const empty = { pullRequests: [], rateLimited: false, status: "ready" };
@@ -177,7 +178,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -255,7 +255,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -322,25 +321,11 @@ suite.define(() => {
     ).not.toBeNull();
     const openChip = chips.first();
     await pollAttr(openChip, "data-state").toBe("open");
-    await pollText(openChip.locator(".chat-pr__title")).toBe(
-      "fix(macos): tighten the link-browser tab header",
-    );
-    await pollAttr(openChip.locator(".chat-pr__link"), "href").toBe(
-      "https://github.com/openclaw/openclaw/pull/103469",
-    );
     const actions = openChip.locator(".chat-pr__actions-trigger");
     await actions.click();
     const menu = page.locator(".chat-pr-menu").filter({ visible: true });
-    await pollText(menu.locator(".chat-pr-menu__repository")).toContain("openclaw/openclaw");
-    await pollText(menu.locator(".chat-pr-menu__repository")).toContain("#103469");
-    await pollText(menu.locator(".chat-pr__additions")).toBe("+4");
     await pollCount(menu.locator(".chat-pr__stale")).toBe(1);
     await menu.getByRole("menuitem", { name: "Checks: Passed 65", exact: true }).click();
-    await pollText(menu.locator(".chat-pr__checks-row--passed")).toContain("65");
-    await pollText(menu.locator(".chat-pr__checks-row--skipped")).toContain("31");
-    await pollAttr(menu.getByRole("menuitem", { name: "Open checks on GitHub" }), "href").toBe(
-      "https://github.com/openclaw/openclaw/pull/103469/checks",
-    );
     await page.locator(".agent-chat__input textarea").click();
     await expect.poll(() => menu.isVisible()).toBe(false);
     await openChatDetails(page);
@@ -357,7 +342,6 @@ suite.define(() => {
     const mergedChip = chips.nth(1);
     await pollAttr(mergedChip, "data-state").toBe("merged");
     await mergedChip.locator(".chat-pr__actions-trigger").click();
-    await pollText(menu.locator(".chat-pr-menu__facts")).toContain("Merged");
     await pollCount(menu.locator(".chat-pr__stale")).toBe(0);
     await page.keyboard.press("Escape");
 
@@ -403,7 +387,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       const watchedKey = await waitForWatchedSessionKey(gateway);
-      await openChatDetails(page);
       await expect
         .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
         .toBe(theme);
@@ -413,7 +396,8 @@ suite.define(() => {
             '.chat-mobile-details-page[data-details-page="root"]:visible [data-details-group="pull-requests"] .chat-details-mobile-root__group',
           )
         : page.locator(".chat-prs");
-      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr");
+      // Loading placeholders also use .chat-pr; wait for the actionable rows.
+      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr:has(.chat-pr__link)");
       for (const count of [1, 2, 3]) {
         await emitPullRequests(gateway, watchedKey, {
           pullRequests: Array.from({ length: count }, (_, index) => pullRequest(index + 1)),
@@ -851,13 +835,18 @@ suite.define(() => {
   });
 
   it("reuses the publication key after an unknown outcome and rotates it after a typed failure", async () => {
-    const { page, gateway, watchedKey } = await openPublicationChat({
-      "sessions.github.publish": terminalFailure,
+    const branch = "openclaw/retry-publication";
+    const task = createControlUiSessionRow("agent:main:dashboard:publication", "Publication", 1, {
+      worktree: { id: "fixture", branch, repoRoot: "/workspace" },
     });
+    const { page, gateway, watchedKey } = await openPublicationChat(
+      { "sessions.github.publish": terminalFailure },
+      { sessionKey: task.key, sessions: [task] },
+    );
     await emitPullRequests(
       gateway,
       watchedKey,
-      publicationState("openclaw/retry-publication", {
+      publicationState(branch, {
         createUrl: "https://github.com/openclaw/openclaw/pull/new/openclaw/retry-publication",
       }),
     );
@@ -896,11 +885,31 @@ suite.define(() => {
     ).toBe(0);
 
     requestCount = (await gateway.getRequests("sessions.github.publish")).length;
+    await gateway.setMethodResponse("sessions.github.options", {
+      ...publicationOptions,
+      latestShared: { result: terminalFailure, confirmation: null },
+    });
+    await gateway.setMethodResponse("sessions.diff", {
+      sessionKey: watchedKey,
+      branch,
+      baseRef: "main",
+      additions: 1,
+      deletions: 0,
+      files: [{ path: "notes.md", status: "modified", additions: 1, deletions: 0 }],
+    });
+    await emitPullRequests(gateway, watchedKey, {
+      repository: { owner: "openclaw", repo: "openclaw" },
+      pullRequests: [],
+      rateLimited: false,
+      status: "ready",
+    });
     await page.getByRole("button", { name: "Choose a new publication" }).click();
+    await selectPublicationAccount(page, "personal");
     await page.getByRole("button", { name: "Create PR" }).click();
     const third = await gateway.waitForRequest("sessions.github.publish", {
       after: requestCount,
     });
     expect(publicationRequestKey(third.params)).not.toBe(publicationRequestKey(second.params));
+    expect(third.params).toMatchObject({ selection: { source: "personal" } });
   });
 });

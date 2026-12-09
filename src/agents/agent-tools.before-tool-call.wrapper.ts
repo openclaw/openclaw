@@ -1,5 +1,6 @@
 import {
   attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 /**
@@ -17,6 +18,10 @@ import {
   freezeDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
+import {
+  getPluginOriginalValue,
+  getPluginValueInstance,
+} from "../plugins/plugin-instance-scope.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
@@ -25,6 +30,7 @@ import {
   runWithBoundAgentToolSourceExecutionScope,
 } from "./agent-tool-source-execution-guard.js";
 import {
+  markToolDecisionRecorded,
   recordGenericToolActionDecision,
   runWithGenericToolActionDecision,
 } from "./agent-tools.before-tool-call.decision.js";
@@ -84,9 +90,11 @@ import {
 import { createGatewayToolPolicyAssertion } from "./gateway-tool-policy.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
+import { prepareToolAttempt } from "./tool-attempt-events.js";
 import {
   markToolExecutionNotStarted as registerTrustedToolNoStartError,
   markToolExecutionRefused,
+  readToolExecutionRefusal,
 } from "./tool-effect-receipt.js";
 import {
   formatToolExecutionErrorMessage,
@@ -232,6 +240,9 @@ export function wrapToolWithBeforeToolCallHook(
   inputContext?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
 ): AnyAgentTool {
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    return tool;
+  }
   const execute = tool.execute;
   const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(tool, inputContext?.config);
   const refresh = captureAgentPluginRuntimeRefresh();
@@ -377,21 +388,31 @@ export function wrapToolWithBeforeToolCallHook(
       }
       const hookParams = normalizeCodeModeExecBeforeHookParams({ tool, params: preparedParams });
       const hookMetadata = getCodeModeExecBeforeHookMetadata({ tool, params: preparedParams });
+      const attempt = ctx ? prepareToolAttempt(ctx, normalizedToolName, toolCallId) : undefined;
       let outcome: HookOutcome;
       try {
-        outcome = await runBeforeToolCallHook({
-          toolName,
-          params: hookParams,
-          ...hookMetadata,
-          toolCallId,
-          ctx: ctx
-            ? { ...ctx, toolOwnerPluginId }
-            : toolOwnerPluginId
-              ? { toolOwnerPluginId }
-              : undefined,
-          signal,
-          approvalMode: hookOptions.approvalMode,
-        });
+        outcome = ctx?.admitToolCall
+          ? await ctx.admitToolCall({
+              toolName: normalizedToolName,
+              params: hookParams,
+              toolCallId,
+              attemptId: attempt?.attemptId,
+              signal,
+            })
+          : await runBeforeToolCallHook({
+              toolName,
+              params: hookParams,
+              ...hookMetadata,
+              toolCallId,
+              attemptId: attempt?.attemptId,
+              ctx: ctx
+                ? { ...ctx, toolOwnerPluginId }
+                : toolOwnerPluginId
+                  ? { toolOwnerPluginId }
+                  : undefined,
+              signal,
+              approvalMode: hookOptions.approvalMode,
+            });
       } catch (error) {
         recordPreExecutionError(error, hookParams, "before_tool_call");
         throw tagBeforeToolCallFailure(error, signal, "before_tool_call");
@@ -445,16 +466,37 @@ export function wrapToolWithBeforeToolCallHook(
       let liveness: ReturnType<typeof startToolExecutionLiveness> | undefined;
       let skillUse: ReturnType<typeof createToolSkillUseRecorder> | undefined;
       const startedAt = Date.now();
-      let completed = false;
       try {
         let result: Awaited<ReturnType<ForwardedToolExecution>>;
         try {
-          const args = [toolCallId, executeParams, signal, onUpdate, ...executionArgs];
+          const reportUpdate: typeof onUpdate =
+            onUpdate && watchdogAttempt
+              ? (update) => {
+                  if (liveness && !signal?.aborted) {
+                    watchdogAttempt.progressTool(eventBase.toolCallId ?? eventBase.toolName, [
+                      eventBase.toolName,
+                    ]);
+                  }
+                  onUpdate(update);
+                }
+              : onUpdate;
+          const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               // Charge the invocation after the source read, at the effect boundary.
               signal?.throwIfAborted();
               assertAgentPluginRuntimeCurrent();
+              try {
+                outcome.assertAdmissionCurrent?.();
+              } catch (error) {
+                recordPreExecutionBlockedToolCall(toolCallId, ctx?.runId);
+                // The generic decision scope would otherwise attribute an allowed call.
+                markToolDecisionRecorded();
+                recordGenericToolActionDecision(tool, toolCallId, "suppressed");
+                const failure = tagBeforeToolCallFailure(error, signal, "before_tool_call");
+                registerTrustedToolNoStartError(failure);
+                throw failure;
+              }
               assertGatewayToolPolicy(executeParams);
               admitExecution?.();
               onImplementationStart?.();
@@ -483,7 +525,10 @@ export function wrapToolWithBeforeToolCallHook(
                 if (timeoutMs !== undefined) {
                   recordDiagnosticToolExecutionDeadline(executionStartedAt + timeoutMs);
                 }
-                return skillUseScope.run(() => (execute as ForwardedToolExecution)(...args));
+                return skillUseScope.run(() => {
+                  attempt?.start();
+                  return (execute as ForwardedToolExecution)(...args);
+                });
               });
             });
           result = outcome.ownerDecision
@@ -517,8 +562,8 @@ export function wrapToolWithBeforeToolCallHook(
           rememberPendingTerminalPresentation(preparedTerminalPresentation, ctx?.runId, toolCallId);
         }
         const terminalDiagnostic = resolveToolResultTerminalDiagnostic(result, durationMs);
+        attempt?.finishResult(terminalDiagnostic, result, signal);
         if (terminalDiagnostic.type === "tool.execution.completed" && !signal?.aborted) {
-          completed = true;
           recordProgress?.();
         }
         const skillMatch = findSkillUsageMatch({
@@ -550,13 +595,15 @@ export function wrapToolWithBeforeToolCallHook(
         }
         return result;
       } catch (err) {
+        const errorDiagnostic = resolveToolErrorDiagnostic(err, signal);
+        attempt?.finishError(errorDiagnostic.terminalReason, err);
         if (hookOptions.emitDiagnostics) {
           emitTrustedDiagnosticEventWithPrivateData(
             {
               type: "tool.execution.error",
               ...eventBase,
               durationMs: Date.now() - startedAt,
-              ...resolveToolErrorDiagnostic(err, signal),
+              ...errorDiagnostic,
             },
             buildToolContentPrivateData(toolContentPolicy, {
               input: executeParams,
@@ -576,7 +623,8 @@ export function wrapToolWithBeforeToolCallHook(
         throw err;
       } finally {
         skillUse?.close();
-        liveness?.close(completed);
+        liveness?.close();
+        liveness = undefined;
       }
     },
   };
@@ -639,8 +687,24 @@ export function rewrapToolWithBeforeToolCallHook(
   ctx?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
 ): AnyAgentTool {
+  if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+    return tool;
+  }
   const preservedContext = getBeforeToolCallHookContext(tool);
-  const sourceTool = getBeforeToolCallSourceTool(tool) ?? tool;
+  // Inspect owned views only for their preparer; execution keeps the bound source edge.
+  let preparerOwner: object = tool;
+  let preparer = getInternalToolExecutionPreparer(preparerOwner);
+  while (!preparer) {
+    const instance = getPluginValueInstance(preparerOwner);
+    const original = instance && getPluginOriginalValue(preparerOwner, instance);
+    if (!original || original === preparerOwner) {
+      break;
+    }
+    preparerOwner = original;
+    preparer = getInternalToolExecutionPreparer(preparerOwner);
+  }
+  // Replacement executors may carry source hook metadata without its actual hook layer.
+  const sourceTool = preparer ? (getBeforeToolCallSourceTool(tool) ?? tool) : tool;
   const preservedOptions = getBeforeToolCallDiagnosticOptions(tool);
   const wrapperOptions = { ...preservedOptions, ...options };
   if (sourceTool === tool) {

@@ -1,9 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import "../plugins/plugin-source-capture-context.js";
-import type { AgentHarness } from "../agents/harness/types.js";
+import { isMainThread } from "node:worker_threads";
+import type { AgentHarnessImplementation } from "../agents/harness/types.js";
+import { PREPARED_MODEL_RUNTIME_LIFETIMES_KEY } from "../agents/prepared-model-runtime.types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool-state.js";
 import { NATIVE_WORKER_LIFETIMES_KEY } from "../infra/worker-native-lifecycle.types.js";
+import { prepareFileLogWriter } from "../logging/logger-file-transport.js";
 import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
@@ -23,10 +26,13 @@ import {
 
 export type CliHarnessCleanup = {
   scheduler: GatewayScheduler;
-  harnesses: Map<AgentHarness, () => Promise<void>>;
+  harnesses: Map<AgentHarnessImplementation, () => Promise<void>>;
   registries: Set<PluginRegistry>;
   /** Captured before dispatch so source replacement cannot invalidate cleanup. */
   closeSkillsWatchers: () => Promise<void>;
+  closeRootPluginRegistry?: () => Promise<void>;
+  harnessRegistryClaims?: Set<() => Promise<void>>;
+  closePreparedModelRuntime?: () => Promise<void>;
   pluginResources?: CliPluginInvocationResources;
   /** Executable routing stays available until admitted command work has settled. */
   releaseManagedProxy?: () => Promise<void>;
@@ -51,6 +57,14 @@ export function hasCliProcessScope(): boolean {
 export function getCliPluginInvocationResources(): CliPluginInvocationResources | undefined {
   const current = scope.getStore();
   return current && current !== "process" ? current.pluginResources : undefined;
+}
+
+export function retainCliRootPluginRegistry(close: () => Promise<void>): void {
+  const current = scope.getStore();
+  if (current && current !== "process") {
+    // Each publication replaces the previous root; registry shutdown joins its retirement too.
+    current.closeRootPluginRegistry = close;
+  }
 }
 
 /** Finalizers own their Windows descendants until executable process exit. */
@@ -78,7 +92,11 @@ export async function withCliCommandCleanup<T>(
   }
   const { GatewayScheduler } = await import("../infra/gateway-scheduler.js");
   // Registered owner callbacks survive package replacement without loading dormant runtimes.
-  const { runCliDisposerAfterPending } = await import("./runtime-cleanup.js");
+  const { prepareCliResourceCleanup, runCliDisposerAfterPending } =
+    await import("./runtime-cleanup.js");
+  // The first file log can be the interruption diagnostic. Bind its writer,
+  // not its worker pool, while the executable still has its original files.
+  await Promise.all([prepareCliResourceCleanup(), isMainThread && prepareFileLogWriter()]);
   const pluginResources = new CliPluginInvocationResources();
   const releaseSignals = installCliSignalExitHandlers();
   pluginResources.adopt({ release: async () => releaseSignals() });
@@ -87,10 +105,17 @@ export async function withCliCommandCleanup<T>(
   sdkResourceHost.bindScheduler(scheduler);
   pluginResources.adopt({ release: () => sdkResourceHost.close() });
   pluginResources.adopt({ release: () => scheduler.stop() });
+  let preparedModelCloseStarted = false;
+  const closePreparedModelRuntime = async () => {
+    preparedModelCloseStarted = true;
+    await resetGlobalSingletonLifecycleState(PREPARED_MODEL_RUNTIME_LIFETIMES_KEY);
+  };
   const cleanup: CliHarnessCleanup = {
     scheduler,
     harnesses: new Map(),
     registries: new Set(),
+    harnessRegistryClaims: new Set(),
+    closePreparedModelRuntime,
     closeSkillsWatchers: () => resetGlobalSingletonLifecycleState(SKILLS_DISCOVERY_KEY),
     pluginResources,
   };
@@ -108,7 +133,10 @@ export async function withCliCommandCleanup<T>(
         try {
           return await run(cleanup);
         } finally {
-          // Owned shutdown runs before this drain; expired disposers keep their recorded outcome.
+          // Model generations can hold native workers. Let them settle before shared-state cleanup.
+          if (!preparedModelCloseStarted) {
+            await runCliDisposerAfterPending("prepared-model-runtime", closePreparedModelRuntime);
+          }
           await runCliDisposerAfterPending("shared-state", async () => {
             await resetGlobalSingletonLifecycleState(STATE_DATABASE_LIFECYCLE_KEY);
             await resetGlobalSingletonLifecycleState(NATIVE_WORKER_LIFETIMES_KEY);
@@ -125,7 +153,7 @@ export async function withCliCommandCleanup<T>(
 
 export function retainCliRegistryHarnesses(
   registry: PluginRegistry,
-  dispose: (harness: AgentHarness) => Promise<void>,
+  dispose: (harness: AgentHarnessImplementation) => Promise<void>,
   retain: () => (() => void | Promise<void>) | undefined,
 ): void {
   const current = scope.getStore();
@@ -137,11 +165,14 @@ export function retainCliRegistryHarnesses(
       // Retain physical custody for terminal teardown, not ordinary invocation authority.
       const release = retain();
       if (release) {
-        current.pluginResources?.adopt({
-          release: async () => {
+        const claims = current.harnessRegistryClaims;
+        const releaseClaim = async () => {
+          if (!claims || claims.delete(releaseClaim)) {
             await release();
-          },
-        });
+          }
+        };
+        claims?.add(releaseClaim);
+        current.pluginResources?.adopt({ release: releaseClaim });
       }
     }
     current.registries.add(registry);

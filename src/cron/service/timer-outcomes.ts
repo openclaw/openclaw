@@ -7,7 +7,7 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
-import type { CronJob, CronRunStatus, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
+import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
 import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
@@ -18,6 +18,7 @@ import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
@@ -56,15 +57,13 @@ function resolveCronRunScheduleOwnership(params: {
     : "current";
 }
 
-/** Keeps trigger state owned by the exact script/once definition that evaluated it. */
 function resolveCronRunTriggerOwnership(params: {
   admittedJob: CronJob;
   currentJob: CronJob;
   activeJobMarker?: Pick<CronActiveJobMarker, "triggerMutated">;
 }): CronTriggerOwnership {
   return params.activeJobMarker?.triggerMutated === true ||
-    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script ||
-    params.admittedJob.trigger?.once !== params.currentJob.trigger?.once
+    params.admittedJob.trigger?.script !== params.currentJob.trigger?.script
     ? "stale"
     : "current";
 }
@@ -110,12 +109,23 @@ export function applyJobResult(
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
   };
+  // Capture a borrowed occurrence before clearing its reservation marker. For a
+  // paused retry, that marker is the only deadline: nextRunAtMs is absent.
+  const oneShotOccurrenceAtMs =
+    opts.scheduleMode === "preserve"
+      ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
+      : undefined;
+  // A provider's stated rate-limit reset bounds every retry: running earlier only hits it again.
+  const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  // A recurring edit keeps its first slot even when the retired run records an error.
+  if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
@@ -176,9 +186,15 @@ export function applyJobResult(
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
-  const computeNaturalNext = (restartInterval: boolean) => {
+  const computeNaturalNext = (
+    restartInterval: boolean,
+    // The first scheduled slot at or after a provider's reset keeps cron expressions on-slot.
+    fromMs = Math.max(result.endedAt, retryFloorMs - 1),
+  ) => {
     try {
-      return computeJobNextRunAtMs(job, result.endedAt, { preserveEveryAnchor: restartInterval });
+      return computeJobNextRunAtMs(job, fromMs, {
+        preserveEveryAnchor: restartInterval,
+      });
     } catch (err) {
       recordScheduleComputeError({
         state,
@@ -209,10 +225,7 @@ export function applyJobResult(
   // An operator force-run borrows a future at-schedule; it cannot consume,
   // disable, or retry that scheduled occurrence. On-exit watchers also use
   // force, but their terminal callback owns and must retire the watched job.
-  const scheduleOwnershipAtMs = opts.scheduleOwnershipAtMs ?? result.startedAt;
-  const oneShotOccurrenceAtMs = resolveManualOneShotOccurrenceAtMs(job, scheduleOwnershipAtMs);
-  const preserveOneShotSchedule =
-    opts.scheduleMode === "preserve" && oneShotOccurrenceAtMs !== undefined;
+  const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
@@ -231,6 +244,9 @@ export function applyJobResult(
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
+    (job.schedule.kind !== "on-exit" ||
+      opts.scheduleMode !== "preserve" ||
+      opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&
@@ -296,6 +312,19 @@ export function applyJobResult(
         });
       }
     }
+    if (ownsSchedule && job.schedule.kind === "at") {
+      if (job.enabled && job.state.nextRunAtMs !== undefined) {
+        delete job.state.oneShotEnded;
+      } else if (
+        previousScheduleState.enabled &&
+        !preserveOneShotSchedule &&
+        !job.enabled &&
+        !job.state.autoDisabled &&
+        !result.parentUnavailable
+      ) {
+        job.state.oneShotEnded = true;
+      }
+    }
     return shouldDelete;
   };
 
@@ -310,10 +339,11 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource)
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -340,7 +370,7 @@ export function applyJobResult(
       );
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
-        // One-shot done or skipped: disable to prevent tight-loop (#11452).
+        // One-shot done or skipped: disable to prevent tight-loop.
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
       } else if (result.status === "error") {
@@ -352,13 +382,12 @@ export function applyJobResult(
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
-          // Schedule retry with backoff (#24355).
-          if (scheduleNextRun(result.endedAt + retryDecision.backoffMs) !== undefined) {
-            pendingTransientRetry = holdsFailureNotificationForRetry(
-              job,
-              result,
-              retryDecision.retryCategory,
-            );
+          const backoffAtMs = result.endedAt + retryDecision.backoffMs;
+          if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            // A long provider reset must not hide the failure while the job waits.
+            pendingTransientRetry =
+              retryFloorMs <= backoffAtMs &&
+              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -392,6 +421,13 @@ export function applyJobResult(
           );
         }
       }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
+      }
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
@@ -402,11 +438,32 @@ export function applyJobResult(
       job.state.nextRunAtMs = undefined;
       terminalOneShot = result.errorClassification?.kind !== "aborted";
     } else if (opts.scheduleMode === "preserve") {
-      // Forced recurring or disabled one-shot runs cannot change a scheduled
-      // slot. Preserve its absence, or its timestamp and paced provenance.
-      job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
-      job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
-      job.state.forcePreservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      const preservedNextRunAtMs = previousScheduleState.nextRunAtMs;
+      // A success after failures ends their backoff or a provider's rate-limit wait, so an
+      // earlier natural slot replaces the delayed one. Paced and trigger jobs keep their floors.
+      const naturalNext =
+        preservedNextRunAtMs !== undefined &&
+        result.status === "ok" &&
+        previousConsecutiveErrors > 0 &&
+        isJobEnabled(job) &&
+        isRecurringTimeSchedule(job.schedule) &&
+        job.pacing === undefined &&
+        !job.trigger
+          ? computeNaturalNext(true, result.endedAt)
+          : undefined;
+      if (
+        preservedNextRunAtMs !== undefined &&
+        naturalNext !== undefined &&
+        naturalNext < preservedNextRunAtMs
+      ) {
+        job.state.nextRunAtMs = naturalNext;
+      } else {
+        // Forced recurring or disabled one-shot runs cannot change a scheduled
+        // slot. Preserve its absence, or its timestamp and paced provenance.
+        job.state.nextRunAtMs = preservedNextRunAtMs;
+        job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
+        job.state.forcePreservedNextRunAtMs = preservedNextRunAtMs;
+      }
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
@@ -417,28 +474,42 @@ export function applyJobResult(
       });
       // Within the quick-retry budget the next run is at most minutes away, whether it is the
       // retry itself or an earlier natural slot, so a provider outage holds notifications.
+      // A provider reset moves the quick retry to it, holding no alert once past this backoff.
+      // A reset past the schedule's own next slot skips quick retries for the first slot after
+      // it: an off-slot time there is one schedule maintenance would move earlier again.
       const holdsForRetry =
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
+        retryFloorMs <= result.endedAt + retryDecision.backoffMs &&
         holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
       let normalNext: number | undefined;
       let normalNextComputed = false;
       const computeNormalNext = () => {
         if (!normalNextComputed) {
+          const paced = previousScheduleState.pacedNextRunAtMs;
+          // A paced slot before the provider's reset would only hit the limit again.
           normalNext =
-            previousScheduleState.pacedNextRunAtMs ??
-            computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+            paced !== undefined && paced >= retryFloorMs
+              ? paced
+              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
           normalNextComputed = true;
         }
         return normalNext;
       };
-      if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
+      if (
+        retryDecision.retryable &&
+        retryDecision.backoffMs !== undefined &&
+        (retryFloorMs <= result.endedAt + retryDecision.backoffMs ||
+          retryFloorMs < (computeNaturalNext(true, result.endedAt) ?? 0))
+      ) {
         normalNext = computeNormalNext();
         if (normalNext === undefined) {
-          // Preserve the unresolved-cron guard (#66019): do not synthesize a
+          // Preserve the unresolved-cron guard: do not synthesize a
           // retry when the schedule cannot produce a next scheduled slot.
         } else {
-          const retryNextRunAtMs = scheduleNextRun(result.endedAt + retryDecision.backoffMs);
+          const retryNextRunAtMs = scheduleNextRun(
+            Math.max(result.endedAt + retryDecision.backoffMs, retryFloorMs),
+          );
           if (retryNextRunAtMs === undefined) {
             return finish();
           }
@@ -529,7 +600,7 @@ export function applyJobResult(
         // Safety net: ensure the next fire is at least MIN_REFIRE_GAP_MS
         // after the current run ended.  Prevents spin-loops when the
         // schedule computation lands in the same second due to
-        // timezone/croner edge cases (see #17821).
+        // timezone/croner edge cases.
         // Trigger schedules obey the operator floor even when a cron expression
         // would otherwise refire sooner after a successful payload run.
         const minNext =
@@ -563,16 +634,17 @@ export function applyJobResult(
 /** Commits payload-script state only after the complete cron run succeeds. */
 export function applyScriptRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; scriptStateChanged?: boolean; scriptState?: unknown },
+  result: Pick<
+    CronRunFinalizationOutcome,
+    "completionStatus" | "scriptStateChanged" | "scriptState"
+  >,
   opts?: { triggerOwnership?: CronTriggerOwnership },
 ): void {
   if (
     opts?.triggerOwnership !== "stale" &&
-    result.status === "ok" &&
+    result.completionStatus === "succeeded" &&
     result.scriptStateChanged === true
   ) {
-    // Trigger and payload scripts share frozen trigger.state. The payload's
-    // final state wins only after trigger evaluation and payload execution succeed.
     job.state.triggerState = result.scriptState;
   }
 }
@@ -709,6 +781,10 @@ export function applyOutcomeToAuthoritativeJob(
     return false;
   }
 
+  const ownsOnceDisarm =
+    scheduleOwnership === "current" ||
+    (result.onceIntervalChangeId !== undefined &&
+      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
@@ -717,7 +793,7 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
-  applyTriggerRunResult(job, result, { scheduleOwnership, triggerOwnership });
+  applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {
     if (job.schedule.kind === "stream") {

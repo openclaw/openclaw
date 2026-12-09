@@ -2,7 +2,7 @@
 // direct imports need the same wiring as the process-default stream facade.
 import { configureAiTransportHost, getDefaultAiTransportHost } from "@openclaw/ai";
 import { configureProviderErrorRedactor } from "@openclaw/ai/diagnostics";
-import { resolveOpenAIStrictToolSetting } from "../agents/openai-strict-tool-setting.js";
+import { isLocalGenerationModel } from "../agents/model-provider-local.js";
 import { getModelProviderLocalService } from "../agents/provider-local-service.js";
 import { getModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import { unwrapModelHeaderSentinelsForProviderEgress } from "../agents/provider-secret-egress.js";
@@ -42,7 +42,7 @@ function transportLog(subsystem: string): ReturnType<typeof createSubsystemLogge
 
 // The package host is process-wide, so installing its base policy must be too.
 // A native SDK graph may load after callers install request capture or overrides.
-export function configureAiTransportBaseHost(): { runtime: boolean } {
+export function configureAiTransportBaseHost(): { runtime: boolean; defaultProviders: boolean } {
   return resolveGlobalSingleton(Symbol.for("openclaw.ai.baseTransportHostInstalled"), () => {
     configureAiTransportHost({
       // Another module graph may have already installed the runtime-owned ports.
@@ -53,6 +53,7 @@ export function configureAiTransportBaseHost(): { runtime: boolean } {
         void trackAsyncWork(() => pending).catch(() => {});
       },
       buildModelFetch: buildGuardedModelFetch,
+      isLocalGenerationModel,
       // Public SDK adapters can invoke built-ins before the agent/plugin runtime host loads.
       requiresManagedTransport: (model, scope) => {
         const request = getModelProviderRequestTransport(model);
@@ -78,7 +79,6 @@ export function configureAiTransportBaseHost(): { runtime: boolean } {
       },
       redactToolPayloadText,
       normalizeAnthropicInlineContentBlocks,
-      resolveOpenAIStrictToolSetting,
       resolveModelRequestTimeoutMs: (model) => resolveModelRequestTimeoutMs(model, undefined),
       isLogEnabled: (subsystem, level) => transportLog(subsystem).isEnabled(level, "any"),
       logDebug: (subsystem, build) => {
@@ -116,7 +116,7 @@ export function configureAiTransportBaseHost(): { runtime: boolean } {
         }
       },
     });
-    return { runtime: false };
+    return { runtime: false, defaultProviders: false };
   });
 }
 

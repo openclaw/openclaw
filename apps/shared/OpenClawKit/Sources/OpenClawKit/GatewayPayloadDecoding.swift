@@ -15,7 +15,10 @@ public enum GatewayPayloadDecoding {
         _ payload: AnyCodable,
         as _: T.Type = T.self) throws -> T
     {
-        let data = try JSONEncoder().encode(payload)
+        let encoder = JSONEncoder()
+        // This JSON goes straight to the decoder. Keep slashes in large inline images unescaped.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(payload)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

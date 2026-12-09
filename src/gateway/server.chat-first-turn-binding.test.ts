@@ -208,7 +208,7 @@ it("binds native chat.send through stop, resume, and completed-turn follow-up", 
   expect(events).toContainEqual(
     expect.objectContaining({
       message: expect.objectContaining({
-        content: [{ type: "text", text: partial }],
+        openclawDisplayContent: [{ type: "text", text: partial }],
         openclawAbort: { aborted: true, origin: "stop-command", runId },
       }),
     }),
@@ -273,6 +273,8 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
   );
   const model = productModelConfig(state.workspaceDir, provider);
   const token = "publication-startup-test";
+  const requestId = "publication-receipt-during-follow-up";
+  const liveReceipts: unknown[] = [];
   const { client, server } = await startGatewayWithClient({
     cfg: {
       cron: { enabled: false },
@@ -285,6 +287,16 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
     configPath: state.configPath,
     token,
     scopes: ["operator.admin", "operator.read", "operator.write"],
+    onEvent: ({ event, payload }) => {
+      if (
+        event === "session.message" &&
+        isRecord(payload) &&
+        isRecord(payload.message) &&
+        payload.message.responseId === `github-publication:${requestId}`
+      ) {
+        liveReceipts.push(payload);
+      }
+    },
   });
   cleanup.defer(async () => {
     await disconnectGatewayClient(client);
@@ -299,7 +311,7 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
   const initialRunId = "turn-that-requested-publication";
   expect(await send("Open a draft for the change.", initialRunId)).toMatchObject({ status: "ok" });
   const entry = expectDefined(loadExactSessionEntryReadOnly({ sessionKey })?.entry, "session");
-  const requestId = "publication-receipt-during-follow-up";
+  await client.request("sessions.messages.subscribe", { key: sessionKey });
   const receiptUrl = "https://github.com/example/repository/pull/1";
   const atReplay = createDeferred();
   // Use the same independent writer as a real publication, not the follow-up's writer scope.
@@ -341,6 +353,11 @@ it("answers a follow-up when a GitHub publication receipt arrives during startup
 
   const followUp = "Does this cover every case?";
   const outcome = await send(followUp, "follow-up-during-publication");
+  await vi.waitFor(() =>
+    expect(liveReceipts).toEqual([
+      expect.objectContaining({ sessionKey, runId: initialRunId, messageId: expect.any(String) }),
+    ]),
+  );
   const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
   const messages = history.messages.map((message) => JSON.stringify(message));
   expect(messages.filter((message) => message.includes(receiptUrl))).toHaveLength(1);

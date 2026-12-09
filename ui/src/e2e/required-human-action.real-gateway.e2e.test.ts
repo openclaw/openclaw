@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect, it, onTestFailed } from "vitest";
 import { stampConfigWriteMetadata } from "../../../src/config/io.meta.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
@@ -28,7 +29,13 @@ const ids = [
   "manual-still-blocked",
   "manual-cancelled",
   "manual-in-panel",
+  "manual-composer",
+  "manual-default-send",
 ] as const;
+function isComposerCase(id: string) {
+  return id.startsWith("manual-composer") || id.startsWith("manual-default-send");
+}
+const correction = "Leave setup unresolved and draft the release notes instead.";
 const jobs = new Map(
   ids.map((id) => [id, { stage: 0, ready: false, effects: 0, checks: 0, modelRequests: 0 }]),
 );
@@ -41,10 +48,15 @@ function tool(
   args: object,
   id: string,
 ) {
+  const codeMode = isComposerCase(id);
   const item = {
     type: "function_call",
-    name,
-    arguments: JSON.stringify(args),
+    name: codeMode ? "exec" : name,
+    arguments: JSON.stringify(
+      codeMode
+        ? { code: `return await ${name}(${JSON.stringify(args)});`, awaitResults: true }
+        : args,
+    ),
     id: "fc_" + id,
     call_id: "call_" + id,
   };
@@ -157,7 +169,10 @@ const upstream = createServer((request, response) => {
           caseId + "-handoff",
         );
       }
-      if (state.stage === 2 && input.includes("ready_to_verify")) {
+      const outputs = JSON.stringify(
+        body.input.filter((item: { type?: string }) => item.type === "function_call_output"),
+      );
+      if (state.stage === 2 && outputs.includes("ready_to_verify")) {
         state.stage = 3;
         return tool(
           response,
@@ -173,6 +188,17 @@ const upstream = createServer((request, response) => {
           },
           caseId + "-verify",
         );
+      }
+      if (
+        isComposerCase(caseId) &&
+        outputs.includes("action_unresolved") &&
+        input.includes(correction)
+      ) {
+        return writeOpenAiResponsesText(response, {
+          text: "Drafted release notes without completing setup.",
+          messageId: caseId + "-final",
+          responseId: caseId + "-response-final",
+        });
       }
       const result = input.includes("action_unresolved")
         ? "Required step stopped; dependent work was not resumed for " + caseId + "."
@@ -222,7 +248,7 @@ const suite = createControlUiE2eSuite({
               model: "manual-fixture/manual",
               modelPolicy: { allow: ["manual-fixture/*"] },
             },
-            entries: { main: {} },
+            entries: { main: {}, composer: { tools: { codeMode: true } } },
           },
           models: {
             catalogRefresh: { enabled: false },
@@ -288,7 +314,8 @@ suite.define(() => {
           return result.stdout;
         });
         phase = "paired";
-        const key = "agent:main:" + caseId;
+        const agentId = isComposerCase(caseId) ? "composer" : "main";
+        const key = `agent:${agentId}:${caseId}`;
         const rpc = <T = unknown>(method: string, params: Record<string, unknown>) =>
           evaluateControlUiContext(
             page,
@@ -297,7 +324,7 @@ suite.define(() => {
           );
         await rpc("sessions.create", {
           key,
-          agentId: "main",
+          agentId,
           label: "Required manual step " + caseId,
         });
         phase = "session-created";
@@ -323,40 +350,71 @@ suite.define(() => {
         expect(
           await readFile(path.join(instance.state.workspaceDir, caseId + ".txt"), "utf8"),
         ).toBe("progress");
-        if (caseId === "manual-success") {
-          await page.screenshot({
-            path: path.join(proof, "before-required-step.png"),
-            animations: "disabled",
-          });
-          const popup = context.waitForEvent("page");
-          await panel.getByRole("link", { name: "Open link", exact: true }).click();
-          const manual = await popup;
-          await manual.getByRole("button", { name: "Complete manual step" }).click();
-          await manual.getByRole("heading", { name: "Manual step completed" }).waitFor();
-          expect(state.effects).toBe(0); // Navigation/completion does not answer the pending question.
-          await manual.close();
-          await page.reload(); // Rejoin the same pending question, not another task or tool call.
-          await panel.waitFor();
-        } else if (caseId === "manual-in-panel") {
-          expect(await panel.getByRole("link", { name: "Open link", exact: true }).count()).toBe(0);
-          const manual = await context.newPage();
-          phase = "manual-page-created";
-          await manual.goto(origin + "/manual?case=" + caseId);
+        if (caseId === "manual-success" || caseId === "manual-in-panel") {
+          const openLink = panel.getByRole("link", { name: "Open link", exact: true });
+          let manual: Page;
+          if (caseId === "manual-success") {
+            await page.screenshot({
+              path: path.join(proof, "before-required-step.png"),
+              animations: "disabled",
+            });
+            const popup = context.waitForEvent("page");
+            await openLink.click();
+            manual = await popup;
+          } else {
+            expect(await openLink.count()).toBe(0);
+            manual = await context.newPage();
+            phase = "manual-page-created";
+            await manual.goto(origin + "/manual?case=" + caseId);
+          }
           phase = "manual-page-loaded";
           await manual.getByRole("button", { name: "Complete manual step" }).click();
           phase = "manual-click-completed";
-          await manual.close();
-          phase = "manual-page-closed";
+          // Wait for the synthetic app's completion document, not for its text to paint.
+          await manual
+            .getByRole("heading", { name: "Manual step completed" })
+            .waitFor({ state: "attached" });
+          expect(state.effects).toBe(0); // Completing the external step does not answer the question.
+          await page.bringToFront(); // Return to chat explicitly; context teardown owns both tabs.
+          phase = "returned-to-chat";
+          if (caseId === "manual-success") {
+            await page.reload(); // Rejoin the same pending question, not another task or tool call.
+            await panel.waitFor();
+          }
         }
-        if (caseId === "manual-cancelled") {
+        if (isComposerCase(caseId)) {
+          const {
+            questions: [pending],
+          } = await rpc<{ questions: { id: string }[] }>("question.list", {});
+          expect(pending).toMatchObject({ agentId, sessionKey: key, runId: caseId + "-original" });
+          if (caseId === "manual-default-send") {
+            // Until the client has a run projection, normal Send omits queueMode.
+            await rpc("chat.send", {
+              sessionKey: key,
+              message: correction,
+              idempotencyKey: `${caseId}-reply`,
+            });
+          } else {
+            const composer = page.locator(".agent-chat__composer-combobox textarea");
+            await composer.fill(correction);
+            await composer.press("Enter");
+          }
+          phase = "correction-sent";
+          await expect
+            .poll(() => rpc("question.get", { id: pending!.id }))
+            .toMatchObject({
+              question: { status: "cancelled", resolvedBy: "chat-composer-replacement" },
+            });
+        } else if (caseId === "manual-cancelled") {
           await panel.getByRole("button", { name: "Skip", exact: true }).click();
         } else {
           await panel.getByRole("radio", { name: /^Ready to recheck/ }).click();
           await panel.getByRole("button", { name: "Submit", exact: true }).click();
         }
         phase = "answer-submitted";
-        const finalText =
-          caseId === "manual-cancelled"
+        const finalText = isComposerCase(caseId)
+          ? "Drafted release notes without completing setup."
+          : caseId === "manual-cancelled"
             ? "Required step stopped; dependent work was not resumed for " + caseId + "."
             : caseId === "manual-still-blocked"
               ? "The prerequisite is still unresolved for " +
@@ -374,7 +432,11 @@ suite.define(() => {
         expect(state.effects).toBe(
           caseId === "manual-success" || caseId === "manual-in-panel" ? 1 : 0,
         );
-        expect(state.checks).toBe(caseId === "manual-cancelled" ? 1 : 2);
+        expect(state.checks).toBe(caseId === "manual-cancelled" || isComposerCase(caseId) ? 1 : 2);
+        if (isComposerCase(caseId)) {
+          expect(state.modelRequests).toBe(3);
+          expect(await panel.count()).toBe(0);
+        }
         expect(
           await readFile(path.join(instance.state.workspaceDir, caseId + ".txt"), "utf8"),
         ).toBe("progress");

@@ -51,7 +51,7 @@ export function isTranscriptOnlyOpenClawAssistantModel(provider: unknown, model:
  *
  * Primary check: provider="openclaw" + model in known transcript-only set.
  * Fallback: a valid openclawDeliveryMirror marker catches observed historical
- * rows whose provider/model provenance was stripped (#99470).
+ * rows whose provider/model provenance was stripped.
  */
 export function isTranscriptOnlyOpenClawAssistantMessage(message: unknown): boolean {
   const entry = asOptionalRecord(message);
@@ -62,6 +62,34 @@ export function isTranscriptOnlyOpenClawAssistantMessage(message: unknown): bool
     return true;
   }
   return isOpenClawDeliveryMirrorMarker(entry.openclawDeliveryMirror);
+}
+
+/** Model-only tail the Gateway writes on a stopped reply's partial; the chat shows the partial alone. */
+export const STOPPED_PARTIAL_MODEL_TAG = "[Response interrupted]";
+
+/** A stopped reply's partial output, which the Gateway saves as a transcript-only row. */
+export function isStoppedPartialMessage(message: unknown): boolean {
+  return asOptionalRecord(asOptionalRecord(message)?.openclawAbort)?.aborted === true;
+}
+
+/**
+ * Whether model replay leaves this row out: every transcript-only row, except a stopped partial
+ * with streamed text. That partial is the model's own output, unlike the Gateway's notices; one
+ * without text (display-only media, older rows) stays out, so replay never sends empty content.
+ */
+export function isExcludedFromModelReplay(message: unknown): boolean {
+  if (!isTranscriptOnlyOpenClawAssistantMessage(message)) {
+    return false;
+  }
+  const content = asOptionalRecord(message)?.content;
+  return !(
+    isStoppedPartialMessage(message) &&
+    Array.isArray(content) &&
+    content.some((block) => {
+      const text = asOptionalRecord(block)?.text;
+      return typeof text === "string" && text.trim() !== "" && text !== STOPPED_PARTIAL_MODEL_TAG;
+    })
+  );
 }
 
 export function isOpenClawMessageToolMirrorAssistantMessage(message: unknown): boolean {

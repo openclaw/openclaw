@@ -40,7 +40,6 @@ import {
   sweepStaleRunContexts,
 } from "./agent-run-registry.js";
 import type { AgentRunContext } from "./agent-run-registry.types.js";
-import { emitAgentRunStatusEvent } from "./agent-run-status-events.js";
 
 type AgentEventsModule = {
   events: typeof import("./agent-events.js");
@@ -81,22 +80,6 @@ beforeEach(() => resetAgentEventsForTest());
 afterEach(() => {
   vi.restoreAllMocks();
   resetAgentEventsForTest();
-});
-
-test("emits typed run startup status with run context", () => {
-  registerRun("run", { sessionKey: "session", agentId: "main" });
-  const events = captureEvents();
-  emitAgentRunStatusEvent({ runId: "run", phase: "preparing_workspace" });
-  expect(events).toEqual([
-    expect.objectContaining({
-      runId: "run",
-      seq: 1,
-      stream: "run_status",
-      sessionKey: "session",
-      agentId: "main",
-      data: { phase: "preparing_workspace" },
-    }),
-  ]);
 });
 
 test("publishes only projection-relevant run context changes", () => {
@@ -303,6 +286,44 @@ test("stamps lifecycle session identity and refreshes it after rotation (#88538)
     ["item", undefined],
     ["lifecycle", "rotated-session"],
   ]);
+});
+
+test("stamps only the owning exec continuation start with a read-only in-process source", () => {
+  const seen = captureEvents();
+  const context = {
+    agentId: "main",
+    sessionKey: "agent:main:continuation",
+    sessionId: "conversation",
+    execSourceRunId: "launch-A",
+  };
+  registerRun("continuation-B", context);
+  registerRun("ordinary", { ...context, execSourceRunId: undefined });
+  const start = {
+    runId: "continuation-B",
+    stream: "lifecycle",
+    data: { phase: "start", startedAt: 1_234 },
+    execSourceRunId: "forged",
+  };
+  emitAgentEvent(start);
+  emitAgentEvent({ ...start, sessionKey: "agent:main:unrelated" });
+  emitAgentEvent({ ...start, sessionId: "replaced-conversation" });
+  emitAgentEvent({ ...start, runId: "ordinary" });
+  emitAgentEvent({ ...start, data: { phase: "end" } });
+  emitAgentEvent({ ...start, stream: "tool" });
+
+  expect(seen[0]?.runId).toBe("continuation-B");
+  expect(Object.getOwnPropertyDescriptor(seen[0]!, "execSourceRunId")).toEqual({
+    value: "launch-A",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  expect(Reflect.set(seen[0]!, "execSourceRunId", "replacement")).toBe(false);
+  expect(JSON.stringify(seen[0])).not.toContain('"execSourceRunId"');
+  expect({ ...seen[0] }).not.toHaveProperty("execSourceRunId");
+  for (const event of seen.slice(1)) {
+    expect(event).not.toHaveProperty("execSourceRunId");
+  }
 });
 
 test("rejects lifecycle starts without a finite producer timestamp", () => {

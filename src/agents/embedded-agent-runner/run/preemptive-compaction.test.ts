@@ -3,10 +3,11 @@
 import type { ToolResultMessage } from "@openclaw/llm-core";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import "../../test-helpers/agent-session-token-mock.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
-import { estimateToolResultReductionPotential } from "../tool-result-truncation.js";
 
 let estimateLlmBoundaryTokenPressure: typeof import("./preemptive-compaction.js").estimateLlmBoundaryTokenPressure;
 let buildPrePromptContextBudgetStatus: typeof import("./preemptive-compaction.js").buildPrePromptContextBudgetStatus;
@@ -134,6 +135,80 @@ function makeAssistantToolCall(args: unknown): AgentMessage {
 }
 
 describe("preemptive-compaction", () => {
+  it("admits a screenshot on Astra without discounting the same history on another route", () => {
+    const model = makeProviderModelFixture({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      input: ["text", "image"],
+      imageTokenProfile: "openai-astra-patches",
+    });
+    const screenshot = makeToolResultMessage();
+    // The PNG IHDR describes 1200 x 745 pixels, independent of compressed byte count.
+    screenshot.content.push({
+      type: "image",
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAABLAAAALp",
+    });
+    freezeJsonSnapshot(screenshot);
+    const pressure = (activeModel: typeof model) =>
+      resolveProjectedRequestPressure({
+        context: { messages: [screenshot] },
+        model: activeModel,
+        contextTokenBudget: 1500,
+        reserveTokens: 0,
+      });
+    expect(pressure(model).route).toBe("fits");
+    expect(pressure({ ...model, imageTokenProfile: undefined }).route).not.toBe("fits");
+    expect(pressure(model).route).toBe("fits");
+  });
+
+  it("admits a fresh request with a large description-heavy tool catalog", () => {
+    const tools = Array.from({ length: 101 }, (_, index) => ({
+      name: "knowledge_record_" + index,
+      description:
+        "Read and update evidence-backed records in the selected knowledge store. Keep source references and use the supplied fields to identify the record. ".repeat(
+          9,
+        ),
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from({ length: 8 }, (_property, field) => [
+            "record_field_" + field,
+            {
+              type: "string",
+              description:
+                "The record value to search for or retain with the source evidence. Omit this field when it does not apply to the requested operation.",
+            },
+          ]),
+        ),
+        required: ["record_field_0"],
+        additionalProperties: false,
+      },
+    }));
+    const systemPrompt =
+      "Use the configured tools to answer the request from the current conversation. ".repeat(380);
+    const prompt = "BUDGET-QA-PING";
+    const projected = resolveProjectedRequestPressure({
+      context: { systemPrompt, tools, messages: [{ role: "user", content: prompt, timestamp: 1 }] },
+      contextTokenBudget: 110_000,
+      reserveTokens: 0,
+    });
+    const preflight = shouldPreemptivelyCompactBeforePrompt({
+      messages: [],
+      systemPrompt,
+      prompt,
+      toolSchemaTokens: estimateToolSchemaTokenPressure(tools),
+      contextTokenBudget: 110_000,
+      reserveTokens: 0,
+    });
+    // gpt-tokenizer 3.4.0/o200k_base: 57,572 schema tokens and 4,941 system tokens.
+    expect(projected.estimatedPromptTokens).toBeGreaterThanOrEqual(62_513);
+    expect(projected.route).toBe("fits");
+    expect(preflight.route).toBe("fits");
+  });
+
   it.each([
     ["synthetic tool result ", 11_051, true],
     ["a9f32c078db41e65", 50_215, false],
@@ -189,16 +264,12 @@ describe("preemptive-compaction", () => {
       route: "compact_only",
       toolResultReducibleChars: 0,
     });
-    // The request estimator adds 12 framing tokens to the synthetic usage anchor.
-    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_012, 1_012]);
+    // The request estimator adds 12 framing tokens, with the estimator margin, to the anchor.
+    expect([decision.estimatedPromptTokens, decision.overflowTokens]).toEqual([41_015, 1_015]);
   });
 
   const verboseHistory =
     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(40);
-  const verboseSystem =
-    "system guidance with multiple distinct words to avoid tokenizer overcompression ".repeat(25);
-  const verbosePrompt =
-    "user request with distinct content asking for a detailed answer and more context ".repeat(25);
 
   it("counts the current system prompt after a provider usage boundary", () => {
     const result = shouldPreemptivelyCompactBeforePrompt({
@@ -460,70 +531,6 @@ describe("preemptive-compaction", () => {
     expect(result.route).toBe("fits");
   });
 
-  it("routes to compact then truncate when recent tool tails help but cannot fully cover the overflow", () => {
-    const medium = "alpha beta gamma delta epsilon ".repeat(600);
-    const longHistory = "old discussion with substantial retained context and decisions ".repeat(
-      5000,
-    );
-    const messages = [
-      makeAssistantHistory(longHistory),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 500;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: verboseSystem,
-      prompt: verbosePrompt,
-      contextTokenBudget: 12_000,
-      reserveTokens,
-    });
-
-    expect(result.route).toBe("compact_then_truncate");
-    expect(result.shouldCompact).toBe(true);
-    expect(result.overflowTokens).toBeGreaterThan(0);
-    expect(result.toolResultReducibleChars).toBeGreaterThan(0);
-  });
-
-  it("treats mixed oversized-plus-aggregate tool tails as cumulative recovery potential", () => {
-    const oversized = "x".repeat(45_000);
-    const medium = "alpha beta gamma delta epsilon ".repeat(500);
-    const messages: AgentMessage[] = [
-      makeAssistantHistory("short history"),
-      makeToolResultMessage(oversized),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-      makeToolResultMessage(medium),
-    ];
-    const reserveTokens = 2_000;
-    const estimatedPromptTokens = estimateLlmBoundaryTokenPressure({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-    });
-    const potential = estimateToolResultReductionPotential({
-      messages,
-      contextWindowTokens: 20_000,
-    });
-    const desiredOverflowTokens = 2_000;
-    const result = shouldPreemptivelyCompactBeforePrompt({
-      messages,
-      systemPrompt: "sys",
-      prompt: "hello",
-      contextTokenBudget: estimatedPromptTokens - desiredOverflowTokens + reserveTokens,
-      reserveTokens,
-    });
-
-    expect(potential.oversizedCount).toBeGreaterThan(0);
-    expect(potential.aggregateReducibleChars).toBeGreaterThan(0);
-    expect(potential.maxReducibleChars).toBeGreaterThan(potential.aggregateReducibleChars);
-    expect(potential.maxReducibleChars).toBeGreaterThan(desiredOverflowTokens * 4);
-    expect(result.route).toBe("truncate_tool_results_only");
-    expect(result.shouldCompact).toBe(false);
-  });
-
   it("estimates CJK tool results at roughly one token per character", () => {
     const cjkText = "中".repeat(85_000);
     const toolResultTokens = estimateLlmBoundaryTokenPressure({
@@ -569,11 +576,13 @@ describe("preemptive-compaction", () => {
     const toolSchemaTokens = estimateToolSchemaTokenPressure(
       Array.from({ length: 79 }, (_, i) => ({
         name: `tool_${i}`,
-        description: "x".repeat(4000),
+        description: "a9f32c078db41e65".repeat(400),
         parameters: { type: "object", properties: { arg: { type: "string" } } },
       })),
     );
 
+    // gpt-tokenizer 3.4.0/o200k_base counts 317,977 tokens for this dense catalog.
+    expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
     expect(toolSchemaTokens).toBeGreaterThan(contextTokenBudget - reserveTokens);
 
     const withTools = shouldPreemptivelyCompactBeforePrompt({

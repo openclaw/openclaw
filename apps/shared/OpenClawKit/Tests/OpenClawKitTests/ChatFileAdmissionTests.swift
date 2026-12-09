@@ -172,6 +172,44 @@ struct ChatFileAdmissionTests {
         #expect(model.errorText == "Too large to send: \(rejectedName)")
     }
 
+    @Test @MainActor func `picked video keeps bytes above inline limit`() async throws {
+        let original = Data(0..<32)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        try original.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: FileAdmissionTransport(
+            limits: .init(maxBytes: 8, maxImageBytes: 8, maxVideoUploadBytes: original.count)))
+        defer { model.detachTransport() }
+        await model.addVideoAttachment(url: url, fileName: "original.mp4", mimeType: "video/mp4")
+        #expect(model.attachments.map(\.data) == [original])
+        #expect(model.errorText == nil)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func `video and inline files respect their separate and combined budgets`(separate: Bool) async {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: FileAdmissionTransport(
+            limits: .init(maxBytes: 4, maxImageBytes: 4, maxVideoUploadBytes: separate ? 10 : nil)))
+        defer { model.detachTransport() }
+        let video = OpenClawPendingAttachment(
+            url: nil,
+            data: Data(count: 6),
+            fileName: "clip.mp4",
+            mimeType: "video/mp4",
+            preview: nil)
+        let document = OpenClawPendingAttachment(
+            url: nil,
+            data: Data(count: 4),
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            preview: nil)
+        let scope = model.currentSessionSnapshot()
+        let fits = await model.validateAttachmentBudgetForSend([video, document], session: scope)
+        #expect(fits == separate)
+        let tooMany = await model.validateAttachmentBudgetForSend([document, document, video], session: scope)
+        #expect(!tooMany)
+    }
+
     @Test(arguments: [Int?.none, 6, 8])
     @MainActor
     func `outbox admission preserves an oversized draft`(maximumBytes: Int?) async throws {
@@ -267,7 +305,7 @@ struct ChatFileAdmissionTests {
         let empty = directory.appendingPathComponent("empty.txt")
         try Data().write(to: empty)
         await model.loadAttachments(urls: [empty, directory])
-        #expect(model.errorText == "Could not attach: empty.txt, \(directory.lastPathComponent)")
+        #expect(model.errorText == "Couldn’t attach empty.txt, \(directory.lastPathComponent).")
         let pngData = try #require(Data(base64Encoded:
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="))
         if limits?.maxImageBytes == 2 {

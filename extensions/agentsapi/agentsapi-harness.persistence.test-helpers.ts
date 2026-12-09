@@ -20,7 +20,6 @@ import {
   withNativeSessionMutationForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { assert, vi } from "vitest";
-import { makeTextToolResult } from "../test-support/message-fixtures.test-support.js";
 import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
 import type { StoredBinding } from "./agentsapi-binding-record.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
@@ -174,9 +173,14 @@ export async function prepareHistoryHandoff(params: Awaited<ReturnType<typeof cr
       2,
     ),
   );
-  await history.appendMessageAsync(
-    makeTextToolResult("merge-receipt", "merge", "PR 42 is already merged.", false, 2),
-  );
+  await history.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "merge-receipt",
+    toolName: "merge",
+    content: [{ type: "text", text: "PR 42 is already merged." }],
+    isError: false,
+    timestamp: 2,
+  });
   const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
   const recorder = createRecorder({
     target: { ...params.sessionTarget!, sessionEntry: undefined },

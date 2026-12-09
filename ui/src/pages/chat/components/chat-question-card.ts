@@ -28,6 +28,7 @@ export function createGatewayQuestionPanelProps(
     model: {
       requestKey: prompt.id,
       title: t("chat.questions.eyebrow"),
+      message: prompt.message,
       questions: prompt.questions,
       agentId: prompt.agentId,
       sessionKey: prompt.sessionKey,

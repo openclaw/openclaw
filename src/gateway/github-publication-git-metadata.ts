@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import type { BufferedCommandResult } from "../process/exec.js";
 
 function assertNoGitFilterAttributes(contents: Buffer): void {
   for (const line of contents.toString("latin1").split(/\r?\n/u)) {
@@ -31,7 +32,7 @@ export async function assertGitHubPublicationIndexHasNoFilters(
   runPublicationCommand: (
     argv: string[],
     options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
-  ) => Promise<{ code: number | null; stdout: Buffer }>,
+  ) => Promise<Pick<BufferedCommandResult, "code" | "stdout" | "stderr" | "termination" | "error">>,
   maxOutputBytes: number,
 ): Promise<void> {
   // This private index just produced the accepted tree, including admission pruning.
@@ -84,7 +85,20 @@ export async function assertGitHubPublicationIndexHasNoFilters(
       async (name) => await runPublicationCommand(["git", "var", name], { cwd }),
     ),
   );
-  if (attributeFiles.some((result) => result.code !== 0)) {
+  // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.
+  if (
+    attributeFiles.some(
+      (result) =>
+        result.code !== 0 &&
+        !(
+          result.termination === "exit" &&
+          result.code === 1 &&
+          result.stdout.length === 0 &&
+          result.stderr.length === 0 &&
+          !result.error
+        ),
+    )
+  ) {
     throw new Error("GitHub publication workspace attributes could not be verified.");
   }
   const paths = [

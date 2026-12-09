@@ -26,9 +26,9 @@ vi.mock("./files.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./files.js")>();
   return {
     ...actual,
-    readText: (root: string, relative: string, maxBytes?: number) => {
-      reads.text.push(relative);
-      return actual.readText(root, relative, maxBytes);
+    readText: (...args: Parameters<typeof actual.readText>) => {
+      reads.text.push(args[1]);
+      return actual.readText(...args);
     },
   };
 });

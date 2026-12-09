@@ -15,14 +15,12 @@ import type { ResourceLoader } from "./resource-loader.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsManager } from "./settings-manager.js";
 
-/** The embedded request boundary owns threshold checks while this flag is set. */
-export const agentSessionDeferThresholdCompaction: unique symbol = Symbol(
-  "openclaw.agent-session.defer-threshold-compaction",
-);
-
-/** Runs provider checkpoint work without aborting or restarting the current tool loop. */
-export const agentSessionRunProviderCompaction: unique symbol = Symbol(
-  "openclaw.agent-session.run-provider-compaction",
+/**
+ * Runs threshold compaction at a request boundary. Its first history summary comes
+ * from that request plus the given instructions, so it reads the warm prompt cache.
+ */
+export const agentSessionRunWarmCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.run-warm-compaction",
 );
 
 type AgentSessionCompactionOutcome =
@@ -85,16 +83,18 @@ export interface AgentSessionConfig {
   modelRegistry: ModelRegistry;
   /** Runtime-owned tool allowlist, also used for initial activation. */
   allowedToolNames: string[];
+  /**
+   * Tools the model can call this run, directly or through a deferred tool catalog (Tool Search
+   * or Code Mode). Omitted means the active top-level tools are the whole callable set.
+   */
+  callableToolNames?: ReadonlySet<string>;
   /** Mutable reference used by Agent to access the current extension runner. */
   extensionRunnerRef?: { current?: ExtensionRunner };
   /** Settlement boundary for session writes and write-capable hooks. */
   withSessionWriteSettlement?: AgentSessionWriteSettlementRunner;
-  /** Owner of reactive context-overflow recovery. Defaults to the session. */
-  contextOverflowRecoveryOwner?: "session" | "caller";
-  /** Resolve the admitted compaction policy from the active model, including provider defaults. */
+  /** Resolve the compaction thinking level from the active model, including provider defaults. */
   resolveCompactionThinkingLevel?: (
     model: Model & { compactionThinkingDefault?: ThinkLevel },
-    inheritedLevel: ThinkingLevel,
   ) => ThinkingLevel;
 }
 

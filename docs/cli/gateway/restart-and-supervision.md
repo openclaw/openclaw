@@ -64,6 +64,13 @@ runtime is never reused for an in-process restart. If leaked handles keep Node
 alive past the shutdown deadline, the native watchdog kills the process. That
 signal exit is accepted; the service manager starts a fresh Gateway.
 
+When launchd directly manages the Node Gateway on macOS, a config restart starts
+a detached helper. Its 330-second countdown begins when Node closes the pipe to
+the helper, after synchronous exit handlers finish. If the outgoing process is
+still alive at the deadline, the helper logs the timeout in `gateway-restart.log`,
+terminates that process, and asks launchd to start the Gateway. A replacement
+already started by KeepAlive keeps running.
+
 Admission-close logs name the shutdown trigger, for example `stop (SIGTERM)` or
 `restart (SIGUSR2: config reload: gateway.bind)`. Process failures retain their
 cause, for example `stop (process exit: unhandled rejection)`, while host lifeline
@@ -78,8 +85,10 @@ so repeated stops across process lifetimes are logged at info without the hint.
 Restart-intent settlement has a one-second bound, including queued signals and
 closed stores. If it stalls, SIGTERM proceeds with ordinary graceful shutdown:
 record running sessions for resume, abort work, and run bounded cleanup. A locally
-authorized SIGUSR2 can continue without the stored intent; an unauthorized signal
-still requires authorization. A timed-out stored restart intent may be lost.
+authorized SIGUSR2 can continue without the stored intent. An external SIGUSR2
+that times out follows the normal `commands.restart` policy: it schedules a
+restart if enabled and is ignored if disabled. A timed-out stored restart intent
+may be lost.
 
 A SIGTERM that arrives after an in-process restart released Gateway state stops
 the Gateway and logs at info, since no restart intent can be read then. Deep local status shows
@@ -92,7 +101,8 @@ state ownership and installed its own signal handling, stops it like any other C
 command: the current startup step finishes or is cancelled and releases what it
 holds, the Gateway does not take state ownership, and the process exits with status
 `143` (`130` for SIGINT). No state lock is left behind, so a replacement in another
-container starts without `openclaw gateway recover-lock`. SIGKILL still leaves locks.
+container can start normally. SIGKILL leaves locks; a replacement container
+[waits for heartbeat expiry](/gateway/gateway-lock#container-restarts-and-replacements).
 
 After a downgrade, the Gateway refuses databases whose schema is newer than the
 running build supports. The startup error and `openclaw gateway status --deep`
@@ -109,9 +119,9 @@ the database path and read error instead of reporting a config read failure.
 Stop OpenClaw processes, then restore that file from a verified backup, as
 `openclaw doctor` also advises.
 
-An in-process restart requested with `OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime
-that still owns resources. The process exits instead, allowing its supervisor to
-start a fresh Gateway.
+Outside the resident launcher, an in-process restart requested with
+`OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime that still owns resources. The
+process exits instead, allowing its supervisor to start a fresh Gateway.
 
 `--force` begins restart immediately and closes new admissions. It skips active-work
 deferral, then follows the same marker, abort, persistence, and bounded-cleanup

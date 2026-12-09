@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { titleForRoute, type NavigationRouteId } from "../app-navigation.ts";
+import { createMemo, Show } from "solid-js";
+import { titleForRoute } from "../app-navigation.ts";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { automationsFiltered } from "../lib/cron/automations-filter.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -11,26 +12,75 @@ import { Icon } from "./solid/icon.tsx";
 
 /** Every panel header renders above the list scroller with one geometry, so it stays pinned
     and clears the scrollbar gutter on Sessions, Pages, and Users alike. */
-export function SidebarPanelHeader(props: {
-  class?: string;
-  onToggleSidebar?: () => void;
-  children: JSX.Element;
-}) {
+export function SidebarPanelHeader(props: { host: AppSidebarRenderHost; toolbar: JSX.Element }) {
+  const panel = createMemo<{
+    title?: string;
+    filter?: "peopleFilter" | "automationsFilter";
+  } | null>(() => {
+    const host = props.host;
+    switch (host.navigationView) {
+      case "automations":
+        return { title: titleForRoute("cron", t), filter: "automationsFilter" };
+      case "online":
+        return { title: t("presence.peopleTitle"), filter: "peopleFilter" };
+      case "customize":
+        return { title: titleForRoute("plugins", t) };
+      case "plugin":
+        return {
+          title: navigationSectionForPage(host.pluginNavigation(), host.activePluginTabId)?.value
+            .label,
+        };
+      case "dashboards":
+        break;
+      case "sessions": {
+        const page = host.contextualSidebar;
+        return page ? { title: titleForRoute(page.key, t) } : null;
+      }
+    }
+    return null;
+  });
   return (
-    <div class={["sidebar-panel-header", props.class]} onMouseDown={beginNativeWindowDrag}>
-      {props.children}
-      <SidebarCollapseToggle onToggle={() => props.onToggleSidebar?.()} />
+    <div
+      class={["sidebar-panel-header", { "sidebar-session-toolbar": !panel() }]}
+      onMouseDown={beginNativeWindowDrag}
+    >
+      <Show when={panel()} fallback={props.toolbar}>
+        {(current) => (
+          <>
+            <span class="sidebar-panel-header__title">{current().title}</span>
+            <Show when={current().filter}>
+              {(menu) => {
+                const people = () => menu() === "peopleFilter";
+                return (
+                  <SidebarPanelFilter
+                    menus={props.host.sidebarMenus}
+                    menu={menu()}
+                    class={people() ? "sidebar-online__filter-toggle" : undefined}
+                    filtered={
+                      people()
+                        ? props.host.people.statusFilter === "running" ||
+                          props.host.people.presenceFilter === "all"
+                        : automationsFiltered()
+                    }
+                    title={t(people() ? "presence.filters.label" : "chat.sidebar.menuFilters")}
+                  />
+                );
+              }}
+            </Show>
+          </>
+        )}
+      </Show>
+      <SidebarCollapseToggle onToggle={() => props.host.onToggleSidebar?.()} />
     </div>
   );
 }
 
-export function SidebarPanelFilter(props: {
-  menus: Pick<SidebarMenus, "togglePositionedMenu">;
-  menu: SidebarFilterMenu;
-  expanded: boolean;
+export function SidebarPanelFilter<Menu extends SidebarFilterMenu>(props: {
+  menus: Pick<SidebarMenus, "togglePositionedMenu" | `${Menu}MenuPosition`>;
+  menu: Menu;
   filtered: boolean;
   title: string;
-  label: string;
+  label?: string;
   description?: string;
   class?: string;
 }) {
@@ -43,10 +93,10 @@ export function SidebarPanelFilter(props: {
         { "sidebar-session-sort--filtered": props.filtered },
       ]}
       title={props.title}
-      aria-label={props.label}
+      aria-label={props.label ?? props.title}
       aria-description={props.description}
       aria-haspopup="dialog"
-      aria-expanded={props.expanded ? "true" : "false"}
+      aria-expanded={props.menus[`${props.menu}MenuPosition`] !== null ? "true" : "false"}
       onClick={(event: MouseEvent) => {
         if (event.currentTarget instanceof HTMLElement) {
           props.menus.togglePositionedMenu(props.menu, event.currentTarget);
@@ -55,68 +105,5 @@ export function SidebarPanelFilter(props: {
     >
       <Icon name="listFilter" />
     </button>
-  );
-}
-
-export function SidebarAutomationsHeader(props: { host: AppSidebarRenderHost }) {
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{titleForRoute("cron", t)}</span>
-      <SidebarPanelFilter
-        menus={props.host.sidebarMenus}
-        menu="automationsFilter"
-        expanded={props.host.sidebarMenus.automationsFilterMenuPosition !== null}
-        filtered={automationsFiltered()}
-        title={t("chat.sidebar.menuFilters")}
-        label={t("chat.sidebar.menuFilters")}
-      />
-    </SidebarPanelHeader>
-  );
-}
-
-export function SidebarCustomizeHeader(props: { host: AppSidebarRenderHost }) {
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{titleForRoute("plugins", t)}</span>
-    </SidebarPanelHeader>
-  );
-}
-
-/** A page that brings its own sidebar list, like Systems, heads it with its own title. */
-export function SidebarPageHeader(props: { host: AppSidebarRenderHost; route: NavigationRouteId }) {
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{titleForRoute(props.route, t)}</span>
-    </SidebarPanelHeader>
-  );
-}
-
-/** A plugin page that lists its child items heads them with its own navigation label. */
-export function SidebarPluginSectionHeader(props: { host: AppSidebarRenderHost }) {
-  const label = () =>
-    navigationSectionForPage(props.host.pluginNavigation(), props.host.activePluginTabId)?.value
-      .label;
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{label()}</span>
-    </SidebarPanelHeader>
-  );
-}
-
-export function SidebarOnlineHeader(props: { host: AppSidebarRenderHost }) {
-  const people = () => props.host.people;
-  return (
-    <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
-      <span class="sidebar-panel-header__title">{t("presence.peopleTitle")}</span>
-      <SidebarPanelFilter
-        menus={props.host.sidebarMenus}
-        menu="peopleFilter"
-        class="sidebar-online__filter-toggle"
-        expanded={props.host.sidebarMenus.peopleFilterMenuPosition !== null}
-        filtered={people().statusFilter === "running" || people().presenceFilter === "all"}
-        title={t("presence.filters.label")}
-        label={t("presence.filters.label")}
-      />
-    </SidebarPanelHeader>
   );
 }

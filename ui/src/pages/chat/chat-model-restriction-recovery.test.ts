@@ -52,6 +52,7 @@ function fixture(
     details?: Partial<AgentRuntimeRestrictionErrorDetails>;
     scopes?: string[];
     rejectRecovery?: boolean;
+    listRefreshError?: string;
     send?: boolean;
     repeatRefusal?: boolean;
     unbound?: boolean;
@@ -106,7 +107,12 @@ function fixture(
     chatMessage: "Keep this draft; never replay it",
     currentSessionId: options.unbound ? undefined : recovery.sessionId,
     requestHandlers: {
-      "sessions.list": () => (materialized ? result : initialResult),
+      "sessions.list": () => {
+        if (patches > 1 && options.listRefreshError) {
+          throw new GatewayRequestError({ code: "UNAVAILABLE", message: options.listRefreshError });
+        }
+        return materialized ? result : initialResult;
+      },
       "config.get": () => ({
         hash: "config-revision",
         config: {
@@ -260,6 +266,18 @@ it.each([false, true])(
   },
 );
 
+it("reports the saved native recovery when the separate session read fails", async () => {
+  const { host, selection, modal } = await selecting({
+    listRefreshError: "Fixture session roster temporarily unavailable.",
+  });
+  click(modal, "Continue for this session");
+  await expect(selection).resolves.toBe(true);
+  expectRequestCounts(host.request, { "sessions.patch": 2, "chat.send": 0, "config.patch": 0 });
+  expect(host.chatError).toBe(
+    "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\nFixture session roster temporarily unavailable.",
+  );
+});
+
 it.each([
   { sessionKey: "global", rememberedAgentId: "selected-agent" },
   { sessionKey: "agent:selected-agent:chat", rememberedAgentId: "selected-agent" },
@@ -281,6 +299,18 @@ it.each([
     expect(requestCalls(host.request, "config.patch")).toHaveLength(0);
   },
 );
+
+it("explains remote execution configuration without offering native permission recovery", async () => {
+  const { host, select } = fixture({
+    details: { reason: "remote-execution", recovery: undefined },
+  });
+  await expect(select()).resolves.toBe(false);
+  expect(host.chatError).toContain(
+    "This session is configured to run commands on a remote device. OpenCode runs only on the computer running the Gateway.",
+  );
+  expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+  expectRequestCounts(host.request, { "sessions.patch": 1, "config.get": 0, "chat.send": 0 });
+});
 
 it("requires confirmation when only the UI-selected agent remembers consent", async () => {
   const sessionKey = "agent:other-agent:chat";

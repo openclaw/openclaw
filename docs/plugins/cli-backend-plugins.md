@@ -324,10 +324,17 @@ tool authority before invoking it. Recheck native availability inside `submit`,
 so a turn that finalized during preparation refuses before writing. Reject when
 the input never started, so the host replays it as an ordinary queued turn rather
 than losing it; the host records a started input in the session transcript, so a
-runtime must not also write it there. `options.promptOrigin` and
+runtime must not also write it there. If the runtime records its own transcript,
+`queueMessage` can return `{ cliSessionId, externalId }` to identify the
+acknowledged input in that transcript. OpenClaw uses those IDs to match a message
+with attachments to its native row without comparing text.
+`options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the
 initial prompt: deliver its context through the native private context mechanism,
-and never inherit the running turn's origin. The registration lives as long as the run.
+and never inherit the running turn's origin. Set `acceptsImages: true` on the sink
+when the runtime can deliver `options.images` (base64 data and MIME type, in
+order) to the model; otherwise, input with images waits for the next turn. The
+registration lives as long as the run.
 
 A runtime that can end its current turn without closing the session can offer
 `ctx.registerTurnInterrupt({ interrupt })`; `interrupt(reason)` requests a graceful
@@ -461,9 +468,10 @@ Lifecycle events are intentionally separate from this return union so existing
 plugins can continue to match it exhaustively. Use `parseJsonlLifecycleEvent`
 for backend-owned lifecycle records instead.
 
-Tool events describe work the backend already performed. OpenClaw renders and
-summarizes them, but does not treat them as host tool execution, trusted
-diagnostics, loopback correlation, or message-delivery evidence.
+A native tool start gives the running command the same bounded quiet time as
+other tool calls. Report its result with the same call ID to end that allowance.
+OpenClaw displays these events, but does not treat them as host tool execution,
+trusted diagnostics, loopback correlation, or message-delivery evidence.
 
 ### `classifyErrorCode`: backend-native failure details
 
@@ -530,6 +538,14 @@ the bounded raw process output and must require a backend-owned positive
 acknowledgement; a zero exit alone is not proof of compaction. Do not declare
 this capability for a command that creates a separate session or requires an
 ordinary model turn.
+
+A JSONL backend can implement `createJsonlValidator()` to read records beyond
+the raw capture limit. OpenClaw calls its `observeLine(line)` for each complete
+line and uses `finish()` for the validation result. Return
+`{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
+Omit the checkpoint to preserve the stored value, or return `null` for the
+checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
 ## MCP tool bridge
 

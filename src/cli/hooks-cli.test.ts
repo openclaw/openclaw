@@ -88,6 +88,11 @@ async function runHooksReport(statusReport: HookStatusReport, args: string[]): P
   }
 }
 
+it("keeps the selected agent in the empty eligible list hint", async () => {
+  const output = await runHooksReport(eventless, ["--agent", "fixture", "list", "--eligible"]);
+  expect(output).toContain(" hooks list --agent fixture`");
+});
+
 it("retains raw hook descriptor metadata in JSON", async () => {
   const workspaceDir = tempDirs.make("hook-terminal-");
   const directory = path.join(workspaceDir, "hooks", "terminal-fixture");

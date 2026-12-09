@@ -109,7 +109,6 @@ export function createSpawnOperatorSource(
     gatewayAccessGrant: null,
     source: {},
     signal: revocation.signal,
-    assertCurrent,
     retain: () => {
       assertCurrent();
       holds += 1;
@@ -464,7 +463,7 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
 
 export type RequestCustodySpawnCaseOptions = Pick<
   NativePluginSpawnTestOptions,
-  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent"
+  "closeBoundGateway" | "throwBoundFailures" | "runEmbeddedAgent" | "settleRootWork"
 > & {
   createBoundParent: () => Promise<BoundParent>;
   createBoundGateway: (bound: BoundParent) => Promise<{ runtime: GatewayRuntime }>;

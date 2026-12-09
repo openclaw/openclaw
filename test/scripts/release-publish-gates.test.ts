@@ -10,7 +10,7 @@ import {
   evaluateStableRollbackDrill,
 } from "../../scripts/lib/release-publish-gates.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { expectGate } from "./release-publish.test-support.js";
+import { expectGate, fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
 const targetSha = "a".repeat(40);
@@ -103,6 +103,21 @@ const policyCases: PolicyRow[] = [
     },
     "selected-lanes",
   ],
+  ...(["publisher", "stable-closeout"] as const).map((consumer): PolicyRow => [
+    "published failed selected job/" + consumer,
+    {
+      childEvidence: {
+        normalCi: {
+          runId: "42",
+          jobs: [{ name: "checks-node-shard-1", status: "completed", conclusion: "failure" }],
+        },
+      },
+      advisoryJobs: [],
+    },
+    // Closeout trusts the successful publisher's Q policy verdict instead of re-judging it.
+    consumer === "publisher" ? "selected-lanes" : [],
+    { consumer },
+  ]),
 ];
 function checkPolicy(changes: Evidence, expected: Outcome, input?: Partial<GateInput>) {
   const gates = evaluate(changes, input);
@@ -158,6 +173,45 @@ it("does not warn while rollback drill evidence has at least 14 days remaining",
   expect(gates.find((gate) => gate.id === "stable-closeout.rollback-drill-date")?.status).toBe(
     "PASS",
   );
+});
+
+it("refuses promotion when the record predates the observed npm latest", () => {
+  const root = tempRoots.make("stable-carry-");
+  const git = fixtureGit(root, "Release Fixture", "fixture@example.com", true);
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(root, "CHANGELOG.md"),
+    `## 2099.1.3\n\n### Complete contribution record\n\nThis audited record covers the complete v2099.1.1..${base} history: 0 merged PRs.\n`,
+  );
+  git("add", "CHANGELOG.md");
+  git("commit", "-qm", "freeze notes");
+  const manifestPath = join(root, "manifest.json");
+  const core = {
+    name: "openclaw",
+    required: true,
+    version: "2099.1.3",
+    outcome: "observed",
+    state: { latestVersion: "2099.1.2" },
+  };
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ publicationAdmission: { observations: { npm: [core] } } }),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      resolve("scripts/check-release-stable-carry.mts"),
+      manifestPath,
+      "v2099.1.3",
+      git("rev-parse", "HEAD"),
+      "v2099.1.2",
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("contribution record does not name v2099.1.2");
 });
 
 it("runs without installed dependencies", () => {
@@ -233,8 +287,7 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
     childRole: "normalCi",
     jobName: "synthetic Q-only leaf",
     reason: "Synthetic regression fixture",
-    aggregates: [],
-    evidence: { runId: "42", runAttempt: 2 },
+    step: "Synthetic failing step",
   };
   const writePolicy = (waivers: (typeof grant)[], corrupt = false) => {
     const bytes = Buffer.from(
@@ -254,7 +307,12 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
       }),
     );
   };
-  const failedJob = { name: grant.jobName, status: "completed", conclusion: "failure" };
+  const failedJob = {
+    name: grant.jobName,
+    status: "completed",
+    conclusion: "failure",
+    firstIncompleteStep: grant.step,
+  };
   const currentManifest = {
     ...manifest,
     workflowSha: q,
@@ -324,7 +382,7 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
     writePolicy([grant]);
     const accepted = run(args);
     expect(accepted.status, accepted.stderr).toBe(0);
-    writePolicy([{ ...grant, evidence: { runId: "42", runAttempt: 1 } }]);
+    writePolicy([{ ...grant, step: "Wrong step" }]);
     const stale = run(args);
     expect(stale.status, stale.stderr).toBe(1);
     expect(stale.stderr).toContain("failed selected job evidence");

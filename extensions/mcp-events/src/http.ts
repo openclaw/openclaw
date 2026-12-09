@@ -122,8 +122,8 @@ async function receiveCallback(
       ? [binding.facts.previousSecret.value]
       : []),
   ];
-  const webhookId = verifyWebhook({ headers, body, secrets, now: service.now });
-  const parsed = parseCallback(body, webhookId, binding.facts.definition);
+  verifyWebhook({ headers, body, secrets, now: service.now });
+  const parsed = parseCallback(body, binding.facts.definition);
   if (parsed.kind === "verification") {
     guard();
     return { challenge: parsed.challenge };
@@ -132,7 +132,11 @@ async function receiveCallback(
     throw new CallbackError(503, "Subscription activation is pending");
   }
   if (!binding.facts.refreshBefore || binding.facts.refreshBefore <= service.now) {
-    if (binding.pending || binding.facts.pendingSecret) {
+    if (
+      binding.pending ||
+      binding.facts.pendingSecret ||
+      binding.facts.lastError === "subscribe_failed"
+    ) {
       throw new CallbackError(503, "Subscription renewal is pending");
     }
     throw new CallbackError(410, "Subscription expired");

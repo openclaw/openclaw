@@ -12,6 +12,9 @@ import {
   getWindowsWmicExePath,
 } from "./windows-install-roots.js";
 
+const readProcessCommand = vi.hoisted(() => vi.fn());
+vi.mock("@openclaw/proc-safe/inspect", () => ({ readProcessCommand }));
+
 const runCommandWithTimeoutMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../process/exec.js", () => ({
@@ -133,6 +136,36 @@ afterEach(() => {
 });
 
 describe("ports helpers", () => {
+  it.for(["darwin", "win32"] as const)(
+    "matches only the app preset in the listening process argv on %s",
+    async (platform, { skip }) => {
+      await using server = net.createServer();
+      const { port } = await listenServer(skip, server, 0, "127.0.0.1");
+      const url = new URL(`http://127.0.0.1:${port}`);
+      if (platform === "darwin") {
+        mockProcessPlatform(platform);
+        mockUnixCommands({ lsof: commandOutput(`p4242\ncllama-server\nn127.0.0.1:${port}\n`) });
+      } else {
+        mockWindowsCommands({
+          netstat: commandOutput(`TCP 127.0.0.1:${port} 0.0.0.0:0 LISTENING 4242\n`),
+        });
+      }
+      const { localListenerHasArgument } = await import("./ports-inspect.js");
+      const argument = { flag: "--models-preset", value: "directory with spaces/models.ini" };
+      readProcessCommand.mockReturnValue({ argv: ["llama-server", argument.flag, argument.value] });
+      await expect(localListenerHasArgument(url, argument)).resolves.toBe(true);
+      expect(readProcessCommand).toHaveBeenCalledWith(4242);
+      readProcessCommand.mockReturnValue({
+        argv: ["llama-server", argument.flag, argument.value + ".backup"],
+      });
+      await expect(localListenerHasArgument(url, argument)).resolves.toBe(false);
+      await server[Symbol.asyncDispose]();
+      runCommandWithTimeoutMock.mockClear();
+      await expect(localListenerHasArgument(url, argument)).resolves.toBe(false);
+      expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps process inspection behind the busy-port diagnostics boundary", () => {
     const source = readFileSync(new URL("./ports.ts", import.meta.url), "utf8");
 
@@ -585,7 +618,7 @@ describe("inspectPortUsage on Windows", () => {
             "TCP [::1]:19001 [::]:0 LISTENING 4242\r\n",
         ),
         tasklist: commandOutput('"node.exe","4242","Console","1","10,000 K"\r\n'),
-        powershell: fallback ? failedCommand() : commandOutput(commandLine),
+        powershell: fallback ? failedCommand() : commandOutput(JSON.stringify({ commandLine })),
         wmic: commandOutput(`CommandLine=${commandLine}\r\n`),
       });
 
@@ -634,7 +667,7 @@ describe("inspectPortUsage on Windows", () => {
   ])("preserves process metadata across tasklist results: %s", async (output, command) => {
     mockWindowsCommands({
       tasklist: typeof output === "string" ? commandOutput(output) : output,
-      powershell: commandOutput("node fixture"),
+      powershell: commandOutput(JSON.stringify({ commandLine: "node fixture" })),
     });
     const result = await inspectPortUsage(18789);
     expect(result.listeners[0]?.command).toBe(command);
@@ -649,7 +682,7 @@ describe("inspectPortUsage on Windows", () => {
           "  TCP    127.0.0.1:50124    198.51.100.7:18789  ESTABLISHED    5000\r\n",
       ),
       tasklist: commandOutput('"node.exe","4242","Console","1","10,000 K"\r\n'),
-      powershell: commandOutput("node openclaw logs\r\n"),
+      powershell: commandOutput(JSON.stringify({ commandLine: "node openclaw logs" })),
     });
 
     const result = await inspectPortConnections(18789);
@@ -673,7 +706,9 @@ describe("inspectPortUsage on Windows", () => {
         '"node.exe","4242","Console","1","10,000 K"\r\n' +
           '"node.exe","4243","Console","1","10,000 K"\r\n',
       ),
-      powershell: commandOutput("node.exe C:\\openclaw\\dist\\index.js gateway run\r\n"),
+      powershell: commandOutput(
+        JSON.stringify({ commandLine: "node.exe C:\\openclaw\\dist\\index.js gateway run" }),
+      ),
     });
 
     const result = await inspectPortUsage(18789);

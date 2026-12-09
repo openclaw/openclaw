@@ -13,10 +13,13 @@ const modelState = (index: number, terminalHealth?: "done" | "failed") =>
 let states: Map<string, SessionObserverState>;
 let demote: ReturnType<typeof vi.fn<(state: SessionObserverState) => void>>;
 let slots: ReturnType<typeof createSessionObserverModelSlots>;
+let waiting: SessionObserverState;
 beforeEach(() => {
   states = new Map();
+  waiting = observerState({ sessionKey: "agent:main:waiting", utilityModelRef: undefined });
+  states.set(waiting.sessionKey, waiting);
   demote = vi.fn();
-  slots = createSessionObserverModelSlots({ states, resolve: () => "openai/gpt-test", demote });
+  slots = createSessionObserverModelSlots({ states, demote });
 });
 
 it("retains physical reservations after logical owners leave the state map", () => {
@@ -30,8 +33,7 @@ it("retains physical reservations after logical owners leave the state map", () 
   }
   expect(slots.reserve(running[0]!)).toBe(false);
 
-  const waiting = modelState(6);
-  expect(slots.claim(waiting.agentId)).toBe(waiting.utilityModelRef);
+  expect(slots.claim(waiting)).toBe(true);
   expect(running[0]?.utilityModelRef).toBeUndefined();
   states.clear();
   expect(slots.reserve(waiting)).toBe(false);
@@ -54,7 +56,7 @@ it.each(["activity", "session-key"] as const)(
       states.set(state.sessionKey, state);
     }
 
-    expect(slots.claim("main")).toBe("openai/gpt-test");
+    expect(slots.claim(waiting)).toBe(true);
     expect(demote).toHaveBeenCalledWith(states.get("agent:main:session-1"));
     expect(demote).not.toHaveBeenCalledWith(terminal);
   },
@@ -69,7 +71,7 @@ it.each(["terminal", "final-pending"] as const)(
       states.set(state.sessionKey, state);
     }
 
-    expect(slots.claim("main")).toBeUndefined();
+    expect(slots.claim(waiting)).toBe(false);
     expect(demote).not.toHaveBeenCalled();
   },
 );

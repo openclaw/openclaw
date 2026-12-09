@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   buildOAuthRefreshFailureLoginCommand,
@@ -15,6 +14,8 @@ import {
 import { classifyCompactionReason } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
+  describeFailoverError,
+  FailoverError,
   findCliTerminalStopError,
   findCliTimeoutError,
   isFailoverError,
@@ -37,6 +38,7 @@ import {
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
   renderCodexAppServerFailureCopy,
+  renderControlUiAgentFailureCopy,
   renderFailoverCodeUserCopy,
   renderMissingApiKeyReplyCopy,
   renderRateLimitOrOverloadedCopy,
@@ -67,12 +69,16 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
-  markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
+import {
+  isNonDirectConversationContext,
+  resolveSharedProviderFailureText,
+  type ReplyFailureAudience,
+} from "./agent-runner-failure-audience.js";
 
 type ReplyFailoverFacts = ReturnType<typeof resolveReplyFailoverFacts>;
 
@@ -107,32 +113,34 @@ export function resolveReplyFailureSummary(params: {
     return undefined;
   }
   const failoverError = isFailoverError(params.error) ? params.error : undefined;
-  const code = failoverError?.code ?? attempts?.at(-1)?.code;
   const facts = params.facts;
+  const code = facts.code;
   const text =
     kind === "rate_limit" && !attempts?.length && facts.requestFailureText
       ? facts.requestFailureText
       : kind === "billing"
         ? renderBillingReplyCopy({
             attempts,
-            provider: failoverError?.provider,
-            model: failoverError?.model,
-            authMode: failoverError?.authMode,
+            provider: facts.provider,
+            model: facts.model,
+            authMode: facts.authMode,
+            rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
           ? // A host-authored refusal names its own cause; overload copy would blame the AI service.
             (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
+            facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
           : renderRateLimitReplyCopy({
               message: params.message,
               reason: facts.reason,
               attempts,
-              provider: failoverError?.provider,
-              code: failoverError?.code,
-              rateLimitRetriesExhausted: failoverError?.rateLimitRetriesExhausted,
+              provider: facts.provider,
+              code: facts.code,
+              rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,
               cooldownExpiry: failoverError?.soonestCooldownExpiry,
               rateLimitResetAt: facts.rateLimitResetAt,
-              model: failoverError?.model,
+              model: facts.model,
               locale: params.config?.ui?.prefs?.locale,
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
@@ -157,19 +165,10 @@ const PREFLIGHT_COMPACTION_FAILURE_PREFIX = "Preflight compaction required but f
 type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
   text: string;
   isGenericRunnerFailure: boolean;
+  summaryAsTitle?: true;
 };
 
 type ExternalRunFailureInput = string | { message: string; error?: unknown };
-
-type ExternalFailureConversationContext = Pick<
-  TemplateContext,
-  "ChatType" | "Provider" | "SessionKey" | "Surface"
->;
-
-export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
-  const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
-  return chatType === "group" || chatType === "channel";
-}
 
 export function isVerboseFailureDetailEnabled(level: VerboseLevel | undefined): boolean {
   return level === "on" || level === "full";
@@ -235,6 +234,8 @@ export function buildExternalRunFailureReply(
     includeDetails?: boolean;
     replayPrevented?: boolean;
     failoverFacts?: ReplyFailoverFacts;
+    failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
+    shouldSurfaceToControlUi?: boolean;
   },
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
@@ -253,9 +254,8 @@ export function buildExternalRunFailureReply(
   const providerAuthFailure = readProviderAuthFailure(error);
   if (providerAuthFailure) {
     const recovery = buildProviderLoginRecovery({
-      provider: isProviderAuthError(error)
-        ? error.provider
-        : (options?.failoverFacts ?? resolveReplyFailoverFacts(error, normalizedMessage)).provider,
+      // The typed failure belongs to the summary's own (last) leg, so its provider does too.
+      provider: isProviderAuthError(error) ? error.provider : describeFailoverError(error).provider,
       providerAuthFailure,
     });
     const next = recovery
@@ -278,9 +278,11 @@ export function buildExternalRunFailureReply(
   const buildUnclassifiedReply = (): ExternalRunFailureReply => {
     const sanitizedMessage = sanitizeUserFacingText(normalizedMessage, { errorContext: true });
     return {
-      text: options?.includeDetails
-        ? formatForwardedExternalRunFailureText(sanitizedMessage)
-        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+      text: options?.shouldSurfaceToControlUi
+        ? renderControlUiAgentFailureCopy()
+        : options?.includeDetails
+          ? formatForwardedExternalRunFailureText(sanitizedMessage)
+          : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
       isGenericRunnerFailure: true,
     };
   };
@@ -326,8 +328,8 @@ export function buildExternalRunFailureReply(
     options?.failoverFacts ??
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
-    failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+    options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
@@ -395,20 +397,38 @@ export function buildExternalRunFailureReply(
     return { text: cliBackendTimeoutFailure, isGenericRunnerFailure: false };
   }
   if (
-    (isFailoverError(error) && error.rateLimitRetriesExhausted !== undefined) ||
+    failoverFacts.rateLimitRetriesExhausted !== undefined ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
-    const summary = resolveReplyFailureSummary({
-      error,
-      message,
-      facts: failoverFacts,
-      attempts: isFailoverError(error) ? error.attempts : undefined,
-    });
+    const summary =
+      options?.failureSummary ??
+      resolveReplyFailureSummary({
+        error,
+        message,
+        facts: failoverFacts,
+        attempts: readFallbackAttempts(error),
+      });
     if (summary) {
       return { text: summary.text, isGenericRunnerFailure: false };
     }
   }
+  // A chain's billing guidance outranks the last provider's own copy; a single failure keeps it.
+  if (
+    error instanceof FailoverError &&
+    error.userMessage &&
+    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+  ) {
+    return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
+  }
   const providerRequestError = failoverFacts.providerRequestError;
+  if (
+    options?.failureSummary &&
+    (options.shouldSurfaceToControlUi ||
+      options.failureSummary.kind === "billing" ||
+      !providerRequestError)
+  ) {
+    return { text: options.failureSummary.text, isGenericRunnerFailure: false };
+  }
   if (providerRequestError) {
     // Curated facet copy carries recovery guidance (quota/billing ambiguity,
     // /new for conversation-state, config fix for model_not_found); the
@@ -436,19 +456,23 @@ export function buildExternalRunFailureReply(
   // Only unclassified thrown text reaches this branch. Verbose mode is the
   // explicit opt-in because sanitization does not make raw provider bodies safe.
   return {
-    text: options?.includeDetails
-      ? formatForwardedExternalRunFailureText(
-          renderUserFacingText(normalizedMessage, { errorContext: true }),
-        )
-      : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+    text: options?.shouldSurfaceToControlUi
+      ? renderControlUiAgentFailureCopy()
+      : options?.includeDetails
+        ? formatForwardedExternalRunFailureText(
+            renderUserFacingText(normalizedMessage, { errorContext: true }),
+          )
+        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
     isGenericRunnerFailure: true,
   };
 }
 
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {
-  const marked = markReplyPayloadForSourceSuppressionDelivery(payload);
-  marked.isError = true;
-  return marked;
+  payload.isError = true;
+  return setReplyPayloadMetadata(payload, {
+    deliverDespiteSourceReplySuppression: true,
+    runFailureReply: true,
+  });
 }
 
 export function markPostCompactionModelFailurePayload(
@@ -547,6 +571,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   sessionCtx: TemplateContext;
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
+  audience?: ReplyFailureAudience;
 }): ReplyPayload | undefined {
   // Preflight diagnostics are not provider failures. Only explicit public copy
   // can bypass the caller's diagnostic disclosure policy.
@@ -561,11 +586,21 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
       : markAgentRunFailureReplyPayload({ text: reply.text });
   }
   const failoverFacts = resolveReplyFailoverFacts(params.err, message, params.config);
+  const attempts = readFallbackAttempts(params.err);
+  const sharedText = resolveSharedProviderFailureText({
+    ...params,
+    attempts,
+    error: params.err,
+    facts: failoverFacts,
+  });
+  if (sharedText) {
+    return markAgentRunFailureReplyPayload({ text: sharedText });
+  }
   const failureSummary = resolveReplyFailureSummary({
     error: params.err,
     message,
     facts: failoverFacts,
-    attempts: readFallbackAttempts(params.err),
+    attempts,
     config: params.config,
   });
   const knownFailureText =

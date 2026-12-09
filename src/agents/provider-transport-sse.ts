@@ -1,3 +1,5 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
+
 /** Max bytes for an entire JSON body synthesized into SSE frames. Prevents OOM
  *  when a hostile streaming endpoint returns a never-ending JSON response
  *  without Content-Length. */
@@ -8,6 +10,8 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 
 /** Max decoded characters buffered while waiting for the next SSE event boundary. */
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
+const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
+const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
 
 export function hasReadableSseData(block: string): boolean {
   return block
@@ -19,9 +23,8 @@ export function findSseEventBoundary(
   buffer: string,
   startIndex = 0,
 ): { index: number; length: number } | undefined {
-  const delimiter = /\r\n\r\n|\n\n|\r\r/g;
-  delimiter.lastIndex = startIndex;
-  const match = delimiter.exec(buffer);
+  SSE_EVENT_DELIMITER.lastIndex = startIndex;
+  const match = SSE_EVENT_DELIMITER.exec(buffer);
   return match ? { index: match.index, length: match[0].length } : undefined;
 }
 
@@ -77,7 +80,7 @@ function capNonOkResponseBodyLazily(response: Response, maxBytes: number): Respo
 
 export function prepareOpenAISdkSseResponse(
   response: Response,
-  options: { sanitize: boolean; synthesizeJsonAsSse: boolean; onSseComment?: () => void },
+  options: ModelFetchOptions & { sanitize: boolean; synthesizeJsonAsSse: boolean },
 ): Response {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.body) {
@@ -106,27 +109,39 @@ export function prepareOpenAISdkSseResponse(
   let bomBytes = 0;
 
   const enqueueSanitized = (controller: ReadableStreamDefaultController<Uint8Array>): boolean => {
-    for (;;) {
+    let consumed = 0;
+    let batch = "";
+    // Batch only the complete events already buffered from the upstream read.
+    while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
       const boundary = findSseEventBoundary(buffer, scanOffset);
       if (!boundary) {
-        // A delimiter can straddle chunks; only its last three characters need revisiting.
-        scanOffset = Math.max(0, buffer.length - 3);
-        if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
-          throw new Error(
-            `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
-          );
-        }
-        return false;
+        break;
       }
-      const block = buffer.slice(0, boundary.index + boundary.length);
-      buffer = buffer.slice(boundary.index + boundary.length);
-      scanOffset = 0;
+      const end = boundary.index + boundary.length;
+      if (batch && end > SSE_SANITIZE_BATCH_MAX_CHARS) {
+        break;
+      }
+      const block = buffer.slice(consumed, end);
+      scanOffset = consumed = end;
       // OpenAI's SDK tries to JSON.parse event-only or blank-data SSE messages.
       if (hasReadableSseData(block)) {
-        controller.enqueue(encoder.encode(block));
-        return true;
+        batch += block;
       }
     }
+    buffer = buffer.slice(consumed);
+    if (batch) {
+      scanOffset = 0;
+      controller.enqueue(encoder.encode(batch));
+      return true;
+    }
+    // A delimiter can straddle chunks; only its last three characters need revisiting.
+    scanOffset = Math.max(0, buffer.length - 3);
+    if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
+      throw new Error(
+        `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
+      );
+    }
+    return false;
   };
 
   const body = new ReadableStream<Uint8Array>({
@@ -140,8 +155,9 @@ export function prepareOpenAISdkSseResponse(
           if (chunk.done) {
             buffer += decoder?.decode() ?? "";
             if (synthesizeJson) {
-              const data = buffer.trim();
-              if (data) {
+              const json = buffer.trim();
+              if (json) {
+                const data = options.formatJsonSseData?.(json) ?? json;
                 // SSE consumers join data fields, not unprefixed JSON lines.
                 const fields = data.replace(/\r\n|\r|\n/g, "\ndata: ");
                 controller.enqueue(encoder.encode(`data: ${fields}\n\n`));

@@ -41,6 +41,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
@@ -356,6 +357,7 @@ export async function healthCommand(
       formatEventLoopHealthLine,
       formatContextEngineHealthLine,
       formatDeliveryQueueHealthLine,
+      formatDeliveryQueueHistoryLine,
       formatConfigReloadHealthLine,
     ]) {
       const line = formatLine(summary);

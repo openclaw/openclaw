@@ -23,7 +23,6 @@ describe.runIf("__vitest_browser__" in globalThis)("identity menu keyboard navig
       createSessions("main", ["agent:main:main"]),
     );
     sidebar.connected = true;
-    sidebar.canPairDevice = false;
     await sidebar.updateComplete;
 
     const identity = sidebar.querySelector<HTMLButtonElement>(".sidebar-identity-card");
