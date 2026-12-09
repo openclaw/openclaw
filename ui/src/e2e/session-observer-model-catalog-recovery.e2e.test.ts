@@ -69,7 +69,9 @@ suite.define(() => {
         expect(response?.status()).toBe(200);
         await waitForControlUiSettingsTakeover(page);
         const section = page.locator("#settings-appearance-sidebar");
-        const warning = section.getByText("Explicit model catalog unavailable", { exact: true });
+        const warning = section.getByText("OpenClaw can’t show the list of individual models.", {
+          exact: true,
+        });
         await section.getByText("Session observer", { exact: true }).waitFor();
         const picker = section.locator("openclaw-select-picker.model-picker__select");
         await picker.waitFor();

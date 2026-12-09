@@ -279,7 +279,6 @@ describe("session activity semantics", () => {
       mountDashboards(
         () =>
           createComponent(DashboardsView, {
-            readReady: () => undefined,
             data: {
               result: input.result!,
               error: null,
@@ -518,7 +517,9 @@ describe("session activity people filter", () => {
     expect(text('.activity-feed__loading [role="status"]')).toContain("Loading");
 
     show(input);
-    expect(find(".activity-feed__not-found")).not.toBeNull();
+    expect(text(".activity-feed__not-found p")).toBe(
+      "This person doesn’t appear in your current Activity results. Choose Everyone to clear the person filter.",
+    );
     expect(find("[data-activity-identity]")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
   });

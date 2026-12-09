@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
 import type { GatewayClient } from "../gateway/client.js";
 
 /** Gateway transcript message shape accepted by ACP replay extraction. */
@@ -14,6 +15,8 @@ type GatewayTranscriptMessage = {
     truncatedField?: "activity" | "details";
   };
   role?: unknown;
+  endTurn?: unknown;
+  excludeFromContext?: unknown;
   content?: unknown;
 };
 
@@ -29,7 +32,12 @@ type ReplayChunk = {
 };
 
 /** One transcript message's chunks; ACP clients group chunks by a shared messageId. */
-type ReplayMessage = { messageId?: string; chunks: ReplayChunk[] };
+type ReplayMessage = {
+  messageId?: string;
+  chunks: ReplayChunk[];
+  /** Set for commentary/narration rows; separators go between different rows. */
+  narrationRow?: GatewayTranscriptMessage;
+};
 
 /**
  * Stored entry ID first, then the Gateway's visible-message ordinal. Both are
@@ -188,7 +196,13 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       }
       const chunks = extractReplayChunks(message);
       if (chunks.length > 0) {
-        messages.push({ messageId, chunks });
+        messages.push({
+          messageId,
+          chunks,
+          ...(message.endTurn === false && message.excludeFromContext === true
+            ? { narrationRow: message }
+            : {}),
+        });
       }
     }
     pages.push(messages);
@@ -235,10 +249,30 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
   }
   // Rows without stored identity are numbered in the complete oldest-first replay,
   // so the same transcript yields the same IDs however it was paged.
-  return pages
+  const replay = pages
     .toReversed()
     .flat()
-    .flatMap(({ messageId, chunks }, index) =>
-      chunks.map((chunk) => ({ ...chunk, messageId: messageId ?? `replay:${index + 1}` })),
+    .flatMap(({ messageId, chunks, narrationRow }, index) =>
+      chunks.map((chunk) => ({
+        chunk: { ...chunk, messageId: messageId ?? `replay:${index + 1}` },
+        narrationRow,
+      })),
     );
+  // Narration rows are separate assistant messages; keep their text from running together.
+  let previous: (typeof replay)[number] | undefined;
+  for (const entry of replay) {
+    if (entry.chunk.sessionUpdate === "agent_thought_chunk") {
+      continue;
+    }
+    if (
+      previous?.chunk.sessionUpdate === "agent_message_chunk" &&
+      entry.chunk.sessionUpdate === "agent_message_chunk" &&
+      previous.narrationRow !== entry.narrationRow
+    ) {
+      entry.chunk.text =
+        missingMessageBoundarySeparator(previous.chunk.text, entry.chunk.text) + entry.chunk.text;
+    }
+    previous = entry;
+  }
+  return replay.map(({ chunk }) => chunk);
 }

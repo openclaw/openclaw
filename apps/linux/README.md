@@ -21,7 +21,8 @@ Quick Chat places the latest reply above a single bottom composer. Its disclosur
 button collapses the reply while retaining streamed text, widget contents, and
 the next draft. Return sends; Shift-Return adds a newline. The next draft remains
 editable while a reply streams, and sending becomes available when that turn
-finishes. **Open dashboard** opens the Primary Gateway's full interface.
+finishes. `/btw` and `/side` answers appear in this same temporary reply area without
+entering conversation history. **Open dashboard** opens the Primary Gateway's full interface.
 
 During remote setup or in Connection Settings, choose token or password under
 **Authentication**. **Show credential** reveals only what you entered; changing
@@ -228,6 +229,22 @@ and rebuilds the artifact. WebKitGTK and Mesa then use one compatible host
 stack.
 
 ## Develop and build
+
+On Linux, microphone requests from the active Gateway dashboard open a native
+consent dialog. The default is **Deny**; **Allow** permits that audio request.
+Camera and display capture are not granted by this prompt. Navigation or closing
+the dashboard cancels a pending prompt. [Talk](https://docs.openclaw.ai/nodes/talk)
+over the WebRTC transport requires a WebRTC-capable browser runtime. Gateway
+relay and provider WebSocket use Web Audio for microphone input and require a
+compatible provider. The regression below verifies microphone consent.
+
+Run the native microphone regression with a display (synthetic capture devices
+only; no real microphone is recorded):
+
+```bash
+cd apps/linux/src-tauri
+cargo test --locked --bin openclaw-desktop microphone_linux::tests::webkit_microphone_consent -- --ignored --test-threads=1
+```
 
 The companion frontend is static HTML, CSS, and JavaScript. Install repository dependencies once
 before building:

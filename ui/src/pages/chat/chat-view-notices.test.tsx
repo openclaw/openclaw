@@ -396,7 +396,7 @@ describe("chat view notice integration", () => {
       },
     );
 
-    it("keeps request errors in the shared toast with raw diagnostic copy", async () => {
+    it("keeps diagnostic disclosure and copy in the persistent request error", async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
       const diagnostic =
@@ -412,6 +412,7 @@ describe("chat view notice integration", () => {
       });
       const alert = await waitForElement(container, ".chat-error.app-toast");
       expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.classList.contains("app-toast--single-row")).toBe(false);
       const details = requireElement(alert, "details", "request disclosure");
       expect(details.hasAttribute("open")).toBe(false);
       const fullDiagnostic = requireElement(
@@ -579,7 +580,9 @@ describe("chat view notice integration", () => {
           ),
         );
         expect(container.querySelector(".chat-workspace-conflict-commands")).toBeNull();
-        expect(container.textContent).toContain("will not build a copyable shell command");
+        expect(container.textContent).toContain(
+          "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
+        );
       },
     );
   });
@@ -606,7 +609,7 @@ describe("chat view notice integration", () => {
       );
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
-      expect(notice.textContent).toContain("New writes may fail and stop the agent.");
+      expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();

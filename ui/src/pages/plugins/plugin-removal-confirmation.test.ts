@@ -145,7 +145,7 @@ it.each(["inspection", "config"])(
     expect(showConfirmChoiceDialog).toHaveBeenCalledWith(
       expect.objectContaining({
         message: expect.stringContaining(
-          "Could not check whether your default model uses this plugin",
+          "OpenClaw couldn’t check if your default model will still work after removal. Your saved selection won’t change. Select Choose another model to review it in Models.",
         ),
         alternativeLabel: "Choose another model",
       }),

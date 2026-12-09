@@ -15,53 +15,65 @@ export function getSqlitePinnedReadSnapshot(db: DatabaseSync): object | undefine
 
 export type SqliteSchemaMarkers = { readonly schemaVersion: number; readonly userVersion: number };
 
-/** First schema admission consumes the same cookie that pins its catalog capture. */
+export function readSqliteSchemaCookie(db: DatabaseSync) {
+  return executeWithCachedStatement(
+    db,
+    "PRAGMA schema_version",
+    [],
+    (statement) => statement.get()?.schema_version,
+  );
+}
+
+export function readSqliteSnapshotSchemaVersion(db: DatabaseSync): number {
+  const cookie = readSqliteSchemaCookie(db);
+  if (cookie === undefined) {
+    throw new Error("SQLite schema_version query returned no row");
+  }
+  return Number(cookie);
+}
+
 export function runSqliteSchemaReadSnapshotSync<T>(
   db: DatabaseSync,
-  operation: (schemaVersion: number) => T,
+  operation: (pinnedSchemaVersion?: number) => T,
 ): T {
   const parent = snapshots.get(db);
   for (let attempt = 0; ; attempt += 1) {
-    // A failed first step never pinned a snapshot. Qualify fresh facts on retry,
-    // while a genuinely nested acquisition retains its parent's native snapshot.
     snapshots.set(db, parent ?? {});
+    let acquiring = true;
     try {
-      const result = executeWithCachedStatement<{ retry: true } | { retry: false; value: T }>(
+      if (db.isTransaction) {
+        const cookie = readSqliteSnapshotSchemaVersion(db);
+        acquiring = false;
+        return operation(cookie);
+      }
+      return executeWithCachedStatement(
         db,
-        "PRAGMA schema_version",
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)",
         [],
         (statement) => {
-          let snapshot: ReturnType<typeof statement.iterate> | undefined;
+          // sqlite-allow-raw: Keep the native catalog read open until the callback finishes.
+          const cursor = statement.iterate();
           try {
-            let first;
-            try {
-              // sqlite-allow-raw: Stepping this pragma pins the implicit read transaction.
-              snapshot = statement.iterate();
-              first = snapshot.next();
-            } catch (error) {
-              // Large unclean WAL recovery can outlast one native busy wait. Only
-              // retry this initial read on workers, never callback work or cleanup.
-              if (
-                !isMainThread &&
-                attempt < 4 &&
-                (sqliteExtendedResultCode(error) === 261 ||
-                  sqliteErrorCode(error) === "SQLITE_BUSY_RECOVERY")
-              ) {
-                return { retry: true };
-              }
-              throw error;
-            }
-            if (first.done) {
-              throw new Error("SQLite schema_version query returned no row");
-            }
-            return { retry: false, value: operation(Number(first.value.schema_version)) };
+            cursor.next();
+            acquiring = false;
+            return operation();
           } finally {
-            snapshot?.return?.();
+            const wasAcquiring = acquiring;
+            acquiring = false;
+            cursor.return?.();
+            acquiring = wasAcquiring;
           }
         },
       );
-      if (!result.retry) {
-        return result.value;
+    } catch (error) {
+      if (
+        !acquiring ||
+        isMainThread ||
+        attempt >= 4 ||
+        (sqliteExtendedResultCode(error) !== 261 &&
+          sqliteErrorCode(error) !== "SQLITE_BUSY_RECOVERY")
+      ) {
+        throw error;
       }
     } finally {
       if (!parent) {

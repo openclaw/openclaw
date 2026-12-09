@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "Gateway manual",
     "native.android.e79f32b0af7b8ab2": "Gateways públicos exigem wss:// ou Tailscale Serve. ws:// é permitido para localhost, hosts .local, o emulador do Android e IPs de LAN privada.",
     "native.android.e7e32633960b9a05": "Bruto",
+    "native.android.e7eaeee76840b1ea": "Escolha a conversa original e digite sua resposta novamente.",
     "native.android.e811d66091630de4": "Pausar áudio",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "Lista de leitura",

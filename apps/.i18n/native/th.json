@@ -1833,6 +1833,7 @@
     "native.android.e79440c2bb199db4": "กำหนด Gateway ด้วยตนเอง",
     "native.android.e79f32b0af7b8ab2": "Gateway สาธารณะต้องใช้ wss:// หรือ Tailscale Serve โดยอนุญาตให้ใช้ ws:// สำหรับ localhost, โฮสต์ .local, โปรแกรมจำลอง Android และ IP ภายในเครือข่าย LAN ส่วนตัว",
     "native.android.e7e32633960b9a05": "ข้อมูลดิบ",
+    "native.android.e7eaeee76840b1ea": "เลือกแชทเดิมแล้วป้อนข้อความตอบกลับอีกครั้ง",
     "native.android.e811d66091630de4": "หยุดเสียงชั่วคราว",
     "native.android.e821f0d0ca350f95": "remove",
     "native.android.e854f008a7effa9b": "รายการอ่าน",

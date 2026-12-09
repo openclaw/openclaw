@@ -300,9 +300,12 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus, filterCandidates) {
+  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
     return this.runRequest(
-      () => ({ kind: "transcript-search", params }),
+      () => {
+        onDispatch?.();
+        return { kind: "transcript-search", params };
+      },
       JSON.stringify(params).length * 2,
       (value) => value.result,
       undefined,
@@ -491,7 +494,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (value) => value.entry,
   ),
   // The native reader validates the selected file. Replacement after that read is best effort.
-  async readEntries(scope, continuation, expectedIdentity, ifRevision, signal) {
+  async readEntryPage(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
       () => ({
@@ -506,8 +509,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       signal,
       undefined,
       {
-        diagnosticOperation:
-          scope.restartRecoveryAfter === undefined ? "session-entry-list" : "restart-recovery",
+        diagnosticOperation: scope.restartRecovery ? "restart-recovery" : "session-entry-list",
       },
     );
   },
