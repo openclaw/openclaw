@@ -84,6 +84,7 @@ export function createServiceChildCleanupDeadline(params: {
     clear() {
       clearExpiry();
       clearTimeout(escalationTimer);
+      escalationTimer = undefined;
       forceAt = Infinity;
     },
   };
