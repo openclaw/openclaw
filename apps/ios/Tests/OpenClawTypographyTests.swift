@@ -1,8 +1,10 @@
 import CoreText
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 struct OpenClawTypographyTests {
     @Test func `group header controls use branded typography`() throws {
@@ -154,8 +156,18 @@ struct OpenClawTypographyTests {
         #expect(offenders.isEmpty, Comment(rawValue: offenders.joined(separator: "\n")))
     }
 
+    @MainActor
+    @Test func `Markdown prose uses the Inter font family`() {
+        let context = EnvironmentValues().fontResolutionContext
+        for typography in [ChatMarkdownRenderer.Typography.response, .document, .thinking] {
+            let font = typography.proseFont.resolve(in: context).ctFont
+            #expect(CTFontCopyFamilyName(font) as String == "Inter")
+        }
+    }
+
     @Test func `font boundary scanner permits inheritance and rejects system overrides`() {
         let source = """
+        let face = fonts?.font(/* inline style */ isCode: true, isStrong: false)
         Text("Inherited")
         Text("Branded")
             .padding()
@@ -326,16 +338,18 @@ struct OpenClawTypographyTests {
         var offenders: [String] = []
 
         for fontRange in self.fontModifierRanges(in: code) {
-            guard let fontCall = String(bytes: sourceBytes[fontRange], encoding: .utf8) else { continue }
+            guard let fontCall = String(bytes: code[fontRange], encoding: .utf8) else { continue }
             if fontCall.starts(with: #/\.font\s*\(\s*\w+\s*:/#) { continue }
             let hasBrandedFont = fontTokens.contains { fontCall.contains($0) }
                 || self.hasAllowedBrandedFontParameter(fontCall, relativePath: relativePath, code: code)
                 || self.isLocallyWeightedProseFont(fontCall, before: code[..<fontRange.lowerBound])
-            guard !hasBrandedFont, !imageFontRanges.contains(fontRange) else { continue }
+            guard !hasBrandedFont, !imageFontRanges.contains(fontRange),
+                  let original = String(bytes: sourceBytes[fontRange], encoding: .utf8)
+            else { continue }
 
             let fontLine = code[..<fontRange.lowerBound].count(where: { $0 == 10 })
             offenders.append(
-                "\(relativePath):\(fontLine + 1): \(fontCall.trimmingCharacters(in: .whitespacesAndNewlines))")
+                "\(relativePath):\(fontLine + 1): \(original.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         return offenders
     }
