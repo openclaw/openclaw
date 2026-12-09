@@ -11,7 +11,9 @@ Progress lives in `knowledge_scribe_checkpoint`, not in the vault: one entry
 per source item, under the scribe's ID (`slack` or `mail`). `record` an entry
 only after the outcome it states is final; `read` with a key prefix to see one
 kind or one source at a time, following `next`. Dates are `YYYY-MM-DD` in the
-owner's time zone. Entries record outcomes only: never resume notes, plans or
+owner's time zone. Pass the prompt's IANA time zone as `timezone` on every
+checkpoint read and record so expiry follows that calendar day, not UTC.
+Entries record outcomes only: never resume notes, plans or
 instructions for a later run.
 
 **Earlier checkpoint page.** When a `read` with prefix `meta` returns nothing

@@ -109,7 +109,9 @@ thread, meeting or reviewed page. The entries live in the private store's
 `state.sqlite`, separately for each agent, not on vault pages, so they never
 count against a page's body budget and don't appear in Browse. They are backed
 up, restored and removed with the store. Slack and Mail thread entries are
-dropped 90 days after the thread's newest message.
+dropped 90 days after the thread's newest message. Date-only expiry lasts through
+the named day in the `timezone` passed to checkpoint reads and records (an IANA
+zone; UTC when omitted). Scribes pass the owner's configured time zone.
 
 Earlier versions kept this progress on a vault note page,
 `Knowledge scribe checkpoint · <scribe>`. The first run after an update imports

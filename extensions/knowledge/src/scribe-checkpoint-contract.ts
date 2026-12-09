@@ -11,6 +11,7 @@ export const ScribeCheckpointInput = Type.Object(
   {
     operation: Type.Union([Type.Literal("read"), Type.Literal("record"), Type.Literal("remove")]),
     scribe: Type.String({ maxLength: 40 }),
+    timezone: Type.Optional(Type.String()),
     prefix: Type.Optional(Key),
     keys: Type.Optional(Type.Array(Key, { maxItems: 100 })),
     after: Type.Optional(Key),

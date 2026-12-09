@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { scribeCheckpoint } from "./scribe-checkpoints.js";
+import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
 
 let dir: string;
 let store: SqliteIdentityStore;
@@ -121,4 +121,47 @@ it("pages past expired entries without losing the next page", () => {
   expect([first.entries!.map((e) => e.key), first.next]).toEqual([["a", "b"], "b"]);
   const second = run({ operation: "read", scribe: "slack", limit: 2, after: first.next }, later);
   expect([second.entries!.map((e) => e.key), second.next]).toEqual([["e"], undefined]);
+});
+
+it.each([
+  ["America/Los_Angeles", "2026-12-08T17:30:00-08:00", "2026-12-09T00:00:00-08:00"],
+  ["Australia/Sydney", "2026-12-08T23:59:59+11:00", "2026-12-09T09:30:00+11:00"],
+  ["America/Los_Angeles", "2026-03-08T23:59:59-07:00", "2026-03-09T00:00:00-07:00"],
+])("retains expiry dates through the owner's day in %s", (timezone, before, after) => {
+  const expiresAt = before.slice(0, 10);
+  const input = { scribe: "slack", timezone };
+  run(
+    {
+      ...input,
+      operation: "record",
+      entries: [{ key: "thread/C1/1.0", state: { read: expiresAt }, expiresAt }],
+    },
+    Date.parse(before),
+  );
+  expect(run({ ...input, operation: "read" }, Date.parse(before)).entries).toMatchObject([
+    { key: "thread/C1/1.0", expiresAt },
+  ]);
+  expect(
+    run(
+      {
+        ...input,
+        operation: "record",
+        entries: [{ key: "channel/C1", state: { read: expiresAt } }],
+      },
+      Date.parse(before),
+    ),
+  ).toEqual({ recorded: 1 });
+  expect(
+    run({ ...input, operation: "read", prefix: "thread/" }, Date.parse(after)).entries,
+  ).toEqual([]);
+  expect(
+    run(
+      {
+        ...input,
+        operation: "record",
+        entries: [{ key: "channel/C1", state: { read: expiresAt } }],
+      },
+      Date.parse(after),
+    ),
+  ).toEqual({ recorded: 1, removed: 1 });
 });

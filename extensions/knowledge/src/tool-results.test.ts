@@ -72,6 +72,13 @@ it("keeps scribe progress in the private store's database, not the vault", async
     (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
   ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
   expect((await tool("knowledge_status")).records).toBe(0);
+  await expect(
+    tool("knowledge_scribe_checkpoint", {
+      operation: "read",
+      scribe: "slack",
+      timezone: "Invalid/Zone",
+    }),
+  ).rejects.toThrow(/time zone/i);
   context.memoryAudience = {
     kind: "conversation",
     agentId: "main",

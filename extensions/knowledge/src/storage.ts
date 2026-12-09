@@ -28,7 +28,7 @@ import {
   eligible,
 } from "./retrieval.js";
 import { ScribeCheckpointInput } from "./scribe-checkpoint-contract.js";
-import { scribeCheckpoint } from "./scribe-checkpoints.js";
+import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
 import {
   appendActivity,
   sessionActivity,

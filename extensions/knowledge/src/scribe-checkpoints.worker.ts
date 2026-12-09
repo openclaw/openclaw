@@ -28,6 +28,13 @@ export function scribeCheckpoint(
   now = Date.now(),
   page = PAGE,
 ): Output {
+  const calendar = new Intl.DateTimeFormat("en-CA", {
+    timeZone: input.timezone ?? "UTC",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const expiryCutoff = Date.parse(`${calendar.format(now)}T00:00:00Z`);
   const kysely = getNodeSqliteKysely<StorageTables>(db);
   const rows = () =>
     kysely
@@ -71,12 +78,12 @@ export function scribeCheckpoint(
           .where("scope", "=", owner.scope)
           .where("agent_id", "=", owner.agentId)
           .where("scribe", "=", input.scribe)
-          .where("expires_at", "<=", now),
+          .where("expires_at", "<=", expiryCutoff),
       );
       return Number(swept.numAffectedRows ?? 0n);
     });
     const recorded = entries.filter(
-      (entry) => !entry.expiresAt || endOfDay(entry.expiresAt) > now,
+      (entry) => !entry.expiresAt || endOfDay(entry.expiresAt) > expiryCutoff,
     ).length;
     return { recorded, ...(removed ? { removed } : {}) };
   }
@@ -98,20 +105,23 @@ export function scribeCheckpoint(
   }
   const live = rows()
     .select(["key", "state", "updated_at", "expires_at"])
-    .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)]));
+    .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", expiryCutoff)]));
   const show = (row: {
     key: string;
     state: string;
     updated_at: number;
     expires_at: number | null;
-  }) => ({
-    key: row.key,
-    state: JSON.parse(row.state) as NonNullable<Output["entries"]>[number]["state"],
-    updatedAt: new Date(row.updated_at).toISOString(),
-    ...(row.expires_at !== null
-      ? { expiresAt: new Date(row.expires_at - DAY_MS).toISOString().slice(0, 10) }
-      : {}),
-  });
+  }) => {
+    const state: NonNullable<Output["entries"]>[number]["state"] = JSON.parse(row.state);
+    return {
+      key: row.key,
+      state,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      ...(row.expires_at !== null
+        ? { expiresAt: new Date(row.expires_at - DAY_MS).toISOString().slice(0, 10) }
+        : {}),
+    };
+  };
   if (input.keys) {
     const found = executeSqliteQuerySync(db, live.where("key", "in", input.keys)).rows;
     return { entries: found.map(show) };
