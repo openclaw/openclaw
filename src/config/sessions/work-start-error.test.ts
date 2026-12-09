@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CronSessionLifecycleClaimError } from "../../cron/run-authority.js";
 import { rejectLifecycleInvalidatedWork } from "../../auto-reply/reply/reply-turn-admission-errors.js";
+import { CronSessionLifecycleClaimError } from "../../cron/run-authority.js";
 import {
   createSessionWorkStartChangedError,
   SESSION_WORK_START_CHANGED_ERROR_CODE,

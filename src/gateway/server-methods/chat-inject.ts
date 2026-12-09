@@ -7,16 +7,19 @@ import {
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
-import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  type SessionTranscriptTurnPersistOptions,
+} from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import { createSessionChangeRejection } from "../../config/sessions/work-start-error.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
-import { createSessionChangeRejection } from "../../config/sessions/work-start-error.js";
 import {
   projectChatDisplayMessage,
   resolveEffectiveChatHistoryMaxChars,
@@ -136,7 +139,11 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          throw createSessionChangeRejection(sessionKey, "session_row_missing");
+          const liveEntry = loadSessionEntry({ agentId, sessionKey });
+          throw createSessionChangeRejection(
+            sessionKey,
+            liveEntry ? "session_replaced" : "session_row_missing",
+          );
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry

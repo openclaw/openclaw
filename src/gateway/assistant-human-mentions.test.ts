@@ -265,7 +265,7 @@ it("reports why an injection was refused when the retained session row no longer
       error: {
         code: "INVALID_REQUEST",
         message: expect.stringMatching(/changed while starting work\. Retry\.$/),
-        details: { reason: "session_row_missing" },
+        details: { reason: "session_replaced" },
       },
     });
     expect(await assistantRows()).toEqual([]);

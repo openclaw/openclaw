@@ -1,7 +1,6 @@
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
-import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
   mergeSessionSnapshotChanges,
@@ -12,6 +11,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 
 type PersistReplySessionEntryParams = {
   allowCreate?: boolean;

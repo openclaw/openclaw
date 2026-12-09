@@ -2,12 +2,6 @@
 export const SESSION_WORK_START_INVALIDATED_ERROR_CODE = "SESSION_WORK_START_INVALIDATED";
 export const SESSION_WORK_START_CHANGED_ERROR_CODE = "SESSION_WORK_START_CHANGED";
 
-export class SessionWorkStartInvalidatedError extends Error {
-  readonly code = SESSION_WORK_START_INVALIDATED_ERROR_CODE;
-
-  override name = "SessionWorkStartInvalidatedError";
-}
-
 export type SessionWorkStartChangedReason =
   | "session_replaced"
   | "session_row_missing"
@@ -16,13 +10,31 @@ export type SessionWorkStartChangedReason =
   | "lifecycle_claim_lost"
   | "persist_rejected";
 
+export class SessionWorkStartInvalidatedError extends Error {
+  readonly code = SESSION_WORK_START_INVALIDATED_ERROR_CODE;
+  readonly reason?: SessionWorkStartChangedReason;
+
+  override name = "SessionWorkStartInvalidatedError";
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { reason?: SessionWorkStartChangedReason },
+  ) {
+    super(message, options);
+    this.reason = options?.reason;
+  }
+}
+
 export class SessionWorkStartChangedError extends Error {
   readonly code = SESSION_WORK_START_CHANGED_ERROR_CODE;
   readonly reason?: SessionWorkStartChangedReason;
 
   override name = "SessionWorkStartChangedError";
 
-  constructor(message: string, options?: ErrorOptions & { reason?: SessionWorkStartChangedReason }) {
+  constructor(
+    message: string,
+    options?: ErrorOptions & { reason?: SessionWorkStartChangedReason },
+  ) {
     super(message, options);
     this.reason = options?.reason;
   }

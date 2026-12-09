@@ -16,6 +16,7 @@ import {
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { createSessionChangeRejection } from "../../config/sessions/work-start-error.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -32,7 +33,6 @@ import {
   captureSessionTarget,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
-import { createSessionChangeRejection } from "../../config/sessions/work-start-error.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
