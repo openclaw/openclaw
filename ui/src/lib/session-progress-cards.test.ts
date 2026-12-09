@@ -229,19 +229,23 @@ describe("session progress card read recovery", () => {
       request.mockReturnValueOnce(sharingRead.promise).mockResolvedValue({ card: restored });
       const { store } = watchCards(gateway);
       const pending = store.load(target);
-      const share = (key?: string) =>
+      const change = (reason: string, key?: string) =>
         emit(
           createGatewayEvent("sessions.changed", {
-            reason: "sharing",
+            reason,
             sessionKey: key,
-            agentId: "main",
+            ...(key ? { agentId: "main" } : {}),
           }),
         );
-      share();
-      share("agent:main:other");
+      const coalescedSharing = () => {
+        change("patch", sessionKey);
+        change("sharing");
+        change("patch", sessionKey);
+      };
+      change("sharing", "agent:main:other");
+      change("patch", sessionKey);
       if (timing === "during") {
-        share(sessionKey);
-        share(sessionKey);
+        coalescedSharing();
       }
       const failure = new GatewayRequestError({
         code: "INVALID_REQUEST",
@@ -252,13 +256,65 @@ describe("session progress card read recovery", () => {
       if (timing === "after") {
         expect(request).toHaveBeenCalledTimes(1);
         expect(store.getError(target)).toBe("unavailable");
-        share(sessionKey);
-        share(sessionKey);
+        coalescedSharing();
       }
       await store.getReadCompletion(target);
       expect(store.get(target)).toEqual(restored);
       expect(store.getError(target)).toBeUndefined();
       expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("coalesces keyed and keyless sharing notices while a fresh read is pending", async () => {
+    vi.useFakeTimers();
+    const { gateway, request, emit } = createGateway();
+    const failure = new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Session was not found.",
+    });
+    const fresh = createDeferred<{ card: ProgressCard }>();
+    request
+      .mockRejectedValueOnce(failure)
+      .mockReturnValueOnce(fresh.promise)
+      .mockRejectedValue(failure);
+    const { store } = watchCards(gateway);
+    await expect(store.load(target)).rejects.toBe(failure);
+    emit(
+      createGatewayEvent("sessions.changed", { reason: "sharing", sessionKey, agentId: "main" }),
+    );
+    const pending = store.getReadCompletion(target);
+    emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+    fresh.reject(failure);
+    await expect(pending).rejects.toBe(failure);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["healthy", "hidden", "unwatched", "temporary"] as const)(
+    "leaves a %s watch alone on a keyless sharing notice",
+    async (state) => {
+      vi.useFakeTimers();
+      const { gateway, request, emit } = createGateway();
+      const failure =
+        state === "temporary"
+          ? new Error("Unavailable")
+          : new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." });
+      if (state === "healthy") {
+        request.mockResolvedValue({ card: progress() });
+      } else {
+        request.mockRejectedValue(failure);
+      }
+      const { store, owner } = watchCards(gateway);
+      await store.load(target).catch(() => undefined);
+      if (state === "hidden") {
+        store.watch(owner, [target], { admitAutomaticRead: () => false });
+      } else if (state === "unwatched") {
+        store.unwatch(owner);
+      }
+      const timers = vi.getTimerCount();
+      emit(createGatewayEvent("sessions.changed", { reason: "sharing" }));
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(timers);
     },
   );
 
