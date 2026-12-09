@@ -15,7 +15,10 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { agentFileValues, setAgentFileValues } from "./agent-file-state.test-helpers.ts";
 import { createAgentFilePanel } from "./files.ts";
 
-vi.mock("../../lib/toast.ts", () => ({ showToast: vi.fn(() => true) }));
+vi.mock(import("../../lib/toast.ts"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  showToast: vi.fn(() => true),
+}));
 
 type FilesState = Parameters<typeof createAgentFilePanel>[0];
 
