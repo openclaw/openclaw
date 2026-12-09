@@ -36,6 +36,17 @@ it("resolves bounded chunks while retaining clusters and trimming whole separato
   }
 });
 
+it("passes each bounded window to the break resolver once", () => {
+  const windows: string[] = [];
+  const chunks = chunkTextByBreakResolver("ab-cd      EF-gh    ij", 5, (window) => {
+    windows.push(window);
+    return window.indexOf("-") + 1 || window.length;
+  });
+
+  expect(windows).toEqual(["ab-cd", "cd   ", "EF-gh", "gh   "]);
+  expect(chunks).toEqual(["ab-", "cd", "EF-", "gh", "ij"]);
+});
+
 it("normalizes positive fractional limits before splitting", () => {
   expect(chunkTextByBreakResolver("abc", 0.5, (window) => window.lastIndexOf(" "))).toEqual([
     "a",

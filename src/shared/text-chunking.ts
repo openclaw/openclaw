@@ -55,12 +55,6 @@ export function splitLongTextLine(
   return chunks;
 }
 
-/**
- * Splits text into bounded chunks using caller-owned soft-break selection.
- *
- * The resolver sees each limit-sized window and returns an in-window break index;
- * invalid indexes fall back to the hard limit so chunking always makes progress.
- */
 export function chunkTextByBreakResolver(
   text: string,
   limit: number,
@@ -87,7 +81,6 @@ export function chunkTextByBreakResolver(
     if (chunk.length > 0) {
       chunks.push(chunk);
     }
-    // Consume only complete disposable separators before the next window.
     remaining = remaining.slice(skipWhitespaceGraphemes(remaining, safeBreakIdx));
   }
   const finalChunk = trimEndWhitespaceGraphemes(remaining);
