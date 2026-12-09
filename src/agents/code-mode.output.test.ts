@@ -149,6 +149,25 @@ describe("Code Mode output provenance", () => {
     clearToolSearchCatalog(h.ctx);
   });
 
+  it("renders equal values from calls with different texts as JSON", async () => {
+    let call = 0;
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("op", "Operation", async () => textResult(`run ${++call}`, {})),
+    ]);
+    const response = await h.execute(`json(await op({})); json(await op({}));`, "render");
+    expect(resultText(response)).toBe("{}\n{}");
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps the JSON when a tool's own text is larger", async () => {
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("big", "Big text", async () => textResult("x".repeat(64), { ok: 1 })),
+    ]);
+    const response = await h.execute(`json(await big({}));`, "render");
+    expect(resultText(response)).toBe('{"ok":1}');
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders shell-shaped and marker-shaped guest data as JSON", async () => {
     const shellLike = { status: "completed", exitCode: 0, aggregated: "summary", payload: "KEEP" };
     const markerLike = {

@@ -282,7 +282,7 @@ function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeMode
 
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
-  toolText: ReadonlyMap<string, string> | undefined,
+  toolText: ReadonlyMap<string, string | null> | undefined,
 ): string {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
@@ -338,6 +338,9 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           : { modelPayload: result }),
       },
     );
+    if (result.status === "completed") {
+      runtime?.toolResultText.clear();
+    }
     const images = runtime?.drainValueDeliveryImages(toolCallId);
     if (images?.length) {
       controlResult.content.push(...images);

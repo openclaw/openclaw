@@ -333,14 +333,23 @@ export class ToolSearchRuntime {
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
     this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
 
-  /** Values the guest received, keyed by their exact JSON, with the tool's own model text. */
-  readonly toolResultText = new Map<string, string>();
+  /** Values this cell's guest received whose own tool text is smaller than their JSON; null when calls disagree. */
+  readonly toolResultText = new Map<string, string | null>();
 
   private projectValue(result: AgentToolResult<unknown>) {
     const value = projectToolResultValue(result);
     const text = collectTextContentBlocks(result.content).join("\n");
-    if (text) {
-      this.toolResultText.set(JSON.stringify(value), text);
+    const key = JSON.stringify(value);
+    const aggregated = isRecord(value) ? value.aggregated : undefined;
+    // A process poll's text shows only output no earlier poll returned; its value keeps all of it.
+    if (
+      text &&
+      typeof key === "string" &&
+      Buffer.byteLength(text) < Buffer.byteLength(key) &&
+      (typeof aggregated !== "string" || text.includes(aggregated))
+    ) {
+      const known = this.toolResultText.get(key);
+      this.toolResultText.set(key, known === undefined || known === text ? text : null);
     }
     return value;
   }
