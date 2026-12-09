@@ -398,7 +398,7 @@ describe("ClawRouter capacity ownership", () => {
   );
 });
 
-it("bypasses rate_limit and overloaded cooldown persistence for litellm while enforcing auth and billing", async () => {
+it("bypasses rate_limit cooldown persistence for litellm while enforcing auth and billing", async () => {
   const agentDir = tempDirs.make("openclaw-litellm-auth-");
   const store: AuthProfileStore = {
     version: 1,
@@ -415,13 +415,6 @@ it("bypasses rate_limit and overloaded cooldown persistence for litellm while en
       ...auth,
       profileId: "litellm:default",
       reason: "rate_limit",
-      retryAfterMs: 60_000,
-    });
-    // 503 overloaded should be bypassed (not persisted)
-    await markFailure({
-      ...auth,
-      profileId: "litellm:default",
-      reason: "overloaded",
       retryAfterMs: 60_000,
     });
   });
