@@ -588,7 +588,9 @@ describe("native Talk through the public OpenAI plugin registration", () => {
     });
   });
 
-  it("keeps legacy native data-channel and client transcript ownership unchanged", async () => {
+  it("keeps legacy native data-channel and client transcript ownership unchanged", async ({
+    signal,
+  }) => {
     await withNativePlugin(async ({ create, offer, invoke, broadcast }) => {
       const { result, socket } = await connectNativeSession({ create, offer }, false);
       socket.serverEvent(nativeTranscript("Client-owned speech"));
@@ -606,10 +608,9 @@ describe("native Talk through the public OpenAI plugin registration", () => {
       expect(transcriptEvents()).toHaveLength(1);
       upstream.runEmbeddedAgent.mockImplementation(nativeConsult("Legacy provider consultation."));
       socket.serverEvent(nativeDelegation("legacy-status", "Status?"));
-      // The consult runs as a typed chat turn, whose preparation loads cold in this fixture.
-      await vi.waitFor(
-        () => expect(socket.sent.join("\n")).toContain("Legacy provider consultation."),
-        { timeout: 5_000 },
+      await withinTest(
+        socket.waitForSent((frame) => frame.includes("Legacy provider consultation.")),
+        signal,
       );
       expect(upstream.runEmbeddedAgent).toHaveBeenCalledOnce();
     });
