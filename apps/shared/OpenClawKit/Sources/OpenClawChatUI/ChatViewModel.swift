@@ -46,6 +46,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var draftsBySession: [String: String] = [:]
     @ObservationIgnored
+    var savedReplyTargetsBySession: [String: OpenClawChatReplyTarget] = [:]
+    @ObservationIgnored
     var composerRevisionsBySession: [String: UInt64] = [:]
     @ObservationIgnored
     var savedDraftRevisionsBySession: [String: UInt64] = [:]

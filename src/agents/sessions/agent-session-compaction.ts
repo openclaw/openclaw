@@ -470,12 +470,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
       );
-      const tokensAfter = requestBudget
-        ? estimateCompactedRequestTokens(replacementMessages, {
-            ...requestBudget,
-            pendingTokens: 0,
-          })
-        : estimateContextTokens(replacementMessages).tokens;
+      const estimateTokensAfter = (messages: AgentMessage[]) =>
+        requestBudget
+          ? estimateCompactedRequestTokens(messages, {
+              ...requestBudget,
+              pendingTokens: 0,
+            })
+          : estimateContextTokens(messages).tokens;
+      const tokensAfter = estimateTokensAfter(replacementMessages);
       const assertCommitCurrent = () => {
         options.signal.throwIfAborted();
         const controller = isManual
@@ -503,12 +505,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const sessionContext = this.sessionManager.buildSessionContext();
       // Publish the committed replacement and accounting together after its receipt.
       this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages);
+      const committedTokensAfter = estimateTokensAfter(this.agent.state.messages);
       onContextReplaced?.(
-        tokensAfter,
+        committedTokensAfter,
         completedCompaction.tokensBefore,
         completedCompaction.details,
       );
-      return { entryId, tokensAfter };
+      return { entryId, tokensAfter: committedTokensAfter };
     });
     if (committed === undefined) {
       return { status: "aborted" };

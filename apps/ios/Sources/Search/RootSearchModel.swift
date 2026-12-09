@@ -41,6 +41,37 @@ struct RootSearchPage: Identifiable, Equatable {
     let target: RootSearchTarget
 }
 
+struct RootSearchPageResults {
+    private var query: String?
+    private var ids: [String] = []
+    private(set) var pages: [RootSearchPage] = []
+
+    mutating func update(
+        query: String,
+        base: @autoclosure () -> [RootSearchPage],
+        catalog: @autoclosure () -> [RootSearchPage])
+    {
+        let changedQuery = self.query != query
+        self.query = query
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            self.ids = []
+            self.pages = []
+            return
+        }
+        let base = base()
+        let catalog = catalog()
+        let ranked = RootSearchRanking.pages(base: base, catalog: catalog, query: query).map(\.id)
+        if changedQuery {
+            self.ids = ranked
+        } else {
+            let seen = Set(self.ids)
+            self.ids += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
+        }
+        let byID = Dictionary((base + catalog).lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.pages = self.ids.compactMap { byID[$0] }
+    }
+}
+
 struct RootSearchMessage: Identifiable, Equatable {
     let session: OpenClawChatSessionEntry
     let snippet: String

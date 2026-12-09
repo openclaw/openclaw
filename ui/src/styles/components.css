@@ -876,6 +876,16 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
+/* Let the shared host reserve the button’s computed width, including larger
+ * touch sizes. Pull it into the padding without covering the content. */
+openclaw-toast-host .app-toast > .app-toast__dismiss {
+  position: relative;
+  inset: auto;
+  flex: none;
+  margin-block: -8px -12px;
+  margin-inline-end: -8px;
+}
+
 .app-toast__dismiss::after {
   position: absolute;
   inset: -4px;
