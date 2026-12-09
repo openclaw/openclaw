@@ -554,7 +554,7 @@ describe("Code Mode agent-loop error recovery", () => {
     });
     const last = agent.state.messages.findLast((message) => message.role === "toolResult");
     expect(last?.content).toEqual([
-      { type: "text", text: expect.stringMatching(/\n\nProcess exited with code 7\.$/) },
+      { type: "text", text: "bg-done\n\nProcess exited with code 7." },
     ]);
   });
 

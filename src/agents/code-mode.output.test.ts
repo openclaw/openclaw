@@ -160,6 +160,9 @@ describe("Code Mode output provenance", () => {
         spill: { path: "/tmp/exec-full.txt", truncated: true },
       }),
     ).toBe("[earlier output omitted here; Full output: /tmp/exec-full.txt; file is partial]\ntail");
+    expect(await render({ truncated: true, prefix: "guest", payload: "KEEP" })).toBe(
+      '{"truncated":true,"prefix":"guest","payload":"KEEP"}',
+    );
     clearToolSearchCatalog(h.ctx);
   });
 

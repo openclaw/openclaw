@@ -284,8 +284,16 @@ function renderModelValue(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }
-  if (isRecord(value) && value.truncated === true && typeof value.prefix === "string") {
-    return `${value.prefix}\n… ${String(value.omittedBytes)} bytes cut; ${String(value.guidance)} …\n${String(value.suffix ?? "")}`;
+  if (
+    isRecord(value) &&
+    Object.keys(value).toSorted().join() === "guidance,omittedBytes,prefix,suffix,truncated" &&
+    value.truncated === true &&
+    typeof value.prefix === "string" &&
+    typeof value.suffix === "string" &&
+    typeof value.guidance === "string" &&
+    typeof value.omittedBytes === "number"
+  ) {
+    return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
   }
   if (
     isRecord(value) &&
@@ -294,7 +302,11 @@ function renderModelValue(value: unknown): string {
     "exitCode" in value
   ) {
     if (typeof value.output === "string") {
-      return value.output;
+      const footer = value.output.lastIndexOf("\n\nProcess ");
+      const note = /^\[earlier output (?:omitted here|was discarded)[^\n]*\]\n\n/u.exec(
+        value.output,
+      );
+      return `${note?.[0] ?? ""}${value.aggregated || "(no output)"}${footer < 0 ? "" : value.output.slice(footer)}`;
     }
     const spill = isRecord(value.spill) ? value.spill : undefined;
     const notes =
