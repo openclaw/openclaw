@@ -386,6 +386,9 @@ export function createRuntimeConfigCapability(
       editor?.flushFormChanges(reportFailure) ?? Promise.resolve(false),
     save: (options) =>
       invokeWrite("config.set", (loaded) => loaded.save(options), options?.canDispatch),
+    get retryBlockedByGateway() {
+      return editor?.retryBlockedByGateway ?? false;
+    },
     retry: () => invoke((loaded) => loaded.retry(), false),
     apply: () => invokeWrite("config.apply", (loaded) => loaded.apply()),
     openFile: () =>

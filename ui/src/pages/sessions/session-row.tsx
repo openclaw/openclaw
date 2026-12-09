@@ -168,7 +168,7 @@ export function SessionRow(props: SessionRowProps) {
   const agentId = createMemo(() => rowAgentId(row(), props.agentId));
   const creator = createMemo(() => {
     const actor = row().createdActor ?? row().owner?.actor;
-    return actor?.type === "human" ? actor : null;
+    return actor?.type === "human" && actor.id ? actor : null;
   });
   const factsId = createMemo(() => "session-facts-" + encodeURIComponent(row().key));
   const selected = createMemo(() => props.selectedKeys.has(row().key));
@@ -240,18 +240,14 @@ export function SessionRow(props: SessionRowProps) {
             when={props.selecting}
             fallback={
               <>
+                <Show when={creator()}>
+                  {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
+                </Show>
                 <SessionAgentAvatar
                   agentId={agentId()}
                   agents={props.agents}
                   agentIdentityById={props.agentIdentityById}
                 />
-                <Show when={creator()}>
-                  {(actor) => (
-                    <span class="session-row__creator">
-                      <SessionOwnerChip owner={actor()} attribution="created" />
-                    </span>
-                  )}
-                </Show>
               </>
             }
           >

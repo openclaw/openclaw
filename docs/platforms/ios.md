@@ -803,7 +803,7 @@ A wake that finds the node still connected skips the beacon while the last recor
 
 The app treats a background wake as successfully recorded only when the Gateway response includes `handled: true`. Older Gateways may acknowledge `node.event` with `{ "ok": true }`; that response is compatible but does not count as a durable last-seen update.
 
-Background refresh wakes are requested through the system BackgroundTasks scheduler whenever the app moves to the background, after a silent push that could not be applied, and again after each refresh run; iOS decides when they actually execute. They stop if Background App Refresh is turned off for OpenClaw in iOS Settings, leaving push and significant-location wakes.
+The app requests a background refresh when it moves to the background or cannot apply a silent push. A delivered refresh normally requests the next one. If you explicitly disconnect from the Gateway, a refresh delivered in that app session still finishes but does not request another until a new connection attempt begins. iOS decides when requests run. Turning off Background App Refresh for OpenClaw in iOS Settings stops these refreshes, but not push or significant-location wakes.
 
 Compatibility note:
 
