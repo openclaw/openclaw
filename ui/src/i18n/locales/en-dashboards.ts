@@ -37,7 +37,7 @@ const enDashboards = {
     noResultsTitle: "No dashboards match your search.",
     noResultsDescription: "Try another search or author.",
     actions: "Dashboard actions",
-    pinnedInBrowser: "Pinned to the sidebar in this browser",
+    pinnedToYourSidebar: "Pinned to your sidebar",
     pinToSidebar: "Pin to the sidebar",
     unpinFromSidebar: "Unpin from the sidebar",
   },

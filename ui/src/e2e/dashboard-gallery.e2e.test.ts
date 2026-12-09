@@ -87,6 +87,133 @@ async function searchDashboards(gallery: Locator, query: string) {
   await field.fill(query);
 }
 suite.define(() => {
+  it.each([
+    { width: 390, height: 844, touch: true },
+    { width: 1440, height: 900, touch: false },
+  ])(
+    "shows the pin only on the chosen same-name dashboard at rest at $width px",
+    async ({ width, height, touch }) => {
+      await suite.withPage(
+        { viewport: { width, height }, hasTouch: touch, isMobile: touch },
+        async ({ page }) => {
+          const secondKey = "agent:main:dashboard:22345678-90ab-cdef-1234-567890abcdef";
+          const first = { ...dashboardRows[0]!, hasBoard: true };
+          const sessions = [first, { ...first, key: secondKey }];
+          const pref = "ui.railShortcuts";
+          const initial = ["route:usage"];
+          const sharedDefault = ["route:plugins"];
+          const pinned = [...initial, "session-rail:" + secondKey];
+          const gateway = await installMockGateway(page, {
+            sessions,
+            authMethod: "trusted-proxy",
+            authMode: "trusted-proxy",
+            presenceUsers: [{ self: true, id: "gallery-user", name: "Gallery User" }],
+            featureMethods: ["board.get", "users.prefs.get", "users.prefs.set"],
+            methodResponses: {
+              "sessions.list": {
+                cases: [
+                  responseCase(
+                    { hasBoard: true },
+                    { ts: now, path: "", count: 2, defaults: {}, sessions },
+                  ),
+                ],
+              },
+              "board.get": { revision: 1, widgets: [], tabs: [] },
+              "config.get": {
+                hash: "gallery-pin",
+                config: { ui: { prefs: { sidebarEntries: sharedDefault } } },
+              },
+              "users.prefs.get": { status: "ok", entries: { [pref]: initial } },
+              "users.prefs.set": { status: "ok" },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "dashboards");
+          await gateway.waitForRequest("users.prefs.get");
+          const actions = (key: string) =>
+            page
+              .locator(`[data-dashboard-session="${key}"]`)
+              .getByRole("button", { name: "Dashboard actions", exact: true });
+          const activate = (control: Locator) => (touch ? control.tap() : control.click());
+          const target = actions(secondKey);
+          const sibling = actions(selectedSessionKey);
+          const menu = page.getByRole("menu");
+          const railEntries = () =>
+            page
+              .locator("openclaw-app-sidebar .sidebar-rail__pin")
+              .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-sidebar-entry")));
+          if (!touch) {
+            await expect.poll(railEntries).toEqual(initial);
+          }
+          const pinWrite = { entries: { [pref]: pinned } };
+          const afterPin = await gateway.deferNext("users.prefs.set", pinWrite);
+          await activate(target);
+          await activate(menu.getByRole("menuitem", { name: "Pin to the sidebar", exact: true }));
+          await menu.waitFor({ state: "hidden" });
+          const save = await gateway.waitForRequest("users.prefs.set", {
+            after: afterPin,
+            match: pinWrite,
+          });
+          expect(save.params).toMatchObject({ entries: { [pref]: pinned } });
+          await gateway.setMethodResponse("users.prefs.get", {
+            status: "ok",
+            entries: { [pref]: pinned },
+          });
+          await gateway.resolveDeferred("users.prefs.set", { status: "ok" });
+          await page.mouse.move(1, 1);
+          await page.getByRole("button", { name: "Display", exact: true }).focus();
+          const settled = await target.evaluate(async (button) => {
+            const wrapper = button.closest(".dashboard-card__actions")!;
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            });
+            await Promise.allSettled(wrapper.getAnimations().map((a) => a.finished));
+            return {
+              focused: wrapper.contains(document.activeElement),
+              hovered: button.closest("article")!.matches(":hover"),
+              opacity: getComputedStyle(wrapper).opacity,
+            };
+          });
+          expect(settled.focused).toBe(false);
+          if (!touch) {
+            expect(settled.hovered).toBe(false);
+          }
+          expect(settled.opacity).toBe("1");
+          expect(await target.locator(".dashboard-entry__pin svg").isVisible()).toBe(true);
+          expect(await target.getAttribute("aria-description")).toBe("Pinned to your sidebar");
+          expect(await sibling.locator(".dashboard-entry__pin").count()).toBe(0);
+          expect(await sibling.getAttribute("aria-description")).toBeNull();
+          if (!touch) {
+            await expect.poll(railEntries).toEqual(pinned);
+          }
+          const unpinWrite = { entries: { [pref]: initial } };
+          const afterUnpin = await gateway.deferNext("users.prefs.set", unpinWrite);
+          await activate(target);
+          await activate(
+            menu.getByRole("menuitem", { name: "Unpin from the sidebar", exact: true }),
+          );
+          await menu.waitFor({ state: "hidden" });
+          await gateway.waitForRequest("users.prefs.set", {
+            after: afterUnpin,
+            match: unpinWrite,
+          });
+          await gateway.setMethodResponse("users.prefs.get", {
+            status: "ok",
+            entries: { [pref]: initial },
+          });
+          await gateway.resolveDeferred("users.prefs.set", { status: "ok" });
+          expect(await target.locator(".dashboard-entry__pin").count()).toBe(0);
+          expect(await target.getAttribute("aria-description")).toBeNull();
+          expect(await sibling.locator(".dashboard-entry__pin").count()).toBe(0);
+          if (!touch) {
+            await expect.poll(railEntries).toEqual(initial);
+          }
+          expect(await gateway.getRequests("config.set")).toEqual([]);
+          expect(await gateway.getRequests("config.patch")).toEqual([]);
+        },
+      );
+    },
+  );
+
   it("keeps enlarged read failures legible inside a dashboard grid preview", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },

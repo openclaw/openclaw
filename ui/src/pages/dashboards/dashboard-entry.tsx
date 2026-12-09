@@ -142,8 +142,8 @@ function DashboardActions(props: {
         { "dashboard-entry__action-trigger--pinned": props.pinned },
       ]}
       triggerAttributes={{
-        title: t(props.pinned ? "dashboardsPage.pinnedInBrowser" : "dashboardsPage.actions"),
-        "aria-description": props.pinned ? t("dashboardsPage.pinnedInBrowser") : undefined,
+        title: t(props.pinned ? "dashboardsPage.pinnedToYourSidebar" : "dashboardsPage.actions"),
+        "aria-description": props.pinned ? t("dashboardsPage.pinnedToYourSidebar") : undefined,
       }}
       trigger={
         <>

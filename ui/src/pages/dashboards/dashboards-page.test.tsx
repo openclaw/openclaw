@@ -424,7 +424,7 @@ it("pins a dashboard to the sidebar rail from its card menu and unpins it again"
     "route:usage",
     `session-rail:${key}`,
   ]);
-  expect(trigger.getAttribute("aria-description")).toBe("Pinned to the sidebar in this browser");
+  expect(trigger.getAttribute("aria-description")).toBe("Pinned to your sidebar");
   const otherTrigger = container.querySelector<HTMLButtonElement>(
     `[data-dashboard-session="${otherKey}"] button[aria-label="Dashboard actions"]`,
   )!;
