@@ -164,7 +164,6 @@ function extractTitleFromMarkdown(body: string): string | undefined {
     if (node.type !== "heading" || node.depth !== 1) {
       continue;
     }
-    // Slice the original inline content so code spans and other markup keep their spelling.
     const start = node.children[0]?.position?.start.offset;
     const end = node.children.at(-1)?.position?.end.offset;
     if (start !== undefined && end !== undefined) {
