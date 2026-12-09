@@ -1190,6 +1190,29 @@ describe("qa mock openai server", () => {
     expect(unrelated).not.toContain("QA-COMPACTION-DURABLE-MARKER");
   });
 
+  it("finishes the compaction scenario only for the canonical write target", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replyFor = (call: Record<string, unknown>) =>
+      openAiReply(
+        server,
+        userInputs(
+          compactionPrompt,
+          call,
+          toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult)),
+        ),
+      );
+    expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const otherTarget = {
+      ...write,
+      arguments: JSON.stringify({
+        path: "other.txt",
+        content: "Replay safety: unsafe after write.\n",
+      }),
+    };
+    expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
+  });
+
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
     const input = userInputs(compactionPrompt, "Continue after compaction.");

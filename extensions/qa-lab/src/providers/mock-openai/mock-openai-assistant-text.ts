@@ -67,14 +67,27 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
 
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
 
-export function isCanonicalCompactionRetryWriteResult(toolOutput: string): boolean {
+export function isCanonicalCompactionRetryWriteResult(
+  toolOutput: string,
+  completedTool: {
+    completedToolName?: unknown;
+    completedToolArgs?: Record<string, unknown> | null;
+  },
+): boolean {
   if (
     /^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(toolOutput.trim())
   ) {
     return true;
   }
   const parsed = parseToolOutputJson(toolOutput);
-  if (!parsed || parsed.status !== "completed" || parsed.replaySafe !== false) {
+  if (
+    completedTool.completedToolName !== "write" ||
+    completedTool.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
+    completedTool.completedToolArgs.content !== "Replay safety: unsafe after write.\n" ||
+    !parsed ||
+    parsed.status !== "completed" ||
+    parsed.replaySafe !== false
+  ) {
     return false;
   }
   const result = asOptionalRecord(parsed.value);
