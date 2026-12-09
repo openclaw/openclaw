@@ -60,6 +60,8 @@ When the session has been compacted before, the previous checkpoint is **updated
 
 The most recent part of the conversation is not summarized at all. It stays after the checkpoint as it was, at least `keepRecentTokens` worth (20,000 tokens by default). Tool calls stay together with their results.
 
+Built-in compaction keeps messages appended to its active branch while the checkpoint is being generated, without another summary request. If earlier history is edited or the active branch changes, compaction stops rather than applying a stale checkpoint.
+
 ## Recovering older detail
 
 When the agent has the `sessions_search` and `sessions_history` tools, the checkpoint ends with a note telling it how to recover exact details from the saved conversation: search the current session with `sessions_search`, then read around the hit with `sessions_history`, including tool output. The agent is told not to guess.

@@ -10,7 +10,7 @@ export default {
     creating: "{store} is being created",
     creatingBody: "This takes a moment. It isn’t an empty store yet.",
     openFailed: "Couldn’t open this store",
-    openFailedBody: "Your store assignment hasn’t changed.",
+    openFailedBody: "This check didn’t request an assignment change.",
     filesMissing: "Its files or database are missing.",
     assignments: "Agent store assignments",
     store: "Knowledge store",
@@ -41,7 +41,7 @@ export default {
     states: {
       unprovisioned: "Created on first use",
       initializing: "Being created",
-      unavailable: "Couldn’t be opened",
+      unavailable: "Required store files aren’t available",
       recovery: "Needs recovery",
       empty: "Empty",
     },
@@ -80,7 +80,7 @@ export default {
     },
     useShared: {
       title: "Use a shared store for {agent}",
-      blocked: "Couldn’t be opened; needs recovery first.",
+      blocked: "OpenClaw can’t open this store. It needs recovery before you can select it.",
       unassigned: "No agents assigned",
       effect: "{agent} will use {store}.",
       effectMoved: "{agent} will use {store}. Nothing from {current} will be moved or merged.",
@@ -95,7 +95,8 @@ export default {
     useOwn: {
       title: "Use own store for {agent}",
       needsRecovery: "{agent}’s previous store needs recovery",
-      needsRecoveryBody: "It couldn’t be opened, so it can’t be resumed or replaced from here.",
+      needsRecoveryBody:
+        "OpenClaw can’t open the previous store. You can’t switch back to it or replace it here.",
       asLeft: "{store}, as it was left.",
       newBody: "Created on first authorized use. Viewing it here doesn’t create it.",
       keptOne: "Nothing in {store} is copied or removed; {agents} keeps using it.",
@@ -117,7 +118,7 @@ export default {
       changesValue: "Made by {agents} in chat. These pages only read.",
       live: "Live",
       watching: "Watching for changes · checked {time}",
-      watchUnavailable: "Change watching unavailable · checked {time}",
+      watchUnavailable: "OpenClaw can’t watch for store changes. Status checked at {time}.",
       notWatching: "Not watching · checked {time}",
       records: "Records",
       recordsValue: "{count} current",

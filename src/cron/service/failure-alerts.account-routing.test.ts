@@ -77,6 +77,7 @@ beforeEach(() => {
   setActivePluginRegistry(
     createTestRegistry([
       testPlugin("telegram", [], ["telegram", "tg"], "telegram:"),
+      testPlugin("slack", [], ["slack"]),
       testPlugin("googlechat", ["gchat", "google-chat"], ["googlechat", "google-chat", "gchat"]),
     ]),
   );
@@ -150,6 +151,55 @@ it("persists the account for the effective failure alert channel", async () => {
       );
       const stored = await readJob(fixture, job.id);
       expect.soft(stored?.failureAlert).toEqual(expected);
+      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
+    }
+  });
+});
+
+it("persists primary and failure account changes with the authorized definition", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "delivery-edit",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
+    } as const;
+    for (const [route, patch, accountId] of [
+      [{ channel: "telegram", to: "42" }, { channel: "slack", to: "C123" }, undefined],
+      [{ channel: "last", to: "tg:42" }, { to: "slack:C123" }, undefined],
+      [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+      [{ channel: "telegram", to: "42" }, { channel: "last" }, "tg-ops"],
+      [
+        { channel: "telegram", to: "42" },
+        { channel: "slack", to: "C123", accountId: "slack-ops" },
+        "slack-ops",
+      ],
+    ] as const) {
+      const delivery = { mode: "announce" as const, ...route, accountId: "tg-ops" };
+      const job = await fixture.cron.add(
+        makeCronJob({
+          id: crypto.randomUUID(),
+          delivery,
+          failureAlert: { channel: "telegram", accountId: "tg-ops" },
+        }),
+        { operatorSource },
+      );
+      const expected = { ...delivery, ...patch, accountId };
+      const failureAlert = { channel: "slack" };
+      const revision = resolveCronOperatorExecutionRevision({
+        ...job,
+        delivery: expected,
+        failureAlert,
+      });
+      await fixture.cron.update(
+        job.id,
+        { delivery: patch, failureAlert },
+        { operatorSource, operatorSourceExecutionRevision: revision },
+      );
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.delivery).toEqual(expected);
+      expect.soft(stored?.failureAlert).toEqual(failureAlert);
       expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
     }
   });

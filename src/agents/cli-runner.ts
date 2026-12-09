@@ -271,7 +271,8 @@ async function runPreparedCliAgentOwned(
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
-  let forkImages: ImageContent[] | undefined;
+  const forkImages = context.historyImages ?? context.forkImages;
+  let inspectedForkImages = forkImages;
   const promptForHooks = context.promptForHooks ?? params.prompt;
   const contextWindowFields = () => ({
     ...(context.contextWindowInfo?.tokens
@@ -439,7 +440,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            forkImages,
+            forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
             freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
@@ -747,10 +748,7 @@ async function runPreparedCliAgentOwned(
       });
     };
 
-    if (
-      (hasBeforeAgentRunHooks || context.forkImages?.length) &&
-      context.executionTarget.kind !== "node"
-    ) {
+    if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
       promptImages = await loadCliPromptImages({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
@@ -764,11 +762,16 @@ async function runPreparedCliAgentOwned(
       });
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
-      if (context.forkImages?.length) {
-        forkImages = selectCliForkImages(params.prompt, promptImages, context.forkImages);
+      if (forkImages?.length && (hasBeforeAgentRunHooks || hasLlmInputHooks)) {
+        const prompt = resolveCliSessionId(context.reusableCliSession)
+          ? params.prompt
+          : (context.openClawHistoryPrompt ?? params.prompt);
+        inspectedForkImages = selectCliForkImages(prompt, promptImages, forkImages);
       }
     }
-    const gateImages = forkImages?.length ? [...forkImages, ...(promptImages ?? [])] : promptImages;
+    const gateImages = inspectedForkImages?.length
+      ? [...inspectedForkImages, ...(promptImages ?? [])]
+      : promptImages;
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {

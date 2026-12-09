@@ -26,6 +26,7 @@ import {
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
@@ -36,6 +37,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
@@ -314,11 +316,44 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  // Naming needs only the accepted message, not a ready workspace or reply progress.
-  scheduleChatDashboardSessionTitle(
-    { admittedSessionId, agentId, cfg, context, request, sessionKey, storePath },
-    titleTurn.promise,
-  );
+  const titleScope = { agentId, cfg, context, sessionKey };
+  if (userTurn.titleInput) {
+    void userTurn.titleInput.then(({ anchor, message }) => {
+      if (anchor.sessionKey !== sessionKey) {
+        return;
+      }
+      const attachmentsByRef = new Map(
+        attachments.offloadedRefs.map((ref) => [
+          ref.mediaRef,
+          request.normalizedAttachments[ref.sourceIndex],
+        ]),
+      );
+      const normalizedAttachments =
+        readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
+          const attachment = url && attachmentsByRef.get(url);
+          return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
+        }) ?? [];
+      const rawMessage =
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (text) => text,
+        }) ?? "";
+      scheduleChatDashboardSessionTitle(
+        {
+          ...titleScope,
+          admittedSessionId: anchor.sessionId,
+          storePath: anchor.storePath,
+          request: { rawMessage, normalizedAttachments },
+        },
+        titleTurn.promise,
+      );
+    });
+  } else {
+    scheduleChatDashboardSessionTitle(
+      { ...titleScope, admittedSessionId, storePath, request },
+      titleTurn.promise,
+    );
+  }
   const dispatch = replyDispatch
     .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>
       measureDiagnosticsTimelineSpan(

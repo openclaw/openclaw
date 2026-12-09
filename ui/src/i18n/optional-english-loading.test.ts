@@ -307,7 +307,7 @@ it.each([false, true])(
     registerTemplateCreatorEnglish();
     expect(manager.t("templatesDraft.title")).toBe("Create template");
     expect(manager.t("templatesDraft.sendFailed")).toBe(
-      "Couldn’t start template creation. Try again.",
+      "OpenClaw created a private draft but couldn’t confirm the request to start creating the Template. Select Retry to request a new draft.",
     );
     expect(manager.t("templatesDraft.reviewTitle")).toBe("Vorlage prüfen");
     expect(manager.t("agentsHome.pinnedAgents")).toBe("Angeheftete Agenten");
