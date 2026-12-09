@@ -5,12 +5,21 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
+import { resolveAgentDir } from "../agents/agent-scope-config.js";
+import {
+  prepareLocalAiRouterCall,
+  resolveLocalAiModel,
+  sendLocalAiRouterCall,
+  type LocalAiModel,
+} from "../agents/llama-cpp-router.js";
 import { resolveLocalModelPolicy } from "../agents/local-model-policy.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../agents/model-auth-provider-config.js";
 import { resolveHealthUrl } from "../agents/provider-local-service-target.js";
 import {
   createConfiguredProviderLocalServiceAcquirer,
   DEFAULT_READY_TIMEOUT_MS,
+  leaseHealthyLocalAiModel,
+  type LocalAiLease,
 } from "../agents/provider-local-service.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveCandidateAgentRuntime } from "../agents/thinking-runtime.js";
@@ -21,11 +30,14 @@ import {
 } from "../config/model-provider-config.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readCurrentHostPowerSource } from "../infra/host-power.js";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
+  GuardedFetchRedirectError,
+  type GuardedFetchResult,
+} from "../infra/net/fetch-guard.js";
 import { getActiveManagedProxyLoopbackMode } from "../infra/net/proxy/active-proxy-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveSessionDispatchKind } from "../sessions/session-key-utils.js";
@@ -166,8 +178,15 @@ async function preload({
     return skip("a channel model route can choose the chat's model");
   }
   const provider = model && cfg.models?.providers?.[model.provider];
-  if (!model || !provider?.localService) {
+  const localAi =
+    model && !provider?.localService
+      ? resolveLocalAiModel(cfg, model.provider, model.model)
+      : undefined;
+  if (!model || !provider || (!provider.localService && !localAi)) {
     return skip("the model has no managed local server");
+  }
+  if (localAi && (sessionEntry?.authProfileOverride || pick?.authProfile)) {
+    return skip("the chat uses an auth profile of its own");
   }
   if (!isAllowedForOperator(operator, model)) {
     return skip("the caller's operator role cannot use the model");
@@ -191,7 +210,9 @@ async function preload({
   ) {
     return skip("another entry for the provider changes its server");
   }
-  if (!isLoopbackGatewayUrl(resolveHealthUrl(provider.localService, provider.baseUrl))) {
+  const healthUrl =
+    provider.localService && resolveHealthUrl(provider.localService, provider.baseUrl);
+  if (!localAi && (!healthUrl || !isLoopbackGatewayUrl(healthUrl))) {
     return skip("the local server's health check is not on this computer");
   }
   if (effective.request?.allowPrivateNetwork === false) {
@@ -199,11 +220,12 @@ async function preload({
   }
   const row = findConfiguredProviderModel(effective, model.provider, model.model);
   if (
-    !hasSyntheticLocalProviderAuthConfig({ cfg, provider: model.provider }) ||
-    effective.apiKey ||
-    effective.headers ||
-    Object.keys(effective.request ?? {}).some((option) => option !== "allowPrivateNetwork") ||
-    row?.headers
+    !localAi &&
+    (!hasSyntheticLocalProviderAuthConfig({ cfg, provider: model.provider }) ||
+      effective.apiKey ||
+      effective.headers ||
+      Object.keys(effective.request ?? {}).some((option) => option !== "allowPrivateNetwork") ||
+      row?.headers)
   ) {
     return skip("the provider sets credentials, headers or request options");
   }
@@ -217,24 +239,63 @@ async function preload({
   if (signal?.aborted) {
     return skip(gatewaySignal?.aborted ? "the Gateway is closing" : "the caller's access ended");
   }
-  const acquire = createConfiguredProviderLocalServiceAcquirer(() => cfg, { forChatPreload: true });
-  const lease = await acquire({ providerId: model.provider, baseUrl: provider.baseUrl }, signal);
-  if (!lease) {
-    return skip("the local server did not pass its health check");
+  const prepareAppRouterCall = localAi && appRouterCalls(getConfig, localAi, agentId);
+  let appLease: LocalAiLease | undefined;
+  let lease: Pick<LocalAiLease, "release"> | undefined;
+  if (localAi && prepareAppRouterCall) {
+    const leased = await leaseHealthyLocalAiModel(localAi, prepareAppRouterCall, signal);
+    if ("skip" in leased) {
+      return skip(leased.skip);
+    }
+    lease = appLease = leased.lease;
+  } else {
+    const acquire = createConfiguredProviderLocalServiceAcquirer(() => cfg, {
+      forChatPreload: true,
+    });
+    lease = await acquire({ providerId: model.provider, baseUrl: provider.baseUrl }, signal);
+    if (!lease) {
+      return skip("the local server did not pass its health check");
+    }
   }
+  let refused = false;
   try {
-    const router = provider.localService.args?.some(
-      (arg) => arg.split("=")[0] === "--models-preset",
-    );
-    if (
-      router &&
-      isLoopbackGatewayUrl(provider.baseUrl) &&
-      !(await loadRouterModel(provider, model.model, signal))
-    ) {
+    const managedRouter =
+      provider.localService?.args?.some((arg) => arg.split("=")[0] === "--models-preset") &&
+      isLoopbackGatewayUrl(provider.baseUrl)
+        ? managedRouterRequests(
+            provider.baseUrl,
+            provider.localService.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS,
+          )
+        : undefined;
+    const readRouter = prepareAppRouterCall
+      ? async (): Promise<RouterRequests> => {
+          const prepared = await prepareAppRouterCall();
+          if ("skip" in prepared) {
+            throw new Error(prepared.skip);
+          }
+          const { call } = prepared;
+          return {
+            timeoutMs: call.timeoutMs,
+            send: (route, init, stop) =>
+              sendLocalAiRouterCall(call, route, {
+                init,
+                signal: stop,
+                auditContext: "local-model-preload",
+                requireDirectLoopback: true,
+                onDispatch: () => appLease?.sent(call.authorization),
+              }),
+          };
+        }
+      : managedRouter && (async () => managedRouter);
+    if (readRouter && !(await loadRouterModel(readRouter, model.model, signal))) {
+      refused = true;
       return skip(`the router does not list ${model.model} yet; it loads with its first message`);
     }
+  } catch (error) {
+    refused = error instanceof RouterRefusedLoadError;
+    throw error;
   } finally {
-    lease.release();
+    lease.release(refused);
   }
   log.debug(`Local model preload finished: ${model.provider}/${model.model}`);
 }
@@ -266,6 +327,7 @@ function readPickedModel(
         entry: selection.agentRuntimeOverride
           ? { agentRuntimeOverride: selection.agentRuntimeOverride }
           : undefined,
+        authProfile: selection.authProfileOverride,
       }
     : undefined;
 }
@@ -282,46 +344,80 @@ function isAllowedForOperator(
   }
 }
 
+class RouterRefusedLoadError extends Error {}
+
+type RouterRequests = {
+  timeoutMs: number;
+  send: (
+    route: string,
+    init: RequestInit | undefined,
+    stop: AbortSignal,
+  ) => Promise<GuardedFetchResult>;
+};
+
+function appRouterCalls(getConfig: () => OpenClawConfig, localAi: LocalAiModel, agentId: string) {
+  return () => {
+    const now = getConfig();
+    return prepareLocalAiRouterCall(now, localAi, resolveAgentDir(now, agentId));
+  };
+}
+
+function managedRouterRequests(baseUrl: string, timeoutMs: number): RouterRequests {
+  return {
+    timeoutMs,
+    send: (route, init, stop) => {
+      const url = new URL(route, baseUrl);
+      return fetchConfiguredLocalOriginWithSsrFGuard({
+        url: url.href,
+        configuredLocalOriginBaseUrl: baseUrl,
+        policy: { allowedOrigins: [url.origin] },
+        maxRedirects: 0,
+        requireDirectLoopback: true,
+        signal: stop,
+        capture: false,
+        auditContext: "local-model-preload",
+        init,
+      });
+    },
+  };
+}
+
 async function loadRouterModel(
-  provider: ModelProviderConfig,
+  readRouter: () => Promise<RouterRequests>,
   modelId: string,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  const budgetMs = provider.localService?.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  const router = await readRouter();
+  const budgetMs = router.timeoutMs;
   const deadline = new AbortController();
   const timer = setTimeout(() => {
     deadline.abort(new Error(`the router did not load ${modelId} within ${budgetMs} ms`));
   }, budgetMs);
   const stop = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
-  const call = async (route: string, init?: RequestInit) => {
-    const url = new URL(route, provider.baseUrl);
-    const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-      url: url.href,
-      configuredLocalOriginBaseUrl: provider.baseUrl,
-      policy: { allowedOrigins: [url.origin] },
-      maxRedirects: 0,
-      requireDirectLoopback: true,
-      signal: stop,
-      capture: false,
-      auditContext: "local-model-preload",
-      init,
-    });
+  const call = async (requests: RouterRequests, route: string, init?: RequestInit) => {
+    const { response, release } = await requests.send(route, init, stop);
     await release();
     return response;
   };
   try {
-    const load = await call("/models/load", {
+    const load = await call(router, "/models/load", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: modelId }),
+    }).catch((error: unknown) => {
+      throw error instanceof GuardedFetchRedirectError
+        ? new RouterRefusedLoadError(error.message, { cause: error })
+        : error;
     });
     if (load.status === 404) {
       return false;
     }
     if (!load.ok && load.status !== 400) {
-      throw new Error(`the router answered HTTP ${load.status} to load ${modelId}`);
+      throw new RouterRefusedLoadError(
+        `the router answered HTTP ${load.status} to load ${modelId}`,
+      );
     }
-    const ready = await call(`/props?model=${encodeURIComponent(modelId)}`);
+    const ready = await call(await readRouter(), `/props?model=${encodeURIComponent(modelId)}`);
     if (!ready.ok) {
       throw new Error(`the router answered HTTP ${ready.status} while ${modelId} loaded`);
     }

@@ -9,7 +9,7 @@ import { prepareModelProviderLocalServiceHold } from "../../provider-local-servi
  * again once no approval is pending, with the same unload-time owner as the first hold.
  */
 export function holdEmbeddedAttemptLocalModel(attempt: {
-  model: Pick<Model, "provider" | "baseUrl">;
+  model: Pick<Model, "provider" | "baseUrl" | "id">;
   runId: string;
   sessionId?: string;
 }): () => void {

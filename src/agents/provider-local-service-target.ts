@@ -31,7 +31,7 @@ export type ConfiguredProviderLocalServiceTarget = Omit<
   "service" | "forChatPreload"
 >;
 
-export type ProviderLocalServiceLease = { release: () => void };
+export type ProviderLocalServiceLease = { release: () => void; dispatched?: () => void };
 
 export function configuredLocalService(
   provider: Pick<ModelProviderConfig, "localService" | "name">,

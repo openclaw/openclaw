@@ -121,7 +121,7 @@ export function createGatewayRunCleanup(
     }
     if (!isForegroundUpdateClosed()) {
       await settleResource("restart.close.provider-local-services", () =>
-        runtime.stopActiveManagedProviderLocalServices(),
+        runtime.stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true }),
       ).catch((error: unknown) => {
         cleanupFailed = true;
         logger.warn(`managed local service shutdown failed: ${formatErrorMessage(error)}`);

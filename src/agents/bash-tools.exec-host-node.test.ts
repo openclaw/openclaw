@@ -1588,7 +1588,7 @@ describe("executeNodeHostCommand", () => {
       localModelHolds.held = 0;
       localModelHolds.taken = 0;
       const endRun = holdEmbeddedAttemptLocalModel({
-        model: { provider: "local", baseUrl: "http://127.0.0.1:8080/v1" },
+        model: { provider: "local", id: "local-model", baseUrl: "http://127.0.0.1:8080/v1" },
         runId: run.runId,
         sessionId: run.sessionId,
       });
