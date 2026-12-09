@@ -112,8 +112,19 @@
   margin-bottom: var(--space-2);
 }
 
-.ocid-access__form .ocid-access__profile-select .settings-input {
-  width: 100%;
+.ocid-access__profile-select .picker-select__trigger {
+  height: auto;
+  min-height: 36px;
+  padding-block: 6px;
+}
+
+.ocid-access__profile-select .picker-select__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ocid-access__profile-select .picker-select__chevron {
+  margin-inline-start: auto;
 }
 
 .ocid-access__invite-card,
@@ -686,6 +697,11 @@
 }
 
 @media (hover: none), (pointer: coarse) {
+  .ocid-access__profile-select .picker-select__trigger,
+  .ocid-access__profile-select .picker-select__option {
+    font-size: max(16px, var(--control-ui-text-sm));
+  }
+
   .ocid-access__row--member .ocid-access__person {
     padding-inline-end: 76px;
   }

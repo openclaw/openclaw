@@ -9,6 +9,9 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Access confirmation layout" });
 const longName = "Mira Example — integration review";
 const names = [longName, "Bo", "Mira" + "LongIdentity".repeat(8)];
+const alphaProfile =
+  "Mira Integration Review — Design Systems and Accessibility Coordinator — Alpha";
+const betaProfile = alphaProfile.replace(/Alpha$/, "Beta");
 
 async function expectContained(surface: Locator) {
   const overflow = await surface.evaluate((root) => {
@@ -40,6 +43,7 @@ suite.define(() => {
     await suite.withPage(
       {
         viewport: { width: 390, height: 844 },
+        hasTouch: true,
         colorScheme: "dark",
         serviceWorkers: "block",
         reducedMotion: "reduce",
@@ -131,6 +135,10 @@ suite.define(() => {
               },
               admin: false,
             },
+          ],
+          existingProfiles: [
+            { id: "profile-alpha", displayName: alphaProfile },
+            { id: "profile-beta", displayName: betaProfile },
           ],
           members: names.map((displayName, index) => ({
             accountId: "member-" + index,
@@ -298,6 +306,35 @@ suite.define(() => {
           }
         }
         await page.setViewportSize({ width: 390, height: 480 });
+        const profile = invite.getByRole("button", { name: /^Existing person on this claw:/ });
+        await profile.tap();
+        await page.getByRole("option", { name: alphaProfile, exact: true }).waitFor();
+        await page.keyboard.press("Escape");
+        await expect
+          .poll(() => profile.evaluate((button) => button === document.activeElement))
+          .toBe(true);
+        await profile.tap();
+        await page.getByRole("option", { name: betaProfile, exact: true }).tap();
+        const profileLabel = profile.locator(".picker-select__label");
+        await expect.poll(() => profileLabel.textContent()).toBe(betaProfile);
+        expect(
+          await profileLabel.evaluate((label) => {
+            const bounds = label.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const lines = [...range.getClientRects()];
+            return (
+              lines.length > 1 &&
+              lines.every(
+                (line) =>
+                  line.left >= bounds.left - 1 &&
+                  line.right <= bounds.right + 1 &&
+                  line.top >= bounds.top - 1 &&
+                  line.bottom <= bounds.bottom + 1,
+              )
+            );
+          }),
+        ).toBe(true);
         await page
           .getByRole("textbox", { name: "Email address to invite" })
           .fill("review@example.test");

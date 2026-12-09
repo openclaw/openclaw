@@ -1,5 +1,6 @@
-import { createSignal, For, latest, onSettled, Show } from "solid-js";
+import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import { Picker } from "../../components/solid/select-picker.tsx";
 import { roleText } from "./access-text.ts";
 import { RoleClassificationChangedError, type CreatedInvite } from "./invites.ts";
 import { Avatar } from "./people-avatar.tsx";
@@ -112,29 +113,30 @@ export function InviteForm(props: {
                 }
               }}
             >
-              <label class="ocid-access__profile-select">
+              <div class="ocid-access__profile-select">
                 <span>
                   Existing person on this claw <span class="ocid-access__hint">(optional)</span>
                 </span>
-                <select
-                  class="settings-input"
-                  aria-label="Existing person on this claw"
+                <Picker
+                  label="Existing person on this claw"
+                  describedBy="ocid-access-profile-hint"
                   value={existingProfileId()}
+                  options={[
+                    { value: "", label: "Create a new person" },
+                    ...(props.existingProfiles ?? []).map((profile) => ({
+                      value: profile.id,
+                      label: profile.displayName || profile.id,
+                    })),
+                  ]}
                   disabled={props.disabled}
-                  onChange={(event) => setExistingProfileId(event.currentTarget.value)}
-                >
-                  <option value="">Create a new person</option>
-                  <For each={props.existingProfiles ?? []} keyed={(profile) => profile.id}>
-                    {(profile) => (
-                      <option value={profile().id}>{profile().displayName || profile().id}</option>
-                    )}
-                  </For>
-                </select>
-                <span class="ocid-access__hint">
+                  searchable
+                  onChange={(id) => setExistingProfileId(id)}
+                />
+                <span id="ocid-access-profile-hint" class="ocid-access__hint">
                   They join as this person after you approve. Their existing conversations stay with
                   them.
                 </span>
-              </label>
+              </div>
               <input
                 ref={(element) => (emailInput = element)}
                 class="settings-input"

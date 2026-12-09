@@ -24,7 +24,7 @@ export function TestPicker(props: TestPickerProps) {
       <For each={props.options}>
         {(option) => (
           <option value={option.value} selected={option.value === props.value}>
-            {`${option.label} · ${option.description}`}
+            {option.description ? `${option.label} · ${option.description}` : option.label}
           </option>
         )}
       </For>
