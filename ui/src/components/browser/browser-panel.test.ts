@@ -398,7 +398,7 @@ describe("Browser panel", () => {
 
     expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
   });
-  it("explains disabled element inspection in the alert and action title", async () => {
+  it("directs disabled element inspection to page annotation", async () => {
     stubScreenshotMedia();
     const { client, request } = createBrowserPageClient("target-1");
     const { panel } = mountPanel({ client });
@@ -425,13 +425,16 @@ describe("Browser panel", () => {
     await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).toBeNull());
 
     const disabled = await inspect();
-    const copy = "Element inspection is turned off in OpenClaw.";
+    const copy =
+      "Element inspection is turned off in OpenClaw. Use Annotate page to mark an area instead.";
     expect({
       alert: panel.querySelector('.bp-note--error[role="alert"]')?.textContent,
       title: disabled.title,
       label: disabled.textContent,
       disabled: disabled.disabled,
     }).toEqual({ alert: copy, title: copy, label: "Inspect element", disabled: true });
+    await annotate(panel);
+    await waitForSolid(() => expect(panel.querySelector(".bp-annotatebar")).not.toBeNull());
   });
 
   describe("text entry", () => {
