@@ -1,3 +1,4 @@
+import type { AckReactionScope } from "../channels/ack-reactions.js";
 import type { ReactionLevel } from "../utils/reaction-level.js";
 import type {
   ChannelPreviewStreamingConfig,
@@ -75,6 +76,8 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
   TelegramPreviewStreamingConfig
 > &
   ChannelReactionConfig<"off" | "own" | "all", ReactionLevel, string> & {
+    /** When to send ack reactions for this Telegram account. Overrides messages.ackReactionScope. */
+    ackReactionScope?: AckReactionScope;
     /** Post a room-specific introduction when joining a group. Default: true. */
     joinIntro?: boolean;
     /** Telegram-native exec approval delivery + approver authorization. */

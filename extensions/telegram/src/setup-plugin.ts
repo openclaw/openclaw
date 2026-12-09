@@ -44,6 +44,7 @@ export function createTelegramSetupPluginBase(params: {
         // These settings are captured at ingress/turn admission. Transport and
         // native command registration keep the channel-wide restart fallback.
         ...[
+          "ackReactionScope",
           "dmPolicy",
           "allowFrom",
           "groupAllowFrom",

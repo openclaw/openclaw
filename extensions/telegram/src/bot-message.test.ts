@@ -1,10 +1,15 @@
 // Telegram tests cover bot message plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
-import { createTelegramMessageProcessor } from "./bot-message.js";
+import {
+  createTelegramMessageProcessor,
+  resolveTelegramMessageTurnSettings,
+} from "./bot-message.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   runWithTelegramUpdateProcessingFrame,
@@ -265,6 +270,30 @@ describe("telegram bot message processor", () => {
         textLimit: 3000,
       }),
     );
+  });
+
+  it.each([
+    ["messages for an account without overrides", {}, "bot-a", "all"],
+    ["the account over messages", {}, "bot-b", "group-mentions"],
+    ["the channel over messages", { ackReactionScope: "direct" }, "bot-a", "direct"],
+    ["the account over the channel", { ackReactionScope: "direct" }, "bot-b", "group-mentions"],
+  ] as const)("resolves ack reaction scope from %s", (_source, channel, accountId, expected) => {
+    const cfg: OpenClawConfig = {
+      messages: { ackReactionScope: "all" },
+      channels: {
+        telegram: {
+          ...channel,
+          accounts: { "bot-a": {}, "bot-b": { ackReactionScope: "group-mentions" } },
+        },
+      },
+    };
+    const settings = resolveTelegramMessageTurnSettings({
+      accountId,
+      cfg,
+      telegramCfg: mergeTelegramAccountConfig(cfg, accountId),
+      opts: {},
+    });
+    expect(settings.ackReactionScope).toBe(expected);
   });
 
   it.each([true, false])(

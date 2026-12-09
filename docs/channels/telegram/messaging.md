@@ -223,7 +223,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   </Accordion>
 
   <Accordion title="Ack reactions">
-    `ackReaction` sends an acknowledgement emoji while OpenClaw processes an inbound message. `messages.ackReactionScope` decides *when* it is sent.
+    `ackReaction` sends an acknowledgement emoji while OpenClaw processes an inbound message. `ackReactionScope` decides *when* it is sent.
 
     **Emoji resolution order:**
 
@@ -234,9 +234,14 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     Telegram expects a unicode emoji (for example "👀"); use `""` to disable the reaction for a channel or account.
 
-    **Scope (`messages.ackReactionScope`, default `"group-mentions"`; no Telegram-account or Telegram-channel override):**
+    **Scope resolution order:**
 
-    `all` (DMs + groups, including ambient room events), `direct` (DMs only), `group-all` (every group message except ambient room events, no DMs), `group-mentions` (groups when the bot is mentioned; **no DMs** — default), `off` / `none` (disabled).
+    - `channels.telegram.accounts.<accountId>.ackReactionScope`
+    - `channels.telegram.ackReactionScope`
+    - `messages.ackReactionScope`
+    - default `"group-mentions"`
+
+    Values: `all` (DMs + groups, including ambient room events), `direct` (DMs only), `group-all` (every group message except ambient room events, no DMs), `group-mentions` (groups when the bot is mentioned; **no DMs** — default), `off` / `none` (disabled).
 
     <Note>
     The default scope (`group-mentions`) does not fire ack reactions in DMs or ambient room events. Use `direct` or `all` for DMs; only `all` acknowledges ambient room events. Changes follow [hot reload](/gateway/configuration/hot-reload) and apply to subsequent messages. Each assembled turn keeps its captured value.

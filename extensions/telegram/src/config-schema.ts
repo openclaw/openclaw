@@ -258,6 +258,9 @@ const TelegramAccountSchemaBase = z
       reactionLevels: ["off", "ack", "minimal", "extensive"],
       ackReaction: z.string().optional(),
     }),
+    ackReactionScope: z
+      .enum(["group-mentions", "group-all", "direct", "all", "off", "none"])
+      .optional(),
     linkPreview: z.boolean().optional(),
     silentErrorReplies: z.boolean().optional(),
     errorPolicy: TelegramErrorPolicySchema,
