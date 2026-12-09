@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import GRDB
 
@@ -6,7 +7,25 @@ public enum OpenClawChatImageVariant: Int, Sendable {
 }
 
 public enum OpenClawChatImageUpdate: Sendable {
-    case image(OpenClawChatMediaData, replacing: Bool = false), removed, unavailable
+    case image(CGImage, replacing: Bool = false), removed, unavailable
+
+    public static func decoded(
+        _ media: OpenClawChatMediaData,
+        for variant: OpenClawChatImageVariant,
+        replacing: Bool = false) async -> Self
+    {
+        let maxPixelSize = switch variant {
+        case .thumbnail: 480
+        case .intermediate: ChatMediaImageDecoder.maximumThumbnailPixels
+        case .original: ChatImageViewerItem.maximumPixelSize
+        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize) else {
+                return Self.unavailable
+            }
+            return Self.image(pixels, replacing: replacing)
+        }.value
+    }
 }
 
 public protocol OpenClawChatImageTransport: Sendable {

@@ -159,16 +159,8 @@ struct ChatMessagePhotoStack: View {
         if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
             guard !Task.isCancelled else { return }
             switch update {
-            case let .image(media, _):
-                let decoded = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
-                    media.data,
-                    maxPixelSize: 480) }.value
-                guard !Task.isCancelled else { return }
-                guard let decoded else {
-                    self.markPreviewUnavailable(page)
-                    return
-                }
-                self.previews[page.previewID] = decoded
+            case let .image(pixels, _):
+                self.previews[page.previewID] = UIImage(cgImage: pixels)
                 self.removedPreviews.remove(id)
                 self.failedPreviews.remove(id)
             case .removed: self.removePreview(id)
@@ -191,7 +183,7 @@ struct ChatMessagePhotoStack: View {
             self.previews[page.previewID] = preview
             self.failedPreviews.remove(id)
         } else {
-            self.failedPreviews.insert(id)
+            self.markPreviewUnavailable(page)
         }
     }
 

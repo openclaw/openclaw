@@ -31,7 +31,15 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
             }
         }
         guard !Task.isCancelled else { return }
-        if let cached { await receive(.image(cached)) }
+        if let stored = cached {
+            let update = await OpenClawChatImageUpdate.decoded(stored, for: variant)
+            guard !Task.isCancelled else { return }
+            if case .image = update {
+                await receive(update)
+            } else {
+                cached = nil
+            }
+        }
         guard let route = await self.gateway.currentRoute(),
               let gatewayID = await self.gateway.currentGatewayID(ifCurrentRoute: route)
         else {
@@ -47,18 +55,21 @@ extension IOSGatewayChatTransport: OpenClawChatImageTransport {
                 etag: cached?.etag,
                 route: route,
                 gatewayID: gatewayID)
+            let differs = cached?.data != media.data
+            let replacing = cached != nil && cachedVariant == actualVariant && differs
+            let update: OpenClawChatImageUpdate? = differs
+                ? await .decoded(media, for: variant, replacing: replacing) : nil
             guard !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
             let current = await self.imageCacheProvider?()
             guard current?.gatewayID == context?.gatewayID, current?.binding == context?.binding,
                   current?.cache === context?.cache else { return }
-            let differs = cached?.data != media.data
-            let replacing = cached != nil && cachedVariant == actualVariant && differs
+            if case .unavailable? = update { throw IOSMediaArtifactLoader.LoadError.invalidResponse }
             if let context, let key = key(actualVariant),
                cachedVariant != actualVariant || cached?.etag != media.etag || differs
             {
                 try? await context.cache.storeMedia(media, for: key, replacing: replacing)
             }
-            if !Task.isCancelled, differs { await receive(.image(media, replacing: replacing)) }
+            if !Task.isCancelled, let update { await receive(update) }
         } catch is CancellationError {
             return
         } catch {

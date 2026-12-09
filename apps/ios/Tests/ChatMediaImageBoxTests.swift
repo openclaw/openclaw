@@ -482,10 +482,16 @@ struct ChatMediaImageBoxTests {
                 return .data(OpenClawChatMediaData(data: Self.png, mimeType: "image/png"))
             })
         let controller = UIHostingController(rootView: view)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = controller
         window.makeKeyAndVisible()
-        defer { window.isHidden = true }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
 
         let waiting = Self.height(of: controller)
         release.continuation.yield()
@@ -537,7 +543,7 @@ final class TranscriptImageShareTests: XCTestCase {
             resolveWidgetResource: { _, _ in nil },
             loadMedia: { _, _, _ in nil },
             displayImage: { _, _, receive in
-                await receive(.image(.init(data: data, mimeType: "image/png")))
+                await receive(.decoded(.init(data: data, mimeType: "image/png"), for: .intermediate))
                 handled.fulfill()
                 return true
             })))
@@ -563,7 +569,7 @@ final class TranscriptImageShareTests: XCTestCase {
             index: 0,
             thumbnail: nil,
             display: { _, _, receive in
-                await receive(.image(.init(data: Data([0, 1, 2]), mimeType: "image/png")))
+                await receive(.decoded(.init(data: Data([0, 1, 2]), mimeType: "image/png"), for: .original))
                 handled.fulfill()
                 return true
             },
@@ -613,7 +619,7 @@ final class TranscriptImageShareTests: XCTestCase {
             },
             display: { id, variant, receive in
                 guard variant == .thumbnail, let cached = try? await cache.cachedMedia(key(id)) else { return false }
-                await receive(.image(cached))
+                await receive(.decoded(cached, for: variant))
                 if id == "first" {
                     waiting = true
                     for await _ in release.stream {
@@ -640,11 +646,11 @@ final class TranscriptImageShareTests: XCTestCase {
         format.scale = 1
         let size = CGSize(width: 1024, height: 768)
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        func rendition(_ color: UIColor) -> OpenClawChatImageUpdate {
-            .image(.init(data: renderer.pngData { context in
+        func rendition(_ color: UIColor) async -> OpenClawChatImageUpdate {
+            await .decoded(.init(data: renderer.pngData { context in
                 color.setFill()
                 context.fill(CGRect(origin: .zero, size: size))
-            }, mimeType: "image/png"))
+            }, mimeType: "image/png"), for: .original)
         }
         let items = (0..<5).map { ChatImageViewerItem(
             artifactId: "photo-\($0)",
@@ -665,7 +671,7 @@ final class TranscriptImageShareTests: XCTestCase {
             load: { _ in nil })
         viewer.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         viewer.view.layoutIfNeeded()
-        updates.continuation.yield(rendition(.red))
+        await updates.continuation.yield(rendition(.red))
         for _ in 0..<150 where viewer.chrome.shareImage == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -677,7 +683,7 @@ final class TranscriptImageShareTests: XCTestCase {
         let scale = scroll.zoomScale
         XCTAssertGreaterThan(scale, scroll.minimumZoomScale)
         let offset = scroll.contentOffset
-        updates.continuation.yield(rendition(.green))
+        await updates.continuation.yield(rendition(.green))
         for _ in 0..<150 where viewer.chrome.shareImage === first {
             try await Task.sleep(for: .milliseconds(10))
         }

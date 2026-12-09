@@ -13,6 +13,10 @@ enum ChatMediaImageDecoder {
     static let composerPreviewShortSidePixels = 56 * 3
 
     static func decode(_ data: Data, maxPixelSize: Int = maximumThumbnailPixels) -> OpenClawPlatformImage? {
+        self.decodePixels(data, maxPixelSize: maxPixelSize).map(self.platformImage)
+    }
+
+    static func decodePixels(_ data: Data, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0
         else { return nil }
@@ -29,18 +33,20 @@ enum ChatMediaImageDecoder {
         let shortSide = min(width, height)
         let target = min(shortSide, self.composerPreviewShortSidePixels)
         let maxPixelSize = (max(width, height) * target + shortSide - 1) / shortSide
-        return self.decode(source, maxPixelSize: maxPixelSize)
+        return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
-    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> OpenClawPlatformImage? {
+    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private static func platformImage(_ cgImage: CGImage) -> OpenClawPlatformImage {
         #if canImport(AppKit)
         return NSImage(cgImage: cgImage, size: .zero)
         #elseif canImport(UIKit)
@@ -470,10 +476,7 @@ struct ChatMediaImageAttachment: View {
         if let display = self.gateway?.displayImage, await display(self.artifactId, .intermediate, { update in
             guard !Task.isCancelled else { return }
             switch update {
-            case let .image(media, _):
-                let decoded = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(media.data) }
-                    .value
-                self.displayDecodedImage(decoded)
+            case let .image(pixels, _): self.displayDecodedImage(UIImage(cgImage: pixels))
             case .removed: self.state = .removed
             case .unavailable: if !self.isLoaded { self.state = .unavailable }
             }

@@ -729,11 +729,8 @@ final class ChatImageViewerController: UIViewController,
         if let display, await display(id, .thumbnail, { [weak self] update in
             guard let self, !Task.isCancelled else { return }
             switch update {
-            case let .image(media, replacing):
-                let image = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
-                    media.data,
-                    maxPixelSize: 480) }.value
-                guard !Task.isCancelled, let image else { return }
+            case let .image(pixels, replacing):
+                let image = UIImage(cgImage: pixels)
                 self.loadedStripThumbnails[id] = image
                 self.pages[index]?.showPreview(image)
                 self.providedThumbnails.removeValue(forKey: id)
@@ -1006,13 +1003,9 @@ final class ChatImageViewerPageController: UIViewController {
             if let display, await display(artifactId, .original, { [weak self] update in
                 guard let self, !Task.isCancelled else { return }
                 switch update {
-                case let .image(media, replacing):
-                    let image = await Task.detached(priority: .userInitiated) { ChatMediaImageDecoder.decode(
-                        media.data,
-                        maxPixelSize: ChatImageViewerItem.maximumPixelSize) }.value
-                    guard !Task.isCancelled else { return }
-                    self.show(image)
-                    if image != nil, replacing { self.host?.onReplacement?(artifactId) }
+                case let .image(pixels, replacing):
+                    self.show(UIImage(cgImage: pixels))
+                    if replacing { self.host?.onReplacement?(artifactId) }
                 case .removed: self.host?.removeDisplayedImage(artifactId)
                 case .unavailable: if self.image == nil { self.showUnavailable() }
                 }
