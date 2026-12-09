@@ -62,3 +62,66 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   expect(current.current()?.binding).toEqual(bound?.binding);
   expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: null });
 });
+
+it("serializes competing owner writes and requires a reopened binding for recovery", async ({ state }) => {
+  state.applyEnv();
+  vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
+  const store = { read: readStoredClaw, write: writeStoredClaw };
+  const claw = await linkedClaw(store);
+  const devicePub = formatEd25519PublicKey(claw.device.publicKey);
+  const ml = ephemeralMlDsa87();
+  let currentAdmission = true;
+  const liveAdmission = {
+    connectionId: "competing-owner-writes",
+    assertCurrent() {
+      if (!currentAdmission) {
+        throw new Error("owner connection retired");
+      }
+    },
+  };
+  const prepared = await claw.authority.prepareIdentityUpgrade({
+    devicePub,
+    mlDsaPublicKey: bytesToBase64url(ml.publicKey),
+    operationId: "c".repeat(32),
+  }, liveAdmission);
+  const wire = await signedBridge87({
+    type: "MembershipChange", body: prepared.body, ed: claw.device,
+    ml: ml.privateKey, mlPublicKey: ml.publicKey,
+  });
+  currentAdmission = false;
+  await expect(claw.authority.submit(wire, "local_operator", liveAdmission)).rejects.toThrow("owner connection retired");
+  expect((await readStoredClaw())?.authority?.seq).toBe(1);
+  expect((await readStoredClaw())?.authority?.identity_key_sets).toBeUndefined();
+  expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: 42 });
+  currentAdmission = true;
+
+  const root = await deriveRootSigner(await decodeKit(claw.kit));
+  const now = Math.floor(Date.now() / 1000);
+  const cert = await signStatement("OwnerDeviceCert", { ...claw.cert.body, issued_at: now }, root);
+  const recertify = (seq: number) => signStatement("MembershipChange", {
+    claw_id: claw.clawId, seq, issued_at: now,
+    target: { op: "add_owner_device", cert },
+  }, root);
+  const competing = await recertify(2);
+  const [bound, conflict] = await Promise.all([
+    claw.authority.submit(wire, "local_operator", liveAdmission),
+    claw.authority.submit(competing, "local_operator", liveAdmission),
+  ]);
+  expect(bound).toMatchObject({ ok: true });
+  expect(conflict).toMatchObject({ ok: false, code: "seq_conflict" });
+  expect((await readStoredClaw())?.authority?.seq).toBe(2);
+  expect(await claw.authority.submit(await recertify(3), "local_operator", liveAdmission)).toMatchObject({ ok: true });
+  expect((await claw.authority.identityUpgradeStatus(devicePub, liveAdmission)).binding?.recovery).toBeUndefined();
+
+  await closeOpenClawStateDatabaseAsync();
+  const reopened = createOpenClawIdAuthority(store);
+  await reopened.load();
+  expect(await reopened.submit(await recertify(4), "local_operator", liveAdmission)).toMatchObject({ ok: true });
+  const recovered = await reopened.identityUpgradeStatus(devicePub, liveAdmission);
+  expect(recovered.binding?.recovery).toMatchObject({
+    binding_seq: 2, membership_seq: 4, store_id: recovered.storeId,
+    plan_digest: prepared.body.target.plan_digest,
+  });
+  expect(recovered.seq).toBe(4);
+  expect(recovered.binding?.floor).toBe("legacy1");
+});

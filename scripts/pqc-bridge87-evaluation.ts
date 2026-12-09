@@ -10,8 +10,9 @@ import {
   type Bridge87IdentityKeySet, type Bridge87MembershipBody, type Bridge87Signer,
 } from "../packages/openclaw-id-protocol/src/index.js";
 import { GATEWAY_CLIENT_NAMES, GATEWAY_CLIENT_MODES } from "../packages/gateway-protocol/src/client-info.js";
+import { ConnectErrorDetailCodes, readConnectErrorDetailCode } from "../packages/gateway-protocol/src/connect-error-details.js";
 import { createGatewayBridge87DeviceAuth } from "../src/gateway/bridge87-device-auth.js";
-import { GatewayClient } from "../src/gateway/client.js";
+import { GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
 
 type Plan = {
   authorized: boolean; candidateSourceCommit: string; sourceGraphReceiptSha256: string;
@@ -60,6 +61,22 @@ async function connect(bridge?: { signers: Bridge87Signer[]; privateKey: ReturnT
 const rpc = <T>(client: GatewayClient, action: string, input: Record<string, unknown> = {}) => client.request<T>("openclawId.authority", { action, ...input }, { timeoutMs: 30000 });
 const status = (client: GatewayClient) => rpc<Status>(client, "identity_upgrade_status", { devicePub });
 const assertIdentity = (current: Status) => { assert.equal(current.clawId, baseline.clawId); assert.equal(current.rootPub, baseline.rootPub); assert.match(current.storeId, /^[0-9a-f]{96}$/); };
+
+async function requireIdentityRefusal(bridge?: Parameters<typeof connect>[0]) {
+  let unexpected: GatewayClient;
+  try {
+    unexpected = await connect(bridge);
+  } catch (error) {
+    // A timeout, disconnect, unavailable Gateway or local signing error proves nothing
+    // about the server's identity floor. Require its correlated protocol response.
+    assert(isGatewayProtocolResponseError(error), "expected a Gateway response rejection");
+    assert.equal(error.code, "INVALID_REQUEST");
+    assert.equal(readConnectErrorDetailCode(error.details), ConnectErrorDetailCodes.DEVICE_AUTH_SIGNATURE_INVALID);
+    return { code: error.code, detailCode: readConnectErrorDetailCode(error.details) };
+  }
+  await unexpected.stopAndWait();
+  assert.fail("Gateway accepted an identity proof that should be refused");
+}
 
 if (phase === "inventory") {
   const client = await connect();
@@ -113,14 +130,10 @@ if (phase === "inventory") {
       } finally { await upgraded.stopAndWait(); }
     } finally { await client.stopAndWait(); }
   } else {
-    let legacyRejected = false;
-    try { const old = await connect(); await old.stopAndWait(); } catch { legacyRejected = true; }
-    assert.equal(legacyRejected, true, "old-only identity must fail after floor activation");
-    let redirectedRejected = false;
-    try { const redirected = await connect({ ...bridge, wrongHost: true }); await redirected.stopAndWait(); } catch { redirectedRejected = true; }
-    assert.equal(redirectedRejected, true);
+    const legacyRefusal = await requireIdentityRefusal();
+    const redirectedRefusal = await requireIdentityRefusal({ ...bridge, wrongHost: true });
     const client = await connect(bridge);
-    try { const current = await status(client); assertIdentity(current); assert.equal(current.binding?.floor, "bridge87"); assert.equal(current.binding?.digest, saved.after.binding.digest); await writeObservation({ current, legacyRejected, redirectedRejected, genuineGatewayConnect: true, compatibleRuntimeRecovery: phase === "verify-compatible-rollback", stagedCasesComplete: false }); }
+    try { const current = await status(client); assertIdentity(current); assert.equal(current.binding?.floor, "bridge87"); assert.equal(current.binding?.digest, saved.after.binding.digest); await writeObservation({ current, legacyRefusal, redirectedRefusal, genuineGatewayConnect: true, compatibleRuntimeRecovery: phase === "verify-compatible-rollback", stagedCasesComplete: false }); }
     finally { await client.stopAndWait(); }
   }
 }
