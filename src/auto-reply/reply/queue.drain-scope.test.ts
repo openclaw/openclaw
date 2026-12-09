@@ -169,7 +169,10 @@ it("applies quiet corrections across preparation deferral without changing consu
     undefined,
     history,
   );
-  const queued = createRun({ currentInboundContext: { text: context.text } }, { sessionKey: key });
+  const queued = createRun(
+    { prompt: "Which day is the delivery?", currentInboundContext: { text: context.text } },
+    { sessionKey: key },
+  );
   bindQueuedGroupHistory(queued, context.pendingGroupHistory);
   const operation = createReplyOperation({
     sessionKey: key,

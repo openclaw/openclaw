@@ -116,6 +116,7 @@ export function attachSteeringRuntimeContext(
   if (!context) {
     return;
   }
+  const timestamp = Date.now();
   let pending: CurrentInboundPromptContext | undefined = context;
   let runtimeContext: RuntimeContextCustomMessage | undefined;
   Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
@@ -124,6 +125,9 @@ export function attachSteeringRuntimeContext(
     value: () => {
       if (pending) {
         runtimeContext = createSteeringRuntimeContext(pending);
+        if (runtimeContext) {
+          runtimeContext.timestamp = timestamp;
+        }
         pending = undefined;
       }
       return runtimeContext;
