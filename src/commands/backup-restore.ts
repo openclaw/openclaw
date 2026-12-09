@@ -115,7 +115,6 @@ async function extractBackupArchive(
   let extractionError: Error | undefined;
   await tar.x({
     file: archivePath,
-    gzip: true,
     maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
     cwd: targetPath,
     // node-tar strict mode rejects on the first warning before queued writes drain.

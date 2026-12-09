@@ -34,3 +34,18 @@ fs.promises.open = async (...args: Parameters<typeof open>) => {
   }
   return handle;
 };
+const lstat = fs.lstatSync;
+fs.lstatSync = new Proxy(lstat, {
+  apply(target, receiver, args) {
+    const stats = process.env.OPENCLAW_PREPARED_TEST_STATS;
+    if (
+      stats &&
+      args[0] === path.join(process.env.OPENCLAW_PREPARED_TEST_WORKSPACE!, "source.txt") &&
+      fs.existsSync(stats)
+    ) {
+      fs.appendFileSync(stats, "stat\n");
+    }
+    return Reflect.apply(target, receiver, args);
+  },
+});
+syncBuiltinESMExports();

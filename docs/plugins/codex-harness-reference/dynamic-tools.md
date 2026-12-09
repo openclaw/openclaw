@@ -102,6 +102,63 @@ the full tool payload.
 For supported checks before inference, see
 [Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
 
+## Direct tools for a strict endpoint
+
+Some Responses servers reject an entire request if it contains Codex's grammar-format
+code-mode tool. Set `plugins.entries.codex.config.appServer.directToolEndpoints` to the
+**native inference base URL** of each affected server, not the app-server WebSocket URL.
+For example, if the Codex app-server has these providers in its native `config.toml`:
+
+```toml
+[model_providers.strict]
+name = "Strict Responses server"
+base_url = "http://127.0.0.1:8000/strict/v1"
+wire_api = "responses"
+
+[model_providers.permissive]
+name = "Permissive Responses server"
+base_url = "http://127.0.0.1:8000/permissive/v1"
+wire_api = "responses"
+```
+
+Opt in only the strict server in OpenClaw:
+
+```json5
+{
+  plugins: {
+    entries: {
+      codex: {
+        config: {
+          appServer: { directToolEndpoints: ["http://127.0.0.1:8000/strict/v1"] },
+        },
+      },
+    },
+  },
+}
+```
+
+On a fresh eligible thread, OpenClaw requests code mode off and sends its allowed
+functions directly. The native shell, approval policy and hooks stay in place.
+The same model on the permissive server keeps its normal code mode and searchable
+tools, even if Codex does not list the model. OpenClaw matches the provider Codex
+will use, including a provider pinned by managed requirements. Matching includes
+scheme, port and path; a trailing slash is ignored. Omit the setting or use an empty list to leave
+all endpoints unchanged. This option does not contact the named URLs or grant a
+model, provider or tool access. Codex can still enforce its own model tool mode.
+
+A ChatGPT sign-in keeps its usual tools when Codex uses that account for inference.
+If a custom provider supplies its own bearer, its opted-in endpoint can use direct tools
+instead. Prefer the native provider's `env_key`: OpenClaw can identify that setting without
+reading the key. If it cannot tell whether a literal bearer overrides the login (for example,
+when managed requirements supply the token), it keeps the signed-in behavior.
+
+Code-mode-only and supervised turns keep their existing policy. This includes
+canonical descendants: their first turn runs on the supervision connection after
+the fork is unloaded. Use an ordinary managed conversation for a strict endpoint.
+A side fork that inherits deferred or unverified declarations cannot switch them to direct functions. On a
+strict endpoint that fork can still get the grammar error. Let outstanding work
+finish and use a new ordinary thread rather than changing the parent's tools in place.
+
 ## Protected conversation continuity
 
 While native work protects a thread, OpenClaw retains its accepted tool declarations.

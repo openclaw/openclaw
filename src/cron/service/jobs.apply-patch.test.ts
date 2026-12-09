@@ -189,6 +189,34 @@ describe("applyJobPatch delivery merge", () => {
     },
   );
 
+  it.each([
+    [{ to: "-1002222222222" }, undefined],
+    [{ to: "-1002222222222", threadId: 42 }, 42],
+    [{ to: "-1001111111111" }, 41],
+  ] as const)(
+    "keeps failure topics with their recipient after %j",
+    (failureDestination, threadId) => {
+      const job = makeJob({
+        delivery: {
+          mode: "none",
+          failureDestination: { channel: "telegram", to: "-1001111111111", threadId: 41 },
+        },
+      });
+
+      applyJobPatch(job, { delivery: { failureDestination } });
+
+      const stored = projectCronJobThroughStorageCodec(job);
+      expect(stored.delivery?.failureDestination?.threadId).toBe(threadId);
+      expect(resolveFailureDestination(stored)).toEqual({
+        mode: "announce",
+        channel: "telegram",
+        to: failureDestination.to,
+        accountId: undefined,
+        ...(threadId === undefined ? {} : { threadId }),
+      });
+    },
+  );
+
   it("keeps unspecified failure destination fields inheriting global defaults", () => {
     const job = makeJob();
 

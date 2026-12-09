@@ -47,6 +47,7 @@ extension OpenClawChatViewModel {
     var retainedTranscriptPresentation: [OpenClawChatMessage] {
         // Queued rows need their durable outbox status, which the new owner restores itself.
         self.transcriptMessages.filter { self.outboxCommandIDsByMessageID[$0.id] == nil }
+            .map(\.retiringPrivateCommandDisplay)
     }
 
     func canRetainTranscriptPresentation(
@@ -191,12 +192,10 @@ extension OpenClawChatViewModel {
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
-        let scope = self.outboxBranchScope(for: session)
-        let tip = messages.reversed().compactMap {
-            ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID)
-        }.first
-        guard transcriptCache != nil || (outbox != nil && scope != nil && tip != nil) else { return }
-        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope {
+        let scope = outbox == nil ? nil : self.outboxBranchScope(for: session)
+        let tip = scope == nil ? nil : Self.transcriptLeafEntryID(in: messages)
+        guard transcriptCache != nil || tip != nil else { return }
+        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
             Task { await outbox.branchState(for: scope) }
         } else {
             nil
@@ -210,7 +209,7 @@ extension OpenClawChatViewModel {
                 await transcriptCache.storeCanonicalTranscript(
                     sessionKey: session.key,
                     agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID),
-                    messages: messages,
+                    messages: messages.map(\.retiringPrivateCommandDisplay),
                     canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
             }
             if let outbox,
@@ -225,6 +224,15 @@ extension OpenClawChatViewModel {
                     for: scope)
             }
         }
+    }
+
+    private static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
+        for message in messages.reversed() {
+            if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
+                return entryID
+            }
+        }
+        return nil
     }
 
     func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {
@@ -284,17 +292,19 @@ extension OpenClawChatViewModel {
             }
         }
         guard messages.isEmpty, !hasAppliedLiveHistory else { return }
-        Task { [weak self] in
-            let cached = await transcriptCache.loadTranscript(
-                sessionKey: session.key,
-                agentID: Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID))
-            guard let self, !cached.isEmpty else { return }
-            guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else {
-                return
-            }
-            self.replaceMessages(cached)
-            self.isShowingCachedTranscript = true
+        let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
+        // The cache owns the read; it need not wait for another main-actor turn to start.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let cached = await transcriptCache.loadTranscript(sessionKey: session.key, agentID: agentID)
+            guard !cached.isEmpty else { return }
+            await self?.paintCachedTranscript(cached, session: session)
         }
+    }
+
+    private func paintCachedTranscript(_ cached: [OpenClawChatMessage], session: SessionSnapshot) {
+        guard self.isCurrentSession(session), !self.hasAppliedLiveHistory, self.messages.isEmpty else { return }
+        self.replaceMessages(cached)
+        self.isShowingCachedTranscript = true
     }
 
     static func transcriptCacheAgentID(sessionKey: String, agentID: String?) -> String? {

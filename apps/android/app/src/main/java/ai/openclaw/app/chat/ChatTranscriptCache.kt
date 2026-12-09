@@ -424,7 +424,7 @@ class RoomChatTranscriptCache internal constructor(
         .mapNotNull { message ->
           val role = normalizeVisibleChatMessageRole(message.role) ?: return@mapNotNull null
           val content =
-            message.content.mapNotNull { part ->
+            (message.privateCommandRedactedContent ?: message.content).mapNotNull { part ->
               val isImage = part.type == "image"
               when {
                 part.type == "text" && !part.text.isNullOrBlank() -> {

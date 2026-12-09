@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import {
   isSubagentSessionKey,
   resolveSubagentCapabilities,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -18,6 +17,7 @@ import {
   type PreparedSessionSourceAssertion,
 } from "openclaw/plugin-sdk/session-binding-runtime";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 type ExecHost = "sandbox" | "gateway" | "node";
 type ExecTarget = "auto" | ExecHost;
@@ -54,7 +54,7 @@ type RunPolicyOptions = {
   sandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
 };
 
-function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPolicyOptions) {
+function resolveRunPolicyParams(params: CodexRunAttemptParams, options: RunPolicyOptions) {
   return {
     config: params.config,
     requesterFacts: params.preparedWebSearchPolicy?.requesterFacts,
@@ -74,7 +74,7 @@ function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPo
 }
 
 export function prepareCodexNativeExecutionPolicyForRun(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: RunPolicyOptions = {},
 ): Promise<PreparedCodexNativeExecutionPolicy> {
   return prepareCodexNativeExecutionPolicy(resolveRunPolicyParams(params, options));
@@ -85,7 +85,7 @@ export async function prepareCodexNativeExecutionPolicy(
   params: Omit<Parameters<typeof resolveCodexNativeExecutionPolicy>[0], "sessionEntry"> & {
     sessionEntry?: SessionEntry | null;
     requesterFacts?: NonNullable<
-      EmbeddedRunAttemptParams["preparedWebSearchPolicy"]
+      CodexRunAttemptParams["preparedWebSearchPolicy"]
     >["requesterFacts"];
   },
 ): Promise<PreparedCodexNativeExecutionPolicy> {

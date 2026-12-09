@@ -7,13 +7,16 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import { formatContextJsonBlock, selectInboundHistoryContext } from "./channel-prompt-context.js";
+import { resolvePromptHistoryLimit } from "./history-limit.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
@@ -25,6 +28,7 @@ import {
   sanitizeTranscriptText,
   truncateBodyHeadTail,
 } from "./inbound-meta.text.js";
+import type { QueuedGroupHistory } from "./queue/types.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
 export const OPTIONAL_CURRENT_MESSAGE_MARKER =
@@ -117,6 +121,18 @@ export function refreshActiveGoalContext(
   return {
     ...context,
     text: refreshedText,
+    ...(context.participationAssessed
+      ? {
+          participationAssessed: {
+            ...context.participationAssessed,
+            text: refreshActiveGoalContextText(
+              context.participationAssessed.text,
+              injectedGoals,
+              activeGoalContext,
+            ),
+          },
+        }
+      : {}),
     ...(refreshedResumableText !== undefined
       ? { resumableText: refreshedResumableText || undefined }
       : {}),
@@ -307,7 +323,8 @@ export function buildInboundUserContext(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
   sessionEntry?: SessionEntry,
-): { text: string; hasHistory: boolean } {
+  pending?: GetReplyOptions["pendingGroupHistory"],
+): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
   const blocks: string[] = [];
   let hasHistory = false;
   const appendJsonContext = (label: string, payload: unknown) => {
@@ -324,8 +341,12 @@ export function buildInboundUserContext(
   const messageId = normalizePromptMetadataString(ctx.MessageSid);
   const messageIdFull = normalizePromptMetadataString(ctx.MessageSidFull);
   const resolvedMessageId = messageId ?? messageIdFull;
-  const timestampStr = formatConversationTimestamp(ctx.Timestamp, envelope);
-  const { boundedHistory, historyLabel, truncated } = selectInboundHistoryContext(ctx);
+  const senderTimeZone = resolveReportedTimeZone(ctx.SenderTimeZone);
+  const timestampStr = formatConversationTimestamp(
+    ctx.Timestamp,
+    senderTimeZone ? { ...envelope, timezone: senderTimeZone } : envelope,
+  );
+  const { boundedHistory, historyLabel, truncated, limit } = selectInboundHistoryContext(ctx);
   const replyChainPayload =
     ctx.ReplyChain?.flatMap((entry) => {
       const rawBody = sanitizePromptBody(entry.body);
@@ -428,6 +449,8 @@ export function buildInboundUserContext(
         ? senderIdentity
         : undefined,
     timestamp: timestampStr,
+    sender_time_zone:
+      senderTimeZone ?? (!isDirect || ctx.SenderTimeZone === null ? null : undefined),
     source_modality: resolveInboundSourceModality(ctx),
     group_subject: normalizePromptMetadataString(ctx.GroupSubject),
     group_channel: normalizePromptMetadataString(ctx.GroupChannel),
@@ -536,8 +559,25 @@ export function buildInboundUserContext(
     });
   }
 
+  // Only the channel's exact admitted window is transferable, never a transcript projection.
+  const window = pending && Math.min(limit, resolvePromptHistoryLimit(pending.limit, 0));
+  const pendingGroupHistory: QueuedGroupHistory | undefined =
+    pending &&
+    window &&
+    !chatWindowCoversHistory &&
+    pending.rowCount === (ctx.InboundHistory?.length ?? 0) &&
+    (ctx.InboundHistory ?? []).every((entry) => pending.senders.has(entry))
+      ? {
+          owner: pending.owner,
+          key: pending.key,
+          includesSender: pending.includesSender,
+          own: [],
+          carried: [],
+          spare: Math.max(0, window - boundedHistory.length),
+        }
+      : undefined;
   if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
-    const historyLines = boundedHistory.flatMap((entry) => {
+    const historyLines = boundedHistory.flatMap((entry, index) => {
       const mediaTypes = [
         ...new Set(
           entry.media?.flatMap((media) => {
@@ -556,6 +596,15 @@ export function buildInboundUserContext(
         },
         envelope,
       );
+      if (
+        line &&
+        pendingGroupHistory &&
+        pending &&
+        window &&
+        index >= boundedHistory.length - window
+      ) {
+        pendingGroupHistory.own.push({ line, senderIds: pending.senders.get(entry)! });
+      }
       return line ? [line] : [];
     });
     if (historyLines.length > 0) {
@@ -573,5 +622,9 @@ export function buildInboundUserContext(
     blocks.push(currentMessageContext);
   }
 
-  return { text: blocks.join("\n\n"), hasHistory };
+  return {
+    text: blocks.join("\n\n"),
+    hasHistory,
+    ...(pendingGroupHistory && { pendingGroupHistory }),
+  };
 }

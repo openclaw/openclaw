@@ -21,6 +21,9 @@ export function resolveChatSlashCommandArgOptions(
   command: SlashCommandDef,
   props: ChatComposerProps,
 ): string[] {
+  if (command.key === "usage") {
+    return ["", ...(command.argOptions ?? [])];
+  }
   if (command.key !== "think") {
     return command.argOptions ?? [];
   }

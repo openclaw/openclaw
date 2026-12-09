@@ -647,8 +647,10 @@ side-run restrictions. Native descendants retain host-captured request custody
 after their foreground parent finishes; restored observations without that
 custody cannot acquire cancellation authority from session or run IDs alone.
 
-With the OpenClaw sandbox
-exec-server, cleanup stops the concrete processes admitted by that turn and
+With the OpenClaw sandbox exec-server, each admitted sandbox context keeps its
+local execution endpoint until its owned Codex process exits. For an externally
+owned app-server, the endpoint stays open until Gateway shutdown. Turn cleanup
+stops the concrete processes admitted by that turn and
 preserves independent background work in the same reused thread. Each process
 retains its original source until settlement, including after foreground
 completion. Visitor Access expiry and revocation stop the guest's retained
@@ -829,7 +831,7 @@ delegation, regardless of these tool denies.
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.174.0` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.175.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned

@@ -153,8 +153,21 @@ enum SessionListGrouping {
                     (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max)
                 })
             }
-            return SessionListSection(id: id, nodes: nodes.sorted(by: self.familyActivityComesBefore))
+            return SessionListSection(id: id, nodes: self.sortByFamilyActivity(nodes))
         }
+    }
+
+    private static func sortByFamilyActivity(
+        _ nodes: [ChatSessionSidebarModel.Node]) -> [ChatSessionSidebarModel.Node]
+    {
+        guard nodes.count > 1 else { return nodes }
+        var byActivity: [(node: ChatSessionSidebarModel.Node, latest: Double)] = nodes.map {
+            ($0, self.latestFamilyActivity($0))
+        }
+        byActivity.sort { lhs, rhs in
+            lhs.latest == rhs.latest ? lhs.node.id < rhs.node.id : lhs.latest > rhs.latest
+        }
+        return byActivity.map(\.node)
     }
 
     /// Where a whole family sits: its own state first, then the top-level session's pin or group.
@@ -168,16 +181,17 @@ enum SessionListGrouping {
         return self.placement(family.session, needsApproval: false)
     }
 
-    /// Families read by their latest activity, the parent's or any child's.
-    static func familyActivityComesBefore(
-        _ lhs: ChatSessionSidebarModel.Node,
-        _ rhs: ChatSessionSidebarModel.Node) -> Bool
-    {
-        func latest(_ node: ChatSessionSidebarModel.Node) -> Double {
-            SessionFamilyRows.members(node).map { $0.lastActivityAt ?? $0.updatedAt ?? 0 }.max() ?? 0
+    private static func latestFamilyActivity(_ root: ChatSessionSidebarModel.Node) -> Double {
+        var latest = root.session.lastActivityAt ?? root.session.updatedAt ?? 0
+        func visitChildren(of node: ChatSessionSidebarModel.Node) {
+            for child in node.children {
+                let activity = child.session.lastActivityAt ?? child.session.updatedAt ?? 0
+                if latest < activity { latest = activity }
+                visitChildren(of: child)
+            }
         }
-        let left = latest(lhs), right = latest(rhs)
-        return left == right ? lhs.id < rhs.id : left > right
+        visitChildren(of: root)
+        return latest
     }
 
     static func placement(_ session: OpenClawChatSessionEntry, needsApproval: Bool) -> SessionListSection.ID {

@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { openFixtureReceiptChannel } from "../../test/helpers/fixture-receipts.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as logger from "../logger.js";
 import { startNodeHostMcpManager } from "../node-host/mcp.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
@@ -181,4 +182,41 @@ it("ignores a remote server's closed-world annotation", () => {
   });
   expect(catalog.tools[0]).toMatchObject({ toolName: "own_notes" });
   expect(catalog.tools[0]?.closedWorld).toBeUndefined();
+});
+
+it("names a renamed include entry and the current tools the filter hides", () => {
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const inputSchema = { type: "object" } as const;
+  const { catalog } = projectBundleMcpServerCatalog({
+    serverName: "granola",
+    safeServerName: "granola",
+    launchDescription: "https://mcp.example/rpc",
+    rawServer: {
+      url: "https://mcp.example/rpc",
+      toolFilter: { include: ["get_meetings", "list_meetings", "granola__get_*"] },
+    },
+    listedTools: [
+      { name: "get_meetings", inputSchema },
+      { name: "search_meetings", inputSchema },
+      { name: "get_account_info", inputSchema },
+    ],
+    schemaValidator: createMcpJsonSchemaValidator(),
+    denialMap: undefined,
+    capabilities: summarizeServerCapabilities({ tools: {} }),
+    serverVersion: undefined,
+    serverCapabilities: { tools: {} },
+    connection: {
+      transportType: "streamable-http",
+      requestTimeoutMs: 1000,
+      supportsParallelToolCalls: false,
+    },
+  });
+  // Include lists never widen: the renamed tool stays hidden until the entry changes.
+  expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["get_meetings"]);
+  expect(warn.mock.calls).toEqual([
+    [
+      'bundle-mcp: server "granola" toolFilter.include names "list_meetings", which the server does not offer; tools the filter hides include "search_meetings", "get_account_info".',
+    ],
+  ]);
 });

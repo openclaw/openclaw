@@ -98,6 +98,7 @@ async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
 }) {
+  const registrations: unknown[] = [];
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
@@ -129,6 +130,7 @@ async function startAuthorizationServer(inject?: {
         );
       }
       const metadata = JSON.parse(await readOAuthBody(request)) as Record<string, unknown>;
+      registrations.push(metadata);
       return sendOAuthJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (url.pathname === "/token" && request.method === "POST") {
@@ -162,6 +164,7 @@ async function startAuthorizationServer(inject?: {
   const issuer = `http://127.0.0.1:${address.port}`;
   return {
     issuer,
+    registrations,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -285,6 +288,36 @@ describe("MCP OAuth provider", () => {
       }
     },
   );
+
+  itWithHome("registers with OpenClaw's logo and homepage", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const fixture = await startAuthorizationServer();
+    try {
+      const cfg: OpenClawConfig = {
+        gateway: { port: 18790 },
+        mcp: { servers: { docs: { url: `${fixture.issuer}/mcp`, auth: "oauth" } } },
+      };
+      const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
+      assert(link.status === "redirect", "expected a sign-in link");
+      expect(fixture.registrations).toEqual([
+        {
+          client_name: "OpenClaw MCP",
+          client_uri: "https://openclaw.ai",
+          logo_uri: "https://openclaw.ai/apple-touch-icon.png",
+          redirect_uris: ["http://127.0.0.1:18790/oauth/mcp/callback"],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+          application_type: "native",
+        },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
 
   itWithHome("keeps server-controlled text out of the model-visible connect result", async () => {
     const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(

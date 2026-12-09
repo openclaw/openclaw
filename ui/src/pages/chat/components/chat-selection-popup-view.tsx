@@ -1,6 +1,8 @@
 import { Portal, render } from "@solidjs/web";
+import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
+import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -48,8 +50,14 @@ export function showChatSelectionToolbar(
     prefix.selectNodeContents(bubble);
     prefix.setEnd(current.startContainer, current.startOffset);
     const start = prefix.toString().length;
+    const parts = selectedRenderedMathParts(selection);
     const source = {
-      text,
+      text: parts?.join("") ?? text,
+      ...(parts && {
+        quoteText: parts
+          .map((part, index) => (index % 2 ? part : escapeChatSelectionText(part)))
+          .join(""),
+      }),
       start,
       end: start + current.toString().length,
       ...(bubble.dataset.messageId ? { messageId: bubble.dataset.messageId } : {}),

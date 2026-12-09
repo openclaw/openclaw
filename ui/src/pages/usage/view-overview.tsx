@@ -18,7 +18,12 @@ import "../../components/tooltip.ts";
 import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
 import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
-import { formatAnalysisCost, formatDayLabel, formatUsageTokens } from "./metrics.ts";
+import {
+  formatAnalysisCost,
+  formatDayLabel,
+  formatUsageTokens,
+  unpricedCostLabel,
+} from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
@@ -216,7 +221,8 @@ export function UsageInsights(props: {
         : t("usage.common.emptyValue");
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
-        ? `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`
+        ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -240,11 +246,9 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      // Usage with no known price is unpriced, never free.
       value:
-        entryTotals.totalCost === 0 && entryTotals.missingCostEntries > 0
-          ? t("usage.overview.unpriced")
-          : formatAnalysisCost(entryTotals.totalCost),
+        unpricedCostLabel(entryTotals.totalCost, entryTotals.missingCostEntries) ??
+        formatAnalysisCost(entryTotals.totalCost),
       // Bars rank by cost, which reflects model, speed tier and cache use better than tokens.
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [

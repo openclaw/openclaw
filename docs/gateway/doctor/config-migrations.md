@@ -1052,15 +1052,14 @@ OpenClaw's default output cap for a model with no authored, provider, or catalog
 8192, and onboarding saved 4096 (custom-provider wizard) or 8192 (self-hosted setup)
 into model rows.
 
-Doctor reports model rows under `models.providers.*.models` that still pin
-`maxTokens` to 4096 or 8192 as information (`core/doctor/legacy-output-cap`), grouped
-per provider, when the context-sized default is higher than the saved value. This
-is not a prediction that removing the value will increase the cap: a provider
-catalog limit may keep it unchanged or lower it. Doctor skips providers with a
-provider-level `maxTokens` and Mistral, whose 8192 cap is intentional. A saved cap may
-be deliberate, so Doctor proposes no repair and never rewrites it. Remove
-`maxTokens` only if you want the catalog limit or default instead; keep the saved
-value if your server needs it.
+Doctor groups `core/doctor/legacy-output-cap` notices by provider. It reports
+`models.providers.*.models` rows whose `maxTokens` is 4096 or 8192, below both
+the default and half the served context (`contextTokens`, bounded by `contextWindow`).
+It skips Mistral and providers with their own `maxTokens`.
+
+This notice is informational; Doctor offers no repair and changes nothing. Keep
+a cap your server needs. Remove it only if you want the catalog limit or default,
+which may be the same or lower.
 
 Older Ollama setup, including 2026.11.6, could save an uncurated cloud model's
 whole context window as its output cap. Ollama Cloud can reject every reply
@@ -1427,7 +1426,7 @@ against the current SQLite owners before the import can rename profiles.
 
     Per-agent migrations apply to both keyed `agents.entries` and legacy `agents.list` rosters, including rosters that already set `agents.ownership: "explicit"`. For example, Doctor preserves an agent's legacy `memorySearch` settings under `memory.search`. Existing values at the current config paths take precedence.
 
-    For legacy rosters with multiple agents and no resolvable ambient owner, Doctor seeds `agents.defaults.systemAgent.agentId` from a uniquely marked `default: true` agent, or `main` when present. Sole-agent rosters need no owner repair. Doctor converts valid legacy default markers into explicit per-surface owners before runtime admission. Explicit fleet ownership disables the legacy default-marker fallback, so those rosters may still need repair. Doctor resolves supported legacy heartbeat enrollment before moving each owner to an ordinary automation, then removes the retired heartbeat config. Later config reloads preserve job edits and deletions. These changes are reported and saved by `doctor --fix`, including the update-time doctor pass. If no default can be identified, configure the system-agent owner explicitly.
+    For legacy rosters with multiple agents and no resolvable ambient owner, Doctor seeds `agents.defaults.systemAgent.agentId` from a uniquely marked `default: true` agent, or `main` when present. Automations without an owner then run as this agent; give a job an explicit agent to keep a different owner. Sole-agent rosters need no owner repair. Doctor converts valid legacy default markers into explicit per-surface owners before runtime admission. Explicit fleet ownership disables the legacy default-marker fallback, so those rosters may still need repair. Doctor resolves supported legacy heartbeat enrollment before moving each owner to an ordinary automation, then removes the retired heartbeat config. Later config reloads preserve job edits and deletions. These changes are reported and saved by `doctor --fix`, including the update-time doctor pass. If no default can be identified, configure the system-agent owner explicitly.
 
     <Note>
       Migration retention follows the July 2026 cutoff in the

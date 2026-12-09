@@ -18,6 +18,24 @@ const GATEWAY_TLS_CERT_GENERATION_TIMEOUT_MS = 30_000;
 // Leaf material may include a certificate chain; CA bundles retain their separate contract.
 const MAX_TLS_LEAF_FILE_BYTES = 64 * 1024;
 
+// OpenSSL's TLS server purpose accepts serverAuth and the two legacy SGC purposes.
+const SERVER_AUTH_USAGES = new Set([
+  "1.3.6.1.5.5.7.3.1",
+  "1.3.6.1.4.1.311.10.3.3",
+  "2.16.840.1.113730.4.1",
+]);
+
+function permitsServerAuth(cert: X509Certificate): boolean {
+  return cert.keyUsage?.some((oid) => SERVER_AUTH_USAGES.has(oid)) ?? true;
+}
+
+function splitCertificateBundle(bundle: string): string[] {
+  const [, ...blocks] = bundle
+    .replace(/^\uFEFF/u, "")
+    .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+  return blocks.map((block) => `-----BEGIN ${block}`);
+}
+
 async function readTlsLeafFile(filePath: string): Promise<string> {
   // Follow configured certificate/key symlinks, then bound reads on the opened descriptor.
   const file = await fs.open(filePath, "r");
@@ -205,7 +223,13 @@ export async function inspectGatewayTlsCertificate(
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime> {
+): Promise<
+  GatewayTlsRuntime &
+    (
+      | { enabled: false }
+      | { enabled: true; validFrom: Date; validTo: Date; permitsServerAuth: boolean }
+    )
+> {
   if (!cfg || cfg.enabled !== true) {
     return { enabled: false };
   }
@@ -223,7 +247,7 @@ export async function loadGatewayTlsServerRuntime(
       : path.join(baseDir, "gateway-key.pem"),
   );
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
-  const runtime = { enabled: false, certPath, keyPath };
+  const runtime = { enabled: false, certPath, keyPath } as const;
 
   const hasCert = await pathExists(certPath);
   const hasKey = await pathExists(keyPath);
@@ -252,17 +276,33 @@ export async function loadGatewayTlsServerRuntime(
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
     if (ca !== undefined) {
       // OpenSSL silently skips malformed CA material, including a truncated final PEM.
-      const [, ...certificates] = ca
-        .replace(/^\uFEFF/u, "")
-        .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+      const certificates = splitCertificateBundle(ca);
       if (certificates.length === 0) {
         throw new Error("CA bundle contains no certificates");
       }
       for (const pem of certificates) {
-        void new X509Certificate(`-----BEGIN ${pem}`);
+        void new X509Certificate(pem);
       }
     }
-    const x509 = new X509Certificate(cert);
+    const [leaf, ...issuers] = splitCertificateBundle(cert);
+    if (!leaf) {
+      throw new Error("server certificate bundle contains no certificates");
+    }
+    const x509 = new X509Certificate(leaf);
+    let validFromMs = x509.validFromDate.getTime();
+    let validToMs = x509.validToDate.getTime();
+    let chainPermitsServerAuth = permitsServerAuth(x509);
+    let child = x509;
+    for (const pem of issuers) {
+      const issuer = new X509Certificate(pem);
+      if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
+        throw new Error("server certificate chain: next certificate is not the issuing CA");
+      }
+      validFromMs = Math.max(validFromMs, issuer.validFromDate.getTime());
+      validToMs = Math.min(validToMs, issuer.validToDate.getTime());
+      chainPermitsServerAuth &&= permitsServerAuth(issuer);
+      child = issuer;
+    }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
 
     if (!fingerprintSha256) {
@@ -281,6 +321,9 @@ export async function loadGatewayTlsServerRuntime(
       enabled: true,
       caPath,
       fingerprintSha256,
+      permitsServerAuth: chainPermitsServerAuth,
+      validFrom: new Date(validFromMs),
+      validTo: new Date(validToMs),
       tlsOptions,
     };
   } catch (error) {

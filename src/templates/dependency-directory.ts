@@ -157,7 +157,7 @@ export async function materializeTemplateDependencyDirectory(params: {
               prefix: "package",
               portable: true,
               mtime: new Date(0),
-              gzip: { level: 9, portable: true, strategy: 1 },
+              gzip: { level: 9, strategy: 1 },
             },
             params.snapshot.files.map((file) =>
               file.path.startsWith("@") ? `./${file.path}` : file.path,

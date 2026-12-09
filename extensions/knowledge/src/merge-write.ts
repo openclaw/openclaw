@@ -5,14 +5,6 @@ import { RECORD_MAX_BYTES } from "./limits.js";
 import { Envelope, type Evidence, type LoadedRecord, type MergedFrom } from "./model.js";
 import { digest } from "./vault.js";
 
-/** What a merge or unmerge changed on the surviving page, reported in its receipt. */
-export type MergeReport = {
-  survivorId: string;
-  absorbedId: string;
-  aliases: string[];
-  fieldConflicts: string[];
-  redirectedRecords: number;
-};
 type Change = { reason: string; requestId: string; actor: string; at: string };
 
 const normalize = (value: string) =>
@@ -205,5 +197,6 @@ export function planUnmerge(survivor: LoadedRecord, merged: LoadedRecord, change
       ["merged_into"],
     ),
     aliases: (s.aliases ?? []).filter((alias) => entry.added.aliases.includes(alias)),
+    fieldConflicts: [],
   };
 }

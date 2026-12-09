@@ -385,6 +385,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     border-radius: 0;
   }
 
+  .assistant-panel--right > .assistant-panel-header {
+    --rail-header-background: var(--sidebar-rail-surface);
+  }
+
   /* Chat loading shares the native band and its window-control clearance. */
   .content--workbench .lazy-view-state--route[data-chat] .loading-skeleton__header {
     height: var(--rail-header-height);
@@ -2329,6 +2333,12 @@ div.shell.shell--onboarding {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.sidebar-customize__plugins .nav-item__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Plugin artwork keeps its own color; the line icons above dim instead. */

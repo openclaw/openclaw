@@ -288,16 +288,20 @@ export function buildAuthHealthSummary(params: {
     providerHealth(provider);
   }
 
+  const profilesById = new Map(profiles.map((profile) => [profile.profileId, profile]));
   const resolveProviderStatusProfiles = (provider: AuthProviderHealth): AuthProfileHealth[] => {
+    const storedAuthKey = (providerId: string) =>
+      resolveProviderIdForAuth(providerId, {
+        config: params.cfg,
+        ...params.authAliasLookupParams,
+        storedCredential: true,
+      });
+    const providerAuthKey = storedAuthKey(provider.provider);
     const { order: explicitOrder } = resolveExplicitAuthOrderSelection({
       storeOrder: params.store.order,
       configuredOrder: params.cfg?.auth?.order,
       providerKey: provider.provider,
-      providerAuthKey: resolveProviderIdForAuth(provider.provider, {
-        config: params.cfg,
-        ...params.authAliasLookupParams,
-        storedCredential: true,
-      }),
+      providerAuthKey,
     });
     if (explicitOrder && explicitOrder.length === 0) {
       return [];
@@ -309,10 +313,17 @@ export function buildAuthHealthSummary(params: {
       provider: provider.provider,
       authAliasLookupParams: params.authAliasLookupParams,
     });
+    // Auth order is keyed by the auth provider, so a runtime alias such as
+    // claude-cli is served by profiles stored under its auth provider.
     const profilesForOrder = (profileIds: readonly string[]) =>
-      profileIds.flatMap(
-        (profileId) => provider.profiles.find((profile) => profile.profileId === profileId) ?? [],
-      );
+      profileIds.flatMap((profileId) => {
+        const profile = profilesById.get(profileId);
+        return profile &&
+          (profile.provider === provider.provider ||
+            storedAuthKey(profile.provider) === providerAuthKey)
+          ? [profile]
+          : [];
+      });
     const orderedProfiles = profilesForOrder(ordered);
 
     if (orderedProfiles.length > 0) {

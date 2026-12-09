@@ -40,6 +40,7 @@ export type UpdateDoctorSectionTiming = {
 export function createUpdateDoctorSectionTiming(
   parentEnv: NodeJS.ProcessEnv = process.env,
   onPhase?: (line: string) => void,
+  localCandidate = false,
 ): UpdateDoctorSectionTiming {
   const operatorTrace = isTruthyEnvValue(parentEnv[TRACE_ENV]);
   const phases = new Map<string, number>();
@@ -141,7 +142,8 @@ export function createUpdateDoctorSectionTiming(
   };
 
   return {
-    env: { [TRACE_ENV]: "1" },
+    // A cross-version child may only understand the original boolean trace switch.
+    env: { [TRACE_ENV]: localCandidate && !operatorTrace ? "doctor-sections" : "1" },
     observeLine,
     wrap: (run) => async (argv, options) => {
       const observer = options.onOutputChunk;

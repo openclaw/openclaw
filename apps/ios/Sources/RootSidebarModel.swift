@@ -212,6 +212,7 @@ final class RootSidebarModel {
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
             self.resolvedSessionKeys = [:]
+            self.cachedSessionsByKey = nil
             self.updateSnoozeWakeDeadline()
             // The share sheet offers this roster's conversations; the app coalesces the writes.
             self.shareDestinationsOwner?.scheduleShareDestinationsPublish(self.sessions)
@@ -220,6 +221,29 @@ final class RootSidebarModel {
 
     /// The app model that publishes this roster to the share sheet.
     @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
+
+    @ObservationIgnored private var cachedSessionsByKey: [String: OpenClawChatSessionEntry]?
+
+    var sessionsByKey: [String: OpenClawChatSessionEntry] {
+        let rows = self.sessions
+        if let cachedSessionsByKey { return cachedSessionsByKey }
+        let byKey = Dictionary(rows.lazy.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        self.cachedSessionsByKey = byKey
+        return byKey
+    }
+
+    func recentSearchSessions(keys: [String]) -> [OpenClawChatSessionEntry] {
+        guard !keys.isEmpty else { return [] }
+        let rows = self.sessions
+        if let cachedSessionsByKey { return keys.compactMap { cachedSessionsByKey[$0] } }
+        var missing = Set(keys)
+        var found: [String: OpenClawChatSessionEntry] = [:]
+        for row in rows where missing.remove(row.key) != nil {
+            found[row.key] = row
+            if missing.isEmpty { break }
+        }
+        return keys.compactMap { found[$0] }
+    }
 
     /// The drawer asks for the selected and main keys once per row, and each answer scans the roster.
     @ObservationIgnored private var resolvedSessionKeys: [[String?]: String] = [:]
@@ -248,7 +272,11 @@ final class RootSidebarModel {
     }
 
     private(set) var now: Date = .now
-    private(set) var cronJobs: [CronJob] = []
+    private(set) var cronJobsRevision: UInt64 = 0
+    private(set) var cronJobs: [CronJob] = [] {
+        didSet { self.cronJobsRevision &+= 1 }
+    }
+
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
@@ -412,7 +440,16 @@ final class RootSidebarModel {
     {
         let authority = appModel.operatorAuthorityGeneration
         let sessionIdentity = appModel.chatViewModelIdentityID
-        if self.liveDrawerOwner == nil,
+        var shouldRestoreCachedDrawer = self.liveDrawerOwner == nil
+        if let previous = self.liveDrawerOwner, previous != appModel.sidebarOwner {
+            self.sessionChangesDuringLoad = [:]
+            self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
+            self.liveDrawerOwner = nil
+            self.loadedDrawerRosterAuthority = nil
+            self.loadedDrawerPinsAuthority = nil
+            shouldRestoreCachedDrawer = !appModel.isOperatorGatewayConnected
+        }
+        if shouldRestoreCachedDrawer,
            self.cachedDrawerAttempt?.identity != sessionIdentity || self.cachedDrawerAttempt?.authority != authority
         {
             let cached = await appModel.loadConfirmedSidebar()
@@ -424,17 +461,11 @@ final class RootSidebarModel {
                 appModel.cachedSidebarCredentialBinding = cached.binding
                 appModel.personalSidebarPins = cached.pins
                 self.liveDrawerOwner = cached.owner
+                appModel.confirmedSidebarDrawer = self
                 self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
             }
         }
         let owner = appModel.sidebarOwner
-        if let previous = self.liveDrawerOwner, previous != owner {
-            self.sessionChangesDuringLoad = [:]
-            self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
-            self.liveDrawerOwner = nil
-            self.loadedDrawerRosterAuthority = nil
-            self.loadedDrawerPinsAuthority = nil
-        }
         if !appModel.isOperatorGatewayConnected, let owner, self.liveDrawerOwner == owner {
             return // The offline cache is only a recent subset of the rows already on screen.
         }
@@ -481,13 +512,19 @@ final class RootSidebarModel {
         if let loadedPins {
             // A pin change made while the roster was loading takes precedence over the earlier read.
             let pins = appModel.personalSidebarPins == previousPins ? loadedPins : appModel.personalSidebarPins
-            if let owner, rosterGeneration == self.rosterGeneration,
-               case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
-            {
-                appModel.personalSidebarPins = pins
-                await appModel.storeConfirmedSidebar(roster.sessions, pins: pins, owner: owner)
-            } else {
-                await appModel.applyConfirmedSidebarPins(pins, owner: owner)
+            appModel.personalSidebarPins = pins
+            if let owner {
+                var replacement: [OpenClawChatSessionEntry]?
+                if rosterGeneration == self.rosterGeneration,
+                   case let .success(roster) = loadedRoster, !roster.isCached
+                {
+                    if roster.isComplete {
+                        replacement = roster.sessions
+                    } else {
+                        self.appendMissingPinnedRows(from: roster, pins: pins, owner: owner)
+                    }
+                }
+                await appModel.storeConfirmedSidebar(replacement, pins: pins, owner: owner)
             }
         }
 
@@ -532,10 +569,14 @@ final class RootSidebarModel {
                         roster.sessions,
                         pins: appModel.personalSidebarPins,
                         owner: owner)
-                    guard authority == appModel.operatorAuthorityGeneration,
-                          rosterGeneration == self.rosterGeneration else { return }
                 }
+            } else if let owner, appModel.personalPinsOwner == owner, !roster.isCached,
+                      self.appendMissingPinnedRows(from: roster, pins: appModel.personalSidebarPins, owner: owner)
+            {
+                await appModel.storeConfirmedSidebar(pins: appModel.personalSidebarPins, owner: owner)
             }
+            guard authority == appModel.operatorAuthorityGeneration,
+                  rosterGeneration == self.rosterGeneration else { return }
         case let .failure(message):
             self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
         case .cancelled:
@@ -556,6 +597,20 @@ final class RootSidebarModel {
             self.liveDrawerOwner = appModel.sidebarOwner
             appModel.confirmedSidebarDrawer = self
         }
+        return true
+    }
+
+    @discardableResult
+    private func appendMissingPinnedRows(
+        from roster: ChatSessionRosterSnapshot, pins: IOSSidebarPins, owner: IOSSidebarOwner) -> Bool
+    {
+        guard self.liveDrawerOwner == owner else { return false }
+        let missing = Set(pins.positions.keys).subtracting(self.sessions.map(\.key))
+        guard !missing.isEmpty else { return false }
+        // A partial list can supply a missing pin, but cannot replace or reorder retained rows.
+        let added = CommandCenterTab.listedSessions(roster.sessions).filter { missing.contains($0.key) }
+        guard !added.isEmpty else { return false }
+        self.sessions.append(contentsOf: added)
         return true
     }
 
