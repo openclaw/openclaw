@@ -147,8 +147,8 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
   const controls=document.querySelector(".reader-jump");
   let returning;
   function alignReturnLink(){
-    if(!returning)return false;
-    if(document.activeElement!==returning.link){returning.stop();return false}
+    if(!returning?.align)return false;
+    if(document.activeElement!==returning.link){returning.retire();return false}
     const top=returning.link.getBoundingClientRect().top;
     returning.documentTop=top+window.scrollY;
     const delta=top-returning.top;
@@ -160,6 +160,18 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     const state=window.history?.state;
     if(state?.publicReaderReturn)window.history.replaceState({...state,publicReaderReturn:null},"");
   }
+  function observeReturnScroll(){
+    if(!returning)return;
+    const y=window.scrollY;
+    const documentTop=returning.link.getBoundingClientRect().top+y;
+    if(Math.abs(y-returning.scrollY)>1&&Math.abs(documentTop-returning.documentTop)<=1){
+      const sc=document.scrollingElement||document.documentElement;
+      const nativeY=Math.min(returning.saved.scrollY,Math.max(0,sc.scrollHeight-window.innerHeight));
+      if(!returning.pending||Math.abs(y-nativeY)>1){returning.retire();return}
+    }
+    returning.scrollY=y;
+    returning.documentTop=documentTop;
+  }
   function watchReturn(saved,native){
     if(!saved)return;
     const row=Array.from(transcript()?.children??[]).find(row=>row.dataset.publicItem===saved.item);
@@ -167,27 +179,33 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(!target||target.href!==saved.href){forgetReturn();return}
     const cancel=new AbortController();
     const stop=()=>{returning=undefined;cancel.abort()};
-    const readerInput=event=>{
-      if(["Alt","AltGraph","Control","Meta","Shift"].includes(event.key))return;
-      if(!(event.altKey&&(event.key==="ArrowLeft"||event.key==="ArrowRight")))forgetReturn();
-      stop();
-    };
+    const retire=()=>{forgetReturn();stop()};
+    returning={link:target,saved,top:saved.top,retire,pending:true,align:false,
+      scrollY:window.scrollY,documentTop:target.getBoundingClientRect().top+window.scrollY};
     const opts={capture:true,signal:cancel.signal};
-    for(const type of ["pointerdown","wheel","keydown"])window.addEventListener(type,readerInput,opts);
-    window.addEventListener("focusin",event=>{if(event.target!==target)readerInput(event)},opts);
-    window.addEventListener("pagehide",stop,opts);
-    if(native)return;
-    window.addEventListener("pageshow",event=>{
-      if(event.persisted){stop();return}
-      window.requestAnimationFrame(()=>{
-        if(cancel.signal.aborted)return;
-        const active=document.activeElement;
-        if(!target.isConnected||(active!==document.body&&active!==target)){forgetReturn();stop();return}
-        if(active!==target)target.focus({preventScroll:true});
-        returning={link:target,top:saved.top,stop};
-        alignReturnLink();
-      });
-    },{...opts,once:true});
+    for(const type of ["pointerdown","wheel"])window.addEventListener(type,retire,opts);
+    window.addEventListener("focusin",event=>{if(event.target!==target)retire()},opts);
+    window.addEventListener("pagehide",()=>{
+      const state=window.history.state;
+      if(state?.publicReaderReturn)window.history.replaceState({...state,publicReaderReturn:{
+        ...state.publicReaderReturn,scrollY:window.scrollY
+      }},"");
+      stop();
+    },opts);
+    const finish=()=>window.requestAnimationFrame(()=>{
+      if(cancel.signal.aborted)return;
+      observeReturnScroll();
+      if(cancel.signal.aborted)return;
+      returning.pending=false;
+      if(native)return;
+      const active=document.activeElement;
+      if(!target.isConnected||(active!==document.body&&active!==target)){retire();return}
+      if(active!==target)target.focus({preventScroll:true});
+      returning.align=true;
+      alignReturnLink();
+    });
+    if(native)finish();
+    else window.addEventListener("pageshow",event=>{if(event.persisted)stop();else finish()},{...opts,once:true});
   }
   const savedReturn=window.history?.state?.publicReaderReturn;
   if(savedReturn){
@@ -217,9 +235,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
     if(controls)controls.hidden=!transcript()||sc.scrollHeight-window.scrollY-window.innerHeight<window.innerHeight*1.2;
   }
   window.addEventListener("scroll",()=>{
-    if(returning&&window.scrollY!==returning.scrollY&&Math.abs(
-      returning.link.getBoundingClientRect().top+window.scrollY-returning.documentTop
-    )<=1){forgetReturn();returning.stop()}
+    observeReturnScroll();
     following=enabled()&&atLatest();updateControls();
   },{passive:true});
   window.addEventListener("resize",updateControls);
@@ -242,7 +258,7 @@ const PUBLIC_SESSION_ENTRY_SCRIPT = `(()=>{
         const row=anchor.closest("[data-public-item]");
         if(row)window.history.replaceState({...window.history.state,publicReaderReturn:{
           item:row.dataset.publicItem,href:anchor.href,index:Array.from(row.querySelectorAll("a[href]")).indexOf(anchor),
-          top:anchor.getBoundingClientRect().top
+          top:anchor.getBoundingClientRect().top,scrollY:window.scrollY
         }},"");
       }
     }

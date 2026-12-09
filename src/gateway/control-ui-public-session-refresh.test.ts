@@ -66,6 +66,9 @@ function fixture(
   };
   // DOM behavior is real; only browser layout is deterministic in this Node test.
   let rowHeight = initialRowHeight;
+  Object.defineProperty(document.documentElement, "scrollHeight", {
+    get: () => 300 + document.querySelectorAll(".transcript > *").length * rowHeight,
+  });
   dom.window.Element.prototype.getBoundingClientRect = function () {
     if (this.matches(".reader-jump")) {
       return new dom.window.DOMRect(282, 544, 36, 36);
@@ -125,12 +128,14 @@ function fixture(
     response,
     replaceWith,
     event,
-    keydown: (key: string, altKey = false) => {
-      dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, altKey }));
+    keydown: (key: string, modifiers: KeyboardEventInit = {}) => {
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, ...modifiers }));
     },
-    pageShow: (persisted = false) => {
+    pageShow: (persisted = false, paint = true) => {
       dom.window.dispatchEvent(new dom.window.PageTransitionEvent("pageshow", { persisted }));
-      vi.advanceTimersByTime(0);
+      if (paint) {
+        vi.advanceTimersByTime(0);
+      }
     },
     visibility: (value: boolean) => {
       hidden = value;
@@ -178,12 +183,13 @@ function bookmarkedReader(type = "back_forward") {
     const next = fixture(params, 400, { type: navigationType, state: from.window.history.state });
     return { f: next, ...links(next) };
   };
-  return { ...reopen(before, type), top, reopen };
+  return { ...reopen(before, type), before, top, reopen };
 }
 
 it("restores the exact transcript link and keeps its position until later focus", () => {
   const { f, other, selected, top, reopen } = bookmarkedReader();
-  f.scroll(200);
+  f.resize(460);
+  f.scroll(800);
   f.pageShow();
   expect(f.document.activeElement).toBe(selected);
   expect(selected.getBoundingClientRect().top).toBe(top);
@@ -203,21 +209,28 @@ it("restores the exact transcript link and keeps its position until later focus"
   expect(next.f.document.activeElement).toBe(next.f.document.body);
 });
 
-it("restores the originating link again after a history-only departure", () => {
-  const first = bookmarkedReader();
-  first.f.scroll(200);
-  first.f.pageShow();
-  expect(first.f.document.activeElement).toBe(first.selected);
-  first.f.keydown("Alt", true);
-  first.f.keydown("ArrowRight", true);
-  first.f.event("pagehide");
+it.each([
+  ["Alt", "ArrowRight", { altKey: true }],
+  ["Meta", "]", { metaKey: true }],
+  ["Meta", "[", { metaKey: true }],
+] as const)(
+  "restores the originating link again after %s+%s without reader movement",
+  (modifier, key, flags) => {
+    const first = bookmarkedReader();
+    first.f.scroll(800);
+    first.f.pageShow();
+    expect(first.f.document.activeElement).toBe(first.selected);
+    first.f.keydown(modifier, flags);
+    first.f.keydown(key, flags);
+    first.f.event("pagehide");
 
-  const second = first.reopen(first.f);
-  second.f.scroll(300);
-  second.f.pageShow();
-  expect(second.f.document.activeElement).toBe(second.selected);
-  expect(second.selected.getBoundingClientRect().top).toBe(first.top);
-});
+    const second = first.reopen(first.f);
+    second.f.scroll(800);
+    second.f.pageShow();
+    expect(second.f.document.activeElement).toBe(second.selected);
+    expect(second.selected.getBoundingClientRect().top).toBe(first.top);
+  },
+);
 
 it.each([
   ["reload", false],
@@ -232,14 +245,50 @@ it.each([
 
 it("does not undo an independent scroll when media settles after Back", () => {
   const { f, selected } = bookmarkedReader();
-  f.scroll(200);
+  f.scroll(800);
   f.pageShow();
   expect(f.document.activeElement).toBe(selected);
+  f.keydown("Home");
   const newScroll = f.window.scrollY - 150;
   f.scroll(newScroll);
   f.resize(500);
   expect(f.window.scrollY).toBe(newScroll);
   expect(f.document.activeElement).toBe(selected);
+});
+
+it.each([false, true])(
+  "honors an independent scroll before the first return paint (pageshow sent: %s)",
+  (shown) => {
+    const { f } = bookmarkedReader();
+    f.scroll(800);
+    if (shown) {
+      f.pageShow(false, false);
+    }
+    f.scroll(625);
+    if (shown) {
+      vi.advanceTimersByTime(0);
+    } else {
+      f.pageShow();
+    }
+    expect(f.document.activeElement).toBe(f.document.body);
+    expect(f.window.scrollY).toBe(625);
+  },
+);
+
+it("does not reuse a stale opener after an independent scroll on a native cached visit", () => {
+  const { before, reopen } = bookmarkedReader();
+  const nativeFocus = before.document.activeElement;
+  before.pageShow(true);
+  expect(before.document.activeElement).toBe(nativeFocus);
+  expect(before.window.scrollY).toBe(800);
+  before.scroll(625);
+  before.event("pagehide");
+
+  const { f } = reopen(before);
+  f.scroll(625);
+  f.pageShow();
+  expect(f.document.activeElement).toBe(f.document.body);
+  expect(f.window.scrollY).toBe(625);
 });
 
 it("leaves a return alone when the reader scrolls before the document finishes loading", () => {
