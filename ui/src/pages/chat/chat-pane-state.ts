@@ -84,7 +84,8 @@ export function createChatPaneRunRecoveryActions(
     | "connected"
     | "chatRunId"
     | "chatSending"
-    | "handleSendChat"
+    | "chatError"
+    | "lastError"
     | "chatRunError"
     | "chatDismissedRunErrorId"
   >,
@@ -110,6 +111,7 @@ export function createChatPaneRunRecoveryActions(
       options.canSend && retry
         ? (runId, resetAt) => {
             if (ownsFailure(runId)) {
+              dismissChatError(state);
               state.chatSending = true;
               void retry(runId, resetAt).finally(() => {
                 if (options.isCurrent()) {
