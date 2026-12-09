@@ -535,7 +535,9 @@ describe("Feishu cards and delivery", () => {
         to,
         text,
         mediaLocalRoots: context?.mediaLocalRoots,
-        ...(action === "thread-reply" ? { threadId: "om_parent" } : { replyToId: undefined }),
+        ...(action === "thread-reply"
+          ? { threadId: "om_parent", replyToIdSource: "explicit" }
+          : { replyToId: undefined }),
       });
       expect(sendMessageFeishuMock).not.toHaveBeenCalled();
       expect(sendCardFeishuMock).not.toHaveBeenCalled();
@@ -905,7 +907,7 @@ describe("Feishu attachment intent", () => {
             propagateMediaUploadFailure: true,
             replyToId: undefined,
           }
-        : { threadId: "om_parent" }),
+        : { threadId: "om_parent", replyToIdSource: "explicit" }),
     });
     expect(args(sender).mediaAccess).toBe(mediaAccess);
     expect(details(result).messageId).toBe("om_sent");

@@ -374,6 +374,13 @@ const feishuConfigAdapter = createHybridChannelConfigAdapter<
 type FeishuActionReplyAnchor = {
   replyToMessageId: string | undefined;
   replyInThread: boolean;
+  /**
+   * Provenance of the reply target: "implicit" marks core's inherited answer
+   * anchor to the current turn's message; "explicit" marks a caller-named
+   * target. Undefined means the send carries no reply anchor (a top-level
+   * send or a native topic thread).
+   */
+  replyToIdSource: "explicit" | "implicit" | undefined;
 };
 
 type FeishuSendActionContext = Pick<
@@ -389,19 +396,33 @@ function buildFeishuSendReplyAnchor(
     return {
       replyToMessageId: resolveFeishuMessageId(ctx.params),
       replyInThread: true,
+      replyToIdSource: "explicit",
     };
   }
   const threadId =
     readFirstString(ctx.params, ["threadId"]) ??
     resolveFeishuTopicAutoThreadAnchor(ctx, accountId, resolveFeishuActionTarget(ctx));
-  // Core also writes implicit reply IDs into params; they must not override
-  // native topic delivery. Only an explicit reply can choose normal reply mode.
-  const replyToId = ctx.reply
-    ? ctx.reply.source === "implicit" && threadId
-      ? undefined
-      : ctx.reply.replyToId
-    : readFirstString(ctx.params, ["replyTo", "reply_to"]);
-  return resolveFeishuReplyMode({ replyToId, threadId });
+  let replyToId: string | undefined;
+  let replyToIdSource: "explicit" | "implicit" | undefined;
+  if (ctx.reply) {
+    // Core also writes implicit reply IDs into params; they must not override
+    // native topic delivery. Only an explicit reply can choose normal reply mode.
+    if (ctx.reply.source === "implicit" && threadId) {
+      replyToId = undefined;
+    } else {
+      replyToId = ctx.reply.replyToId;
+      replyToIdSource = ctx.reply.source;
+    }
+  } else {
+    replyToId = readFirstString(ctx.params, ["replyTo", "reply_to"]);
+    replyToIdSource = replyToId ? "explicit" : undefined;
+  }
+  const mode = resolveFeishuReplyMode({ replyToId, threadId });
+  return {
+    replyToMessageId: mode.replyToMessageId,
+    replyInThread: mode.replyInThread,
+    replyToIdSource: replyToId ? replyToIdSource : undefined,
+  };
 }
 
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
@@ -882,7 +903,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             if (!to) {
               throw new Error(`Feishu ${ctx.action} requires a target (to).`);
             }
-            const { replyToMessageId, replyInThread } = buildFeishuSendReplyAnchor(
+            const { replyToMessageId, replyInThread, replyToIdSource } = buildFeishuSendReplyAnchor(
               ctx,
               account.accountId,
             );
@@ -949,6 +970,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               ...(ctx.mediaReadFile ? { mediaReadFile: ctx.mediaReadFile } : {}),
               filename: normalizeOptionalString(ctx.params.filename),
               ...(replyInThread ? { threadId: replyToMessageId } : { replyToId: replyToMessageId }),
+              ...(replyToIdSource ? { replyToIdSource } : {}),
             };
             let result;
             if (presentationFellBack && presentation) {

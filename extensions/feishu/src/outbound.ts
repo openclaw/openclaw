@@ -660,11 +660,18 @@ export const feishuOutbound: ChannelOutboundAdapter = withFeishuOutboundSendCont
       // A send produced by the session answering a turn in this chat renders
       // into that turn's streaming card (the Codex harness and every
       // `visibleReplies: "message_tool"` route answer this way) instead of
-      // forking a plain post beside it.
+      // forking a plain post beside it — but only when the send lands where the
+      // card lands. The send's resolved reply target and thread mode must match
+      // the card's (or be core's implicit answer to the turn's own message), so
+      // an explicit reply, a thread reply, or a top-level opt-out keeps its
+      // requested place.
       const turnCard = claimFeishuTurnCardSlot({
         accountId: ctx.accountId ?? resolveDefaultFeishuAccountId(cfg),
         sessionKey: ctx.sessionKey,
         to,
+        replyToMessageId,
+        replyInThread: replyInThread === true,
+        replyToIdSource: ctx.replyToIdSource,
       });
       if (turnCard) {
         const rendered = await turnCard.render(text);

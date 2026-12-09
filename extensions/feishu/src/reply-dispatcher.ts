@@ -561,7 +561,23 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   // A message-tool answer belongs to this turn's card while the turn runs. The
   // send claims the slot lent for its session and chat; rendering appends the
   // answer to the card instead of forking a second, non-streaming message.
-  const renderTurnOwnedText = async (text: string): Promise<FeishuSendResult | undefined> => {
+  //
+  // Parallel sends are supported by the message tool, so the whole append —
+  // read the current card text, write the combined text, commit the accepted
+  // snapshot — runs serialized behind the previous render. Otherwise a second
+  // send reads the same pre-append snapshot and its commit erases the first
+  // answer from the card even though both sends reported success.
+  let turnOwnedRenderChain: Promise<unknown> = Promise.resolve();
+  const renderTurnOwnedText = (text: string): Promise<FeishuSendResult | undefined> => {
+    const render = turnOwnedRenderChain.then(() => renderTurnOwnedTextInTurn(text));
+    // A failed render releases the chain; the caller posts the text ordinarily.
+    turnOwnedRenderChain = render.then(
+      () => undefined,
+      () => undefined,
+    );
+    return render;
+  };
+  const renderTurnOwnedTextInTurn = async (text: string): Promise<FeishuSendResult | undefined> => {
     if (!text.trim() || !streamingEnabled || text.length > textChunkLimit) {
       return undefined;
     }
@@ -611,11 +627,18 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     );
   };
   // The slot lives exactly as long as the turn's card: it closes with the card
-  // when the reply dispatch goes idle, so later sends post on their own.
+  // when the reply dispatch goes idle, so later sends post on their own. The
+  // anchor records where the card lands, so a send whose own reply target or
+  // thread mode differs keeps its requested place instead of claiming it.
   const closeTurnCardSlot = openFeishuTurnCardSlot({
     accountId: account.accountId,
     sessionKey: params.sessionKey,
     targets: [sendTarget, chatId, params.turnCardPeerTarget],
+    anchor: {
+      replyToMessageId: sendReplyToMessageId,
+      replyInThread: effectiveReplyInThread,
+      inboundMessageId: replyToMessageId,
+    },
     slot: { render: renderTurnOwnedText },
   });
 

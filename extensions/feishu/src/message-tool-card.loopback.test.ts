@@ -5,6 +5,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 // entity, send it as an interactive message, write the text — the way the reply
 // dispatcher renders a dispatched final, instead of posting a plain `post`
 // message that never shows the documented streaming-card experience.
+// A send only claims the card when it lands where the card lands: core's
+// implicit answer to the turn's own message, or an explicit send whose reply
+// target and thread mode equal the card's. Everything else — a thread reply to
+// another message, an explicit replyTo, a top-level opt-out — keeps its
+// requested target.
 import { buffer as consumeBuffer } from "node:stream/consumers";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -21,6 +26,11 @@ const DM_CHAT = "oc_dm_chat";
 const GROUP_CHAT = "oc_group_chat";
 const OTHER_CHAT = "oc_other_chat";
 const PEER = "ou_peer";
+// The inbound message each turn answers, the way bot.ts wires a real turn.
+const DM_INBOUND = "om_dm_inbound";
+const GROUP_INBOUND = "om_group_inbound";
+const OTHER_MESSAGE = "om_other";
+const OTHER_THREAD = "om_other_thread";
 
 const authPath = "/open-apis/auth/v3/tenant_access_token/internal";
 const cardCreatePath = "/open-apis/cardkit/v1/cards";
@@ -38,6 +48,10 @@ type RecordedRequest = {
 };
 
 type Turn = ReturnType<typeof createFeishuReplyDispatcher>;
+
+/** Core's implicit answer anchor: the default `replyToMode: "all"` send. */
+const implicitReplyTo = (messageId: string) =>
+  ({ replyToId: messageId, source: "implicit", mode: "all" }) as const;
 
 function feishuApiHandler(requests: RecordedRequest[]) {
   return (request: IncomingMessage, response: ServerResponse) => {
@@ -118,7 +132,11 @@ function makeCfg(origin: string): ClawdbotConfig {
   } as ClawdbotConfig;
 }
 
-/** The turn's reply dispatcher, wired the way bot.ts wires an inbound DM turn. */
+/**
+ * The turn's reply dispatcher, wired the way bot.ts wires an inbound DM turn:
+ * answering `om_dm_inbound`, with Feishu DM reply anchors stripped from visible
+ * messages.
+ */
 function createTurnDispatcher(
   cfg: ClawdbotConfig,
   overrides: Partial<Parameters<typeof createFeishuReplyDispatcher>[0]> = {},
@@ -130,22 +148,53 @@ function createTurnDispatcher(
     chatId: DM_CHAT,
     sendTarget: `chat:${DM_CHAT}`,
     sessionKey: SESSION,
+    replyToMessageId: DM_INBOUND,
+    skipReplyToInMessages: true,
     turnCardPeerTarget: `user:${PEER}`,
     ...overrides,
   });
 }
 
-/** The message tool's `send` action for the turn, through the real action handler. */
+/** A group turn, wired the way bot.ts wires one: its card replies to the inbound message. */
+function createGroupTurnDispatcher(cfg: ClawdbotConfig): Turn {
+  return createTurnDispatcher(cfg, {
+    chatId: GROUP_CHAT,
+    sendTarget: `chat:${GROUP_CHAT}`,
+    sessionKey: GROUP_SESSION,
+    replyToMessageId: GROUP_INBOUND,
+    skipReplyToInMessages: false,
+    turnCardPeerTarget: undefined,
+  });
+}
+
+/**
+ * The message tool's send action for the turn, through the real action handler.
+ * `reply` mirrors the reply facts core resolves for a message-tool send: an
+ * implicit anchor to the turn's inbound message by default, an explicit
+ * `replyTo` when the caller names one, and none for a top-level opt-out.
+ */
 function messageToolSend(
   cfg: ClawdbotConfig,
-  params: { text: string; to?: string; sessionKey?: string },
+  params: {
+    text: string;
+    to?: string;
+    sessionKey?: string;
+    reply?: { replyToId: string; source: "explicit" | "implicit"; mode?: "first" | "all" };
+    action?: "send" | "thread-reply";
+    messageId?: string;
+  },
 ) {
   return feishuPlugin.actions!.handleAction!({
     channel: "feishu",
     cfg,
-    action: "send",
-    params: { to: params.to ?? `user:${PEER}`, text: params.text },
+    action: params.action ?? "send",
+    params: {
+      to: params.to ?? `user:${PEER}`,
+      text: params.text,
+      ...(params.messageId ? { messageId: params.messageId } : {}),
+    },
     sessionKey: params.sessionKey ?? SESSION,
+    ...(params.reply ? { reply: params.reply } : {}),
   });
 }
 
@@ -179,6 +228,7 @@ async function withFeishuTurn(
       cfg: ClawdbotConfig,
       overrides?: Partial<Parameters<typeof createFeishuReplyDispatcher>[0]>,
     ) => Turn;
+    createGroupTurn: (cfg: ClawdbotConfig) => Turn;
   }) => Promise<void>,
 ) {
   const requests: RecordedRequest[] = [];
@@ -191,6 +241,11 @@ async function withFeishuTurn(
         cfg: makeCfg(origin),
         createTurn: (cfg, overrides) => {
           const turn = createTurnDispatcher(cfg, overrides);
+          turns.push(turn);
+          return turn;
+        },
+        createGroupTurn: (cfg) => {
+          const turn = createGroupTurnDispatcher(cfg);
           turns.push(turn);
           return turn;
         },
@@ -215,7 +270,10 @@ describe("a message-tool answer to a Feishu turn", () => {
     await withFeishuTurn(async ({ requests, cfg, createTurn }) => {
       const turn = createTurn(cfg);
       const result = sendDetails(
-        await messageToolSend(cfg, { text: "你好！今天是 2026 年 12 月 7 日，星期一。" }),
+        await messageToolSend(cfg, {
+          text: "你好！今天是 2026 年 12 月 7 日，星期一。",
+          reply: implicitReplyTo(DM_INBOUND),
+        }),
       );
 
       // One CardKit streaming card carries the answer: create the card entity,
@@ -244,8 +302,8 @@ describe("a message-tool answer to a Feishu turn", () => {
   it("keeps every message-tool answer of one turn in the same card", async () => {
     await withFeishuTurn(async ({ requests, cfg, createTurn }) => {
       const turn = createTurn(cfg);
-      await messageToolSend(cfg, { text: "第一段回答" });
-      await messageToolSend(cfg, { text: "第二段回答" });
+      await messageToolSend(cfg, { text: "第一段回答", reply: implicitReplyTo(DM_INBOUND) });
+      await messageToolSend(cfg, { text: "第二段回答", reply: implicitReplyTo(DM_INBOUND) });
 
       expect(cardCreates(requests)).toHaveLength(1);
       expect(interactiveSends(requests)).toHaveLength(1);
@@ -259,18 +317,51 @@ describe("a message-tool answer to a Feishu turn", () => {
     });
   });
 
-  it("answers a group turn's message-tool send with the group's card", async () => {
+  it("renders parallel message-tool answers of one turn without losing either", async () => {
     await withFeishuTurn(async ({ requests, cfg, createTurn }) => {
-      const turn = createTurn(cfg, {
-        chatId: GROUP_CHAT,
-        sendTarget: `chat:${GROUP_CHAT}`,
-        sessionKey: GROUP_SESSION,
-        turnCardPeerTarget: undefined,
-      });
+      const turn = createTurn(cfg);
+      // Two answers of the same turn in flight at once: the second render must
+      // append after the first commits, not overwrite it from a stale snapshot.
+      await Promise.all([
+        messageToolSend(cfg, { text: "并行的第一段", reply: implicitReplyTo(DM_INBOUND) }),
+        messageToolSend(cfg, { text: "并行的第二段", reply: implicitReplyTo(DM_INBOUND) }),
+      ]);
+
+      expect(cardCreates(requests)).toHaveLength(1);
+      expect(interactiveSends(requests)).toHaveLength(1);
+      expect(posts(requests)).toHaveLength(0);
+      const lastWrite = cardWrites(requests).at(-1)?.cardText ?? "";
+      expect(lastWrite).toContain("并行的第一段");
+      expect(lastWrite).toContain("并行的第二段");
+
+      await turn.dispatcherOptions.onIdle?.();
+      expect(posts(requests)).toHaveLength(0);
+    });
+  });
+
+  it("renders a message-tool answer and the turn's final of the same text into one card", async () => {
+    await withFeishuTurn(async ({ requests, cfg, createTurn }) => {
+      const turn = createTurn(cfg);
+      await messageToolSend(cfg, { text: "回答正文", reply: implicitReplyTo(DM_INBOUND) });
+      // Core hands the dispatcher the same text as the turn's final: the answer
+      // must stay in the one card, not fork a second post beside it.
+      await turn.delivery.deliver({ text: "回答正文" }, { kind: "final" });
+      await turn.dispatcherOptions.onIdle?.();
+
+      expect(cardCreates(requests)).toHaveLength(1);
+      expect(interactiveSends(requests)).toHaveLength(1);
+      expect(posts(requests)).toHaveLength(0);
+    });
+  });
+
+  it("answers a group turn's message-tool send with the group's card", async () => {
+    await withFeishuTurn(async ({ requests, cfg, createGroupTurn }) => {
+      const turn = createGroupTurn(cfg);
       await messageToolSend(cfg, {
         text: "群里的回答",
         to: `chat:${GROUP_CHAT}`,
         sessionKey: GROUP_SESSION,
+        reply: implicitReplyTo(GROUP_INBOUND),
       });
 
       expect(cardCreates(requests)).toHaveLength(1);
@@ -281,19 +372,68 @@ describe("a message-tool answer to a Feishu turn", () => {
     });
   });
 
+  it("keeps a send's requested place: explicit replies, thread replies and top-level sends post beside the group turn's card", async () => {
+    await withFeishuTurn(async ({ requests, cfg, createGroupTurn }) => {
+      const turn = createGroupTurn(cfg);
+
+      // An explicit replyTo to another message.
+      await messageToolSend(cfg, {
+        text: "显式回复另一条消息",
+        to: `chat:${GROUP_CHAT}`,
+        sessionKey: GROUP_SESSION,
+        reply: { replyToId: OTHER_MESSAGE, source: "explicit" },
+      });
+      // A thread reply to another thread.
+      await messageToolSend(cfg, {
+        text: "回复另一个话题",
+        to: `chat:${GROUP_CHAT}`,
+        sessionKey: GROUP_SESSION,
+        action: "thread-reply",
+        messageId: OTHER_THREAD,
+      });
+      // A top-level opt-out with no reply anchor.
+      await messageToolSend(cfg, {
+        text: "顶层发送",
+        to: `chat:${GROUP_CHAT}`,
+        sessionKey: GROUP_SESSION,
+      });
+
+      // Every one of them keeps its requested target as an ordinary message.
+      expect(posts(requests)).toHaveLength(3);
+      expect(cardCreates(requests)).toHaveLength(0);
+
+      // The turn's own implicit answer still renders into its card.
+      await messageToolSend(cfg, {
+        text: "本 turn 的回答",
+        to: `chat:${GROUP_CHAT}`,
+        sessionKey: GROUP_SESSION,
+        reply: implicitReplyTo(GROUP_INBOUND),
+      });
+      expect(cardCreates(requests)).toHaveLength(1);
+      expect(posts(requests)).toHaveLength(3);
+      expect(cardWrites(requests).at(-1)?.cardText).toContain("本 turn 的回答");
+
+      await turn.dispatcherOptions.onIdle?.();
+    });
+  });
+
   it("leaves the card to its own turn: other sessions, other chats and later sends post", async () => {
     await withFeishuTurn(async ({ requests, cfg, createTurn }) => {
       const turn = createTurn(cfg);
 
       // A send produced by another session (a cron job or hook) to this chat.
-      await messageToolSend(cfg, { text: "来自别的会话", sessionKey: OTHER_SESSION });
+      await messageToolSend(cfg, {
+        text: "来自别的会话",
+        sessionKey: OTHER_SESSION,
+        reply: implicitReplyTo(DM_INBOUND),
+      });
       // A send from this session to another chat.
       await messageToolSend(cfg, { text: "发到别的聊天", to: `chat:${OTHER_CHAT}` });
       expect(posts(requests)).toHaveLength(2);
       expect(cardCreates(requests)).toHaveLength(0);
 
       // The turn's own send still renders into its card.
-      await messageToolSend(cfg, { text: "本 turn 的回答" });
+      await messageToolSend(cfg, { text: "本 turn 的回答", reply: implicitReplyTo(DM_INBOUND) });
       expect(cardCreates(requests)).toHaveLength(1);
       expect(posts(requests)).toHaveLength(2);
 

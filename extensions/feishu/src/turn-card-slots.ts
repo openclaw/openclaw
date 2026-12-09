@@ -10,6 +10,34 @@ import type { FeishuSendResult } from "./types.js";
 // being answered: sends from other sessions, to other chats, or after the turn
 // cannot claim it and keep their ordinary delivery.
 
+/** Where a turn's card lands, so a send claims only a card going where it goes. */
+export type FeishuTurnCardAnchor = {
+  /**
+   * Message id the card replies to, or undefined when the chat strips reply
+   * anchors from visible messages (Feishu DMs).
+   */
+  replyToMessageId: string | undefined;
+  /** Whether the card replies inside a thread. */
+  replyInThread: boolean;
+  /**
+   * Message id of the inbound message the turn answers. Core's implicit reply
+   * anchor names it, so the default answer can find the card even when the
+   * card itself carries no reply anchor.
+   */
+  inboundMessageId: string | undefined;
+};
+
+/** The reply target a send resolved for itself before reaching the adapter. */
+export type FeishuTurnCardSendTransport = {
+  replyToMessageId: string | undefined;
+  replyInThread: boolean;
+  /**
+   * `"implicit"` marks core's inherited answer anchor to the current turn's
+   * message; explicit sends name their own target.
+   */
+  replyToIdSource: "explicit" | "implicit" | undefined;
+};
+
 /** One running turn's streaming card, offered to the sends it owns. */
 export type FeishuTurnCardSlot = {
   /**
@@ -21,9 +49,31 @@ export type FeishuTurnCardSlot = {
   render: (text: string) => Promise<FeishuSendResult | undefined>;
 };
 
+/**
+ * Whether a send lands where the turn's card lands. Core's implicit answer to
+ * the turn's own inbound message — the default `replyToMode: "all"` answer in a
+ * DM or a group — belongs in the card; any other send claims it only when its
+ * resolved reply target and thread mode equal the card's, so an explicit reply,
+ * a thread reply, or a top-level opt-out keeps its requested place.
+ */
+function landsWithCard(anchor: FeishuTurnCardAnchor, send: FeishuTurnCardSendTransport): boolean {
+  if (
+    send.replyToIdSource === "implicit" &&
+    !send.replyInThread &&
+    send.replyToMessageId != null &&
+    send.replyToMessageId === anchor.inboundMessageId
+  ) {
+    return true;
+  }
+  return (
+    anchor.replyToMessageId === send.replyToMessageId && anchor.replyInThread === send.replyInThread
+  );
+}
+
 // A chat can have several open turns, such as a message sent while the previous
 // turn still runs, and each keeps its own card.
-const slotsByKey = new Map<string, FeishuTurnCardSlot[]>();
+type RegisteredSlot = { slot: FeishuTurnCardSlot; anchor: FeishuTurnCardAnchor };
+const slotsByKey = new Map<string, RegisteredSlot[]>();
 
 function slotKey(
   accountId: string | null | undefined,
@@ -47,6 +97,7 @@ export function openFeishuTurnCardSlot(params: {
   accountId: string;
   sessionKey: string | undefined;
   targets: readonly (string | undefined)[];
+  anchor: FeishuTurnCardAnchor;
   slot: FeishuTurnCardSlot;
 }): () => void {
   const keys = new Set<string>();
@@ -56,8 +107,9 @@ export function openFeishuTurnCardSlot(params: {
       keys.add(key);
     }
   }
+  const registered: RegisteredSlot = { slot: params.slot, anchor: params.anchor };
   for (const key of keys) {
-    slotsByKey.set(key, [...(slotsByKey.get(key) ?? []), params.slot]);
+    slotsByKey.set(key, [...(slotsByKey.get(key) ?? []), registered]);
   }
   let closed = false;
   return () => {
@@ -66,7 +118,7 @@ export function openFeishuTurnCardSlot(params: {
     }
     closed = true;
     for (const key of keys) {
-      const open = (slotsByKey.get(key) ?? []).filter((candidate) => candidate !== params.slot);
+      const open = (slotsByKey.get(key) ?? []).filter((candidate) => candidate !== registered);
       if (open.length > 0) {
         slotsByKey.set(key, open);
       } else {
@@ -77,14 +129,28 @@ export function openFeishuTurnCardSlot(params: {
 }
 
 /**
- * Takes the card lent for this session and chat. A session answers its events
- * in order, so the oldest open turn is the one being answered.
+ * Takes the card lent for this session and chat, when the send lands where the
+ * card lands. A session answers its events in order, so the oldest open turn is
+ * the one being answered.
  */
-export function claimFeishuTurnCardSlot(params: {
-  accountId: string | null | undefined;
-  sessionKey: string | undefined;
-  to: string;
-}): FeishuTurnCardSlot | undefined {
+export function claimFeishuTurnCardSlot(
+  params: {
+    accountId: string | null | undefined;
+    sessionKey: string | undefined;
+    to: string;
+  } & FeishuTurnCardSendTransport,
+): FeishuTurnCardSlot | undefined {
   const key = slotKey(params.accountId, params.sessionKey, params.to);
-  return key ? slotsByKey.get(key)?.[0] : undefined;
+  if (!key) {
+    return undefined;
+  }
+  const send: FeishuTurnCardSendTransport = {
+    replyToMessageId: params.replyToMessageId,
+    replyInThread: params.replyInThread,
+    replyToIdSource: params.replyToIdSource,
+  };
+  const registered = slotsByKey
+    .get(key)
+    ?.find((candidate) => landsWithCard(candidate.anchor, send));
+  return registered?.slot;
 }
