@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
@@ -26,6 +26,7 @@ import {
   outputTesting as subagentAnnounceOutputTesting,
 } from "../announce/subagent-announce-overrides.test-support.js";
 import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import { registerRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -787,11 +788,32 @@ describe("requester settle wake product flow", () => {
     const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };
     const first = visibleChild("first");
     const last = visibleChild("last");
+    const signal = new AbortController().signal;
+    const release = vi.fn();
+    const delivered = vi.fn();
+    const completion = SessionFollowupCompletion.bind({
+      runId,
+      targetSessionKey: scope.sessionKey,
+      custody: { signal, assertCurrent: () => signal.throwIfAborted(), release },
+    });
+    completion.markAccepted(runId);
+    const delivery = completion.take().then((reply) => {
+      delivered(reply);
+      completion.close();
+    });
+    onTestFinished(async () => {
+      completion.close();
+      await delivery.catch(() => {});
+    });
     for (const child of [first, last]) {
       await spawnVisibleChild({ ...child, requesterTurnRunId: runId });
     }
     await createRequesterYieldTool(scope.sessionKey, runId).execute("yield", {});
     await settleTurn(runId, [first, last], true);
+    expect(await completion.settle(runId, { status: "ok", yielded: true })).toEqual({
+      kind: "yielded",
+    });
+    completion.finishExecution(runId);
     await flushOwnedWork();
     await replaceSessionEntry(scope, {
       ...sessionStore[scope.sessionKey]!,
@@ -806,7 +828,14 @@ describe("requester settle wake product flow", () => {
       expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
         child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
       );
+      await vi.waitFor(() => {
+        expect(delivered).toHaveBeenCalledTimes(child === first ? 0 : 1);
+        expect(release).toHaveBeenCalledTimes(child === first ? 0 : 1);
+      });
     }
+    expect(delivered).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", error: expect.any(String) }),
+    );
   });
 
   it.each(["after", "before"] as const)(

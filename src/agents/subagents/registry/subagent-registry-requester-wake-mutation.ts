@@ -2,6 +2,7 @@ import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-li
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
+import { getFollowupForCohort } from "../completion/session-followup-completion.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import type {
   RequesterWakeCommittedWrite,
@@ -216,6 +217,14 @@ export function createRequesterWakeSettlement(params: {
             requesterStorePath: requester.requesterStorePath ?? null,
           }).some((child) => hasRequesterWakeForRun(child, runId))
         ) {
+          const completion = getFollowupForCohort(batch);
+          if (outcome && completion?.ownsExecution(runId)) {
+            await completion.settle(runId, {
+              status: "error",
+              error: outcome.error ?? "Requester continuation failed before execution.",
+            });
+            completion.finishExecution(runId);
+          }
           // A newer turn, reset, or Stop cannot inherit this batch's terminal.
           await persistGatewaySessionLifecycleEvent({
             sessionKey: requester.requesterSessionKey,
