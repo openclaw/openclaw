@@ -83,6 +83,7 @@ export default {
   radius: "Radius",
   requesty: "Requesty",
   rerank: "Rerank",
+  scaleway: "Scaleway",
   senseaudio: "SenseAudio",
   sglang: "SGLang",
   stepfun: "StepFun",

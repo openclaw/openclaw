@@ -8,6 +8,9 @@
   },
   "enabledByDefault": true,
   "providers": ["scaleway"],
+  "providerNames": {
+    "scaleway": "Scaleway"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "scaleway-native",
