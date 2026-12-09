@@ -87,6 +87,7 @@ export function withBrowserProfileCapabilities(
         const previewAction =
           path === "/act" && (body.kind === "resize" || body.kind === "evaluate");
         const isBackgroundPoll =
+          scope?.foregroundWork === false ||
           (method === "GET" && ["/", "/doctor", "/tabs", "/control"].includes(path)) ||
           (operatorInput === false && (!scope?.foregroundWork || !input || previewAction));
         if (

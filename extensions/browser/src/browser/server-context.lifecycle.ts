@@ -608,18 +608,16 @@ export function beginProfileTransition(
           ?.then(({ closeChromeMcpSession }) => closeChromeMcpSession(ownerProfile.name))
           .catch(() => false) ?? null)
       : null;
-  const interrupt =
-    params.reason === "hard-timeout" &&
-    params.expiredProcess &&
-    actor.handles.has(params.expiredProcess)
-      ? params.expiredProcess
-      : undefined;
+  const expired = params.expiredProcess;
+  const isAlive = (child: RunningChrome) =>
+    child.proc.exitCode == null && child.proc.signalCode == null;
   const interrupted =
-    interrupt &&
-    stopOpenClawChrome(interrupt).then(
-      () => releaseProfileHandle(params.runtime, interrupt),
-      () => undefined,
-    );
+    params.reason === "hard-timeout" && expired && isAlive(expired)
+      ? stopOpenClawChrome(expired).then(
+          () => releaseProfileHandle(params.runtime, expired),
+          () => undefined,
+        )
+      : undefined;
   let cleanupCompleted = false;
   const transition = actor.tail
     .then(async () => {
@@ -640,11 +638,13 @@ export function beginProfileTransition(
         // `running` remains part of the public runtime shape. Include handles
         // installed by older callers that predate lifecycle registration.
         const managedHandles = new Set(cleanupActor.handles);
-        if (runtime.running) {
+        if (expired && isAlive(expired)) {
+          managedHandles.add(expired);
+        } else if (runtime.running) {
           managedHandles.add(runtime.running);
         }
         for (const running of managedHandles) {
-          if (params.expiredProcess && params.expiredProcess !== running) {
+          if (expired && expired.proc !== running.proc) {
             continue;
           }
           try {

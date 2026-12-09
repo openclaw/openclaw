@@ -42,6 +42,7 @@ import {
   assertBrowserDashboardTargetCurrent,
 } from "./browser-dashboard.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./browser/constants.js";
+import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { registerBrowserTabRoutes } from "./browser/routes/tabs.js";
 import {
   createBrowserRouteApp,
@@ -82,6 +83,20 @@ describe("Browser dashboard lifetime", () => {
   function failClose(reason: string) {
     browser.closeOwned.mockResolvedValueOnce({ status: "unavailable", reason });
   }
+
+  it.each([false, true])(
+    "counts dashboard materialization as agent work only on explicit Resume (resume=%s)",
+    async (resume) => {
+      browser.open.mockImplementationOnce(async () => {
+        const scope = getBrowserRequestScope();
+        expect(scope?.foregroundWork).toBe(resume);
+        expect(scope?.caller).toEqual(resume ? { sessionKey, agentId: "main" } : undefined);
+        return fixture.openedTab();
+      });
+      await requestBrowserDashboard({ ...request, resume });
+      expect(browser.open).toHaveBeenCalledOnce();
+    },
+  );
 
   it("retains cold activity through dashboard Stop and retires it after final deletion", async () => {
     await requestBrowserDashboard(request);

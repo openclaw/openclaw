@@ -158,13 +158,19 @@ describe("browser server-context ensureBrowserAvailable", () => {
     chrome.ready.mockResolvedValue(true);
   });
 
-  it("expires a launched child while CDP readiness is still pending", async () => {
-    const { profile } = setupEnsureBrowserAvailableHarness({
+  it("holds the transition until the exact pre-adoption child finishes stopping", async () => {
+    const { profile, runtime } = setupEnsureBrowserAvailableHarness({
       resolvedOverrides: { hardTimeoutSeconds: 1 },
+    });
+    const child = fakeRunning(1203);
+    const stop = Promise.withResolvers<void>();
+    chrome.stop.mockImplementationOnce(async () => {
+      await stop.promise;
+      Object.assign(child.proc, { signalCode: "SIGKILL" });
     });
     const spawned = Promise.withResolvers<void>();
     chrome.launch.mockImplementation(async (_config, _profile, options) => {
-      options?.onSpawn?.(fakeRunning(1203));
+      options?.onSpawn?.(child);
       spawned.resolve();
       return await new Promise<never>((_resolve, reject) => {
         options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
@@ -174,8 +180,21 @@ describe("browser server-context ensureBrowserAvailable", () => {
     });
     const start = expect(profile.ensureBrowserAvailable()).rejects.toThrow("hard-timeout");
     await spawned.promise;
+    const actor = getProfileLifecycle(runtime);
+    expect(actor.handles.size).toBe(0);
     await vi.advanceTimersByTimeAsync(1000);
     await start;
+    const settled = vi.fn();
+    const tail = actor.tail.then(settled);
+    await setImmediate();
+    try {
+      expect(chrome.stop).toHaveBeenCalledExactlyOnceWith(child);
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      stop.resolve();
+    }
+    await tail;
+    expect(settled).toHaveBeenCalledOnce();
     expect(deadlineLog).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ reason: "hard-timeout", pid: 1203 }),
@@ -256,6 +275,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
     );
     result.resolve(true);
     expect(await b).not.toMatchObject({ status: 200 });
+    await getProfileLifecycle(runtime).tail;
   });
 
   it("keeps unbound proxy work alive with operatorInput=false, without attributing a caller", async () => {
@@ -308,6 +328,9 @@ describe("browser server-context ensureBrowserAvailable", () => {
         vi.spyOn(cdp, "fetchJson").mockResolvedValue([blankPage("preview")]);
         vi.spyOn(cdpActions, "getCurrentHistoryUrlViaCdp").mockResolvedValue("about:blank");
         vi.spyOn(cdpActions, "captureScreenshot").mockResolvedValue(previewPng);
+        await expect(
+          withBrowserRequestScope({ foregroundWork: false }, start),
+        ).resolves.toMatchObject({ status: 200 });
         for (const path of ["/tabs", "/", "/control", "/doctor"]) {
           await expect(
             asAgent("poller", () => dispatch({ method: "GET", path })),
