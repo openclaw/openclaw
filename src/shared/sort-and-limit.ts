@@ -54,20 +54,18 @@ export function sortAndLimitBy<T>(
     }
     return selected;
   }
-  const selected = entries.slice(0, limit).sort(compare);
-  let cutoff = selected[limit - 1]!;
-  for (let index = limit; index < entries.length; index++) {
-    const entry = entries[index]!;
-    if (compare(entry, cutoff) < 0) {
-      selected.push(entry);
-      if (selected.length === limit * 2) {
-        selected.sort(compare).length = limit;
-        cutoff = selected[limit - 1]!;
+  const selected = entries.slice(0, limit);
+  let index = limit;
+  do {
+    // oxlint-disable-next-line unicorn/no-array-sort -- Prune the private buffer in place.
+    selected.sort(compare).length = limit;
+    const cutoff = selected[limit - 1]!;
+    while (index < entries.length && selected.length < limit * 2) {
+      const entry = entries[index++]!;
+      if (compare(entry, cutoff) < 0) {
+        selected.push(entry);
       }
     }
-  }
-  if (selected.length > limit) {
-    selected.sort(compare).length = limit;
-  }
+  } while (selected.length > limit);
   return selected;
 }
