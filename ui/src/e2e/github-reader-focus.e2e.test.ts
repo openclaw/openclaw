@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -70,6 +71,7 @@ suite.define(() => {
       const { gateway, opener, read } = await setup(page);
       await opener(issue).click();
       const first = await gateway.waitForRequest(detail, { match: { url: issue } });
+      expect.assert(isRecord(first.params) && first.params.refresh === undefined);
       await gateway.rejectDeferred(detail, unavailable("North was temporarily unavailable"), {
         match: { url: issue },
       });
