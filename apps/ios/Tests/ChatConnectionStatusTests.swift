@@ -88,6 +88,7 @@ struct ChatConnectionStatusTests {
         let status = ChatConnectionStatus.problem(rejected)
             .strip(waitBeforeShowing: .zero, recovery: recovery) {}
         #expect(status.text == "Gateway rejected the connection")
+        #expect(status.compactText == "Connection problem")
         #expect(status.systemImage == "exclamationmark.triangle")
         #expect(status.action?.title == "Details")
         #expect(ChatConnectionStatus.symbol(for: self.problem(.gatewayAuthTokenMismatch)) == "key")
@@ -144,7 +145,7 @@ struct ChatConnectionStatusTests {
         #expect(text(.unreachable) == "Can’t reach OpenClaw")
         #expect(text(.signIn(self.problem(.gatewayAuthTokenMismatch))) == "Sign-in needed")
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        #expect(text(.pairing(self.problem(.pairingRequired))) == "This \(device) needs approval")
+        #expect(text(.pairing(self.problem(.pairingRequired))) == "Approve this \(device)")
         #expect(text(.certificate(self.problem(.tlsPinMismatch, owner: .network))) == "Certificate changed")
         #expect(text(.certificate(self.problem(.tlsCertificateUntrusted, owner: .network))) ==
             "Certificate not trusted")

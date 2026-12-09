@@ -73,6 +73,7 @@ struct ChatStatusStripView: View {
             .padding(.vertical, 10)
             // Full width: the sentence takes the row up to the action, which keeps its own width.
             .frame(maxWidth: status.isWide ? .infinity : nil, alignment: .leading)
+            .layoutPriority(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: status.text))
             .accessibilityAddTraits(.isStaticText)
@@ -121,6 +122,14 @@ struct ChatStatusStripView: View {
                     if rest != "…" { Text(verbatim: rest).fixedSize() }
                 }
                 Text(verbatim: status.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let compact = status.compactText, !self.dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: status.text)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(verbatim: compact)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else {
@@ -190,6 +199,7 @@ struct ChatStatusStripView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .disabled(self.isPerforming)
         .accessibilityIdentifier("chat-status-strip-action")
     }

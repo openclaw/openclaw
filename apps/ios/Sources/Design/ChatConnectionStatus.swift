@@ -123,6 +123,7 @@ enum ChatConnectionStatus: Equatable {
         func status(
             _ priority: Int,
             _ text: String,
+            compactText: String? = nil,
             tone: OpenClawChatStatus.Tone,
             systemImage: String? = nil,
             action: OpenClawChatStatus.Action? = nil,
@@ -132,6 +133,7 @@ enum ChatConnectionStatus: Equatable {
                 id: Self.stripID,
                 priority: priority,
                 text: text,
+                compactText: compactText,
                 tone: tone,
                 systemImage: systemImage,
                 action: action,
@@ -171,8 +173,8 @@ enum ChatConnectionStatus: Equatable {
             return status(
                 OpenClawChatStatusPriority.unreachable,
                 UIDevice.current.userInterfaceIdiom == .pad
-                    ? String(localized: "This iPad needs approval")
-                    : String(localized: "This iPhone needs approval"),
+                    ? String(localized: "Approve this iPad")
+                    : String(localized: "Approve this iPhone"),
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
                 action: recovery?.action(for: problem, retry: tryAgain))
@@ -189,6 +191,7 @@ enum ChatConnectionStatus: Equatable {
             return status(
                 OpenClawChatStatusPriority.unreachable,
                 problem.localizedTitle,
+                compactText: String(localized: "Connection problem"),
                 tone: .error,
                 systemImage: Self.symbol(for: problem),
                 action: recovery?.details)
