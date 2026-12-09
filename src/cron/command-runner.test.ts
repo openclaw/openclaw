@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { waitForDead } from "../../test/helpers/process-wait.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   getGatewaySuspendStatus,
@@ -13,6 +14,7 @@ import * as execSpawn from "../process/exec-spawn.js";
 import * as processExecution from "../process/exec.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import * as relayTransport from "../process/spawn-broker/relay-integration.js";
+import { isPidAlive, readLinuxProcessStat } from "../shared/pid-alive.js";
 import { runCronCommandJob } from "./command-runner.js";
 import { buildCronCommandShellArgv } from "./command-shell.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -74,6 +76,32 @@ function captureCustody() {
     });
   return { release: () => release?.(), restore: () => spy.mockRestore() };
 }
+
+it.runIf(process.platform === "linux")(
+  "leaves a detached sleep running after a clean cron exit",
+  async ({ signal }) => {
+    const result = await runNode(
+      `const child = require("node:child_process").spawn("/bin/sleep", ["60"], {
+         detached: true, stdio: "ignore",
+       });
+       child.unref();
+       const stat = require("node:fs").readFileSync("/proc/" + child.pid + "/stat", "utf8");
+       console.log(child.pid, stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);`,
+      {},
+      0,
+    );
+    const [pidText, birth] = result.summary?.split(" ") ?? [];
+    const pid = Number(pidText);
+    const survived = readLinuxProcessStat(pid)?.startedAt === Number(birth) && isPidAlive(pid);
+    if (survived) {
+      process.kill(pid, "SIGTERM");
+      await waitForDead(pid, signal);
+    }
+    expect(result.status).toBe("ok");
+    expect(result.summary).toMatch(/^[1-9]\d* \d+$/);
+    expect(survived, "detached sleep must survive a clean cron exit").toBe(true);
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "retains late inherited output after a successful root exit",

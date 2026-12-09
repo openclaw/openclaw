@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import * as processExecution from "../process/exec.js";
 import * as spawn from "../process/spawn-utils.js";
 import type { ServiceChildControlMessage } from "../process/supervisor/service-child-protocol.js";
 import {
@@ -53,11 +54,12 @@ async function openCommandPeer({
   const ready = () => emit({ type: "ready", commandPid: 9876, anchorPid: 9875 });
   const exit = (code: number | null, signal: NodeJS.Signals | null = null) =>
     emit({ type: "root-result", code, signal });
-  async function close() {
+  async function close(afterReaping?: () => Promise<void>) {
     stub.stdout.end();
     stub.stderr.end();
     emit({ type: "closing", reason: "cancel" });
     stub.child.emit("message", { type: "custody-closed", generation: start.generation });
+    await afterReaping?.();
     stub.lineage.end();
     stub.control.push(null);
     await nextTurn();
@@ -127,4 +129,21 @@ it("escalates a cancelled command after the ordinary command grace period", asyn
     await peer.close();
     await peer.run;
   }
+});
+
+it("keeps TERM cleanup cooperative when the reaped tree's relay retires late", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const execute = vi.spyOn(processExecution, "runCommandWithTimeout");
+  const controller = new AbortController();
+  const peer = await openCommandPeer({ abortSignal: controller.signal });
+  peer.ready();
+  await nextTurn();
+  controller.abort();
+  peer.exit(null, "SIGTERM");
+  await peer.close(async () => {
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  await peer.run;
+  expect(await execute.mock.results[0]?.value).toMatchObject({ cleanup: "cooperative" });
 });
