@@ -17,14 +17,11 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
     .map((line, index) => {
       if (!line.trim()) {
         paragraph = false;
-        literal = false;
         return ">";
       }
       const indent = /^(?: {4}| {0,3}\t)/.exec(line);
       if (indent) {
         if (paragraph) {
-          // Indented code cannot interrupt a paragraph. End the paragraph so the
-          // code run keeps its original indentation as literal content.
           paragraph = false;
           literal = true;
           return `>\n>     ${line}`;
@@ -32,7 +29,6 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
         if (literal) {
           return `>     ${line}`;
         }
-        // Standalone indented code: its leading marker is already literal.
         return `>     ${line.slice(indent[0].length)}`;
       }
       literal = false;

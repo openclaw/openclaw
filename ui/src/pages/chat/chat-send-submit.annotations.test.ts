@@ -94,14 +94,17 @@ describe("handleSendChat browser annotation context", () => {
     },
   );
 
-  it.each(["selection", "indented-code"])(
+  it.each(["selection", "indented-code", "indented-code-blank-lines"])(
     "preserves %s annotations across remote commands until the next actual model prompt",
     async (kind) => {
       const indentedBody = "    return 'hello'";
+      const blankLineBody = ["    value = 1", "    return value"];
       const selectionText =
         kind === "indented-code"
           ? `def greet():\n${indentedBody}`
-          : "Review the deployment checklist.";
+          : kind === "indented-code-blank-lines"
+            ? `def greet():\n${blankLineBody.join("\n\n")}`
+            : "Review the deployment checklist.";
       const annotation: ChatAttachment =
         kind === "browser"
           ? createBrowserAnnotationAttachment("remote", "Review the annotated page")
@@ -146,7 +149,9 @@ describe("handleSendChat browser annotation context", () => {
           ? "Review the annotated page\n\nExplain the highlighted issue"
           : kind === "indented-code"
             ? `> def greet&#40;\\)\\:\n>\n>     ${indentedBody}\n\nIs this still current?\n\nExplain the highlighted issue`
-            : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
+            : kind === "indented-code-blank-lines"
+              ? `> def greet&#40;\\)\\:\n>\n>     ${blankLineBody[0]}\n>\n>     ${blankLineBody[1]}\n\nIs this still current?\n\nExplain the highlighted issue`
+              : "> Review the deployment checklist\\.\n\nIs this still current?\n\nExplain the highlighted issue",
       );
       // Selection comments are message text, never an uploaded file.
       expect(modelPrompt.attachments).toEqual(
