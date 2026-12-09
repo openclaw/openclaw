@@ -2675,6 +2675,11 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(saved.phase == (modern ? .queued : .needsReview))
         #expect(saved.skippedConflictingCopy)
         #expect(entries.first { $0.commandId == fresh.id }?.skippedConflictingCopy == false)
+        try await self.journal.importLegacy(
+            .init(messages: [original], recentMessageIDs: [original.id]),
+            nowMs: self.now)
+        let retired = try #require(try await self.journal.entries().first { $0.commandId == original.id })
+        #expect(retired.phase == (modern ? .queued : .tombstone))
         let command = try await self.command(id: "new-watch-message")
         #expect(try await self.journal.admit(command, nowMs: self.now).phase == .queued)
     }
@@ -2687,7 +2692,15 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let note = OpenClawWatchMessageLegacyImport.Message(
             id: "old-note", gatewayStableID: "gw-a", text: "Get tea", submittedAtMs: nil)
         let snapshot = OpenClawWatchMessageLegacyImport(messages: [note], recentMessageIDs: [])
-        try await self.journal.importLegacy(snapshot, nowMs: self.now, registeredGatewayIDs: registered)
+        let canRemoveSource = try await self.journal.importLegacy(
+            snapshot,
+            nowMs: self.now,
+            registeredGatewayIDs: registered)
+        #expect(canRemoveSource == (registered != nil))
+        if registered == nil {
+            #expect(try await self.journal.entries().isEmpty)
+            try await self.journal.importLegacy(snapshot, nowMs: self.now, registeredGatewayIDs: ["gw-a"])
+        }
         let entries = try await self.journal.entries()
         if registered?.isEmpty == true {
             #expect(entries.isEmpty)

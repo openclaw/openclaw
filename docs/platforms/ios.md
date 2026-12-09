@@ -535,8 +535,8 @@ also retries saved result delivery without submitting another chat.
 If delivery stalls, open **Settings → Accessories → Apple Watch → Message Delivery** on
 iPhone. **Delivery uncertain** means the phone cannot prove whether a send
 reached the Gateway; check the original conversation before resending. It does
-not automatically repeat that send. Old unsent notes appear as **Not sent**.
-Open the message’s actions menu to copy its text to Chat or discard it. Completed
+not automatically repeat that send. For a note recovered from an older app,
+open its actions menu to copy or discard the text. Completed
 messages offer **Dismiss**, which hides the message while preserving its original
 receipt for the Watch. Active deliveries offer neither action. Dismiss does
 not cancel a Gateway run or extend the reply's expiry.
@@ -559,9 +559,8 @@ saved copy and explains why the other one was skipped.
 
 After you forget and re-pair a connection, an old unsent note may have no
 record of which pairing it came from. If iPhone has never seen its ID, it
-keeps the note on the phone with **Not sent · Original connection unknown**.
-It does not add the note to a conversation or send it. You can copy or
-discard it from the message’s actions menu. This can also make a previously
+keeps the note with **Saved on iPhone · Delivery unknown**. Recovery does
+not send it. Check Chat before sending it yourself. This can also make a previously
 unseen note written before Forget readable on the phone. Forgetting that same
 connection again removes the recovered note. **Reset Onboarding**
 erases all local client state, including saved Watch messages.

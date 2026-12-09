@@ -129,7 +129,7 @@ struct WatchMessageJournalView: View {
                         Label("Copy message", systemImage: "doc.on.doc")
                             .font(SettingsType.label)
                         if entry.phase == .needsReview {
-                            Text("Paste in Chat to send")
+                            Text("Check Chat before sending again")
                                 .font(SettingsType.description)
                         }
                     }
@@ -189,8 +189,7 @@ struct WatchMessageJournalView: View {
         case .sending: return String(localized: "Sending")
         case .accepted: return String(localized: "Accepted")
         case .receiptReady, .received: return String(localized: "Result saved")
-        case .needsReview where entry.skippedConflictingCopy: return String(localized: "Not sent")
-        case .needsReview: return String(localized: "Not sent · Original connection unknown")
+        case .needsReview: return String(localized: "Saved on iPhone · Delivery unknown")
         case .tombstone: return String(localized: "Discarded")
         }
     }

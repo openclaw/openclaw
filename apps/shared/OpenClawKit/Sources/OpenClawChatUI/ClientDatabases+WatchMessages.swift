@@ -59,8 +59,11 @@ extension OpenClawWatchMessageJournal {
 
     /// Reconcile every captured snapshot: an older app may write again after import.
     /// Hash-only receipts survive Forget and never grant permission to send.
+    @discardableResult
     public func importLegacy(
-        _ prepared: OpenClawWatchMessageLegacyImport, nowMs: Int64, registeredGatewayIDs: [String]? = nil) throws
+        _ prepared: OpenClawWatchMessageLegacyImport,
+        nowMs: Int64,
+        registeredGatewayIDs: [String]? = nil) throws -> Bool
     {
         guard nowMs >= 0, nowMs <= Int64.max - OpenClawWatchChatDeliveryCodec.lifetimeMs else {
             throw OpenClawWatchChatDeliveryError(code: "clock_error", message: "Check the date and time on iPhone.")
@@ -73,9 +76,13 @@ extension OpenClawWatchMessageJournal {
         let recentIDs = Array(recent.suffix(128))
         let retiredIDs = Set(recentIDs.map { Data($0.utf8) })
         let registered = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
-        try self.queue.write { db in
+        return try self.queue.write { db in
             var importedIDs = Set<Data>()
+            var retiredBodyMatches: [Data: Bool] = [:]
+            var canRemoveSource = true
             for message in prepared.messages {
+                let key = Data(message.id.utf8)
+                let retired = retiredIDs.contains(key)
                 let idHash = Self.legacyIDHash(message.id)
                 let contentHash = Self.legacyContentHash(message)
                 if let receipt = try Row.fetchOne(
@@ -85,12 +92,16 @@ extension OpenClawWatchMessageJournal {
                 {
                     // NULL records the old recent-ID suppression policy, not a body match.
                     let previousHash: String? = receipt["content_hash"]
-                    if let previousHash, previousHash != contentHash {
-                        try Self.markConflictingCopySkipped(db, id: message.id)
+                    if let previousHash {
+                        if retired, retiredBodyMatches[key] != false {
+                            retiredBodyMatches[key] = previousHash == contentHash
+                        }
+                        if previousHash != contentHash {
+                            try Self.markConflictingCopySkipped(db, id: message.id)
+                        }
                     }
                     continue
                 }
-                let retired = retiredIDs.contains(Data(message.id.utf8))
                 var savedHash: String? = contentHash
                 if let existing = try Self.fetch(db, id: message.id) {
                     if existing.phase == .needsReview {
@@ -107,10 +118,11 @@ extension OpenClawWatchMessageJournal {
                         savedHash = nil
                     }
                     if existing.phase != .tombstone, savedHash != contentHash {
+                        if retired { retiredBodyMatches[key] = false }
                         try Self.markConflictingCopySkipped(db, id: message.id)
                     }
                 } else if !retired {
-                    let keepLocal = message.gatewayStableID.flatMap { registered?.contains($0) } ?? true
+                    let registeredOwner = message.gatewayStableID.flatMap { registered?.contains($0) } == true
                     try db.execute(
                         sql: """
                         INSERT INTO watch_message_journal(
@@ -125,14 +137,20 @@ extension OpenClawWatchMessageJournal {
                         """,
                         arguments: [
                             message.id, message.gatewayStableID, message.text, message.submittedAtMs, nowMs,
-                            keepLocal, message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash),
+                            registeredOwner, message.gatewayStableID.map(OpenClawClientDatabases.gatewayIdentityHash),
                         ])
-                    if db.changesCount == 0 { savedHash = nil }
+                    if db.changesCount == 0 {
+                        guard registered != nil else {
+                            canRemoveSource = false
+                            continue
+                        }
+                        savedHash = nil
+                    }
                 }
                 try db.execute(
                     sql: "INSERT INTO watch_message_legacy_imports(command_id_hash, content_hash) VALUES (?, ?)",
                     arguments: [idHash, savedHash])
-                importedIDs.insert(Data(message.id.utf8))
+                importedIDs.insert(key)
             }
             // A legacy recent ID has no route or execution proof. It can only
             // block replay; it must never become a command or a successful receipt.
@@ -145,9 +163,9 @@ extension OpenClawWatchMessageJournal {
                 try db.execute(
                     sql: """
                     DELETE FROM watch_message_journal
-                    WHERE command_id = ? AND phase = 'needsReview' AND skipped_conflicting_copy = 0
+                    WHERE command_id = ? AND phase = 'needsReview' AND (skipped_conflicting_copy = 0 OR ?)
                     """,
-                    arguments: [id])
+                    arguments: [id, retiredBodyMatches[Data(id.utf8)] == true])
                 // Repeated snapshots must not renew an expired ID-only tombstone.
                 guard firstImport || db.changesCount > 0 else { continue }
                 try db.execute(
@@ -161,6 +179,7 @@ extension OpenClawWatchMessageJournal {
             try db.execute(
                 sql: "INSERT OR IGNORE INTO grdb_migrations(identifier) VALUES (?)",
                 arguments: [Self.legacyImportIdentifier])
+            return canRemoveSource
         }
     }
 
