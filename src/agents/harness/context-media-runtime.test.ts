@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -10,6 +10,10 @@ import {
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -186,12 +190,189 @@ describe("prepareHarnessContextMedia", () => {
       maxChars: 10_000,
       workspaceDir,
       modelInput: ["text", "image"],
+      workspaceOnly: false,
       assertCurrent: () => {},
     });
 
     expect(result.images).toEqual([]);
     expect(result.text?.split("\n\n").at(-1)).toBe(
       "[1 referenced image not included in this context]",
+    );
+  });
+
+  describe("retained images for a session running in a worktree", () => {
+    const png = createSolidPngBuffer(2, 2, { r: 12, g: 34, b: 56 });
+    const notIncluded = "[1 referenced image not included in this context]";
+    const image = { type: "image", mimeType: "image/png", data: png.toString("base64") };
+    const loaded = { images: [image], refused: false };
+    const refused = { images: [], refused: true };
+
+    // The agent's canonical workspace is the shared state workspace by default, or a configured one.
+    const makeWorld = (state: { root: string; stateDir: string }, configured: boolean) => {
+      const canonicalWorkspace = configured
+        ? path.join(state.root, "agent-home")
+        : path.join(state.stateDir, "workspace");
+      const config = { agents: { entries: { main: { workspace: canonicalWorkspace } } } };
+      const worktreesParent = path.join(state.stateDir, "worktrees", "repo-fingerprint");
+      return {
+        stateDir: state.stateDir,
+        canonicalWorkspace,
+        worktree: path.join(worktreesParent, "session-a"),
+        siblingWorktree: path.join(worktreesParent, "session-b"),
+        worktreesParent,
+        stage: async (dir: string, name: string) => {
+          const file = path.join(dir, "media", "inbound", name);
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, png);
+          return file;
+        },
+        // A later turn rebuilds the retained fact exactly as staging recorded it.
+        replay: async (params: {
+          workspaceDir: string;
+          imagePath: string;
+          factWorkspaceDir: string;
+          policy?: Pick<EmbeddedRunAttemptParams, "permissionMode" | "requireWorkspaceOnly">;
+          configWorkspaceOnly?: true;
+          admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+        }) => {
+          const prepare = bindHarnessMedia({
+            attempt: {
+              agentId: "main",
+              workspaceDir: params.workspaceDir,
+              ...params.policy,
+              ...(params.admittedRunContext
+                ? { admittedRunContext: params.admittedRunContext }
+                : {}),
+              model: makeProviderModelFixture({
+                id: "context-model",
+                provider: "fixture",
+                api: "openai-responses",
+                baseUrl: "https://model.example/v1",
+                input: ["text", "image"],
+              }),
+            },
+            config: params.configWorkspaceOnly
+              ? { ...config, tools: { fs: { workspaceOnly: true } } }
+              : config,
+            signal: new AbortController().signal,
+            assertActive: () => {},
+          }).capabilities.prepareContextMedia!;
+          const fact = {
+            path: params.imagePath,
+            url: `media://inbound/${path.basename(params.imagePath)}`,
+            contentType: "image/png",
+            workspaceDir: params.factWorkspaceDir,
+            staged: true,
+          };
+          const message = { role: "user", content: "what is this?", timestamp: 1 };
+          const result = await prepare({
+            message: { ...message, __openclaw: { media: [fact] } } as never,
+            maxChars: 10_000,
+          });
+          return { images: result.images, refused: result.text?.includes(notIncluded) ?? false };
+        },
+      };
+    };
+    const withWorktreeWorld = (
+      configured: boolean,
+      run: (world: ReturnType<typeof makeWorld>) => Promise<void>,
+    ) =>
+      withOpenClawTestState({ label: "context-media-worktree" }, (state) =>
+        run(makeWorld(state, configured)),
+      );
+
+    it.each([false, true])(
+      "keeps canonical-workspace history after the session moves into a worktree (configured=%s)",
+      (configured) =>
+        withWorktreeWorld(configured, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+          const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+          const factWorkspaceDir = canonicalWorkspace;
+          expect(await replay({ workspaceDir: worktree, imagePath, factWorkspaceDir })).toEqual(
+            loaded,
+          );
+        }),
+    );
+
+    it("widens a worktree attempt with Full permission like an unset mode", () =>
+      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        const read = { workspaceDir: worktree, imagePath, factWorkspaceDir: canonicalWorkspace };
+        expect(await replay({ ...read, policy: { permissionMode: "full" } })).toEqual(loaded);
+      }));
+
+    it.each([
+      ["a required workspace", { policy: { requireWorkspaceOnly: true } }],
+      ["tools.fs.workspaceOnly", { configWorkspaceOnly: true }],
+      ["the workspace permission mode", { policy: { permissionMode: "workspace" } }],
+      ["the guarded permission mode", { policy: { permissionMode: "guarded" } }],
+      ["the read-only permission mode", { policy: { permissionMode: "read-only" } }],
+    ] as const)("keeps a worktree attempt with %s on its own workspace", (_, narrowing) =>
+      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+        const canonical = await stage(canonicalWorkspace, "before-worktree.png");
+        const own = await stage(worktree, "own.png");
+        const read = (imagePath: string, factWorkspaceDir: string) =>
+          replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, ...narrowing });
+        expect(await read(canonical, canonicalWorkspace)).toEqual(refused);
+        expect(await read(own, worktree)).toEqual(loaded);
+      }),
+    );
+
+    it.each(["guarded", "full"] as const)(
+      "keeps a worktree attempt under a %s participation ceiling on its session roots",
+      (permission) =>
+        withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+          const canonical = await stage(canonicalWorkspace, "before-worktree.png");
+          const own = await stage(worktree, "own.png");
+          const read = (
+            imagePath: string,
+            factWorkspaceDir: string,
+            admittedRunContext: EmbeddedRunAttemptParams["admittedRunContext"],
+          ) => replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, admittedRunContext });
+          // Control: the same admitted operator path without a ceiling widens.
+          const operator = createTestOperatorAuthority({ profileId: "guest", scopes: [] });
+          const open = prepareSystemAgentRunAdmission(
+            {},
+            "media",
+            "main",
+            "test",
+            undefined,
+            operator,
+          );
+          onTestFinished(open.close);
+          const uncapped = await open.admit("plugin-harness", "fixture");
+          expect(await read(canonical, canonicalWorkspace, uncapped)).toEqual(loaded);
+          const capped = await prepareParticipationTestRun({
+            kind: "send",
+            profileId: "guest",
+            sessionKey: "agent:main:guest",
+            permission,
+          }).preparedRunAdmission.admit("plugin-harness", "fixture");
+          expect(await read(canonical, canonicalWorkspace, capped)).toEqual(refused);
+          expect(await read(own, worktree, capped)).toEqual(loaded);
+        }),
+    );
+
+    it.each(["sibling worktree", "shared worktrees parent", "worktrees root", "../ path"] as const)(
+      "refuses a %s even when the retained fact names it",
+      (where) =>
+        withWorktreeWorld(false, async (world) => {
+          const { stateDir, worktree, siblingWorktree, worktreesParent, stage, replay } = world;
+          const foreign =
+            where === "sibling worktree" || where === "../ path"
+              ? await stage(siblingWorktree, "foreign.png")
+              : path.join(
+                  where === "worktrees root" ? path.join(stateDir, "worktrees") : worktreesParent,
+                  "foreign.png",
+                );
+          await fs.mkdir(path.dirname(foreign), { recursive: true });
+          await fs.writeFile(foreign, png);
+          // The ../ form is relative to the session's own worktree.
+          const imagePath = where === "../ path" ? path.relative(worktree, foreign) : foreign;
+          const factWorkspaceDir = where === "sibling worktree" ? siblingWorktree : worktree;
+          expect(await replay({ workspaceDir: worktree, imagePath, factWorkspaceDir })).toEqual(
+            refused,
+          );
+        }),
     );
   });
 });

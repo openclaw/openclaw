@@ -33,6 +33,9 @@ export function resolveSessionWorkspaceDiff(
   if (reason) {
     return { kind: "unavailable", message: reason, permission: true };
   }
+  if (state.sessionWorktreeRemoved) {
+    return { kind: "unavailable", message: t("chat.composer.workspaceRemoved") };
+  }
   if (workspace.diffContent) {
     return workspace.diffContent;
   }
@@ -50,6 +53,13 @@ export function resolveSessionWorkspaceDiff(
       const currentReason = state.sessionWorkspaceReadDisabledReason;
       if (currentReason !== null || !hasOperatorSelfReadAccess(state.hello?.auth ?? null)) {
         return Promise.reject(new Error(currentReason ?? t("chat.detailPanel.unavailable")));
+      }
+      if (
+        state.sessionWorktreeRemoved ||
+        !isCurrentSessionWorkspace(state, workspace) ||
+        workspace.diffContent?.load !== content.load
+      ) {
+        return Promise.reject(new Error(t("chat.detailPanel.unavailable")));
       }
       // Counts and patch readers share only matching work; refresh revalidates native state.
       const summaryOnly = options?.summaryOnly === true;
@@ -120,6 +130,7 @@ export function resolveSessionWorkspaceDiff(
         owner !== workspace ||
         result.computing ||
         scope.scope !== "uncommitted" ||
+        state.sessionWorktreeRemoved ||
         !isCurrentSessionWorkspace(state, workspace) ||
         !current ||
         current.load !== content.load ||

@@ -12,6 +12,10 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedDiscordAccount } from "./accounts.js";
+import {
+  beginDiscordActiveTurnThreadRoute,
+  notifyDiscordActiveTurnThreadCreated,
+} from "./active-turn-thread-route.js";
 import * as discordClient from "./client.js";
 import * as directoryLive from "./directory-live.js";
 import { RequestClient } from "./internal/rest.js";
@@ -292,6 +296,47 @@ it.each([
 });
 
 describe("discordPlugin outbound", () => {
+  it("routes only the triggering message's reply into its adopted thread", async () => {
+    const sessionKey = "agent:main:discord:channel:123";
+    const origin = {
+      sessionKey,
+      accountId: "default",
+      sourceChannelId: "123",
+      sourceMessageId: "456",
+    };
+    const end = beginDiscordActiveTurnThreadRoute(sessionKey, {
+      ...origin,
+      onThreadAdopted: vi.fn(),
+    });
+    const resolve = discordPlugin.threading?.resolveReplyTransport;
+    assert(resolve);
+    const reply = {
+      cfg: {},
+      sessionKey,
+      accountId: "default",
+      to: "channel:123",
+      currentMessageId: "456",
+    };
+    try {
+      await notifyDiscordActiveTurnThreadCreated({ ...origin, threadId: "456" });
+      expect(resolve(reply)).toEqual({ threadId: "456", replyToId: null });
+      expect(resolve({ ...reply, currentMessageId: "789" })).toBeNull();
+      expect(resolve({ ...reply, accountId: "other" })).toBeNull();
+      expect(resolve({ ...reply, to: "channel:789" })).toBeNull();
+      expect(resolve({ ...reply, replyToId: "789", replyToIsExplicit: true })).toBeNull();
+    } finally {
+      end();
+    }
+    expect(resolve(reply)).toBeNull();
+  });
+
+  it("resolves the conversation selected by an attached thread", () => {
+    const resolve = discordPlugin.threading?.resolveCurrentChannelId;
+    assert(resolve);
+    expect(resolve({ to: "channel:123", threadId: "456" })).toBe("channel:456");
+    expect(resolve({ to: "channel:123" })).toBe("channel:123");
+  });
+
   it.each([
     ["1234567890123456789", "1234567890123456789"],
     ["855a9b56-ced7-4627-b9ca-454c30a91f9d", undefined],

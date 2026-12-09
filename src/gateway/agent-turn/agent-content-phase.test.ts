@@ -24,7 +24,7 @@ afterEach(async () => {
   await state?.cleanup();
 });
 
-async function contentFixture(agentId: string, primary = "main-vision", global = false) {
+async function contentFixture(agentId: string, primary: string, global = false) {
   const testState = await createOpenClawTestState({
     label: global ? "agent-content-owner" : "agent-content-offload",
   });

@@ -2878,4 +2878,3 @@ async function executeLegacyStateMigrations(
     ...(notices.length > 0 ? { notices } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

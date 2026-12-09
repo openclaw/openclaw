@@ -26,7 +26,6 @@ import {
   inlineEditor,
   sessionPicker,
   type SelectPicker,
-  toast,
 } from "./view.test-support.ts";
 
 function addLabel(container: Element, value: string) {
@@ -131,12 +130,6 @@ describe("WorkboardView", () => {
       onRequestUpdate: () => renderInto(container, props),
     });
     renderInto(container, props);
-    expect(
-      expectDefined(
-        container.querySelector<HTMLElement>(".workboard > openclaw-workboard-toast"),
-        ".workboard > openclaw-workboard-toast",
-      ).hidden,
-    ).toBe(true);
     const dialog = container.querySelector("[data-test-dialog]")!;
     expect(dialog.getAttribute("aria-label")).toBe("New card");
     expect(dialog.getAttribute("aria-description")).toContain("Queue work");
@@ -154,11 +147,6 @@ describe("WorkboardView", () => {
     textButton(container.querySelector(".workboard-discard")!, "Discard").click();
     expect(state.draftOpen).toBe(false);
     expect(container.querySelector(".workboard-draft")).toBeNull();
-    await waitForFast(() =>
-      expect(toast(container)?.querySelector("[role=status]")?.textContent?.trim()).toBe(
-        "No cards were started.",
-      ),
-    );
   });
 
   it.each(["title", "notes"] as const)(
@@ -719,15 +707,6 @@ describe("WorkboardView", () => {
       await waitForFast(() => expect(state.error).toBe(displayMessage));
       renderView();
       expect(client.request).toHaveBeenCalledWith(method, expect.anything());
-      const errorToast = toast(container.querySelector("[data-test-dialog]")!);
-      await waitForFast(() => expect(errorToast?.querySelector('[role="alert"]')).not.toBeNull());
-      const alert = expectDefined(
-        errorToast?.querySelector<HTMLElement>('[role="alert"]'),
-        '[role="alert"]',
-      );
-      expect(alert.textContent).toBe(displayMessage);
-      expect(alert.closest('[inert], [aria-hidden="true"]')).toBeNull();
-      expect(errorToast.closest('[inert], [aria-hidden="true"]')).toBeNull();
       expect(container.querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
         "Unsaved title",
       );
@@ -798,15 +777,6 @@ describe("WorkboardView", () => {
       if (interruption === "failure") {
         await waitForFast(() => expect(state.error).toBe("Note unavailable"));
         renderView();
-        const errorToast = toast(container.querySelector("[data-test-dialog]")!);
-        await waitForFast(() => expect(errorToast?.querySelector('[role="alert"]')).not.toBeNull());
-        const alert = expectDefined(
-          errorToast?.querySelector<HTMLElement>('[role="alert"]'),
-          '[role="alert"]',
-        );
-        expect(alert.textContent).toContain("Note unavailable");
-        expect(alert.closest('[inert], [aria-hidden="true"]')).toBeNull();
-        expect(errorToast.closest('[inert], [aria-hidden="true"]')).toBeNull();
         expect(note.value).toBe(comment.body);
         textButton(container, "Add note").click();
       } else {
@@ -905,43 +875,63 @@ describe("WorkboardView", () => {
     );
   });
 
-  it.each(["available", "missing"] as const)("offers %s linked session choices", (availability) => {
-    const { host, state } = createLoadedWorkboardState();
-    state.draftOpen = true;
-    const missingKey = "agent:main:archived-session";
-    if (availability === "missing") {
-      state.draftSessionKey = missingKey;
-    }
-    const container = document.createElement("div");
-    const props = createWorkboardRenderProps(host, {
-      sessions:
-        availability === "available"
-          ? [
-              {
-                key: "agent:main:dashboard:1",
-                kind: "direct",
-                displayName: "Existing session",
-                updatedAt: 2,
-              },
-              createGatewaySession({ key: "global", kind: "global", agentId: "main" }),
-              createGatewaySession({ key: "unknown", kind: "unknown", agentId: "main" }),
-              createGatewaySession({ key: "agent:writer:unknown", agentId: "writer" }),
-            ]
-          : [],
-    });
-    renderInto(container, props);
-    const picker = sessionPicker(container);
-    if (availability === "available") {
-      expect(picker.options.map((option) => option.label)).toContain("No linked session");
-      expect(picker.options.map((option) => option.label)).toContain("Existing session");
-      expect(picker.options.map((option) => option.value)).toEqual([
-        "",
-        "agent:main:dashboard:1",
-        "agent:writer:unknown",
-      ]);
-    } else {
-      expect(picker.value).toBe(missingKey);
-      expect(picker.options).toContainEqual({ value: missingKey, label: missingKey });
-    }
-  });
+  it.each(["available", "archived", "missing"] as const)(
+    "offers %s linked session choices",
+    (availability) => {
+      const { host, state } = createLoadedWorkboardState();
+      state.draftOpen = true;
+      const missingKey = "agent:main:archived-session";
+      if (availability !== "available") {
+        state.draftSessionKey = missingKey;
+      }
+      const container = document.createElement("div");
+      const props = createWorkboardRenderProps(host, {
+        sessions:
+          availability === "available"
+            ? [
+                {
+                  key: "agent:main:dashboard:1",
+                  kind: "direct",
+                  derivedTitle: "Existing session",
+                  updatedAt: 2,
+                },
+                createGatewaySession({ key: "global", kind: "global", agentId: "main" }),
+                createGatewaySession({ key: "unknown", kind: "unknown", agentId: "main" }),
+                createGatewaySession({ key: "agent:writer:unknown", agentId: "writer" }),
+                createGatewaySession({ key: "agent:main:unnamed", displayName: undefined }),
+                createGatewaySession({ key: missingKey, archived: true }),
+              ]
+            : availability === "archived"
+              ? [
+                  createGatewaySession({
+                    key: missingKey,
+                    archived: true,
+                    displayName: undefined,
+                    derivedTitle: "Previous worker",
+                  }),
+                ]
+              : [],
+      });
+      renderInto(container, props);
+      const picker = sessionPicker(container);
+      if (availability === "available") {
+        expect(picker.options.map((option) => option.label)).toContain("No linked session");
+        expect(picker.options.map((option) => option.label)).toContain("Existing session");
+        expect(picker.options.map((option) => option.label)).toContain("Untitled session");
+        expect(picker.options.map((option) => option.value)).toEqual([
+          "",
+          "agent:main:dashboard:1",
+          "agent:writer:unknown",
+          "agent:main:unnamed",
+        ]);
+      } else {
+        expect(picker.value).toBe(missingKey);
+        expect(picker.options).toContainEqual({
+          value: missingKey,
+          label: availability === "archived" ? "Previous worker (archived)" : "Linked session",
+          description: missingKey,
+        });
+      }
+    },
+  );
 });

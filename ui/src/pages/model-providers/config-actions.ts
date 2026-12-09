@@ -80,16 +80,17 @@ export function createModelProviderConfigActions(deps: {
     provider: string;
     configKey: string;
     action: "edit" | "add";
-    activateProfileId?: string;
+    profileId: string;
+    activate: boolean;
     ownsProbe: () => boolean;
   }): Promise<ModelProviderRowMessage | null> {
     // With no usable model yet, activation runs the same check and makes the key the default.
-    if (params.activateProfileId) {
+    if (params.activate) {
       const activated = await activateAddedKey({
         context,
         client: params.client,
         agentId: params.agentId,
-        profileId: params.activateProfileId,
+        profileId: params.profileId,
         provider: params.provider,
       });
       state.addStartChat = activated.model ?? null;
@@ -110,6 +111,7 @@ export function createModelProviderConfigActions(deps: {
       result = await params.client.request<ModelsProbeResult>("models.probe", {
         provider: params.configKey,
         agentId: params.agentId,
+        profileId: params.profileId,
       });
     } catch (error) {
       if (!params.ownsProbe()) {
@@ -190,6 +192,9 @@ export function createModelProviderConfigActions(deps: {
             isCurrentAgent: isCurrent,
             canMutate: () => canMutate(),
             checkSavedKey: async (receipt) => {
+              if (!receipt.profileId) {
+                return null;
+              }
               setBusy(`check:${key}`, true);
               try {
                 return await checkSavedKey({
@@ -198,10 +203,9 @@ export function createModelProviderConfigActions(deps: {
                   provider,
                   configKey,
                   action,
+                  profileId: receipt.profileId,
+                  activate,
                   ownsProbe: () => isCurrent() && isLatestProbe(),
-                  ...(activate && receipt.profileId
-                    ? { activateProfileId: receipt.profileId }
-                    : {}),
                 });
               } finally {
                 setBusy(`check:${key}`, false);

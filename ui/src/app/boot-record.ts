@@ -177,6 +177,21 @@ export function readBootRecord(
   return null;
 }
 
+export function readBootRecordProfileId(scope: string, recoveryScope: string): string | undefined {
+  try {
+    const record = parseBootRecord(
+      getSafeLocalStorage()?.getItem(BOOT_RECORD_PREFIX + scope) ?? null,
+      scope,
+    );
+    return record?.recoveryScope === recoveryScope &&
+      Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE
+      ? (record.profileId ?? undefined)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Cancel an owned publication without deleting a peer’s persisted admission. */
 export function retirePendingBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
   if (pending && pending.scope === scope && sameBootRecordOwner(bootRecordOwner(pending), owner)) {

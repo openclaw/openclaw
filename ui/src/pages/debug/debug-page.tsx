@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { highlightJsonHtml } from "../../components/markdown-code-blocks.ts";
 import { KeyboardShortcut, ShortcutText } from "../../components/solid/kbd.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -33,6 +34,7 @@ import {
 } from "../../lib/gateway-diagnostics.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { formatEventPayload } from "../../lib/presenter.ts";
 import { projectGateway, projectGatewayEventLog } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -177,6 +179,13 @@ export function DebugPage() {
     if (!scope || diagnostics.pending) {
       return;
     }
+    if (!hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)) {
+      // These diagnostics need operator.read; show the Gateway's denial without the calls.
+      needsRefresh = false;
+      state.diagnosticsError = formatMissingOperatorReadScopeMessage("gateway diagnostics");
+      publish();
+      return;
+    }
     live.cancel();
     needsRefresh = false;
     await diagnostics.run([scope.client, context.settingsAgentSelection.state.selectedId]);
@@ -184,7 +193,13 @@ export function DebugPage() {
 
   async function loadLiveDiagnostics() {
     const scope = lifecycle.capture();
-    if (!scope || diagnostics.pending || live.pending || document.visibilityState === "hidden") {
+    if (
+      !scope ||
+      diagnostics.pending ||
+      live.pending ||
+      document.visibilityState === "hidden" ||
+      !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null)
+    ) {
       return;
     }
     await live.run(scope.client);
@@ -320,6 +335,7 @@ export function DebugPage() {
             }
           >
             <Row
+              info
               title={<Status kind="muted" label={t("common.offline")} />}
               description={t("debug.offlineSnapshots")}
             />
@@ -329,6 +345,7 @@ export function DebugPage() {
               const title = () => t(key === "heartbeat" ? "debug.lastHeartbeat" : `debug.${key}`);
               return (
                 <Row
+                  info
                   title={title()}
                   stacked
                   control={
@@ -375,6 +392,7 @@ export function DebugPage() {
         </Section>
         <Section title={t("debug.manualRpcTitle")} description={t("debug.manualRpcSubtitle")}>
           <Row
+            info
             title={t("debug.method")}
             control={
               <>
@@ -400,6 +418,7 @@ export function DebugPage() {
             }
           />
           <Row
+            info
             title={t("debug.paramsJson")}
             stacked
             control={
@@ -418,6 +437,7 @@ export function DebugPage() {
             }
           />
           <Row
+            info
             title={t("common.call")}
             control={
               <>
@@ -434,7 +454,7 @@ export function DebugPage() {
             }
           />
           <Show when={read("callError")}>
-            <div class="settings-row settings-row--stacked" role="alert">
+            <div class="settings-row settings-row--stacked" role="alert" data-settings-info>
               <span class="settings-row__title mono">{read("callOutcomeMethod")}</span>
               <Status kind="danger" label={t("debug.callFailed")} />
               <pre
@@ -448,7 +468,7 @@ export function DebugPage() {
             </div>
           </Show>
           <Show when={read("callResult")}>
-            <div class="settings-row settings-row--stacked">
+            <div class="settings-row settings-row--stacked" data-settings-info>
               <span class="settings-row__title mono">{read("callOutcomeMethod")}</span>
               <Status kind="ok" label={t("common.ok")} />
               <CodeBlock
@@ -460,7 +480,7 @@ export function DebugPage() {
           </Show>
         </Section>
         <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
-          <div class="settings-row settings-row--stacked">
+          <div class="settings-row settings-row--stacked" data-settings-info>
             <CodeBlock title={t("debug.modelsTitle")} value={read("data").models} />
           </div>
         </Section>
@@ -471,6 +491,7 @@ export function DebugPage() {
           >
             {(event) => (
               <Row
+                info
                 title={event.event}
                 description={formatTimeMs(event.ts, undefined, "")}
                 stacked

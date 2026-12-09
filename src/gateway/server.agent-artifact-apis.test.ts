@@ -41,7 +41,7 @@ const injectedWorkerService = vi.hoisted(() => {
   let createCount = 0;
 
   const service = {
-    list: () => [...records.values()],
+    listForDisplay: () => ({ environments: [...records.values()], unreadable: [] }),
     get: (environmentId: string) => records.get(environmentId),
     readPreparedPoolSummary: () => ({ maxTotal: 4, reservedEnvironmentIds: [] }),
     readReadyWorkerTarget: () => 1,

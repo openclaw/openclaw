@@ -372,7 +372,7 @@ describe("subscribeEmbeddedAgentSession", () => {
     },
   );
 
-  it("does not count a partial progress send as a completed source-progress batch", async () => {
+  it("does not count a partial progress send as final delivery", async () => {
     const { emit, subscription, receipt } = createBlockReplyHarness(
       "message_end",
       {
@@ -403,7 +403,6 @@ describe("subscribeEmbeddedAgentSession", () => {
     emitAssistantMessageEnd(emit, "", { stopReason: "stop" });
     await subscription.waitForPendingEvents();
 
-    expect(subscription.endsWithSourceProgress()).toBe(false);
     expect(subscription.getSourceReplyDeliveryState()).toBe("missing");
   });
 

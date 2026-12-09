@@ -204,15 +204,17 @@ suite.define(() => {
       .locator(".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea")
       .fill("Review this draft.");
     await expect.poll(() => actions[0]!.isEnabled()).toBe(true);
-    await capture(actions[0]!, "send.png");
     for (const action of actions) {
-      expect(
-        await action.evaluate((element) => ({
-          color: getComputedStyle(element.querySelector("svg")!).color,
-          background: getComputedStyle(element).backgroundColor,
-        })),
-      ).toEqual({ color: "rgb(255, 255, 255)", background: "rgb(230, 115, 92)" });
+      await expect
+        .poll(() =>
+          action.evaluate((element) => ({
+            color: getComputedStyle(element.querySelector("svg")!).color,
+            background: getComputedStyle(element).backgroundColor,
+          })),
+        )
+        .toEqual({ color: "rgb(255, 255, 255)", background: "rgb(230, 115, 92)" });
     }
+    await capture(actions[0]!, "send.png");
     // Tablet navigation keeps the filled header action; the phone pill is intentionally neutral.
     await page.setViewportSize({ width: 820, height: 900 });
     await page.goto(suite.server.baseUrl + "sessions");

@@ -70,6 +70,8 @@ struct AgentAvatarPresentationTests {
     @Test(.testWaitLimit) @MainActor
     func `chat names the agent by its Gateway identity, never the placeholder name`() async throws {
         let requests = IdentityRequests()
+        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4ryDwHwAFgAIvGuEDTwAAAABJRU5ErkJggg=="
+        let portrait = ["avatarUrl": AnyCodable("data:image/png;base64," + pixel)]
         let socketSession = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
                 guard sendIndex > 0 else { return }
@@ -104,12 +106,14 @@ struct AgentAvatarPresentationTests {
                 onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
             model.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
             model.gatewayAgents = [
-                Self.agent(id: "main", name: "main", identity: nil),
+                Self.agent(id: "main", name: "main", identity: portrait),
                 Self.agent(id: "ops", name: "Operations", identity: nil),
             ]
             #expect(model.chatAgentName == "main")
             await model.refreshAgentAvatars(model.agentAvatarRequest)
 
+            let live = try #require(model.agentAvatarImage(for: "main"))
+            #expect(model.cachedAgentIdentities.images["main"] === live)
             #expect(model.chatAgentName == "Molty")
             #expect(model.chatPresentation.presentationAgentName == "Molty")
             // The Gateway's "Assistant" placeholder is not an identity; the roster name stays.
@@ -118,7 +122,7 @@ struct AgentAvatarPresentationTests {
 
             // A roster change keeps resolved names and asks only about changed entries.
             model.gatewayAgents = [
-                Self.agent(id: "main", name: "main", identity: nil),
+                Self.agent(id: "main", name: "main", identity: portrait),
                 Self.agent(id: "ops", name: "Ops team", identity: nil),
             ]
             #expect(model.chatAgentName == "Molty")

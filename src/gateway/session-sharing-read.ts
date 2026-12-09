@@ -36,6 +36,7 @@ import { authenticatedProfileUnavailableError } from "./server-methods/gateway-c
 import type { GatewayClient, SessionMutationAuthorization } from "./server-methods/types.js";
 import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { prepareSessionMemberProfile, readSessionMemberProfile } from "./session-member-profile.js";
 import {
   SessionMutationAuthorizationChangedError,
   SessionSharingProfileFactsChangedError,
@@ -141,31 +142,36 @@ export function prepareSessionSharing(
 ) {
   const identity = sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client));
   const isCreator = prepareSessionCreatorProfile(identity?.id, prepared?.aliases);
+  const readMember = prepareSessionMemberProfile(identity?.id, prepared?.aliases);
+  const memberForTarget = (target: SessionSharingTarget, includeAccess = false) =>
+    prepared
+      ? readMember(
+          (id) => prepared.isMember(target, id),
+          includeAccess && prepared.memberAccess
+            ? (id) => prepared.memberAccess!(target, id)
+            : undefined,
+        )
+      : { present: false };
   const sessionCap = prepared
     ? prepared.sessionCap
     : params.cfg && operatorSessionCap(params.client, params.cfg);
   const cap = { value: sessionCap };
   const resolveRole = prepareSessionSharingRole(params, cap, isCreator);
   const roleForTarget = (target: SessionSharingTarget, isMember?: boolean) =>
-    resolveRole(
-      target,
-      isMember ?? (prepared && Boolean(identity && prepared.isMember(target, identity.id))),
-    );
+    resolveRole(target, isMember ?? (prepared && memberForTarget(target).present));
   const entryFilter = createSessionListEntryFilter(params, isCreator, { sessionCap });
   const policy = prepared
     ? prepared.policy
     : params.cfg && resolveOperatorRolePolicy(params.client, params.cfg);
   const accessForTarget = (target: SessionSharingTarget) => {
-    const role = roleForTarget(target);
+    const member = memberForTarget(target, true);
+    const role = resolveRole(target, prepared && member.present);
     return resolveSessionMemberAccess({
       policy: policy || (sessionCap ? { sessions: { others: sessionCap }, scopes: [] } : undefined),
       scopes: params.client?.connect.scopes ?? [],
       creator: role === "owner",
       admin: role === "admin",
-      member: {
-        present: Boolean(identity && prepared?.isMember(target, identity.id)),
-        access: identity ? prepared?.memberAccess?.(target, identity.id) : undefined,
-      },
+      member,
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
     });
@@ -179,13 +185,13 @@ export function prepareSessionSharing(
       entryFilter?.(
         target.storeKey,
         target.entry,
-        Boolean(sessionCap === "invited" && identity && prepared?.isMember(target, identity.id)),
+        sessionCap === "invited" && memberForTarget(target).present,
       ) ?? true,
     roleForTarget,
     accessForTarget,
-    invitedAccessCeiling:
-      policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined,
+    invitedAccessCeiling: policy?.sessions.maxInvitedAccess,
     invitedTools: resolveParticipationTools(policy?.sessions),
+    usesDefaultInvitedTools: policy?.sessions.invitedTools === undefined,
     invitedPermission: policy?.sessions.invitedPermission ?? "workspace",
     authorizeRun: (target: SessionSharingTarget, participation = false) =>
       authorizeSessionAgentRun(
@@ -526,7 +532,7 @@ export function prepareProjectedSessionSharing(params: {
   const rolesEnforced = isOperatorRoleEnforcedFor(cfg, subject) || subject.openclawIdMember;
   const policy =
     actor?.kind === "system"
-      ? undefined
+      ? client?.internal?.scheduledRequesterCeiling?.role
       : actor?.kind === "operator" && client?.internal?.operatorRunAuthority
         ? resolveOperatorRolePolicy(client, cfg)
         : openclawIdSubjectRolePolicy(principal, () =>
@@ -621,13 +627,16 @@ export function prepareProjectedSessionSharing(params: {
     return snapshot.sharing;
   }
   const sharing = {
-    ...prepareSessionSharing(params, {
-      aliases: profile?.aliases ?? emptyProfileAliases,
-      sessionCap: policy?.sessions.others,
-      policy,
-      isMember,
-      memberAccess: params.memberAccess,
-    }),
+    ...prepareSessionSharing(
+      { cfg, client },
+      {
+        aliases: profile?.aliases ?? emptyProfileAliases,
+        sessionCap: policy?.sessions.others,
+        policy,
+        isMember,
+        memberAccess: params.memberAccess,
+      },
+    ),
     policy,
     /** Connection facts follow config/access publications, independently of row revisions. */
     getCacheKey() {
@@ -701,7 +710,8 @@ export function createProfileSessionEntryFilter(
   return (
     sessionKey: string | undefined,
     entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
-    isMember = params.membership?.has(params.profileId),
+    isMember = params.membership &&
+      readSessionMemberProfile(params.profileId, params.membership).present,
   ) =>
     entry.incognito !== true &&
     !isIncognitoSessionKey(sessionKey) &&

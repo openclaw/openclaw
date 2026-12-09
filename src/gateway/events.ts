@@ -6,6 +6,9 @@ import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 
+/** Client capability and targeted output event for one-shot Gateway inference. */
+export const MODEL_RUN_OUTPUT = "model-run-output";
+
 /** Owner-only invalidation; readers fetch fresh authorized People state. */
 export const GATEWAY_EVENT_ID_PEOPLE_CHANGED = "openclawId.people.changed" as const;
 
@@ -37,6 +40,7 @@ export const GATEWAY_EVENTS = [
   "connect.challenge",
   GATEWAY_EVENT_ID_PEOPLE_CHANGED,
   "agent",
+  MODEL_RUN_OUTPUT,
   "agent.identity.changed",
   "chat",
   "chat.metadata.changed",

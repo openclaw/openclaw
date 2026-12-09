@@ -467,20 +467,24 @@ export async function executeWorkspaceManifestComputation(
       return { raw, manifestRef: `sha256:${createHash("sha256").update(raw).digest("hex")}` };
     }
     case "workspace.manifest.pair": {
+      const { baseRef, buildCacheInputs, enforceChangeLimit = false } = command.input;
       const baseRaw = decodeUtf8(command.input.baseRaw);
       const currentRaw = decodeUtf8(command.input.currentRaw);
-      const base = parseWorkerWorkspaceManifest(
-        baseRaw,
-        command.input.baseRef,
-        command.input.buildCacheInputs,
-      );
-      const current = parseWorkerWorkspaceManifest(
-        currentRaw,
-        command.input.currentRef,
-        command.input.buildCacheInputs,
-      );
-      const compared = parseChangedWorkspaceResult(base, current, false);
-      return { base, current, ...compared, paths: compared.entries.map((entry) => entry.path) };
+      const base = parseWorkerWorkspaceManifest(baseRaw, baseRef, buildCacheInputs);
+      const identical = baseRaw === currentRaw;
+      const currentRef =
+        command.input.currentRef ??
+        (identical ? baseRef : `sha256:${createHash("sha256").update(currentRaw).digest("hex")}`);
+      const current =
+        identical && currentRef === baseRef
+          ? base
+          : parseWorkerWorkspaceManifest(currentRaw, currentRef, buildCacheInputs);
+      return {
+        base,
+        current,
+        currentRef,
+        ...parseChangedWorkspaceResult(base, current, enforceChangeLimit),
+      };
     }
   }
   command satisfies never;

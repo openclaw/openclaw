@@ -24,28 +24,22 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  await Promise.all([
-    picker.evaluate(
-      (element, type) =>
-        new Promise<void>((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            element.removeEventListener(type, settled);
-            reject(new Error(`Missing ${type} from ${element.className}`));
-          }, 10_000);
-          const settled = (event: Event) => {
-            if (event.target !== element) {
-              return;
-            }
-            window.clearTimeout(timer);
-            element.removeEventListener(type, settled);
-            resolve();
-          };
-          element.addEventListener(type, settled);
-        }),
-      eventType,
-    ),
-    action(),
-  ]);
+  // Arm the browser listener before input can finish the transition.
+  await picker.evaluate((element, type) => {
+    element.removeAttribute("data-test-transition");
+    const settled = (event: Event) => {
+      if (event.target !== element) {
+        return;
+      }
+      element.removeEventListener(type, settled);
+      element.setAttribute("data-test-transition", type);
+    };
+    element.addEventListener(type, settled);
+  }, eventType);
+  await action();
+  await expect
+    .poll(() => picker.getAttribute("data-test-transition"), { timeout: 10_000 })
+    .toBe(eventType);
 }
 
 suite.define(() => {
@@ -420,6 +414,7 @@ suite.define(() => {
         exact: true,
       });
       await expect.poll(() => start.isEnabled()).toBe(true);
+      await gateway.deferNext("sessions.create");
       await input.press("ControlOrMeta+Enter");
       await gateway.waitForRequest("sessions.create");
       await input.waitFor({ state: "hidden" });
@@ -427,13 +422,19 @@ suite.define(() => {
       // The destination session owns the rejected prompt; the launcher is already free.
       await page.keyboard.press("ControlOrMeta+K");
       await input.waitFor({ state: "visible" });
+      await palette.locator("openclaw-modal-dialog dialog:modal").waitFor();
+      await gateway.resolveDeferred("sessions.create");
+      await expect
+        .poll(() => palette.locator(".app-toast").textContent())
+        .toContain("OpenClaw created the session but couldn’t finish starting it.");
       expect(await input.inputValue()).toBe("");
-      expect(await palette.getByRole("alert").count()).toBe(0);
+      expect(await palette.locator('.cmd-palette__creation-error[role="alert"]').count()).toBe(0);
       await input.press("Escape");
       await input.waitFor({ state: "hidden" });
-      const toast = page.locator(".app-toast");
-      await expect.poll(() => toast.textContent()).toContain("Initial turn rejected");
-      await toast.getByRole("button", { name: "Open session", exact: true }).click();
+      await page
+        .locator(".app-toast")
+        .getByRole("button", { name: "Open session", exact: true })
+        .click();
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("chat.send")).toEqual([]);

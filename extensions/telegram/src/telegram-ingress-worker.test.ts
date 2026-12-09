@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { WorkerOptions } from "node:worker_threads";
+import { resolveRuntimeProcessEntrypointUrl } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const workerHarness = await vi.hoisted(async () => {
@@ -48,7 +49,9 @@ describe("stopTelegramIngressWorker", () => {
 
     expect(existsSync(worker.url)).toBe(true);
     expect(worker.options.execArgv).toEqual(
-      process.versions.bun ? ["--no-install"] : ["--import", expect.stringContaining("tsx")],
+      process.versions.bun
+        ? ["--no-install"]
+        : ["--import", resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href],
     );
     const onMessage = vi.fn();
     const message = { type: "spooled", updateId: 42, queued: 1 };

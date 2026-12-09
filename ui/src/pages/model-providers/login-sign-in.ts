@@ -1,11 +1,5 @@
-import type {
-  ModelAuthStatusProfile,
-  ModelAuthStatusResult,
-  WizardNextResult,
-} from "../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { isWizardNotFoundError } from "../../lib/gateway-errors.ts";
-import { invalidateModelAuthStatusRequests } from "../../lib/model-auth-request-state.ts";
 import {
   canonicalModelAuthProviderId,
   listEffectiveModelAuthProviders,
@@ -74,8 +68,7 @@ export function createLoginSignIn(
   let record: FirstRunActivationReceipt | null = null;
   let restoring = false;
   let resumeAdmission: object | undefined;
-  // Auth status when the running sign-in started, or when this page reopened it; unknown
-  // status never confirms a lost result.
+  // Auth status when the running sign-in started, or when this page reopened it.
   let startStatus: ModelAuthStatusResult | null | undefined;
 
   const receiptContext = ({ context, agentId }: LoginScope) => ({
@@ -83,27 +76,37 @@ export function createLoginSignIn(
     agentSelection: { state: { selectedId: agentId } },
   });
 
-  /** The provider's usable saved accounts, when its status is known. */
+  /**
+   * The provider's saved accounts, whatever its health: the provider rolls up to its worst
+   * account, so one expired account must not hide the others.
+   */
   function savedProfiles(status: ModelAuthStatusResult | null | undefined) {
-    const entry = status?.providers
+    return status?.providers
       ? listEffectiveModelAuthProviders(status.providers).find(
           (provider) => provider.provider === authProviderId,
-        )
-      : undefined;
-    return entry && entry.status !== "missing" && entry.status !== "expired"
-      ? entry.profiles
+        )?.profiles
       : undefined;
   }
 
+  const usable = (profile: ModelAuthStatusProfile) =>
+    profile.status !== "missing" && profile.status !== "expired";
+
   /**
-   * Projections such as remaining time change on every read, so only the account and its
-   * expiry tell a new sign-in from the account it started with.
+   * Projections such as remaining time change on every read, so only the account, its expiry
+   * and whether it is usable tell a new or renewed sign-in from the account it started with.
    */
   const accountKey = (profile: ModelAuthStatusProfile) =>
-    JSON.stringify([profile.profileId, profile.expiry?.at]);
+    JSON.stringify([profile.profileId, profile.expiry?.at, usable(profile)]);
 
-  function savedAccounts(status: ModelAuthStatusResult | null): string | undefined {
-    return savedProfiles(status)?.map(accountKey).join("\n");
+  /** The usable account this sign-in added or renewed between two auth statuses. */
+  function signedInProfile(
+    before: ModelAuthStatusResult,
+    after: ModelAuthStatusResult | null | undefined,
+  ): ModelAuthStatusProfile | undefined {
+    const started = new Set(savedProfiles(before)?.map(accountKey));
+    return savedProfiles(after)?.find(
+      (profile) => usable(profile) && !started.has(accountKey(profile)),
+    );
   }
 
   function own(scope: LoginScope): void {
@@ -313,30 +316,9 @@ export function createLoginSignIn(
     },
     /** The email of the account this sign-in added or renewed, once the page's status shows it. */
     get signedInEmail(): string | undefined {
-      if (!startStatus) {
-        return undefined;
-      }
-      const before = new Set(savedProfiles(startStatus)?.map(accountKey));
-      return savedProfiles(page.getScope().authStatus)?.find(
-        (profile) => !before.has(accountKey(profile)),
-      )?.email;
-    },
-    /**
-     * A sign-in the Gateway no longer has, because its result went to a closed socket, finished
-     * if its provider gained or replaced a usable account since it started.
-     */
-    async readLostSession(error: unknown): Promise<WizardNextResult> {
-      const { context, agentId } = page.getScope();
-      const client = context.gateway.snapshot.client;
-      if (!isWizardNotFoundError(error) || !startStatus || !client || !agentId) {
-        throw error;
-      }
-      invalidateModelAuthStatusRequests(client);
-      const saved = savedAccounts(await loadModelAuthStatus(client, { agentId }).catch(() => null));
-      if (saved === undefined || saved === savedAccounts(startStatus)) {
-        throw error;
-      }
-      return { done: true, status: "done" };
+      return startStatus
+        ? signedInProfile(startStatus, page.getScope().authStatus)?.email
+        : undefined;
     },
     /** A running sign-in its owner can still resume survives a connection or agent change. */
     get active(): boolean {

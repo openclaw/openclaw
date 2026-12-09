@@ -19,6 +19,7 @@ import {
   refreshConfigAfterMutation,
   submitConfigDraft,
   type ConfigSubmissionObserver,
+  type ConfigFieldFailureReporter,
   type ConfigWriteCoordinator,
   type ConfigMethod,
   type ConfigWriteCoordinatorContext,
@@ -57,6 +58,7 @@ export function createConfigWriteCoordinator({
 }: ConfigWriteCoordinatorContext): ConfigWriteCoordinator {
   let inFlight: ConfigWriteFlight | null = null;
   const autoSave = createConfigAutoSaveSchedule(state, CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS, publish);
+  let scheduledAutoSaveFeedback: ConfigFieldFailureReporter | undefined;
   let autoSaveDraftConnection: { client: GatewayBrowserClient; epoch: number } | null = null;
   let autoSaveRequiresExplicitSubmit = false;
   // Discard drains writes without resaving the draft it is about to remove.
@@ -152,7 +154,10 @@ export function createConfigWriteCoordinator({
       clearAutoSaveDraftConnection();
     }
   };
-  const cancelScheduledAutoSave = () => autoSave.cancel();
+  const cancelScheduledAutoSave = () => {
+    scheduledAutoSaveFeedback = undefined;
+    autoSave.cancel();
+  };
   const invalidateConfigLoad = () => {
     resetConfigLoad();
     nextRequestVersion(state);
@@ -206,6 +211,7 @@ export function createConfigWriteCoordinator({
       !canAutoSaveDraft() ||
       !canCallConfigMethod("config.set")
     ) {
+      scheduledAutoSaveFeedback = undefined;
       return;
     }
     if (inFlight) {
@@ -213,23 +219,32 @@ export function createConfigWriteCoordinator({
       autoSave.setTrailing(true);
       return;
     }
+    const reportFailure = scheduledAutoSaveFeedback;
+    scheduledAutoSaveFeedback = undefined;
     appliedRefresh.cancel();
     void trackWrite(
       (onSubmitted) =>
         run(() =>
-          submitConfigDraft(state, "auto", onSubmitted, () => {
-            if (!canDispatchConfigMutation("config.set")) {
-              return false;
-            }
-            patches.clear();
-            return true;
-          }),
+          submitConfigDraft(
+            state,
+            "auto",
+            onSubmitted,
+            () => {
+              if (!canDispatchConfigMutation("config.set")) {
+                return false;
+              }
+              patches.clear();
+              return true;
+            },
+            reportFailure,
+          ),
         ),
       true,
     ).catch(() => undefined);
   };
-  const flushScheduledAutoSave = () => {
+  const flushScheduledAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
     if (autoSave.stopTimer()) {
+      scheduledAutoSaveFeedback = reportFailure ?? scheduledAutoSaveFeedback;
       runAutoSave();
     }
   };
@@ -346,7 +361,8 @@ export function createConfigWriteCoordinator({
   const fieldDiscard = createConfigFieldDiscard({
     state,
     serialize: (task) => afterPendingWritesSettled(task, () => false),
-    readSnapshot: () => run(() => loadConfig(state, { draftWrites: writes }), "config"),
+    readSnapshot: (onReadFailure) =>
+      run(() => loadConfig(state, { draftWrites: writes, onReadFailure }), "config"),
     hasUnacknowledgedDraftWrite,
     holdAutoSave,
     isDisposed,
@@ -377,8 +393,6 @@ export function createConfigWriteCoordinator({
       reconciliation.retireConnection();
       patches.clear();
       externalSaves.clear();
-      const draftBelongsToPreviousConnection =
-        state.configFormDirty || inFlight !== null || unacknowledged !== null;
       if (clientChanged || inFlight !== null || unacknowledged !== null) {
         autoSaveDraftConnection = null;
       }
@@ -388,7 +402,7 @@ export function createConfigWriteCoordinator({
       invalidateConfigConnection(state);
       cancelScheduledAutoSave();
       appliedRefresh.cancel();
-      if (draftBelongsToPreviousConnection) {
+      if (state.configFormDirty || unacknowledged !== null) {
         // Keep the pause visible until the reconnect read proves autosave safe.
         pauseAutoSaveDraftConnection();
       }
@@ -448,7 +462,12 @@ export function createConfigWriteCoordinator({
       }
     } else if (pluginsChanged && state.connected && state.configSnapshot) {
       // Plugin activation changes config validation and schema even without a config write.
-      void refreshDraft(state, refreshConnectionState, publish, appliedRefresh.reconcile);
+      void refreshDraft(
+        state,
+        () => refreshConnectionState({ background: true }),
+        publish,
+        appliedRefresh.reconcile,
+      );
     }
     publish();
   });
@@ -524,9 +543,9 @@ export function createConfigWriteCoordinator({
     removeFormValue: (path) => mutateDraft(() => removeConfigFormValue(state, path), path),
     setRaw: (value) =>
       mutateDraft(() => updateConfigRawValue(state, value, hasUnacknowledgedDraftWrite())),
-    discardFormValue: (path) => {
+    discardFormValue: (path, reportFailure) => {
       draftRevision++;
-      return fieldDiscard.discard(path);
+      return fieldDiscard.discard(path, reportFailure);
     },
     discardDraft: createConfigDraftDiscard({
       state,
@@ -564,7 +583,7 @@ export function createConfigWriteCoordinator({
       }
     },
     waitForPendingWrites: () => drainPendingWrites(true),
-    flushFormChanges: async () => {
+    flushFormChanges: async (reportFailure) => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
       if (!client || !canCallConfigMethod("config.set") || state.configFormMode !== "form") {
@@ -572,6 +591,9 @@ export function createConfigWriteCoordinator({
       }
       // Field commits skip the debounce, but never rebind a retained draft as
       // manual Save does. A new revision alone cannot acknowledge this draft.
+      if (reportFailure) {
+        flushScheduledAutoSave(reportFailure);
+      }
       await drainPendingWrites(true);
       return (
         !isDisposed() &&

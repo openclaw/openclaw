@@ -6,8 +6,6 @@ import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { retainOpenClawAgentDatabaseReadCandidates } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { resolveStateDir } from "../state-dir.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timestamps.js";
 import { matchesPluginHostCleanupSession } from "./plugin-host-cleanup.js";
@@ -31,6 +29,7 @@ import {
   readAdmittedSessionEntry,
   withOrderedSessionEntriesInWorker,
 } from "./session-entry-read-ordered.js";
+import { readSessionEntryListing, readSessionEntryPages } from "./session-entry-read-pages.js";
 import {
   captureSessionEntryReadScope,
   captureSessionEntryWorkerRequest,
@@ -70,6 +69,7 @@ import {
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
+import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionEntryReadWorkerOwner = {
@@ -236,7 +236,10 @@ export function createSessionEntryListReader(
       assertCurrent: () => memory.assertCurrent(),
     });
   }
-  const scope = { ...input, env: cloneEnvWithPlatformSemantics(input.env ?? process.env) };
+  const scope = {
+    ...input,
+    env: captureSessionTranscriptStorageEnvironment(input.env ?? process.env),
+  };
   let snapshot: SessionEntryListWorkerResult = { kind: "session-entry-list", entries: [] };
   let pending:
     | Promise<{
@@ -247,8 +250,10 @@ export function createSessionEntryListReader(
   return () =>
     (pending ??= withSessionStoreReaderInWorker(
       scope,
-      async ({ reader, database, continuation, assertCurrent }) => {
-        const result = await reader.readEntries(
+      async (owner) => {
+        const { database } = owner;
+        const result = await readSessionEntryListing(
+          owner,
           {
             agentId: database.agentId,
             storePath: database.path,
@@ -257,11 +262,8 @@ export function createSessionEntryListReader(
             includeParticipants: false,
             hydrateSkillPromptRefs: false,
           },
-          continuation,
-          undefined,
           snapshot.revision,
         );
-        assertCurrent();
         if (!result.unchanged) {
           snapshot = result;
         }
@@ -283,33 +285,65 @@ export function createSessionEntryListReader(
 }
 
 /** Read descriptive summaries through the original store selection and reader lifetime. */
-export async function readSessionEntrySummariesInWorker(input: SessionEntrySummaryWorkerRead) {
+export async function readSessionEntrySummariesInWorker(
+  input: SessionEntrySummaryWorkerRead & {
+    restartRecovery?: {
+      select: (summary: SessionEntrySummary) => boolean;
+      signal: AbortSignal;
+    };
+  },
+) {
+  const { restartRecovery } = input;
+  const keySelection = input.keySelection && structuredClone(input.keySelection);
+  const sessionKeys = input.sessionKeys?.slice();
+  const fields = input.fields?.slice();
+  const cleanup = input.cleanup && { ...input.cleanup, slotKeys: input.cleanup.slotKeys.slice() };
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
-    return memory
-      .entries("list")
-      .filter(({ sessionKey, entry }) =>
-        matchesPluginHostCleanupSession(sessionKey, entry, input.cleanupSession),
+    return memory.entries("list", keySelection).filter(({ sessionKey, entry }) => {
+      if (restartRecovery) {
+        return restartRecovery.select({ sessionKey, entry });
+      }
+      return (
+        matchesPluginHostCleanupSession(sessionKey, entry, cleanup?.sessionKey) &&
+        (input.spawnedBy === undefined || entry.spawnedBy === input.spawnedBy) &&
+        ((input.sessionId === undefined && !sessionKeys) ||
+          entry.sessionId === input.sessionId ||
+          sessionKeys?.includes(sessionKey))
       );
+    });
   }
   const { scope } = captureSessionEntryReadScope({ ...input, sessionKey: "" });
   return withSessionStoreReaderInWorker(
     { ...input, env: scope.env, storePath: scope.storePath ?? input.storePath },
-    async ({ reader, database, continuation, assertCurrent }) => {
-      assertCurrent();
-      const { entries } = await reader.readEntries(
-        {
-          agentId: database.agentId,
-          storePath: database.path,
-          env: database.env,
-          projection: "list",
-          cleanupSession: input.cleanupSession,
-          hydrateSkillPromptRefs: false,
-          readConsistency: input.readConsistency,
-        },
-        continuation,
-      );
-      assertCurrent();
+    async (source) => {
+      const { database } = source;
+      const listScope = {
+        agentId: database.agentId,
+        storePath: database.path,
+        env: database.env,
+        projection: "list" as const,
+        cleanup,
+        fields,
+        keySelection,
+        sessionKeys,
+        sessionId: input.sessionId,
+        spawnedBy: input.spawnedBy,
+        includeParticipants: input.includeParticipants,
+        hydrateSkillPromptRefs: false,
+        readConsistency: input.readConsistency,
+        restartRecovery: restartRecovery && (true as const),
+      };
+      const entries: SessionEntrySummary[] = [];
+      for await (const page of readSessionEntryPages(source, listScope, {
+        signal: restartRecovery?.signal,
+      })) {
+        for (const summary of page.entries) {
+          if (!restartRecovery || restartRecovery.select(summary)) {
+            entries.push(summary);
+          }
+        }
+      }
       return entries;
     },
     { backing: true, dataOnly: true },
@@ -341,7 +375,7 @@ export async function withSessionEntriesFromStoresInWorker<T>(
   const capturedInputs: SessionEntryWorkerRead[] = originalInputs.map((input) => {
     const captured: SessionEntryWorkerRead = {
       ...input,
-      env: cloneEnvWithPlatformSemantics(input.env ?? process.env),
+      env: captureSessionTranscriptStorageEnvironment(input.env ?? process.env),
       snapshotFields: input.snapshotFields?.slice(),
       preparedSource: input.preparedSource && { ...input.preparedSource },
     };
@@ -542,8 +576,7 @@ export async function withSessionStoreReaderInWorker<T>(
     capturePhysicalSource?: boolean;
   } = {},
 ): Promise<T> {
-  const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
-  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  const env = captureSessionTranscriptStorageEnvironment(input.env ?? process.env);
   const agentId = input.agentId === undefined ? undefined : normalizeAgentId(input.agentId);
   const storePath = input.storePath;
   const preparedSource = input.preparedSource && { ...input.preparedSource };

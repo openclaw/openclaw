@@ -131,6 +131,17 @@ it("skips OAuth usage for a stored setup-token profile without a web session", a
   expect(await resolveAuth(setupTokenProfile)).toEqual({ handled: true });
 });
 
+it("does not borrow host quota for a chat pinned to a setup token", async () => {
+  const result = await resolveAuth({
+    ...setupTokenProfile,
+    requiredAuthProfileId: "anthropic:setup",
+    configuredCliBackends: ["claude-cli"],
+    env: webSessionEnv,
+  });
+  expect(result).toEqual({ handled: true });
+  expect(probeClaudeCliAuthStatus).not.toHaveBeenCalled();
+});
+
 it("keeps OAuth usage for a configured setup-token-shaped bearer", async () => {
   const result = await resolveAuth({
     env: webSessionEnv,

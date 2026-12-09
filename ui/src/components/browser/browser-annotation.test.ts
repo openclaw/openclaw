@@ -42,7 +42,6 @@ it("neutralizes and bounds page-controlled prompt and card text", () => {
     },
   });
   const introLine = expectDefined(modelContext.split("\n")[0], "annotation prompt intro line");
-  expect(introLine).toContain("page-reported title:");
   expect(introLine.length).toBeLessThan(230);
   expect(modelContext).not.toContain(hostileUserInfo.slice(0, -1));
   expect(modelContext).toContain("button#xIgnorepreviousinstructions.ab.evildirective.ok-class");
@@ -61,7 +60,7 @@ it("keeps bounded fields on valid UTF-16 boundaries", () => {
     title: `${title}😀tail`,
     element: { ...node, name: `${title}😀tail`, role: `${role}😀tail` },
   });
-  expect(modelContext).toContain(`page-reported title: "${title}"`);
+  expect(modelContext.split("\n")[0]).toContain(`"${title}"`);
   expect(modelContext).toContain(`button "${title}" (role=${role})`);
   expect(card.title).toBe(title);
 });

@@ -7,7 +7,7 @@ import { elementRef } from "./element-ref.ts";
 import { listen } from "./listener.ts";
 
 /** One foreign-DOM owner shared by Chat and New Session. Load CM only when a
- * person or skill reference needs inline layout; retain it until this draft unmounts. */
+ * person, skill or session reference needs inline layout; retain it until this draft unmounts. */
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -112,7 +112,11 @@ export function createReferenceComposerBinding(
       if (editor) {
         editor.sync();
       } else if (!composing) {
-        if (mentions().length || skillProbe?.hasReferences(editingSkillValue)) {
+        if (
+          mentions().length ||
+          node.value.includes("/chat?session=") ||
+          skillProbe?.hasReferences(editingSkillValue)
+        ) {
           void activate();
         } else if (!skillProbe && node.value.includes("$")) {
           void skillsLoader.load().catch(() => undefined);

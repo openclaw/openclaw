@@ -416,7 +416,8 @@ function PullRequestRow(props: {
           dismissed={props.owner.dismissed}
           onDismiss={dismiss}
           url={props.entry.url}
-          pullRequest={props.entry.request?.taskOnly ? undefined : details()}
+          pullRequest={details()}
+          ciInspectable={!props.entry.request?.taskOnly}
           owner={props.owner}
         />
       </Show>

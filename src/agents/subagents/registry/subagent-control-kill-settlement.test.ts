@@ -22,6 +22,7 @@ it("joins only interrupted operations after cancellation revokes authority", asy
       operations: [cancelled.operation, untouched.operation],
     });
     const stopped = cancelCapturedSessionControllerSource(capture, {
+      cause: "rpc",
       assertCurrent: () => {
         if (cancelled.operation.abortSignal.aborted) {
           throw revoked;

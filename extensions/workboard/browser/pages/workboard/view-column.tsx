@@ -143,7 +143,6 @@ export function WorkboardColumn(input: {
       aria-haspopup="dialog"
       aria-expanded={state().draftOpen ? "true" : "false"}
       aria-controls={workboardCardModalId}
-      disabled={state().dispatching}
       onClick={() => {
         openCreateModal(state(), input.workboard, input.status);
         input.workboard.onRequestUpdate?.();

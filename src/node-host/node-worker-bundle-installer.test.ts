@@ -1,10 +1,18 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Duplex } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import * as timers from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
+import * as tar from "tar/raw";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
@@ -12,8 +20,17 @@ import {
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { prepareArtifactDelta } from "../gateway/worker-environments/artifact-transfer-delta.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import { readLines } from "../process/supervisor/service-child-group-anchor.preparation.test-support.js";
+import type { ServiceChildStart } from "../process/supervisor/service-child-protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  extractWorkerBundleArchive,
+  DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+} from "../shared/worker-bundle-archive.js";
 import { NodeWorkerBundleInstallError } from "../worker/node-bundle-install-protocol.js";
 import { NodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
 import {
@@ -22,6 +39,7 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { requireNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
 const bundleWarnings = vi.hoisted(() => vi.fn());
@@ -135,6 +153,7 @@ describe("node worker bundle installer", () => {
         res.writeHead(404).end();
         return;
       }
+      res.setHeader("x-openclaw-content-sha256", input.archive.sha256);
       if (respond) {
         respond(req, res);
         return;
@@ -153,6 +172,170 @@ describe("node worker bundle installer", () => {
     const served = await serve(fixture);
     return { fixture, served, ...installation(fixture, served.gatewayUrl) };
   }
+
+  it.each([
+    "matching",
+    "corrupt",
+    "symlink",
+    "archive",
+    "corrupt archive",
+    "unreadable archive",
+    "manifest tamper",
+    "payload tamper",
+    "unexpected delta tamper",
+  ])("assembles a changed worker from verified retained files (%s)", async (retained) => {
+    const previous = await bundleFixture({
+      fixtureName: "previous",
+      workerSource: "export const previous = true;\n",
+    });
+    const previousArchive = path.join(root, "previous.tgz");
+    await fs.writeFile(previousArchive, previous.archive);
+    if (retained.includes("archive")) {
+      const archive = await prepareLocalArchive(previous);
+      if (retained === "corrupt archive") {
+        await fs.writeFile(archive, "corrupt");
+      }
+      if (retained === "unreadable archive") {
+        observeDirectory(path.dirname(archive), () => {
+          throw Object.assign(new Error("retained directory cannot be listed"), { code: "EACCES" });
+        });
+      }
+    } else {
+      await extractWorkerBundleArchive({
+        tarballPath: previousArchive,
+        destination: bundleDirectory(previous),
+        expectedBundleHash: previous.input.build.bundleHash,
+        limits: DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+      });
+    }
+    const helper = path.join(bundleDirectory(previous), "github-exec-launcher.mjs");
+    if (retained === "corrupt") {
+      await fs.writeFile(helper, "corrupt");
+    }
+    if (retained === "symlink") {
+      await fs.rename(helper, helper + ".original");
+      await fs.symlink(helper + ".original", helper);
+    }
+    const fixture = await bundleFixture({
+      fixtureName: "next",
+      workerSource: "export const next = true;\n",
+    });
+    const archive = path.join(root, "next.tgz");
+    await fs.writeFile(archive, fixture.archive);
+    let selectionBits: Buffer | undefined;
+    const served = await serve(fixture, (req, res) => {
+      void (async () => {
+        const source = {
+          handle: await fs.open(archive, "r"),
+          bytes: fixture.archive.length,
+          sha256: fixture.input.archive.sha256,
+        };
+        let representation;
+        try {
+          const kind = req.headers["x-openclaw-artifact"];
+          if (kind === "manifest" || kind === "files") {
+            const chunks = [];
+            for await (const chunk of req) {
+              chunks.push(chunk);
+            }
+            const selection =
+              kind === "files"
+                ? Buffer.from(JSON.parse(Buffer.concat(chunks).toString()), "base64")
+                : undefined;
+            selectionBits = selection;
+            representation = await prepareArtifactDelta(
+              source,
+              selection,
+              new AbortController().signal,
+              kind === "files" &&
+                !retained.includes("tamper") &&
+                req.headers["x-openclaw-artifact-compression"] === "zstd"
+                ? "zstd"
+                : "gzip",
+            );
+            let body = await buffer(
+              representation.handle.createReadStream({ start: 0, autoClose: false }),
+            );
+            if (kind === "manifest" && retained === "manifest tamper") {
+              const text = gunzipSync(body)
+                .toString()
+                .replace(
+                  /("sha256":")([a-f0-9])/u,
+                  (_match, prefix: string, digit: string) => prefix + (digit === "f" ? "e" : "f"),
+                );
+              body = gzipSync(text);
+            }
+            if (kind === "files" && retained === "payload tamper") {
+              const contents = gunzipSync(body);
+              contents.write("null", contents.indexOf("true"));
+              body = gzipSync(contents);
+            }
+            if (kind === "files" && retained === "unexpected delta tamper") {
+              const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+              const packed = buffer(pack);
+              pack.add(
+                new tar.WriteEntry(
+                  { path: "unexpected.mjs", type: "File", size: 1, mode: 0o700 },
+                  Buffer.from("x"),
+                ),
+              );
+              pack.end();
+              body = await packed;
+            }
+            res
+              .writeHead(200, {
+                "content-length": body.length,
+                "x-openclaw-content-sha256": createHash("sha256").update(body).digest("hex"),
+              })
+              .end(body);
+          } else {
+            res.writeHead(200, { "content-length": fixture.archive.length }).end(fixture.archive);
+          }
+        } finally {
+          await source.handle.close();
+          await representation?.handle.close();
+          await representation?.dispose();
+        }
+      })().catch((error: unknown) =>
+        res.destroy(error instanceof Error ? error : new Error(String(error))),
+      );
+    });
+    const { ensure, inspect } = installation(fixture, served.gatewayUrl);
+    if (retained.includes("tamper")) {
+      await expect(ensure()).rejects.toThrow(
+        retained === "manifest tamper"
+          ? "inventory differs from its pinned digest"
+          : "manifest does not match",
+      );
+      await expect(inspect()).resolves.toEqual(status(fixture, "missing"));
+      expect(existsSync(bundleDirectory(fixture))).toBe(false);
+      return;
+    }
+    await expect(ensure()).resolves.toEqual(fixture.input.build);
+    await expect(inspect()).resolves.toEqual(status(fixture, "installed"));
+    if (retained !== "unreadable archive") {
+      expect(selectionBits).toEqual(
+        Buffer.from([
+          retained === "corrupt archive"
+            ? 7
+            : retained === "corrupt" || retained === "symlink"
+              ? 3
+              : 2,
+        ]),
+      );
+    }
+    await expectText(
+      path.join(bundleDirectory(fixture), "worker.mjs"),
+      "export const next = true;\n",
+    );
+    await expectText(
+      path.join(bundleDirectory(fixture), "github-exec-launcher.mjs"),
+      "export {};\n",
+    );
+    expect(served.requests.mock.calls.map(([, headers]) => headers["x-openclaw-artifact"])).toEqual(
+      retained === "unreadable archive" ? [undefined] : ["manifest", "files"],
+    );
+  });
 
   function observeDirectory(directory: string, onRead: () => void | Promise<void>) {
     const readdir = fs.readdir.bind(fs);
@@ -362,6 +545,35 @@ describe("node worker bundle installer", () => {
     const served = await serve(fixture);
     return { fixture, archivePath, served, ...installation(fixture, served.gatewayUrl) };
   }
+
+  it.each([false, true])(
+    "reuses a matching archive from an older node runtime, repairing corrupt retained bytes (%s)",
+    async (corrupt) => {
+      const fixture = await bundleFixture();
+      const runtimes = path.join(root, ".openclaw-worker", "node-runtimes");
+      const packageRoot = path.join(runtimes, "a".repeat(64), "node_modules", "openclaw");
+      await fs.mkdir(packageRoot, { recursive: true });
+      const retainedArchive = path.join(
+        runtimes,
+        "b".repeat(64),
+        "node_modules",
+        "openclaw",
+        "worker-artifacts",
+        fixture.input.archive.sha256 + ".tgz",
+      );
+      await fs.mkdir(path.dirname(retainedArchive), { recursive: true });
+      await fs.writeFile(
+        retainedArchive,
+        corrupt ? Buffer.alloc(fixture.archive.length, 1) : fixture.archive,
+      );
+      vi.spyOn(openclawRoot, "resolveOpenClawPackageRootSync").mockReturnValue(packageRoot);
+      const served = await serve(fixture);
+      const { ensure, inspect } = installation(fixture, served.gatewayUrl);
+      await expect(ensure()).resolves.toEqual(fixture.input.build);
+      await expect(inspect()).resolves.toMatchObject(status(fixture, "installed"));
+      expect(served.requests).toHaveBeenCalledTimes(corrupt ? 1 : 0);
+    },
+  );
 
   it("cancels retry backoff without another request and removes staging", async () => {
     const fixture = await bundleFixture();
@@ -676,6 +888,89 @@ describe("node worker bundle installer", () => {
     ).resolves.toContain(fixture.input.build.bundleHash);
   });
 
+  it("reuses a relative compile cache and prewarms the complete host anchor graph", async () => {
+    await using cache = await fs.mkdtempDisposable(path.join(process.cwd(), ".worker-cache-"));
+    const fixture = await bundleFixture({ bundlePrewarm: 1 });
+    const served = await serve(fixture);
+    const { ensure } = installation(fixture, served.gatewayUrl, {
+      env: { NODE_COMPILE_CACHE: path.basename(cache.path) },
+    });
+    await ensure();
+    await ensure();
+    expect(served.requests).toHaveBeenCalledOnce();
+    if (process.platform === "win32" || process.versions.bun) {
+      return;
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_COMPILE_CACHE: cache.path,
+      NODE_DEBUG_NATIVE: "COMPILE_CACHE",
+    };
+    delete env.NODE_DISABLE_COMPILE_CACHE;
+    delete env.NODE_OPTIONS;
+    const argv = resolveRuntimeWorkerArgv(
+      resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
+    );
+    const child = spawn(process.execPath, argv, {
+      env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "ipc"],
+    });
+    const closed = once(child, "close");
+    const control = child.stdio[3];
+    const lineage = child.stdio[4];
+    assert(control instanceof Duplex && lineage instanceof Duplex);
+    let stderr = "";
+    child.stdout!.resume();
+    child.stderr!.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    lineage.resume();
+    const databasePath = path.join(root, "must-not-exist.sqlite");
+    const start: ServiceChildStart = {
+      type: "prepare",
+      generation: "prewarm-regression",
+      command: process.execPath,
+      args: ["-e", "throw new Error('prewarm must not launch the worker')"],
+      stdinMode: "pipe-closed",
+      controlFd: 3,
+      lineageFd: 4,
+      acknowledgeClosing: true,
+      ownedWorker: true,
+      cleanupBinding: {
+        databasePath,
+        externallySupervised: false,
+        launchId: "prewarm-regression",
+        planHash: "a".repeat(64),
+        supervisor: requireNodeWorkerProcessIdentity(process.pid),
+      },
+      ...(process.platform === "linux" ? { treeOwnership: "linux-subreaper" } : {}),
+    };
+    let prepared = false;
+    readLines(control, (line) => {
+      const message = JSON.parse(line);
+      if (message.type === "prepared" || message.type === "startup-error") {
+        prepared = message.type === "prepared";
+        process.kill(-child.pid!, "SIGKILL");
+      }
+    });
+    try {
+      child.send(start);
+      await closed;
+      expect(prepared, stderr).toBe(true);
+      expect(stderr).toContain("[compile cache] reading cache");
+      expect(stderr).not.toContain("no such file or directory");
+      expect(stderr).not.toContain("cache was rejected");
+      await expect(fs.access(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        process.kill(-child.pid!, "SIGKILL");
+      }
+      await closed;
+    }
+  });
+
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {
     const marker = path.join(root, "generic-worker-prewarmed");
     const fixture = await bundleFixture({
@@ -872,6 +1167,7 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
       res.writeHead(200, {
         "content-type": "application/octet-stream",
         "content-length": String(archive.byteLength),
+        "x-openclaw-content-sha256": createHash("sha256").update(archive).digest("hex"),
       });
       res.end(archive);
     });

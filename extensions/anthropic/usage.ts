@@ -74,7 +74,7 @@ export async function fetchAnthropicUsage(
           "anthropic",
           "Claude web usage unavailable. Renew the claude.ai session in CLAUDE_AI_SESSION_KEY, CLAUDE_WEB_SESSION_KEY or CLAUDE_WEB_COOKIE, then retry.",
         ))
-      : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn);
+      : await fetchClaudeUsage(ctx.token, ctx.timeoutMs, ctx.fetchFn, !ctx.requiredAuthProfileId);
     if (snapshot.error) {
       return snapshot;
     }
@@ -231,6 +231,18 @@ export async function fetchAnthropicUsage(
 export async function resolveAnthropicUsageAuth(
   ctx: ProviderResolveUsageAuthContext,
 ): Promise<ProviderResolvedUsageAuth> {
+  if (ctx.requiredAuthProfileId) {
+    if (ctx.requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID) {
+      const auth = await resolveClaudeNativeLoginUsageAuth(ctx);
+      return "token" in auth ? { ...auth, authProfileId: CLAUDE_CLI_PROFILE_ID } : auth;
+    }
+    // A setup token proves inference access, not quota access. Neither a web session
+    // nor the native login proves it belongs to the pinned account.
+    if ((await storedProfileType(ctx.agentDir, ctx.requiredAuthProfileId)) !== "oauth") {
+      return { handled: true };
+    }
+    return (await ctx.resolveOAuthToken()) ?? { handled: true };
+  }
   const explicitAdminKey =
     cleanProviderUsageCredential(ctx.env.ANTHROPIC_ADMIN_KEY) ??
     cleanProviderUsageCredential(ctx.env.ANTHROPIC_ADMIN_API_KEY);
@@ -251,7 +263,7 @@ export async function resolveAnthropicUsageAuth(
   });
   // Stored setup-token profiles resolve here too, but setup tokens lack the user:profile
   // scope the OAuth usage endpoint requires. Use a configured claude.ai session instead.
-  if (oauthToken && (await isStoredSetupToken(ctx.agentDir, oauthToken.authProfileId))) {
+  if (oauthToken && (await storedProfileType(ctx.agentDir, oauthToken.authProfileId)) === "token") {
     const sessionKey = resolveClaudeWebSessionKey(ctx.env);
     return sessionKey
       ? {
@@ -336,16 +348,13 @@ async function resolveClaudeNativeLoginUsageAuth(
   };
 }
 
-async function isStoredSetupToken(
-  agentDir: string | undefined,
-  profileId: string | undefined,
-): Promise<boolean> {
+async function storedProfileType(agentDir: string | undefined, profileId: string | undefined) {
   if (!profileId) {
-    return false;
+    return undefined;
   }
   const { findPersistedAuthProfileCredentialAsync } =
     await import("openclaw/plugin-sdk/agent-runtime");
-  return (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId }))?.type === "token";
+  return (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId }))?.type;
 }
 
 /** Formats keychain plan metadata like ("max", "default_max_20x") as "Max (20x)". */

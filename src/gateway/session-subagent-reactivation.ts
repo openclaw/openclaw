@@ -16,6 +16,7 @@ import {
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
@@ -125,6 +126,7 @@ export async function reactivateCompletedSubagentSession(params: {
     source.pauseReason === "sessions_yield"
       ? await runtime.adoptPausedSubagentRunForFollowUp({
           childSessionKey: params.sessionKey,
+          sessionEntry,
           runId,
           task: hasTask ? task : source.task,
           assertCurrent: assertOriginalOwnerCurrent,
@@ -140,12 +142,13 @@ export async function reactivateCompletedSubagentSession(params: {
           assertCurrent: assertOriginalOwnerCurrent,
           ...gatewayBinding,
         });
-  const replaced = params.operatorAuthority?.participationCeiling
+  const replaced = params.operatorAuthority
     ? await withGatewayToolCallerIdentity(
         {
           agentId:
             params.session?.activeSessionAgentId ??
-            params.operatorAuthority.participationCeiling.source.agentId,
+            source.childAgentId ??
+            resolveAgentIdFromSessionKey(params.sessionKey),
           sessionKey: params.sessionKey,
           operatorAuthority: params.operatorAuthority,
           gatewayContextResolver: params.gatewayContextResolver,

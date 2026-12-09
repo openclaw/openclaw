@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
@@ -10,7 +11,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { createChatErrorState, EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
+import { createChatErrorState } from "./chat-error-state.ts";
 import { renderChatComposerNotices, renderChatTopbarNotices } from "./chat-view-notices.tsx";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
@@ -78,7 +79,7 @@ it.each([false, true])(
     publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
     await waitForSolid(() => {
       expect(message.textContent).toBe("Second diagnostic\nReplacement detail");
-      expect(container.querySelector("details, [aria-expanded], .report-issue-link")).toBeNull();
+      expect(container.querySelector("details, [aria-expanded]")).toBeNull();
     });
   },
 );
@@ -205,7 +206,7 @@ it.each([
 ])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
   const onRefresh = vi.fn(),
     onRetrySessionPlacementStartup = vi.fn();
-  const diagnostic = contention ? `Busy\n${model}` : "The conversation changed.";
+  const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
   const { container } = publishedComposer({
     connected,
     runError: {
@@ -224,7 +225,6 @@ it.each([
     expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(diagnostic);
     expect(notice?.querySelector("details, [aria-expanded], .lazy-view-error__detail")).toBeNull();
     expect(notice?.querySelector(".app-toast__description")).toBeNull();
-    expect(notice?.querySelector(".report-issue-link")).toBeNull();
     expect(notice?.querySelector("img")).toBeNull();
   }
   const action = notice?.querySelector<HTMLButtonElement>(".chat-error__refresh");
@@ -351,7 +351,7 @@ describe("chat view notice integration", () => {
 
   describe("chat run error", () => {
     it.each([false, true])(
-      "keeps the full redacted reply error and recovery focus (mobile=%s)",
+      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
       async (mobile) => {
         const diagnostic =
           "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
@@ -375,24 +375,21 @@ describe("chat view notice integration", () => {
         expect(notice.textContent).not.toContain("synthetic-secret");
         expect(
           notice.querySelector(
-            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail, .report-issue-link",
+            "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail",
           ),
         ).toBeNull();
-        expect(notice.querySelectorAll("button")).toHaveLength(2);
-        const refresh = notice.querySelector<HTMLButtonElement>(".chat-error__refresh")!;
+        expect(notice.querySelectorAll("button")).toHaveLength(1);
         const dismiss = notice.querySelector<HTMLButtonElement>(
           ".chat-error__dismiss.app-toast__dismiss",
         )!;
-        expect(refresh.textContent).toBe("Refresh");
         expect(dismiss.getAttribute("aria-label")).toBe("Dismiss error");
-        refresh.focus();
+        dismiss.focus();
         publishHistory(publish, initial, () => {
           expect(container.querySelector(".chat-error--reply")).toBe(notice);
           expect(message.textContent).toBe(renderedDiagnostic);
-          expect(document.activeElement).toBe(refresh);
+          expect(document.activeElement).toBe(dismiss);
         });
-        refresh.click();
-        expect(onRefresh).toHaveBeenCalledOnce();
+        expect(onRefresh).not.toHaveBeenCalled();
         expect(onDismissRunError).not.toHaveBeenCalled();
         dismiss.click();
         expect(onDismissRunError).toHaveBeenCalledOnce();
@@ -582,7 +579,9 @@ describe("chat view notice integration", () => {
           ),
         );
         expect(container.querySelector(".chat-workspace-conflict-commands")).toBeNull();
-        expect(container.textContent).toContain("will not build a copyable shell command");
+        expect(container.textContent).toContain(
+          "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
+        );
       },
     );
   });
@@ -609,7 +608,7 @@ describe("chat view notice integration", () => {
       );
       expect(notice.getAttribute("role")).toBe("alert");
       expect(notice.textContent).toContain("Cloud session disk space is critically low");
-      expect(notice.textContent).toContain("New writes may fail and stop the agent.");
+      expect(notice.textContent).toContain("The agent may stop if it can’t write files.");
       expect(notice.querySelector("svg")).not.toBeNull();
       expect(notice.querySelector("button")).toBeNull();
       expect(notice.closest(".chat-topbar-notices")).not.toBeNull();
@@ -621,43 +620,12 @@ describe("chat view notice integration", () => {
   });
 });
 
-it("offers a static issue form without including error text or diagnostics", async () => {
-  const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
-    error: "Synthetic private error ws://private.invalid/?token=secret session:private",
-    errorDetail: { message: "Synthetic diagnostic", credential: "never-share-this" },
-  });
-  await waitForSolid(() => {
-    const link = container.querySelector<HTMLAnchorElement>("a.report-issue-link");
-    expect(link?.textContent).toBe("Report a bug");
-    const url = new URL(link!.href);
-    expect(url.origin + url.pathname).toBe("https://github.com/openclaw/openclaw/issues/new");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      template: "bug_report.yml",
-      title: "[Bug]: Control UI: ",
-    });
-    expect(link?.rel).toBe("noopener noreferrer");
-    expect(link?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    expect(link?.target).toBe("_blank");
-  });
-  const destination = container.querySelector<HTMLAnchorElement>("a.report-issue-link")!.href;
-  publish({ error: "Another synthetic error with private user content", errorDetail: undefined });
-  await waitForSolid(() => {
-    expect(container.querySelector<HTMLAnchorElement>("a.report-issue-link")?.href).toBe(
-      destination,
-    );
-  });
-});
-
-it.each([
-  "Remove attachments before submitting a text suggestion.",
-  "You need an invitation to participate in this session.",
-  "This action requires operator.sessions.write access.",
-])("does not offer bug reporting for an expected refusal: %s", async (error) => {
+it("keeps diagnostics available without offering a public bug report", async () => {
   const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, {
-    error,
-    errorDetail: EXPECTED_CHAT_REFUSAL,
+    error: "Could not restore the conversation.",
+    errorDetail: "The session directory is missing.",
   });
-  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
-  expect(container.textContent).toContain(error);
-  expect(container.querySelector("a.report-issue-link")).toBeNull();
+  await waitForSolid(() => expect(container.querySelector("details")).not.toBeNull());
+  expect(container.textContent).toContain("Could not restore the conversation.");
+  expect(container.textContent).not.toContain("Report a bug");
 });

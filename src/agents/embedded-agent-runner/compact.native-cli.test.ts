@@ -7,6 +7,7 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
+import { CLI_AUTH_EPOCH_VERSION } from "../cli-auth-epoch.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   loadPersistedSessionEntry,
@@ -134,6 +135,26 @@ it("resumes the bound backend session with the backend-owned command", async () 
   );
 });
 
+it("leaves a backend's unexplained compaction skip without a cause", async () => {
+  runCliAgentMock.mockResolvedValueOnce({
+    meta: {
+      durationMs: 1,
+      agentMeta: {
+        provider: "anthropic",
+        model: "opus",
+        sessionId: "native-session",
+        compactionCount: 0,
+      },
+    },
+  });
+  const result = await compactNativeCliSession({
+    runtime: "claude-cli",
+    compactParams: compactParams(),
+  });
+  expect(result).toMatchObject({ ok: true, compacted: false });
+  expect(result?.reason).toBeUndefined();
+});
+
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
   await withTempSessionStore(async ({ storePath }) => {
     const sessionKey = "agent:main:fork";
@@ -150,7 +171,17 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       expect(run.forkCliSessionOnResume).toBe(true);
       expect(await run.claimCliSessionFork?.()).toBe(true);
       await run.persistCliSessionForkSuccessor?.("native-child");
-      return { meta: { durationMs: 1 } };
+      return {
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: "native-child",
+            provider: "claude-cli",
+            model: "opus",
+            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+          },
+        },
+      };
     });
     const result = await compactEmbeddedAgentSessionDirect(
       compactParams({
@@ -166,6 +197,7 @@ it("branches an inherited checkpoint and keeps the successor for the next child 
       "claude-cli"
     ];
     expect(saved?.sessionId).toBe("native-child");
+    expect(saved?.resumeCheckpointId).toBe("child-summary");
     expect(saved?.forkNextResume).toBeUndefined();
   });
 });
@@ -201,12 +233,51 @@ describe("session pin conversion for the CLI child", () => {
     expect(runCliAgentMock.mock.calls[0]?.[0]?.authProfileId).toBeUndefined();
   });
 
-  it("forwards an explicitly selected API key", async () => {
+  it("refuses to compact a parent's checkpoint with a fork's different account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-parent",
+          authProfileId: "anthropic:parent",
+          forkNextResume: true,
+          resumeCheckpointId: "checkpoint",
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result?.reason).toContain("Send a message in this fork first");
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a persisted fork successor that still carries the parent's account", async () => {
+    storedProfiles["anthropic:child"] = apiKey;
+    const result = await compactNativeCliSession({
+      runtime: "claude-cli",
+      compactParams: compactParams({
+        cliSessionBinding: {
+          sessionId: "native-child",
+          authProfileId: "anthropic:parent",
+          authEpoch: "parent-epoch",
+          authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+        },
+        authProfileId: "anthropic:child",
+        authProfileIdSource: "user",
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(runCliAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards an explicitly selected API key for the bound account", async () => {
     storedProfiles["anthropic:default"] = apiKey;
     await compactNativeCliSession({
       runtime: "claude-cli",
       compactParams: compactParams({
-        cliSessionBinding: { sessionId: "native-session" },
+        cliSessionBinding: { sessionId: "native-session", authProfileId: "anthropic:default" },
         authProfileId: "anthropic:default",
         authProfileIdSource: "user",
       }),

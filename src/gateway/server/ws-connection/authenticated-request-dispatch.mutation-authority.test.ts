@@ -311,7 +311,7 @@ describe("authenticated request mutation custody", () => {
           { prompts: ["request 2"], allowsB: false },
         ]);
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         for (const retained of captures) {
           retained.release();
         }

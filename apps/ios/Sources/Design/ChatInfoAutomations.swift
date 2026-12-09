@@ -52,22 +52,24 @@ extension ChatInfoVisit {
             sessionagentid: isProfile ? nil : agent,
             includedisabled: true,
             limit: isProfile ? 3 : 2,
+            sortby: AnyCodable("name"),
+            sortdir: AnyCodable("asc"),
             agentid: isProfile ? agent : nil,
             compact: true)
     }
 
     @MainActor func loadAutomations(in app: NodeAppModel) async -> ChatInfoRead<[ChatInfoAutomation]> {
         guard let query = Self.automationQuery(for: self.catalogTarget, isProfile: self.isProfile)
-        else { return .failed }
+        else { return .loading }
         if app.isLocalChatFixtureEnabled {
             return await ScreenshotFixtureMode.infoRead("automations") { ScreenshotFixtureMode.infoAutomations(query) }
         }
         struct Page: Decodable { let jobs: [ChatInfoAutomation]
             let total: Int
         }
-        guard let gatewayID = self.catalogGatewayID,
-              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID),
-              let bytes = try? JSONEncoder().encode(query), let json = String(bytes: bytes, encoding: .utf8),
+        guard app.isOperatorGatewayConnected, let gatewayID = self.catalogGatewayID,
+              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return .loading }
+        guard let bytes = try? JSONEncoder().encode(query), let json = String(bytes: bytes, encoding: .utf8),
               let data = try? await app.operatorSession.request(
                   method: "cron.list",
                   paramsJSON: json,
@@ -81,10 +83,10 @@ extension ChatInfoVisit {
 struct ChatInfoAutomations: View {
     let visit: ChatInfoVisit
     @Environment(NodeAppModel.self) private var app
-    @State private var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
-    @State private var attempt = 0
+    @Environment(ChatInfoCatalog.self) private var catalog
+    @State private var failed = false
+    @State private var attempt: UInt64 = 0
     @State private var detail: ChatInfoAutomation?
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func discovery(_ state: ChatInfoDiscoveryRow.State) -> some View {
         ChatInfoDiscoveryRow(
@@ -94,14 +96,14 @@ struct ChatInfoAutomations: View {
             failure: String(localized: "Couldn’t load automations"),
             state: state)
         {
-            self.automations = .loading
+            self.failed = false
             self.attempt += 1
         }
     }
 
     var body: some View {
         Group {
-            switch self.automations {
+            switch self.catalog.automations.replaced(by: self.failed ? .failed : .loading) {
             case .loading: self.discovery(.loading)
             case .failed: self.discovery(.failed)
             case let .loaded(jobs) where jobs.isEmpty: self.discovery(.empty)
@@ -116,55 +118,33 @@ struct ChatInfoAutomations: View {
                 }
             }
         }
-        .task(id: self.attempt) {
-            let automations = await self.visit.loadAutomations(in: self.app)
-            if !Task.isCancelled { self.automations = self.automations.replaced(by: automations) }
+        .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
+            self.failed = false
+            let jobs = await self.visit.loadAutomations(in: self.app)
+            guard !Task.isCancelled else { return }
+            switch jobs {
+            case .loaded: self.catalog.automations = jobs
+            case .failed: self.failed = true
+            case .loading: break
+            }
         }
-        .sheet(item: self.$detail) { job in
-            if SettingsHubScreen.usesDashboard(
-                isOperatorConnected: self.app.isOperatorGatewayConnected,
-                hasOperatorAdminScope: self.app.hasOperatorAdminScope,
-                isDemoMode: self.app.isAppleReviewDemoModeEnabled,
-                isScreenshotMode: ProcessInfo.processInfo.arguments
-                    .contains("--openclaw-screenshot-mode")),
-                self.visit.catalogGatewayID == self.app.chatTranscriptCacheGatewayID
+        .sheet(item: self.$detail, onDismiss: { self.attempt += 1 }, content: { job in
+            let fixture = self.app.isLocalChatFixtureEnabled
+            if let gatewayID = fixture ? ScreenshotFixtureMode.gatewayID : self.visit.catalogGatewayID,
+               fixture || gatewayID == self.app.chatTranscriptCacheGatewayID
             {
-                DashboardPageScreen(
-                    path: DashboardRouteMap.cronJobsPagePath,
-                    title: job.displayName ?? job.name,
-                    queryItems: job.detailQuery,
-                    onClose: { self.detail = nil })
+                NavigationStack {
+                    AutomationsScreen(gatewayID: gatewayID, initialJobID: job.id)
+                        .id(self.app.operatorAuthorityGeneration)
+                }
             } else {
                 Text("Couldn’t open this automation").font(OpenClawType.body)
                     .foregroundStyle(OpenClawBrand.textSecondary).presentationDetents([.medium])
             }
-        }
+        })
     }
 
     private func row(_ job: ChatInfoAutomation) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: RootTabs.SidebarDestination.cron.systemImage).font(OpenClawType.body)
-                .foregroundStyle(OpenClawBrand.textSecondary).frame(width: 22).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: job.displayName ?? job.name).font(OpenClawType.body)
-                if let timing = job.timing(ChatInfoAutomationSchedule()) {
-                    Text(verbatim: timing).font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
-                }
-                if self.typeSize.isAccessibilitySize { self.status(job) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if !self.typeSize.isAccessibilitySize { self.status(job).padding(.trailing, 6) }
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                .foregroundStyle(OpenClawBrand.textTertiary).accessibilityHidden(true)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-    }
-
-    @ViewBuilder private func status(_ job: ChatInfoAutomation) -> some View {
-        if let status = job.status {
-            Text(verbatim: status).font(OpenClawType.footnote)
-                .foregroundStyle(job.lastRunStatus == "error" ? OpenClawBrand.warn : OpenClawBrand.textSecondary)
-        }
+        AutomationRow(job: job).padding(.horizontal, 16).padding(.vertical, 12)
     }
 }

@@ -15,11 +15,13 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import "../llm/ai-transport-host.js";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { withGuardedFetchBeforeRequest } from "../infra/net/fetch-request-authority.js";
 import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { streamWithIdleTimeout } from "./embedded-agent-runner/run/llm-idle-timeout.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
@@ -28,6 +30,61 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 
 const sseEvent = (data: unknown, event?: string) =>
   `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`;
+
+it.skipIf(Boolean(process.versions.bun))(
+  "attributes upstream SSE enqueues and batches complete data events",
+  async () => {
+    const event = sseEvent({ text: "λ".repeat(200) });
+    const eventCount = 3_000;
+    const expected = event.repeat(eventCount);
+    const monitor = createMainThreadStallMonitor();
+    monitor.setEventLoopSampling(true);
+    const tasks = new Set<string | undefined>();
+    // oxlint-disable-next-line typescript/unbound-method -- The spy calls the original with its controller.
+    const enqueue = ReadableByteStreamController.prototype.enqueue;
+    using enqueueSpy = vi.spyOn(ReadableByteStreamController.prototype, "enqueue");
+    enqueueSpy.mockImplementation(function (this: ReadableByteStreamController, chunk) {
+      tasks.add(getMainThreadTaskName());
+      enqueue.call(this, chunk);
+    });
+    try {
+      await withServer(
+        (request, response) => {
+          request.resume();
+          response.setHeader("Content-Type", "text/event-stream");
+          response.end((": ignored\n\n" + event).repeat(eventCount));
+        },
+        async (origin) => {
+          const model = makeProviderModelFixture({
+            id: "synthetic-sse",
+            api: "openai-responses",
+            provider: "openrouter",
+            baseUrl: `${origin}/v1`,
+          });
+          const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
+          const reader = response.body!.getReader();
+          const decoder = new TextDecoder();
+          let actual = "";
+          let chunks = 0;
+          try {
+            for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+              actual += decoder.decode(chunk.value, { stream: true });
+              chunks++;
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          expect(actual + decoder.decode()).toBe(expected);
+          expect.soft(tasks).toEqual(new Set(["http:provider:body"]));
+          expect(chunks).toBeLessThan(eventCount / 10);
+        },
+      );
+    } finally {
+      monitor.stop();
+      await closeProviderTransportDispatcherPool();
+    }
+  },
+);
 const initialResponse = {
   id: "resp_keepalive",
   object: "response",

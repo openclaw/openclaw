@@ -4,6 +4,9 @@ import { en } from "./en.ts";
 const enChatToolLabels = {
   chat: {
     toolCards: {
+      subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
+      subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
+      subagentResult: "Subagent result",
       patch: {
         move: "Move {source} → {path}",
         add: "Add {path}",
@@ -14,12 +17,13 @@ const enChatToolLabels = {
       agentsTimedOut: "{names} timed out",
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",
-      agentsTrackingInterrupted: "Tracking interrupted for {names}",
+      agentsTrackingInterrupted: "Tracking stopped; result unconfirmed for {names}",
       completionAgent: "An agent",
       completionAgents: "{count} agents",
       summary: "Summary",
       toolInput: "Tool input",
       toolOutput: "Tool output",
+      operationPreview: "Preview: {action}",
       rawDetails: "Raw details",
       executionDetails: "Execution details",
       launch: {
@@ -32,7 +36,7 @@ const enChatToolLabels = {
           namedLimitReached:
             "{name} couldn't start. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
           interrupted: "Subagent launch interrupted",
-          unknown: "Subagent launch outcome unknown",
+          unknown: "Subagent start not confirmed",
         },
         chat: {
           running: "Opening child chat",
@@ -257,7 +261,7 @@ const enChatToolLabels = {
         reviewing: "{reviewer} reviewing",
         approved: "{reviewer} approved",
         denied: "{reviewer} denied",
-        timedOut: "{reviewer} timed out",
+        timedOut: "Review by {reviewer} timed out",
         aborted: "{reviewer} stopped",
         risk: "{level} risk",
         authorization: "{level} authorization",

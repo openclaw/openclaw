@@ -12,6 +12,7 @@ import {
   lookupConfigSchemaPath,
   openConfigFile,
   type ConfigWriteCoordinator,
+  type ConfigWriteCoordinatorContext,
   type ConfigMethod,
 } from "./config-gateway-operations.ts";
 import { canEnsureConfigRead } from "./config-gateway-read.ts";
@@ -138,22 +139,13 @@ export function createRuntimeConfigEditor(
     refresh: (isCurrent) =>
       loadConfigOnce(() => loadConfig(state, { background: true, draftWrites: writes }, isCurrent)),
   });
-  const refreshConnectionState = (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges = false,
+  const refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"] = (
+    options,
   ) => {
     const epoch = currentConfigConnectionEpoch(state);
     const pendingSchema = loads.get("schema");
     const previousSchema = schemaRead;
-    const config = run(
-      () =>
-        loadConfig(state, {
-          beforeApplySnapshot,
-          preservePendingChanges,
-          draftWrites: writes,
-        }),
-      "config",
-    );
+    const config = run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
     if ((state.configSchemaVersion !== null || pendingSchema) && canLoadConfigSchema()) {
       // Refresh schema after this config replacement unless an independent read supersedes it.
       void config.then(async () => {

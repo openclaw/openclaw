@@ -23,7 +23,7 @@ type SidebarMenuPosition = {
 export function renderSidebarMenuAction(
   value: string,
   label: string,
-  icon: IconName,
+  icon: IconName | undefined,
   options: { disabled?: boolean; title?: string; className?: string; details?: JSX.Element } = {},
 ): MenuItem {
   return {
@@ -32,11 +32,11 @@ export function renderSidebarMenuAction(
     class: ["sidebar-customize-menu__item", options.className],
     disabled: options.disabled,
     attributes: { title: options.title },
-    icon: (
+    icon: icon ? (
       <span class="nav-item__icon" aria-hidden="true">
         <Icon name={icon} />
       </span>
-    ),
+    ) : undefined,
     content: <span class="sidebar-customize-menu__text">{label}</span>,
     details: options.details,
   };

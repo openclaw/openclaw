@@ -278,6 +278,33 @@ it("offers personal sign-in with write access, without requiring admin access", 
   expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(false);
 });
 
+it.each([false, true])(
+  "preselects the sole provider but waits for Sign in (method choice: %s)",
+  async (multipleMethods) => {
+    const h = await mount();
+    const methods = [{ id: "browser", label: "Browser sign-in" }];
+    if (multipleMethods) {
+      methods.push({ id: "device", label: "Device code" });
+    }
+    h.request.mockResolvedValueOnce({ providers: [{ id: "cedar", label: "Cedar", methods }] });
+    await h.openSignIn();
+    expect(h.button(auth("provider .picker-select__trigger")).textContent).toContain("Cedar");
+    const start = h.button(auth("connect-start"));
+    if (multipleMethods) {
+      expect(start.disabled).toBe(true);
+      await choosePickerValue(h.query<HTMLElement>(auth("method"))!, "device");
+      flush();
+    }
+    expect(start.disabled).toBe(false);
+    expect(h.calls("users.authConnect.start")).toHaveLength(0);
+    start.click();
+    h.expectCall("users.authConnect.start", {
+      provider: "cedar",
+      method: multipleMethods ? "device" : "browser",
+    });
+  },
+);
+
 it.each([12, 100])("does not rescan %s unchanged accounts on status publications", async (size) => {
   const accounts = Array.from({ length: size }, (_, index) => ({
     ...personal,
@@ -301,6 +328,19 @@ it.each([12, 100])("does not rescan %s unchanged accounts on status publications
   h.showAccounts(accounts.with(0, { ...accounts[0]!, label: "Renamed" }));
   h.refresh();
   await waitForSolid(() => expect(h.current()).toContain("Renamed"));
+});
+
+it("keeps the shared-default explanation while refreshing an empty inventory", async () => {
+  const h = await mount();
+  const pending = createDeferred<UsersListModelAccountsResult>();
+  h.request.mockReturnValueOnce(pending.promise);
+  h.refresh();
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(true));
+  expect(h.text()).toContain(copy("empty"));
+  expect(h.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(inventory());
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(false));
+  expect(h.text()).toContain(copy("empty"));
 });
 
 it("refreshes account defaults and appends later pages without losing earlier choices", async () => {
@@ -479,7 +519,7 @@ it("retains the account draft through a failed inventory refresh and recovers on
   expect(draft.value).toBe("openai:work");
 });
 
-it.each(["failure", "connection replacement"])("retires a held catalog on %s", async (outcome) => {
+it.each(["failure", "reconnect", "profile change"])("retires catalog on %s", async (outcome) => {
   const held = createDeferred<UsersAuthConnectCatalogResult>();
   const h = await mount();
   h.request.mockImplementationOnce(async () => held.promise);
@@ -488,12 +528,17 @@ it.each(["failure", "connection replacement"])("retires a held catalog on %s", a
     expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(true),
   );
   expect(h.text()).not.toContain(copy("noMethods"));
-  if (outcome === "connection replacement") {
-    h.emit({ phase: "connected" }, true);
+  if (outcome !== "failure") {
+    if (outcome === "profile change") {
+      h.setProfileId("profile-2");
+    } else {
+      h.emit({ phase: "connected" }, true);
+    }
     await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(false));
-    held.resolve(catalog);
+    held.resolve({ providers: [catalog.providers[0]!] });
     await advance(0);
     expect(h.query(".model-accounts-choice")).toBeNull();
+    expect(h.calls("users.authConnect.start")).toHaveLength(0);
     return;
   }
   held.reject(new Error("Catalog unavailable"));

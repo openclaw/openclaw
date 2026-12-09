@@ -1,7 +1,6 @@
 // Codex tests cover run attempt thread cleanup plugin behavior.
 import path from "node:path";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -133,57 +132,56 @@ describe("Codex app-server main thread cleanup", () => {
     for (const label of ["a", "b"]) {
       await seedRunSessionOwnerForTest(`session-${label}`, `agent:main:session-${label}`);
     }
-    const harness = createInferenceReadyClientHarness();
-    const clientStarted = createDeferred<void>();
-    vi.spyOn(CodexAppServerClient, "start").mockImplementation(async () => {
-      clientStarted.resolve();
-      return harness.client;
+    let threadId = "";
+    let turnNumber = 0;
+    const harness = createInferenceReadyClientHarness({
+      onWrite(line, send) {
+        const { id, method } = JSON.parse(line) as { id: number; method: string };
+        if (method === "initialize") {
+          send({ id, result: { userAgent: `openclaw/${CODEX_APP_SERVER_VERSION} (macOS; test)` } });
+        } else if (method === "configRequirements/read") {
+          send({ id, result: { requirements: null } });
+        } else if (method === "thread/start") {
+          send({ id, result: threadStartResult(threadId, { cwd: workspaceDir }) });
+        } else if (method === "turn/start") {
+          const turnId = `turn-${turnNumber}`;
+          send({ id, result: turnStartResult(turnId) });
+          send({
+            method: "turn/completed",
+            params: {
+              threadId,
+              turnId,
+              turn: {
+                id: turnId,
+                status: turnNumber === 1 ? "failed" : "completed",
+                items: [],
+                ...(turnNumber === 1 ? { error: { message: "Native turn failed" } } : {}),
+              },
+            },
+          });
+        }
+      },
     });
+    vi.spyOn(CodexAppServerClient, "start").mockResolvedValue(harness.client);
 
-    for (const [index, label] of (["a", "b", "a", "b"] as const).entries()) {
-      const sessionKey = `agent:main:session-${label}`;
-      const params = createParams(sessionFiles[label], workspaceDir, sessionKey);
+    async function runTurn(label: keyof typeof sessionFiles) {
+      threadId = `thread-${label}`;
+      turnNumber++;
+      const params = createParams(sessionFiles[label], workspaceDir, `agent:main:session-${label}`);
       params.sessionId = `session-${label}`;
-      params.runId = `run-${index + 1}`;
+      params.runId = `run-${turnNumber}`;
       params.provider = "openai";
       // Ordinary Codex conversations retain their native tool surface; a
       // disableTools turn is intentionally isolated on a temporary thread.
       params.disableTools = false;
-      const requestStart = harness.writes.length;
-      const run = runCodexAppServerAttempt(params, {
+      const result = await runCodexAppServerAttempt(params, {
         bindingStore: testCodexAppServerBindingStore,
       });
-      if (index === 0) {
-        await clientStarted.promise;
-        await initialize(harness, requestStart);
-      }
-      await allowNativeToolPreflight(harness, requestStart);
-      const threadId = `thread-${label}`;
-      if (index < 2) {
-        await answer(
-          harness,
-          "thread/start",
-          threadStartResult(threadId, { cwd: workspaceDir }),
-          requestStart,
-        );
-      }
-      const turn = await waitForHarnessRequest(harness, "turn/start", requestStart);
-      const turnId = `turn-${index + 1}`;
-      harness.send({ id: turn.id, result: turnStartResult(turnId) });
-      harness.send({
-        method: "turn/completed",
-        params: {
-          threadId,
-          turnId,
-          turn: {
-            id: turnId,
-            status: index === 0 ? "failed" : "completed",
-            items: [],
-            ...(index === 0 ? { error: { message: "Native turn failed" } } : {}),
-          },
-        },
-      });
-      expect(readAttemptTerminal(await run).aborted).toBe(false);
+      expect(readAttemptTerminal(result).aborted).toBe(false);
+    }
+
+    for (const label of ["a", "b", "a", "b"] as const) {
+      await runTurn(label);
     }
 
     const threadRequestMethods = () =>
@@ -220,19 +218,7 @@ describe("Codex app-server main thread cleanup", () => {
     harness.send({ id: unsubscribe.id, result: {} });
     await expect(retirement).resolves.toBe("applied");
 
-    const siblingParams = createParams(sessionFiles.b, workspaceDir, "agent:main:session-b");
-    siblingParams.sessionId = "session-b";
-    siblingParams.runId = "run-surviving-sibling";
-    siblingParams.provider = "openai";
-    siblingParams.disableTools = false;
-    const siblingRequestStart = harness.writes.length;
-    const siblingRun = runCodexAppServerAttempt(siblingParams, {
-      bindingStore: testCodexAppServerBindingStore,
-    });
-    await allowNativeToolPreflight(harness, siblingRequestStart);
-    await answer(harness, "turn/start", turnStartResult("turn-5"), siblingRequestStart);
-    completeTurn(harness, "thread-b", "turn-5");
-    expect(readAttemptTerminal(await siblingRun).aborted).toBe(false);
+    await runTurn("b");
     expect(threadRequestMethods().slice(-2)).toEqual(["thread/unsubscribe", "turn/start"]);
   });
 

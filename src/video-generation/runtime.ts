@@ -2,6 +2,7 @@ import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -42,6 +43,8 @@ type VideoGenerationRuntimeDeps = {
   listProviders?: typeof listVideoGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "debug" | "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateVideoParams, GenerateVideoRuntimeResult } from "./runtime-types.js";
@@ -148,6 +151,7 @@ async function runVideoGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "video",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `video-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -170,6 +174,7 @@ async function runVideoGeneration(
             agentDir: params.agentDir,
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
+            inputImageRoles: params.inputImages?.map((image) => image.role),
           });
           if (!modelCapabilities) {
             return provider;

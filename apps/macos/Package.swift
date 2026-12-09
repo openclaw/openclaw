@@ -23,6 +23,7 @@ let package = Package(
         .package(url: "https://github.com/pointfreeco/swift-concurrency-extras", from: "1.4.1"),
         .package(path: "../shared/OpenClawKit"),
         .package(path: "../shared/OpenClawMLXTTSProtocol"),
+        .package(path: "../shared/OpenClawKit/Tests/OpenClawWebKitTestSupport"),
         .package(path: "../swabble"),
     ],
     targets: [
@@ -97,13 +98,6 @@ let package = Package(
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency"),
             ]),
-        .target(
-            name: "OpenClawWebKitTestSupport",
-            path: "Tests/OpenClawWebKitTestSupport",
-            publicHeadersPath: "include",
-            linkerSettings: [
-                .linkedFramework("WebKit"),
-            ]),
         .testTarget(
             name: "OpenClawIPCTests",
             dependencies: [
@@ -112,7 +106,7 @@ let package = Package(
                 "OpenClaw",
                 "OpenClawMacCLI",
                 "OpenClawDiscovery",
-                "OpenClawWebKitTestSupport",
+                .product(name: "OpenClawWebKitTestSupport", package: "OpenClawWebKitTestSupport"),
                 .product(name: "OpenClawChatUI", package: "OpenClawKit"),
                 .product(name: "OpenClawKit", package: "OpenClawKit"),
                 .product(name: "OpenClawMLXTTSProtocol", package: "OpenClawMLXTTSProtocol"),

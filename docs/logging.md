@@ -241,6 +241,15 @@ host calls carry their own tool name and call ID, including on worker turns.
 Automation run history appends these pending-tool details to its recovery cause;
 provider rate-limit text keeps precedence.
 
+Each stop request, cleanup expiry and hung (`blocked`) stop also writes a
+`reply watchdog:` warning with `action`, `reason`, `step` (the step after the
+answer that the run last entered, such as `drain-events`, `stream-settle` or
+`transcript-drain`, else `none`), `stepMs` (how long ago it entered that step),
+`lastProgress` and `sinceProgressMs`. It contains only step names and durations.
+
+A `chat.send` refused with "Chat input is being admitted" also logs the
+`sessionKey` that the send targeted.
+
 ### Operator authority failures
 
 The existing `lane task error` record carries three additional fields when a
@@ -1388,11 +1397,13 @@ nearest OpenClaw frame on that stack, or `null` when none is visible. For CPU
 profiles, `sampledMs` is an estimate from the profile time deltas clipped to
 the start of the stall. For interrupt samples, `sampledMs` is `null`.
 `deepest` contains up to three sampled stack tails as `[samples, frames]`,
-ordered from caller to sampled leaf.
+ordered from caller to sampled leaf. Each tail keeps up to three OpenClaw frames
+among its 16 nearest frames, counting the leaf if it belongs to OpenClaw. If the
+nearest OpenClaw frame is farther out, `[...]` separates it from the other frames.
 
 The report payload has a hard 2 KiB limit. `reportTruncated=true` means lower
-priority entries were omitted to fit: inclusive ancestors first, then extra
-stack tails and their outer callers, then lower-ranked self frames. JSON stays
+priority entries were omitted to fit, starting with inclusive ancestors, then
+extra stack tails, lower-ranked self frames, and intermediate frames. JSON stays
 complete, and sampled leaves take priority. `truncated` separately describes
 limited native profile coverage. Code locations and symbols retain the same
 redaction policy as other diagnostic profiles.

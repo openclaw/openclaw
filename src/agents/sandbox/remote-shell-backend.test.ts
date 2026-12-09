@@ -420,6 +420,67 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         fs.stat(path.join(path.dirname(backend.workdir), "agent")),
       ).rejects.toMatchObject({ code: "ENOENT" });
     });
+
+    it("creates a private workspace root and repairs writable roots it owns", async () => {
+      const fixture = await createFixture();
+      const backend = await fixture.createBackend("first");
+      await run(backend);
+      const runtimeRoot = path.dirname(backend.workdir);
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o700);
+      await fs.chmod(fixture.remoteRoot, 0o777);
+      await fs.chmod(runtimeRoot, 0o775);
+      await fs.writeFile(path.join(backend.workdir, "full.txt"), "remote edit");
+      await run(await fixture.createBackend("second"));
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o755);
+      expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+      await expectText(path.join(backend.workdir, "full.txt"), "remote edit");
+    });
+
+    it.each(["writable ancestor", "linked runtime"])(
+      "refuses a remote workspace with a %s",
+      async (unsafe) => {
+        const fixture = await createFixture();
+        const backend = await fixture.createBackend("source");
+        const ancestor = path.dirname(fixture.remoteRoot);
+        if (unsafe === "writable ancestor") {
+          await fs.chmod(ancestor, 0o777);
+        } else {
+          const target = path.join(ancestor, "elsewhere");
+          await writeFile(path.join(target, "workspace", "full.txt"), "preplanted");
+          await fs.mkdir(fixture.remoteRoot);
+          await fs.symlink(target, path.dirname(backend.workdir));
+        }
+        try {
+          await expect(run(backend)).rejects.toThrow("unsafe remote sandbox workspace path");
+          expect(await fs.readdir(fixture.remoteRoot).catch(() => [])).toHaveLength(
+            unsafe === "writable ancestor" ? 0 : 1,
+          );
+        } finally {
+          await fs.chmod(ancestor, 0o700);
+        }
+      },
+    );
+
+    it("checks a concurrent publication winner before adopting it", async () => {
+      const fixture = await createFixture();
+      const publish = createEnteredGate();
+      const backend = await fixture.pausedBackend("source", publish);
+      const pending = run(backend);
+      try {
+        await publish.entered;
+        const runtimeRoot = path.dirname(backend.workdir);
+        await writeFile(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        await fs.chmod(runtimeRoot, 0o777);
+        publish.release();
+        await pending;
+        expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+        await expectText(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        expect(await fs.readdir(fixture.remoteRoot)).toEqual([path.basename(runtimeRoot)]);
+      } finally {
+        publish.release();
+        await pending;
+      }
+    });
   },
 );
 

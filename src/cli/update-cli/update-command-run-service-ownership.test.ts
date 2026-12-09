@@ -280,7 +280,9 @@ it.each([
         expect(snapshotUpdateFixtureTree(callerState)).toEqual(callerBefore);
         expect(
           JSON.parse(fs.readFileSync(serviceOverrides.OPENCLAW_CONFIG_PATH, "utf8")),
-        ).toMatchObject({ update: { channel: "beta" } });
+        ).toMatchObject({
+          update: { channel: scenario === "owned-command-channel" ? "stable" : "beta" },
+        });
         expect(fs.readdirSync(path.join(serviceState, "git-install", "releases"))).toEqual([]);
       } finally {
         process.exitCode = exitCode;

@@ -1,5 +1,6 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
+import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
@@ -31,7 +32,7 @@ import {
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
-import { attachAmbientOverflowContext } from "./ambient-context.js";
+import { attachAmbientOverflowContext, attachPendingGroupHistory } from "./ambient-context.js";
 import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
 import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
 import {
@@ -153,6 +154,7 @@ async function executeClaim(
     }
   };
   for (const item of sources) {
+    attachPendingGroupHistory(item);
     attachAmbientOverflowContext(item);
   }
   const settleSources = async (outcome?: "consumed") => {
@@ -325,7 +327,9 @@ export function rememberFollowupDrainCallback(
             mailbox.dispatchEnabled = false;
             // The retiring turn may wake this mailbox from its own async context.
             return runWithSessionControllerCleanup(() =>
-              executeClaim(claim, runFollowup, admissionSessionRebind),
+              runWithoutSessionActorStorage(() =>
+                executeClaim(claim, runFollowup, admissionSessionRebind),
+              ),
             );
           }),
         "session:mailbox-turn",

@@ -125,12 +125,13 @@ export function createPluginDetailReads(options: {
           return;
         }
         const toolDetails = new Map<string, PluginToolPreview>(
-          inspected.declared.tools.map((name) => [name, { name }]),
+          inspected.declared.tools.map((id) => [id, { id, label: id }]),
         );
         for (const group of toolCatalog.groups.filter((entry) => entry.pluginId === plugin.id)) {
           for (const tool of group.tools) {
             toolDetails.set(tool.id, {
-              name: tool.id,
+              id: tool.id,
+              label: tool.label,
               description: tool.fullDescription ?? tool.description,
               parameters: tool.parameters,
             });

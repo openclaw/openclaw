@@ -652,7 +652,7 @@ describe("plugin-sdk subpath exports", () => {
     );
 
     // The load-only WhatsApp bridge lives in the barrel for published
-    // pre-#121257 artifacts; the owner file stays free of channel policy.
+    // artifacts that import the old core helper; the owner file stays free of channel policy.
     expectRepoSourceOmitsSnippet("src/channels/ack-reactions.ts", "shouldAckReactionForWhatsApp");
     expectRepoSourceOmitsSnippet("src/channels/ack-reactions.ts", "WhatsAppAckReactionMode");
 

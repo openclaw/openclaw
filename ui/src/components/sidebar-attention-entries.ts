@@ -32,7 +32,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
     | { kind: "askCustodian"; alert: CustodianAlert }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
-  inlineAction?: { label: string; routeId: NavigationRouteId };
+  inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };
 

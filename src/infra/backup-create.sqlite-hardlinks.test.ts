@@ -207,7 +207,7 @@ async function expectArchivedRecords(state: OpenClawTestState, archive: BackupCr
   ]);
   const extractDir = state.path("extract");
   await fs.mkdir(extractDir);
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: extractDir });
+  await tar.x({ file: archive.archivePath, cwd: extractDir });
   for (const entry of entries) {
     inspectDatabase(path.join(extractDir, entry.path), (database) => {
       expect(database.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });

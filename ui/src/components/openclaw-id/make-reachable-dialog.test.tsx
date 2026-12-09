@@ -3,6 +3,7 @@ import "../modal-dialog.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { installSafeLocalStorageForTesting } from "../../test-helpers/storage.ts";
 import * as confirmDialogs from "../confirm-dialog.ts";
@@ -224,6 +225,56 @@ describe("Make reachable over a personal sign-in", () => {
       .querySelector("openclaw-modal-dialog")!
       .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
 
+  it("toasts failed kit export and unknown link outcome without losing recovery controls", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const request = gateway(null);
+    const respond = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (params.action === "commit") {
+        throw new Error("Connection interrupted");
+      }
+      return respond(method, params);
+    });
+    signIn();
+    const done = showMakeReachableDialog({
+      client: { request } as unknown as GatewayBrowserClient,
+      loaderDomain: "claws.test",
+      signedIn,
+    });
+    const messages = () => [...toast.querySelectorAll('[role="alert"]')];
+    try {
+      await click("Continue");
+      await click("Print or save as PDF");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([expect.stringContaining("Use another option or copy the kit.")]),
+        ),
+      );
+      const saved = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(saved.checked).toBe(false);
+      saved.click();
+      await click("Continue");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("Could not confirm that setup finished."),
+          ]),
+        ),
+      );
+      expect(toast.querySelector("details")).toBeNull();
+      expect(
+        document.querySelector('.openclaw-id-steps__item[data-state="failed"]'),
+      ).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Connection interrupted");
+      close();
+      expect(await done).toBe(false);
+    } finally {
+      open.mockRestore();
+      toast.remove();
+    }
+  });
+
   it.each([
     { linkProfile: true, profileLink: "linked", expected: null, canLink: false },
     {
@@ -235,13 +286,20 @@ describe("Make reachable over a personal sign-in", () => {
     {
       linkProfile: true,
       profileLink: "not_admin",
-      expected: "Link it in Settings → Profile",
+      expected: "Your OpenClaw ID isn't linked to your profile yet.",
+      canLink: false,
+    },
+    {
+      linkProfile: true,
+      profileLink: "link_approval_required",
+      expected: "set Role to the role you have now and choose Create invite link",
       canLink: false,
     },
     {
       linkProfile: true,
       profileLink: "profile_linked",
-      expected: "already linked to an OpenClaw ID",
+      expected:
+        "use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links",
       canLink: false,
     },
     { linkProfile: false, profileLink: null, expected: null, canLink: false },
@@ -268,6 +326,10 @@ describe("Make reachable over a personal sign-in", () => {
       expect(pin()).toBe("done");
       if (expected) {
         expect(notice()?.textContent).toContain(expected);
+        // Only an unapproved account gets the self-invite steps; other outcomes stay neutral.
+        expect(notice()?.textContent?.includes("Invite someone")).toBe(
+          profileLink === "link_approval_required",
+        );
       } else {
         expect(notice()).toBeNull();
       }
@@ -284,6 +346,10 @@ describe("Make reachable over a personal sign-in", () => {
   it.each([
     { outcome: "linked", expected: null },
     { outcome: "linked_elsewhere", expected: "already linked to another profile" },
+    {
+      outcome: "link_approval_required",
+      expected: "set Role to the role you have now and choose Create invite link",
+    },
     { outcome: null, expected: "Sign in again to link it" },
   ])(
     "links the profile with a fresh sign-in after sign_in_not_held (outcome $outcome)",

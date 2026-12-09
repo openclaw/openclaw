@@ -42,7 +42,7 @@ scenario then switches to the airplane profile and waits for a connected Gateway
 
 ## Link profile
 
-GEO-satellite cabin Wi-Fi as measured for openclaw/openclaw#186325: **700 ms** added
+Measured GEO-satellite cabin Wi-Fi profile: **700 ms** added
 RTT, **0–150 ms** per-chunk jitter, **190 KB/s** down and **50 KB/s** up, shared by all
 flows. Faults:
 
@@ -54,17 +54,18 @@ flows. Faults:
 
 ## Scenarios and thresholds
 
-Limits sit between the base and fixed measurements of openclaw/openclaw#186325 and
-openclaw/openclaw#186316, with headroom for jitter. A visible connection status is
-either the shell status pill or the chat pane header status ("Saved conversation ·
-Reconnecting…" during a warm boot). Restore → connected ends at the first Gateway
+The limits sit between measurements taken before and after two fixes: prompt recovery
+from silent outages and retention of agent names across offline reloads and reconnects.
+They leave headroom for jitter. A visible connection status is either the shell status
+pill or the chat pane header status ("Saved conversation · Reconnecting…" during a
+warm boot). Restore → connected ends at the first Gateway
 handshake (`hello-ok`) on any WebSocket after the link returns, so a page that never
 noticed the outage cannot pass by still showing "connected".
 
 **`blackout`** blackholes the link, sends a message after 3 s into the still-open
 socket, and restores after `--blackout-seconds`. The 45-second default leaves a hung
-opening attempt at restore both on current main and on a client without
-openclaw/openclaw#186325. Precondition: an unopened WebSocket exists at restore.
+opening attempt at restore on clients with or without prompt outage recovery.
+Precondition: an unopened WebSocket exists at restore.
 Checks: send → visible connection status ≤ 22 s; restore → connected ≤ 10 s; the
 message is delivered exactly once.
 

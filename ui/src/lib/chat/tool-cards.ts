@@ -9,6 +9,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
@@ -32,6 +33,22 @@ import { readLiveToolOutput } from "./tool-live-output.ts";
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
 export type ToolCardOutput = Pick<ToolCard, "outputText" | "liveOutput">;
+
+const projectedStopNames = Symbol("projectedStopNames");
+type ProjectedToolMessage = Record<string, unknown> & {
+  [projectedStopNames]?: ReadonlyMap<string, string>;
+};
+
+/** Attach presentation only; a folded notice does not change the raw tool receipt. */
+export function withProjectedStopName(
+  message: ProjectedToolMessage,
+  callId: string,
+  name: string,
+): Record<string, unknown> {
+  const names = new Map(message[projectedStopNames]);
+  names.set(callId, name);
+  return { ...message, [projectedStopNames]: names };
+}
 
 function readToolStreamResult(message: Record<string, unknown>) {
   return readRecord(
@@ -207,6 +224,20 @@ export function resolveToolCardOutcome(
   return "unrecorded";
 }
 
+export function isRoutineWidgetReceipt(card: ToolCard): boolean {
+  const call = unwrapToolCallForDisplay(card);
+  return (
+    call.name.trim().toLowerCase() === "show_widget" &&
+    (card.preview?.surface === "assistant_message" ||
+      (card.outputText === undefined &&
+        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
+    !isToolCardError(card) &&
+    card.activity?.status !== "failed" &&
+    card.activity?.status !== "blocked"
+  );
+}
+
 /** Preserve view incompleteness when adapting card outcomes to shared activity. */
 export function projectToolCardActivityOutcome(
   outcome: ToolCardOutcome,
@@ -330,7 +361,7 @@ export function formatCollapsedToolPreviewText(value: string | undefined): strin
 let nextPreviewRevision = 0;
 
 function extractToolCards(message: unknown): ToolCard[] {
-  const m = message as Record<string, unknown>;
+  const m = message as ProjectedToolMessage;
   const catalogMetadata = asNullableRecord(m["__openclaw"]);
   const catalogSource = catalogMetadata?.catalogSource === true;
   const role = typeof m.role === "string" ? m.role.toLowerCase() : "";
@@ -503,6 +534,10 @@ function extractToolCards(message: unknown): ToolCard[] {
   );
   let revision: number | undefined;
   for (const [index, card] of cards.entries()) {
+    const stopName = card.callId ? m[projectedStopNames]?.get(card.callId) : undefined;
+    if (stopName) {
+      card.recordedStopName = stopName;
+    }
     if (catalogSource && catalogMetadata?.catalogTruncated === true) {
       card.catalogTruncated = true;
     }

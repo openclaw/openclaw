@@ -14,7 +14,7 @@ import {
   isStandaloneToolMessageForDisplay,
   normalizeRoleForGrouping,
 } from "../../../lib/chat/message-normalizer.ts";
-import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
+import { transcriptSkillReferences } from "../../../lib/chat/skill-references.ts";
 import { extractToolCardsCached, isToolCardError } from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
@@ -284,12 +284,6 @@ export function messageMarkdownRenderOptions(
     "onOpenImage" | "fetchLinkFavicon" | "isStreaming" | "skillCommands"
   >,
 ): MarkdownRenderOptions {
-  const skillReferences =
-    role === "user" && markdown && opts.skillCommands?.length
-      ? readComposerSkillReferences(markdown, undefined, opts.skillCommands).map(
-          ({ start, end, label }) => [markdown.slice(start, end), label] as const,
-        )
-      : undefined;
   return {
     assistantTranscriptRoleHeaders: role === "assistant",
     codeBlockChrome: role === "user" ? "none" : "copy",
@@ -297,7 +291,10 @@ export function messageMarkdownRenderOptions(
       role === "assistant" ? "interactive" : role === "user" ? "wrap" : "static",
     fileLinks: true,
     humanMentions: markdown === preparation.displayMarkdown ? preparation.humanMentions : undefined,
-    skillReferences,
+    skillReferences: transcriptSkillReferences(
+      markdown,
+      role === "user" ? opts.skillCommands : undefined,
+    ),
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",

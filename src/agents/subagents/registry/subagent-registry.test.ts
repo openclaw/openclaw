@@ -92,6 +92,7 @@ vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: mocks.getAgentRunContext,
   listAgentRunsForSession: () => [],
   hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+  getAgentRunLifecycleGeneration: () => "test-lifecycle",
 }));
 
 vi.mock("../../../config/config.js", () => {
@@ -326,7 +327,10 @@ describe("subagent registry seam flow", () => {
     mocks.getAgentRunContext.mockReturnValue(undefined);
     mocks.resolveStorePath.mockReturnValue("/tmp/test-session-store.json");
     mocks.getRuntimeConfig.mockReturnValue({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 0 } },
+        entries: { main: {}, alt: {} },
+      },
       session: { mainKey: "main", scope: "per-sender" as const, store: mocks.resolveStorePath() },
     });
     setRuntimeConfigSnapshot(mocks.getRuntimeConfig());
@@ -1446,4 +1450,3 @@ describe("subagent registry seam flow", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

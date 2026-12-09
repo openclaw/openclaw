@@ -33,7 +33,7 @@ it("submits the entire trimmed transcript query and keeps an over-limit draft ed
   await userEvent.keyboard("{Enter}");
   expect(search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query }));
   await expect.element(input).toHaveValue(draft);
-  const hit = page.getByRole("button", { name: /Cedar pear harvest/ });
+  const hit = page.getByRole("link", { name: /Cedar pear harvest/ });
   await expect.element(hit).toBeVisible();
 
   const overflow = query + "s";

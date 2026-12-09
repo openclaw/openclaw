@@ -4,6 +4,12 @@ import OpenClawProtocol
 /// Pure grouping/filtering shared by the Apple sessions sidebars. Kept UI-free
 /// so pin/search/ordering rules stay unit-testable across macOS and iOS.
 public enum ChatSessionSidebarModel {
+    static func isSidebarRun(_ key: String) -> Bool {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parts = key.split(separator: ":")
+        return key.hasPrefix("subagent:") || (parts.count >= 4 && parts[0] == "agent" && parts[2] == "subagent")
+    }
+
     enum ActivityKind: Equatable, Sendable {
         case attention, running, queued, failed, finished, idle, unknown
     }
@@ -221,6 +227,7 @@ public enum ChatSessionSidebarModel {
         lineageRootKey: String? = nil,
         childMembership: [String: [String]] = [:],
         allowedAgentIDs: Set<String>? = nil,
+        placesFamilies: Bool = false,
         now: Date = .now) -> [Section]
     {
         let identity: (OpenClawChatSessionEntry) -> String = { row in
@@ -301,6 +308,14 @@ public enum ChatSessionSidebarModel {
             return sections
             #endif
         }
+        if placesFamilies {
+            return self.familySections(
+                visible,
+                homeKeys: [mainSessionKey, resolvedMainSessionKey],
+                groups: groups,
+                pinnedOrder: pinnedOrder,
+                includeEmptyGroups: includeEmptyGroups)
+        }
         // Explicit pin and category placement takes precedence over ancestry.
         let pinnedRows = visible.filter { $0.pinned == true }
         // A personal pin is an independent shortcut even when both parent and child are pinned.
@@ -315,10 +330,12 @@ public enum ChatSessionSidebarModel {
             lhs.position == rhs.position ? lhs.name < rhs.name : lhs.position < rhs.position
         }
         let groupNames = Set(orderedGroups.map(\.name))
-        let recent = unpinned.filter { session in
-            guard let category = session.category else { return true }
-            return !groupNames.contains(category)
-        }
+        let byCategory: [String?: [OpenClawChatSessionEntry]] = orderedGroups
+            .isEmpty ? [:] : Dictionary(grouping: unpinned) { session in
+                guard let category = session.category, groupNames.contains(category) else { return nil }
+                return category
+            }
+        let recent = orderedGroups.isEmpty ? unpinned : (byCategory[nil] ?? [])
 
         var result: [Section] = []
         if !pinned.isEmpty {
@@ -326,7 +343,7 @@ public enum ChatSessionSidebarModel {
         }
         for group in orderedGroups {
             let nodes = self.tree(
-                from: unpinned.filter { $0.category == group.name }, identity: identity)
+                from: byCategory[group.name] ?? [], identity: identity)
             if !nodes.isEmpty || includeEmptyGroups {
                 result.append(Section(id: "group:\(group.name)", title: group.name, nodes: nodes))
             }
@@ -411,7 +428,7 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    private static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
+    static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
         let status = session.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isQueued = status == "queued"
         let isRunning = !isQueued &&
@@ -644,7 +661,7 @@ public enum ChatSessionSidebarModel {
         }
 
         var updated = sessions
-        updated[index] = session
+        if session != sessions[index] { updated[index] = session }
         return self.clearingForeignGlobalObserverDigest(in: updated, activeAgentId: activeAgentId)
     }
 

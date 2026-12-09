@@ -44,6 +44,7 @@ import {
   writeSessionColdRecordsInTransaction,
   type SessionColdWriteRecord,
 } from "./session-cold-storage-records.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
 import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,
@@ -450,6 +451,7 @@ export function mutateSessionColdTranscriptInWorker(
             // Retained navigation stays complete while the cold marker owns all reads.
             writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
           } else {
+            retainSessionColdFilesForReset(database, current);
             executeSqliteQuerySync(
               database.db,
               db

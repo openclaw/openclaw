@@ -116,7 +116,7 @@ export function EventSourceFields(props: CronProps) {
               <strong>{t("cron.events.subscription")}</strong>
               {!props.editingJob.enabled
                 ? t("cron.events.paused")
-                : props.eventSource?.loading
+                : props.eventSource?.loading && !props.eventSource.subscriptions.length
                   ? t("cron.events.loading")
                   : !props.eventSource?.subscriptions.length
                     ? t("cron.events.pending")

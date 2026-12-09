@@ -15,6 +15,11 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../process/gateway-work-admission.js";
+import {
+  AsyncWorkScope,
+  getAsyncWorkSignal,
+  trackAsyncWork,
+} from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
@@ -55,6 +60,25 @@ describe("channel ingress monitor", () => {
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(activeAtDispatch).toBe(true);
       expect(activity.at(-1)).toBe(false);
+    });
+  });
+
+  it("keeps an acknowledged direct delivery running after its transport request closes", async () => {
+    await withQueue(async (queue) => {
+      const monitor = createMonitor(queue, vi.fn());
+      const request = new AsyncWorkScope();
+      const requestClosed = createDeferredCore();
+      const delivery = request.run(() =>
+        monitor.dispatchDirect(async () => {
+          await requestClosed.promise;
+          getAsyncWorkSignal()?.throwIfAborted();
+          await trackAsyncWork(async () => {});
+        }),
+      );
+      request.beginClose(new Error("client closed the webhook connection"));
+      requestClosed.resolve();
+      await expect(delivery).resolves.toBeUndefined();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
     });
   });
 

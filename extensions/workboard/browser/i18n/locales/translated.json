@@ -9,7 +9,8 @@
       "na": "不适用",
       "save": "保存",
       "close": "关闭",
-      "back": "返回"
+      "back": "返回",
+      "undo": "撤销"
     },
     "sessionsView": {
       "statusQueued": "已排队",
@@ -531,7 +532,18 @@
       "sessionCreateFailed": "无法确认是否已为此卡片创建会话。",
       "stopSessionUnresolved": "找不到要停止的会话。请打开“编辑卡片”以检查会话关联。",
       "staleSessionReason": "关联会话近期未报告活动。",
-      "emptyBoardsTitle": "暂无看板"
+      "emptyBoardsTitle": "暂无看板",
+      "boardUnavailable": "看板不可用",
+      "viewAllBoards": "查看所有看板",
+      "linkedSession": "已关联的会话",
+      "untitledSession": "未命名会话",
+      "archivedSessionOption": "{name}（已归档）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 和另外 {count} 项",
+      "cardUnavailable": "卡片不可用",
+      "viewCardBoard": "查看看板",
+      "unlinkAutomation": "取消关联",
+      "noLinkedAutomation": "未关联"
     }
   },
   "zh-TW": {
@@ -544,7 +556,8 @@
       "na": "不適用",
       "save": "儲存",
       "close": "關閉",
-      "back": "返回"
+      "back": "返回",
+      "undo": "復原"
     },
     "sessionsView": {
       "statusQueued": "已排入佇列",
@@ -1066,7 +1079,18 @@
       "sessionCreateFailed": "無法確認是否已為此卡片建立工作階段。",
       "stopSessionUnresolved": "找不到要停止的工作階段。請開啟「編輯卡片」以檢查工作階段連結。",
       "staleSessionReason": "連結的工作階段尚未回報近期活動。",
-      "emptyBoardsTitle": "尚無看板"
+      "emptyBoardsTitle": "尚無看板",
+      "boardUnavailable": "看板無法使用",
+      "viewAllBoards": "查看所有看板",
+      "linkedSession": "已連結的工作階段",
+      "untitledSession": "未命名的工作階段",
+      "archivedSessionOption": "{name}（已封存）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 及其他 {count} 項",
+      "cardUnavailable": "卡片無法使用",
+      "viewCardBoard": "檢視看板",
+      "unlinkAutomation": "取消連結",
+      "noLinkedAutomation": "未連結任何項目"
     }
   },
   "pt-BR": {
@@ -1079,7 +1103,8 @@
       "na": "n/d",
       "save": "Salvar",
       "close": "Fechar",
-      "back": "Voltar"
+      "back": "Voltar",
+      "undo": "Desfazer"
     },
     "sessionsView": {
       "statusQueued": "Na fila",
@@ -1601,7 +1626,18 @@
       "sessionCreateFailed": "Não foi possível confirmar a criação de uma sessão para este cartão.",
       "stopSessionUnresolved": "Não foi possível encontrar a sessão a ser interrompida. Abra Editar cartão para verificar o vínculo da sessão.",
       "staleSessionReason": "A sessão vinculada não registrou atividade recente.",
-      "emptyBoardsTitle": "Ainda não há quadros"
+      "emptyBoardsTitle": "Ainda não há quadros",
+      "boardUnavailable": "Quadro indisponível",
+      "viewAllBoards": "Ver todos os quadros",
+      "linkedSession": "Sessão vinculada",
+      "untitledSession": "Sessão sem título",
+      "archivedSessionOption": "{name} (arquivada)",
+      "waitingForParent": "Aguardando {parent}",
+      "waitingForParentAndMore": "Aguardando {parent} e mais {count}",
+      "cardUnavailable": "Cartão indisponível",
+      "viewCardBoard": "Ver quadro",
+      "unlinkAutomation": "Desvincular",
+      "noLinkedAutomation": "Nenhuma vinculada"
     }
   },
   "de": {
@@ -1614,7 +1650,8 @@
       "na": "k. A.",
       "save": "Speichern",
       "close": "Schließen",
-      "back": "Zurück"
+      "back": "Zurück",
+      "undo": "Rückgängig"
     },
     "sessionsView": {
       "statusQueued": "In Warteschlange",
@@ -2136,7 +2173,18 @@
       "sessionCreateFailed": "Es konnte nicht bestätigt werden, dass eine Sitzung für diese Karte erstellt wurde.",
       "stopSessionUnresolved": "Die zu stoppende Sitzung wurde nicht gefunden. Öffnen Sie „Karte bearbeiten“, um die Sitzungsverknüpfung zu prüfen.",
       "staleSessionReason": "Die verknüpfte Sitzung hat in letzter Zeit keine Aktivität gemeldet.",
-      "emptyBoardsTitle": "Noch keine Boards"
+      "emptyBoardsTitle": "Noch keine Boards",
+      "boardUnavailable": "Board nicht verfügbar",
+      "viewAllBoards": "Alle Boards anzeigen",
+      "linkedSession": "Verknüpfte Sitzung",
+      "untitledSession": "Unbenannte Sitzung",
+      "archivedSessionOption": "{name} (archiviert)",
+      "waitingForParent": "Warten auf {parent}",
+      "waitingForParentAndMore": "Warten auf {parent} und {count} weitere",
+      "cardUnavailable": "Karte nicht verfügbar",
+      "viewCardBoard": "Board anzeigen",
+      "unlinkAutomation": "Verknüpfung aufheben",
+      "noLinkedAutomation": "Keine verknüpft"
     }
   },
   "es": {
@@ -2149,7 +2197,8 @@
       "na": "n/d",
       "save": "Guardar",
       "close": "Cerrar",
-      "back": "Atrás"
+      "back": "Atrás",
+      "undo": "Deshacer"
     },
     "sessionsView": {
       "statusQueued": "En cola",
@@ -2671,7 +2720,18 @@
       "sessionCreateFailed": "No se pudo confirmar que se haya creado una sesión para esta tarjeta.",
       "stopSessionUnresolved": "No se pudo encontrar la sesión que se debe detener. Abre Editar tarjeta para comprobar el vínculo de la sesión.",
       "staleSessionReason": "La sesión vinculada no ha registrado actividad reciente.",
-      "emptyBoardsTitle": "Aún no hay tableros"
+      "emptyBoardsTitle": "Aún no hay tableros",
+      "boardUnavailable": "Tablero no disponible",
+      "viewAllBoards": "Ver todos los tableros",
+      "linkedSession": "Sesión vinculada",
+      "untitledSession": "Sesión sin título",
+      "archivedSessionOption": "{name} (archivada)",
+      "waitingForParent": "Esperando a {parent}",
+      "waitingForParentAndMore": "Esperando a {parent} y {count} más",
+      "cardUnavailable": "Tarjeta no disponible",
+      "viewCardBoard": "Ver tablero",
+      "unlinkAutomation": "Desvincular",
+      "noLinkedAutomation": "Ninguna vinculada"
     }
   },
   "ja-JP": {
@@ -2684,7 +2744,8 @@
       "na": "n/a",
       "save": "保存",
       "close": "閉じる",
-      "back": "戻る"
+      "back": "戻る",
+      "undo": "元に戻す"
     },
     "sessionsView": {
       "statusQueued": "キュー内",
@@ -3206,7 +3267,18 @@
       "sessionCreateFailed": "このカードのセッションが作成されたことを確認できませんでした。",
       "stopSessionUnresolved": "停止するセッションが見つかりませんでした。「カードを編集」を開いてセッションのリンクを確認してください。",
       "staleSessionReason": "リンクされたセッションから最近のアクティビティが報告されていません。",
-      "emptyBoardsTitle": "ボードはまだありません"
+      "emptyBoardsTitle": "ボードはまだありません",
+      "boardUnavailable": "ボードを利用できません",
+      "viewAllBoards": "すべてのボードを表示",
+      "linkedSession": "リンクされたセッション",
+      "untitledSession": "無題のセッション",
+      "archivedSessionOption": "{name}（アーカイブ済み）",
+      "waitingForParent": "{parent}を待機中",
+      "waitingForParentAndMore": "{parent}と他{count}件を待機中",
+      "cardUnavailable": "カードを利用できません",
+      "viewCardBoard": "ボードを表示",
+      "unlinkAutomation": "リンクを解除",
+      "noLinkedAutomation": "リンクなし"
     }
   },
   "ko": {
@@ -3219,7 +3291,8 @@
       "na": "해당 없음",
       "save": "저장",
       "close": "닫기",
-      "back": "뒤로"
+      "back": "뒤로",
+      "undo": "실행 취소"
     },
     "sessionsView": {
       "statusQueued": "대기 중",
@@ -3741,7 +3814,18 @@
       "sessionCreateFailed": "이 카드의 세션이 생성되었는지 확인할 수 없습니다.",
       "stopSessionUnresolved": "중지할 세션을 찾을 수 없습니다. 카드 편집을 열어 세션 연결을 확인하세요.",
       "staleSessionReason": "연결된 세션에서 최근 활동이 보고되지 않았습니다.",
-      "emptyBoardsTitle": "아직 보드가 없습니다"
+      "emptyBoardsTitle": "아직 보드가 없습니다",
+      "boardUnavailable": "보드를 사용할 수 없습니다",
+      "viewAllBoards": "모든 보드 보기",
+      "linkedSession": "연결된 세션",
+      "untitledSession": "제목 없는 세션",
+      "archivedSessionOption": "{name} (보관됨)",
+      "waitingForParent": "{parent} 대기 중",
+      "waitingForParentAndMore": "{parent} 외 {count}개 대기 중",
+      "cardUnavailable": "카드를 사용할 수 없음",
+      "viewCardBoard": "보드 보기",
+      "unlinkAutomation": "연결 해제",
+      "noLinkedAutomation": "연결된 항목 없음"
     }
   },
   "fr": {
@@ -3754,7 +3838,8 @@
       "na": "n/d",
       "save": "Enregistrer",
       "close": "Fermer",
-      "back": "Retour"
+      "back": "Retour",
+      "undo": "Annuler"
     },
     "sessionsView": {
       "statusQueued": "En file d’attente",
@@ -4276,7 +4361,18 @@
       "sessionCreateFailed": "Impossible de confirmer qu’une session a été créée pour cette carte.",
       "stopSessionUnresolved": "Impossible de trouver la session à arrêter. Ouvrez Modifier la carte pour vérifier le lien vers la session.",
       "staleSessionReason": "La session associée n’a signalé aucune activité récente.",
-      "emptyBoardsTitle": "Aucun tableau pour le moment"
+      "emptyBoardsTitle": "Aucun tableau pour le moment",
+      "boardUnavailable": "Tableau indisponible",
+      "viewAllBoards": "Voir tous les tableaux",
+      "linkedSession": "Session associée",
+      "untitledSession": "Session sans titre",
+      "archivedSessionOption": "{name} (archivée)",
+      "waitingForParent": "En attente de {parent}",
+      "waitingForParentAndMore": "En attente de {parent} et de {count} autres",
+      "cardUnavailable": "Carte indisponible",
+      "viewCardBoard": "Afficher le tableau",
+      "unlinkAutomation": "Dissocier",
+      "noLinkedAutomation": "Aucune automatisation associée"
     }
   },
   "hi": {
@@ -4289,7 +4385,8 @@
       "na": "लागू नहीं",
       "save": "सहेजें",
       "close": "बंद करें",
-      "back": "वापस"
+      "back": "वापस",
+      "undo": "पहले जैसा करें"
     },
     "sessionsView": {
       "statusQueued": "कतारबद्ध",
@@ -4811,7 +4908,18 @@
       "sessionCreateFailed": "इस कार्ड के लिए सत्र बनाए जाने की पुष्टि नहीं हो सकी।",
       "stopSessionUnresolved": "रोकने के लिए सत्र नहीं मिला। सत्र का लिंक जाँचने के लिए कार्ड संपादित करें खोलें।",
       "staleSessionReason": "जुड़े हुए सत्र ने हाल की किसी गतिविधि की सूचना नहीं दी है।",
-      "emptyBoardsTitle": "अभी तक कोई बोर्ड नहीं है"
+      "emptyBoardsTitle": "अभी तक कोई बोर्ड नहीं है",
+      "boardUnavailable": "बोर्ड उपलब्ध नहीं है",
+      "viewAllBoards": "सभी बोर्ड देखें",
+      "linkedSession": "लिंक किया गया सत्र",
+      "untitledSession": "बिना शीर्षक वाला सत्र",
+      "archivedSessionOption": "{name} (संग्रहीत)",
+      "waitingForParent": "{parent} की प्रतीक्षा है",
+      "waitingForParentAndMore": "{parent} और {count} अन्य की प्रतीक्षा है",
+      "cardUnavailable": "कार्ड उपलब्ध नहीं है",
+      "viewCardBoard": "बोर्ड देखें",
+      "unlinkAutomation": "लिंक हटाएँ",
+      "noLinkedAutomation": "कोई लिंक नहीं है"
     }
   },
   "ar": {
@@ -4824,7 +4932,8 @@
       "na": "غير متوفر",
       "save": "حفظ",
       "close": "إغلاق",
-      "back": "رجوع"
+      "back": "رجوع",
+      "undo": "تراجع"
     },
     "sessionsView": {
       "statusQueued": "في قائمة الانتظار",
@@ -5346,7 +5455,18 @@
       "sessionCreateFailed": "تعذّر التأكد من إنشاء جلسة لهذه البطاقة.",
       "stopSessionUnresolved": "تعذّر العثور على الجلسة المطلوب إيقافها. افتح «تحرير البطاقة» للتحقق من ارتباط الجلسة.",
       "staleSessionReason": "لم تُبلّغ الجلسة المرتبطة عن أي نشاط حديث.",
-      "emptyBoardsTitle": "لا توجد لوحات بعد"
+      "emptyBoardsTitle": "لا توجد لوحات بعد",
+      "boardUnavailable": "اللوحة غير متاحة",
+      "viewAllBoards": "عرض جميع اللوحات",
+      "linkedSession": "الجلسة المرتبطة",
+      "untitledSession": "جلسة بلا عنوان",
+      "archivedSessionOption": "{name} (مؤرشفة)",
+      "waitingForParent": "في انتظار {parent}",
+      "waitingForParentAndMore": "في انتظار {parent} و{count} أخرى",
+      "cardUnavailable": "البطاقة غير متاحة",
+      "viewCardBoard": "عرض اللوحة",
+      "unlinkAutomation": "إلغاء الربط",
+      "noLinkedAutomation": "لا توجد أتمتة مرتبطة"
     }
   },
   "it": {
@@ -5359,7 +5479,8 @@
       "na": "n/d",
       "save": "Salva",
       "close": "Chiudi",
-      "back": "Indietro"
+      "back": "Indietro",
+      "undo": "Annulla"
     },
     "sessionsView": {
       "statusQueued": "In coda",
@@ -5881,7 +6002,18 @@
       "sessionCreateFailed": "Impossibile confermare la creazione di una sessione per questa scheda.",
       "stopSessionUnresolved": "Impossibile trovare la sessione da interrompere. Apri Modifica scheda per controllare il collegamento alla sessione.",
       "staleSessionReason": "La sessione collegata non ha segnalato attività recenti.",
-      "emptyBoardsTitle": "Ancora nessuna bacheca"
+      "emptyBoardsTitle": "Ancora nessuna bacheca",
+      "boardUnavailable": "Bacheca non disponibile",
+      "viewAllBoards": "Visualizza tutte le bacheche",
+      "linkedSession": "Sessione collegata",
+      "untitledSession": "Sessione senza titolo",
+      "archivedSessionOption": "{name} (archiviata)",
+      "waitingForParent": "In attesa di {parent}",
+      "waitingForParentAndMore": "In attesa di {parent} e altri {count}",
+      "cardUnavailable": "Scheda non disponibile",
+      "viewCardBoard": "Visualizza bacheca",
+      "unlinkAutomation": "Scollega",
+      "noLinkedAutomation": "Nessuna automazione collegata"
     }
   },
   "tr": {
@@ -5894,7 +6026,8 @@
       "na": "yok",
       "save": "Kaydet",
       "close": "Kapat",
-      "back": "Geri"
+      "back": "Geri",
+      "undo": "Geri al"
     },
     "sessionsView": {
       "statusQueued": "Kuyrukta",
@@ -6416,7 +6549,18 @@
       "sessionCreateFailed": "Bu kart için bir oturum oluşturulduğu doğrulanamadı.",
       "stopSessionUnresolved": "Durdurulacak oturum bulunamadı. Oturum bağlantısını kontrol etmek için Kartı düzenle bölümünü açın.",
       "staleSessionReason": "Bağlı oturum son zamanlarda etkinlik bildirmedi.",
-      "emptyBoardsTitle": "Henüz pano yok"
+      "emptyBoardsTitle": "Henüz pano yok",
+      "boardUnavailable": "Panoya erişilemiyor",
+      "viewAllBoards": "Tüm panoları görüntüle",
+      "linkedSession": "Bağlı oturum",
+      "untitledSession": "Başlıksız oturum",
+      "archivedSessionOption": "{name} (arşivlenmiş)",
+      "waitingForParent": "{parent} bekleniyor",
+      "waitingForParentAndMore": "{parent} ve {count} öğe daha bekleniyor",
+      "cardUnavailable": "Kart kullanılamıyor",
+      "viewCardBoard": "Panoyu görüntüle",
+      "unlinkAutomation": "Bağlantıyı kaldır",
+      "noLinkedAutomation": "Bağlı otomasyon yok"
     }
   },
   "uk": {
@@ -6429,7 +6573,8 @@
       "na": "н/д",
       "save": "Зберегти",
       "close": "Закрити",
-      "back": "Назад"
+      "back": "Назад",
+      "undo": "Скасувати"
     },
     "sessionsView": {
       "statusQueued": "У черзі",
@@ -6951,7 +7096,18 @@
       "sessionCreateFailed": "Не вдалося підтвердити створення сеансу для цієї картки.",
       "stopSessionUnresolved": "Не вдалося знайти сеанс для зупинення. Відкрийте вікно «Редагування картки», щоб перевірити зв’язок із сеансом.",
       "staleSessionReason": "Пов’язаний сеанс останнім часом не повідомляв про активність.",
-      "emptyBoardsTitle": "Дощок поки немає"
+      "emptyBoardsTitle": "Дощок поки немає",
+      "boardUnavailable": "Дошка недоступна",
+      "viewAllBoards": "Переглянути всі дошки",
+      "linkedSession": "Пов’язаний сеанс",
+      "untitledSession": "Сеанс без назви",
+      "archivedSessionOption": "{name} (в архіві)",
+      "waitingForParent": "Очікування на {parent}",
+      "waitingForParentAndMore": "Очікування на {parent} і ще {count}",
+      "cardUnavailable": "Картка недоступна",
+      "viewCardBoard": "Переглянути дошку",
+      "unlinkAutomation": "Від’єднати",
+      "noLinkedAutomation": "Нічого не пов’язано"
     }
   },
   "id": {
@@ -6964,7 +7120,8 @@
       "na": "t/a",
       "save": "Simpan",
       "close": "Tutup",
-      "back": "Kembali"
+      "back": "Kembali",
+      "undo": "Urungkan"
     },
     "sessionsView": {
       "statusQueued": "Dalam antrean",
@@ -7486,7 +7643,18 @@
       "sessionCreateFailed": "Tidak dapat mengonfirmasi bahwa sesi telah dibuat untuk kartu ini.",
       "stopSessionUnresolved": "Tidak dapat menemukan sesi yang akan dihentikan. Buka Edit kartu untuk memeriksa tautan sesi.",
       "staleSessionReason": "Sesi tertaut belum melaporkan aktivitas terbaru.",
-      "emptyBoardsTitle": "Belum ada papan"
+      "emptyBoardsTitle": "Belum ada papan",
+      "boardUnavailable": "Papan tidak tersedia",
+      "viewAllBoards": "Lihat semua papan",
+      "linkedSession": "Sesi tertaut",
+      "untitledSession": "Sesi tanpa judul",
+      "archivedSessionOption": "{name} (diarsipkan)",
+      "waitingForParent": "Menunggu {parent}",
+      "waitingForParentAndMore": "Menunggu {parent} dan {count} lainnya",
+      "cardUnavailable": "Kartu tidak tersedia",
+      "viewCardBoard": "Lihat papan",
+      "unlinkAutomation": "Lepaskan tautan",
+      "noLinkedAutomation": "Tidak ada yang ditautkan"
     }
   },
   "pl": {
@@ -7499,7 +7667,8 @@
       "na": "n/d",
       "save": "Zapisz",
       "close": "Zamknij",
-      "back": "Wstecz"
+      "back": "Wstecz",
+      "undo": "Cofnij"
     },
     "sessionsView": {
       "statusQueued": "W kolejce",
@@ -8021,7 +8190,18 @@
       "sessionCreateFailed": "Nie udało się potwierdzić utworzenia sesji dla tej karty.",
       "stopSessionUnresolved": "Nie udało się znaleźć sesji do zatrzymania. Otwórz okno edycji karty, aby sprawdzić powiązanie z sesją.",
       "staleSessionReason": "Powiązana sesja nie zgłosiła ostatnio żadnej aktywności.",
-      "emptyBoardsTitle": "Nie ma jeszcze żadnych tablic"
+      "emptyBoardsTitle": "Nie ma jeszcze żadnych tablic",
+      "boardUnavailable": "Tablica niedostępna",
+      "viewAllBoards": "Wyświetl wszystkie tablice",
+      "linkedSession": "Powiązana sesja",
+      "untitledSession": "Sesja bez tytułu",
+      "archivedSessionOption": "{name} (zarchiwizowana)",
+      "waitingForParent": "Oczekiwanie na {parent}",
+      "waitingForParentAndMore": "Oczekiwanie na {parent} i jeszcze {count}",
+      "cardUnavailable": "Karta niedostępna",
+      "viewCardBoard": "Wyświetl tablicę",
+      "unlinkAutomation": "Usuń powiązanie",
+      "noLinkedAutomation": "Brak powiązań"
     }
   },
   "th": {
@@ -8034,7 +8214,8 @@
       "na": "n/a",
       "save": "บันทึก",
       "close": "ปิด",
-      "back": "ย้อนกลับ"
+      "back": "ย้อนกลับ",
+      "undo": "เลิกทำ"
     },
     "sessionsView": {
       "statusQueued": "อยู่ในคิว",
@@ -8556,7 +8737,18 @@
       "sessionCreateFailed": "ไม่สามารถยืนยันได้ว่ามีการสร้างเซสชันสำหรับการ์ดนี้แล้ว",
       "stopSessionUnresolved": "ไม่พบเซสชันที่จะหยุด โปรดเปิดหน้าแก้ไขการ์ดเพื่อตรวจสอบการเชื่อมโยงเซสชัน",
       "staleSessionReason": "เซสชันที่เชื่อมโยงไม่ได้รายงานกิจกรรมล่าสุด",
-      "emptyBoardsTitle": "ยังไม่มีบอร์ด"
+      "emptyBoardsTitle": "ยังไม่มีบอร์ด",
+      "boardUnavailable": "บอร์ดไม่พร้อมใช้งาน",
+      "viewAllBoards": "ดูบอร์ดทั้งหมด",
+      "linkedSession": "เซสชันที่เชื่อมโยง",
+      "untitledSession": "เซสชันที่ไม่มีชื่อ",
+      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)",
+      "waitingForParent": "กำลังรอ {parent}",
+      "waitingForParentAndMore": "กำลังรอ {parent} และอีก {count} รายการ",
+      "cardUnavailable": "การ์ดไม่พร้อมใช้งาน",
+      "viewCardBoard": "ดูบอร์ด",
+      "unlinkAutomation": "ยกเลิกการเชื่อมโยง",
+      "noLinkedAutomation": "ไม่มีรายการที่เชื่อมโยง"
     }
   },
   "vi": {
@@ -8569,7 +8761,8 @@
       "na": "n/a",
       "save": "Lưu",
       "close": "Đóng",
-      "back": "Quay lại"
+      "back": "Quay lại",
+      "undo": "Hoàn tác"
     },
     "sessionsView": {
       "statusQueued": "Đã xếp hàng",
@@ -9091,7 +9284,18 @@
       "sessionCreateFailed": "Không thể xác nhận rằng một phiên đã được tạo cho thẻ này.",
       "stopSessionUnresolved": "Không tìm thấy phiên cần dừng. Hãy mở phần Chỉnh sửa thẻ để kiểm tra liên kết phiên.",
       "staleSessionReason": "Phiên được liên kết chưa báo cáo hoạt động gần đây.",
-      "emptyBoardsTitle": "Chưa có bảng nào"
+      "emptyBoardsTitle": "Chưa có bảng nào",
+      "boardUnavailable": "Bảng không khả dụng",
+      "viewAllBoards": "Xem tất cả bảng",
+      "linkedSession": "Phiên được liên kết",
+      "untitledSession": "Phiên chưa có tiêu đề",
+      "archivedSessionOption": "{name} (đã lưu trữ)",
+      "waitingForParent": "Đang chờ {parent}",
+      "waitingForParentAndMore": "Đang chờ {parent} và {count} mục khác",
+      "cardUnavailable": "Thẻ không khả dụng",
+      "viewCardBoard": "Xem bảng",
+      "unlinkAutomation": "Hủy liên kết",
+      "noLinkedAutomation": "Chưa có liên kết"
     }
   },
   "nl": {
@@ -9104,7 +9308,8 @@
       "na": "n.v.t.",
       "save": "Opslaan",
       "close": "Sluiten",
-      "back": "Terug"
+      "back": "Terug",
+      "undo": "Ongedaan maken"
     },
     "sessionsView": {
       "statusQueued": "In wachtrij",
@@ -9626,7 +9831,18 @@
       "sessionCreateFailed": "Er kon niet worden bevestigd dat er een sessie voor deze kaart is aangemaakt.",
       "stopSessionUnresolved": "De te stoppen sessie kon niet worden gevonden. Open Kaart bewerken om de sessiekoppeling te controleren.",
       "staleSessionReason": "De gekoppelde sessie heeft geen recente activiteit gemeld.",
-      "emptyBoardsTitle": "Nog geen borden"
+      "emptyBoardsTitle": "Nog geen borden",
+      "boardUnavailable": "Bord niet beschikbaar",
+      "viewAllBoards": "Alle borden bekijken",
+      "linkedSession": "Gekoppelde sessie",
+      "untitledSession": "Naamloze sessie",
+      "archivedSessionOption": "{name} (gearchiveerd)",
+      "waitingForParent": "Wachten op {parent}",
+      "waitingForParentAndMore": "Wachten op {parent} en nog {count} andere",
+      "cardUnavailable": "Kaart niet beschikbaar",
+      "viewCardBoard": "Bord bekijken",
+      "unlinkAutomation": "Ontkoppelen",
+      "noLinkedAutomation": "Geen gekoppeld"
     }
   },
   "fa": {
@@ -9639,7 +9855,8 @@
       "na": "n/a",
       "save": "ذخیره",
       "close": "بستن",
-      "back": "بازگشت"
+      "back": "بازگشت",
+      "undo": "واگرد"
     },
     "sessionsView": {
       "statusQueued": "در صف",
@@ -10161,7 +10378,18 @@
       "sessionCreateFailed": "تأیید ایجاد نشست برای این کارت ممکن نشد.",
       "stopSessionUnresolved": "نشست موردنظر برای توقف پیدا نشد. برای بررسی پیوند نشست، بخش «ویرایش کارت» را باز کنید.",
       "staleSessionReason": "نشست پیوندشده اخیراً فعالیتی گزارش نکرده است.",
-      "emptyBoardsTitle": "هنوز هیچ تابلویی وجود ندارد"
+      "emptyBoardsTitle": "هنوز هیچ تابلویی وجود ندارد",
+      "boardUnavailable": "برد در دسترس نیست",
+      "viewAllBoards": "مشاهدهٔ همهٔ بردها",
+      "linkedSession": "نشست مرتبط",
+      "untitledSession": "نشست بدون عنوان",
+      "archivedSessionOption": "{name} (بایگانی‌شده)",
+      "waitingForParent": "در انتظار {parent}",
+      "waitingForParentAndMore": "در انتظار {parent} و {count} مورد دیگر",
+      "cardUnavailable": "کارت در دسترس نیست",
+      "viewCardBoard": "مشاهدهٔ تابلو",
+      "unlinkAutomation": "قطع پیوند",
+      "noLinkedAutomation": "هیچ موردی پیوند داده نشده است"
     }
   },
   "ru": {
@@ -10174,7 +10402,8 @@
       "na": "н/д",
       "save": "Сохранить",
       "close": "Закрыть",
-      "back": "Назад"
+      "back": "Назад",
+      "undo": "Отменить"
     },
     "sessionsView": {
       "statusQueued": "В очереди",
@@ -10696,7 +10925,18 @@
       "sessionCreateFailed": "Не удалось подтвердить создание сеанса для этой карточки.",
       "stopSessionUnresolved": "Не удалось найти сеанс для остановки. Откройте окно редактирования карточки, чтобы проверить связь с сеансом.",
       "staleSessionReason": "От связанного сеанса давно не поступали сведения об активности.",
-      "emptyBoardsTitle": "Пока нет досок"
+      "emptyBoardsTitle": "Пока нет досок",
+      "boardUnavailable": "Доска недоступна",
+      "viewAllBoards": "Посмотреть все доски",
+      "linkedSession": "Связанный сеанс",
+      "untitledSession": "Сеанс без названия",
+      "archivedSessionOption": "{name} (в архиве)",
+      "waitingForParent": "Ожидание {parent}",
+      "waitingForParentAndMore": "Ожидание {parent} и ещё {count}",
+      "cardUnavailable": "Карточка недоступна",
+      "viewCardBoard": "Открыть доску",
+      "unlinkAutomation": "Отвязать",
+      "noLinkedAutomation": "Нет связанных автоматизаций"
     }
   },
   "sv": {
@@ -10709,7 +10949,8 @@
       "create": "Skapa",
       "na": "ej tillämpligt",
       "save": "Spara",
-      "back": "Tillbaka"
+      "back": "Tillbaka",
+      "undo": "Ångra"
     },
     "sessionsView": {
       "statusQueued": "I kö"
@@ -11172,7 +11413,18 @@
       "sessionCreateFailed": "Det gick inte att bekräfta att en session skapades för det här kortet.",
       "stopSessionUnresolved": "Det gick inte att hitta sessionen som ska stoppas. Öppna Redigera kort för att kontrollera sessionslänken.",
       "staleSessionReason": "Den länkade sessionen har inte rapporterat någon aktivitet på sistone.",
-      "emptyBoardsTitle": "Inga tavlor ännu"
+      "emptyBoardsTitle": "Inga tavlor ännu",
+      "boardUnavailable": "Tavlan är inte tillgänglig",
+      "viewAllBoards": "Visa alla tavlor",
+      "linkedSession": "Session länkad",
+      "untitledSession": "Namnlös session",
+      "archivedSessionOption": "{name} (arkiverad)",
+      "waitingForParent": "Väntar på {parent}",
+      "waitingForParentAndMore": "Väntar på {parent} och {count} till",
+      "cardUnavailable": "Kortet är inte tillgängligt",
+      "viewCardBoard": "Visa tavla",
+      "unlinkAutomation": "Ta bort koppling",
+      "noLinkedAutomation": "Ingen kopplad"
     }
   },
   "ca": {
@@ -11185,7 +11437,8 @@
       "create": "Crea",
       "na": "n/d",
       "save": "Desa",
-      "back": "Enrere"
+      "back": "Enrere",
+      "undo": "Desfés"
     },
     "sessionsView": {
       "statusQueued": "En cua"
@@ -11648,7 +11901,18 @@
       "sessionCreateFailed": "No s'ha pogut confirmar que s'hagi creat una sessió per a aquesta targeta.",
       "stopSessionUnresolved": "No s'ha trobat la sessió que cal aturar. Obriu Edita la targeta per comprovar l'enllaç de la sessió.",
       "staleSessionReason": "La sessió enllaçada no ha notificat activitat recent.",
-      "emptyBoardsTitle": "Encara no hi ha cap tauler"
+      "emptyBoardsTitle": "Encara no hi ha cap tauler",
+      "boardUnavailable": "Tauler no disponible",
+      "viewAllBoards": "Mostra tots els taulers",
+      "linkedSession": "Sessió vinculada",
+      "untitledSession": "Sessió sense títol",
+      "archivedSessionOption": "{name} (arxivada)",
+      "waitingForParent": "Esperant {parent}",
+      "waitingForParentAndMore": "Esperant {parent} i {count} més",
+      "cardUnavailable": "Targeta no disponible",
+      "viewCardBoard": "Mostra el tauler",
+      "unlinkAutomation": "Desvincula",
+      "noLinkedAutomation": "Cap automatització vinculada"
     }
   }
 }

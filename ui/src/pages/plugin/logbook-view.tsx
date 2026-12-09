@@ -1,15 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createMemo,
-  createSignal,
-  Errored,
-  For,
-  isPending,
-  latest,
-  Loading,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -19,7 +9,7 @@ import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { i18n } from "../../i18n/index.ts";
 import { registerLogbookEnglish } from "../../i18n/locales/en-logbook.ts";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
-import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatTimeMs } from "../../lib/format.ts";
 import "../../styles/logbook.css";
 import { projectI18n, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -343,7 +333,9 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         />
         <ActionButton
           type="submit"
-          disabled={props.actions.askPending() || props.model.state.askLoading}
+          disabled={
+            !question().trim() || props.actions.askPending() || props.model.state.askLoading
+          }
         >
           {props.actions.askPending() || props.model.state.askLoading
             ? t("common.loading")
@@ -368,18 +360,7 @@ export function Logbook(props: LogbookProps) {
   const model = createLogbook(initialClient);
   const actions = createLogbookActions(model, () => props.getRetired());
   const state = () => model.state;
-  const day = createMemo(() => state().day);
-  const [completion, setCompletion] = createSignal<Promise<void>>();
-  const timelineRead = createMemo(() => completion());
-  const load = (options?: Parameters<LogbookModel["load"]>[0]) => {
-    const admitted = model.load(options);
-    void setCompletion(model.timelineRead);
-    return admitted;
-  };
-  const readTimeline = () => {
-    latest(timelineRead);
-    return null;
-  };
+  const load = model.load;
   // PluginPageOwner remounts this view when the connection changes.
   onSettled(() => void load());
   const isToday = () => state().day === (state().status?.today ?? localDayKey());
@@ -420,7 +401,7 @@ export function Logbook(props: LogbookProps) {
             {(status) => (
               <ActionButton
                 disabled={
-                  actions.actionPending() || state().actionPending || !status().captureEnabled
+                  actions.capturePending() || state().capturePending || !status().captureEnabled
                 }
                 title={t("logbook.actions.captureHint")}
                 onClick={() => void actions.setCapturePaused(!actions.status()?.capturePaused)}
@@ -429,10 +410,7 @@ export function Logbook(props: LogbookProps) {
               </ActionButton>
             )}
           </Show>
-          <ActionButton
-            onClick={() => void actions.analyze()}
-            disabled={actions.actionPending() || state().actionPending}
-          >
+          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
             {t("logbook.actions.analyzeNow")}
           </ActionButton>
           <RefreshButton
@@ -449,52 +427,27 @@ export function Logbook(props: LogbookProps) {
       </Show>
       <div class="logbook__layout">
         <div class="logbook__timeline">
-          <Errored
-            fallback={(error, reset) => (
-              <InlineAlert tone="danger" role="alert">
-                {formatUiError(error())}
-                <ActionButton
-                  onClick={() => {
-                    void load();
-                    reset();
-                  }}
-                >
-                  {t("common.retry")}
-                </ActionButton>
-              </InlineAlert>
-            )}
-          >
-            <Loading on={day()} fallback={<div class="card-sub">{t("common.loading")}</div>}>
-              {readTimeline()}
-              <Show when={isPending(timelineRead) && (state().timeline?.cards.length ?? 0) === 0}>
-                <div class="card-sub">{t("common.loading")}</div>
-              </Show>
-              <Show
-                when={
-                  !isPending(timelineRead) &&
-                  (state().timeline?.cards.length ?? 0) === 0 &&
-                  !state().error
-                }
-              >
-                <div class="logbook__empty">
-                  <div class="logbook__empty-title">{t("logbook.empty.title")}</div>
-                  <div class="logbook__empty-sub">{t("logbook.empty.subtitle")}</div>
-                </div>
-              </Show>
-              <Show when={state().status}>
-                <For each={state().timeline?.cards ?? []} keyed={(card) => card.id}>
-                  {(card) => (
-                    <LogbookCard
-                      model={model}
-                      card={card()}
-                      timeZone={state().status!.timeZone}
-                      formatClock={formatClock}
-                    />
-                  )}
-                </For>
-              </Show>
-            </Loading>
-          </Errored>
+          <Show when={state().loading && state().timeline === null}>
+            <div class="card-sub">{t("common.loading")}</div>
+          </Show>
+          <Show when={state().timeline?.cards.length === 0 && !state().error}>
+            <div class="logbook__empty">
+              <div class="logbook__empty-title">{t("logbook.empty.title")}</div>
+              <div class="logbook__empty-sub">{t("logbook.empty.subtitle")}</div>
+            </div>
+          </Show>
+          <Show when={state().status}>
+            <For each={state().timeline?.cards ?? []} keyed={(card) => card.id}>
+              {(card) => (
+                <LogbookCard
+                  model={model}
+                  card={card()}
+                  timeZone={state().status!.timeZone}
+                  formatClock={formatClock}
+                />
+              )}
+            </For>
+          </Show>
         </div>
         <aside class="logbook__side">
           <Stats state={state} />

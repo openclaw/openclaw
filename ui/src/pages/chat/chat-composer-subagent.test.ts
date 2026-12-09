@@ -81,6 +81,10 @@ class SuggestionRecoveryPane extends ChatPaneRuntime {
     onTestFinished(() => disposeQuestionPromptState(this.questionPromptState));
   }
 
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
+  }
+
   protected override renderChatPaneLayout({ chatProps }: { chatProps: ChatProps }) {
     this.chatProps = chatProps;
     return null;

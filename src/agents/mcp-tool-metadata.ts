@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtocolErrorCode,
   ProtocolError,
@@ -18,6 +19,8 @@ type McpToolCatalogDisposition = "include" | "denied" | "exclude";
 
 export type McpToolCatalogMetadata = {
   validatorForCall(toolName: string): McpToolResultValidator | undefined;
+  inputSchemaForCall(toolName: string): Tool["inputSchema"] | undefined;
+  rejectInputSchema(definition: Pick<Tool, "name" | "inputSchema">): void;
 };
 
 function createResultValidator(
@@ -68,8 +71,9 @@ export function normalizeMcpToolCatalog(
   const deniedTools: Tool[] = [];
   const excludedTools: Tool[] = [];
   const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
+  const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
   // Compiled on first call: most listed tools are never called, and every
-  // session runtime normalizes its own catalog (#199327).
+  // session runtime normalizes its own catalog.
   const resultValidators = new Map<string, McpToolResultValidator>();
   const validatorForCall = (toolName: string): McpToolResultValidator | undefined => {
     const cached = resultValidators.get(toolName);
@@ -130,6 +134,7 @@ export function normalizeMcpToolCatalog(
     }
     if (disposition === "include") {
       included.push(tool);
+      inputSchemas.set(toolName, sourceTool.inputSchema);
       if (tool.outputSchema) {
         outputSchemas.set(toolName, tool.outputSchema);
         // Acquiring a schema also registers its `$id` resources for other
@@ -147,7 +152,29 @@ export function normalizeMcpToolCatalog(
   return {
     tools: included,
     excludedTools,
-    metadata: { validatorForCall },
+    metadata: {
+      validatorForCall,
+      inputSchemaForCall(name) {
+        const schema = inputSchemas.get(name);
+        if (schema === null) {
+          throw new Error(`MCP tool "${name}" is waiting for its updated input schema`);
+        }
+        return schema;
+      },
+      rejectInputSchema({ name, inputSchema }) {
+        const current = inputSchemas.get(name);
+        if (!current) {
+          return;
+        }
+        try {
+          if (isDeepStrictEqual(current, inputSchema)) {
+            inputSchemas.set(name, null);
+          }
+        } catch {
+          // An excessively deep relist is still refreshed; preserve the original server error.
+        }
+      },
+    },
     deniedTools,
   };
 }

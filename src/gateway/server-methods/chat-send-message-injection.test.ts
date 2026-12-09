@@ -153,8 +153,8 @@ function makeParams() {
 }
 
 function reserveTestSource(
-  sessionKey = "agent:main:dashboard:s",
-  sessionId = "session-1",
+  sessionKey: string,
+  sessionId: string,
   storeScope = "/synthetic/chat-injection",
 ): RpcSourceRef {
   const adapter = { scope: storeScope };

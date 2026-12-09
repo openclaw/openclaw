@@ -13,11 +13,15 @@ import {
 it("keeps ask_user native-control requirements visible to the model", () => {
   const description = describeAskUserTool();
 
+  expect(description).toContain("only the actual question or human-action request");
+  expect(description).toContain("preamble, progress, context, commands, and explanatory prose");
+  expect(description).toContain("regular assistant message BEFORE calling this tool");
   expect(description).toContain("exactly one question per call");
   expect(description).toContain("native controls");
   expect(description).toContain("Put every selectable choice in `options`");
   expect(description).toContain("Use `multiSelect` only");
   expect(description).toContain("observed external prerequisite");
+  expect(description).toContain("try supported recovery within current permissions before asking");
   expect(description).toContain("Do not invent approval or manual prerequisites");
   expect(description).toContain("not the current user-requested turn");
   expect(description).toContain("finish the turn first");
@@ -77,12 +81,11 @@ it("distinguishes sessions_send local context selection from exact external addr
 
   expect(description).toContain("on this Gateway");
   expect(description).toContain("not an external address");
-  expect(description).toContain("When a new turn starts, its reply reaches you once");
   expect(description).toContain("Continue with another sessions_send");
   expect(description).toContain("post to channels with message");
   expect(description).toContain('`targetDisposition: "queued"` or `"steered"`');
   expect(description).toContain("neither proves target completion");
-  expect(description).toContain("Ordinary peer sends start a separate turn.");
+  expect(description).toContain("A timeoutSeconds:0 send to a busy session joins its active run");
   expect(description).toContain("An idle recipient or a default self-send starts a new turn");
   expect(description).toContain(
     "mode:followup always starts a separate turn and preserves its independent reply",

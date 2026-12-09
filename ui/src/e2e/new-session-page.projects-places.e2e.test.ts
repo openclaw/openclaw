@@ -196,6 +196,10 @@ suite.define(() => {
     expect(request.params).toEqual({ path: repoRoot });
     await pollLocatorText(trigger.locator(".new-session-page__trigger-label")).toBe("openclaw");
     await pollAttribute(trigger, "data-project-id").toBe("recorded-openclaw");
+
+    await trigger.click();
+    await place.getByRole("button", { name: "Browse folders" }).click();
+    await expect.poll(() => pathInput.inputValue()).toBe(repoRoot);
   });
 
   it("handles a legacy projects-only response for write-scoped operators", async () => {
@@ -362,6 +366,27 @@ suite.define(() => {
       cwd: "/b/openclaw",
       message: "continue in work checkout",
     });
+  });
+
+  it("keeps the first wrapped folder name inside its row on a phone", async () => {
+    const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const longName = "accessibility-validation-".repeat(4);
+    const entries = Array.from({ length: 25 }, (_, index) => {
+      const name = index === 0 ? longName : `project-${index}`;
+      return { name, path: `${WORKSPACE}/${name}` };
+    });
+    await installMockGateway(page, {
+      workspace: WORKSPACE,
+      methodResponses: { "fs.listDir": { path: WORKSPACE, entries } },
+    });
+    await page.goto(`${suite.server.baseUrl}new`);
+    await page.locator("#new-session-project-trigger").click();
+    await page.getByRole("button", { name: "Browse folders" }).click();
+    const label = page.getByText(longName, { exact: true });
+    const topInset = await label.evaluate(
+      (el) => el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top,
+    );
+    expect(topInset).toBeGreaterThanOrEqual(0);
   });
 
   it("runs directly in a custom non-Git Gateway folder", async () => {

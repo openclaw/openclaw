@@ -149,7 +149,8 @@ it.each([
   });
   expect(respond).toHaveBeenCalledOnce();
   expect(respond.mock.calls[0]?.[0]).toBe(true);
-  if (mode === "live") {
+  // An owner-aborted run still holds its exec request: cancelling it names the run.
+  if (mode === "live" || mode === "already-aborted") {
     expect(respond.mock.calls[0]?.[1]).toEqual(
       method === "chat.abort"
         ? { ok: true, aborted: true, runIds: [runId] }

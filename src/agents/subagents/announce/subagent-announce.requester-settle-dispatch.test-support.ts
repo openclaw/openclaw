@@ -95,7 +95,7 @@ export function useRequesterSettleDispatchFixture() {
 
   afterEach(() => {
     for (const mailbox of sessionControllerMailboxes()) {
-      clearSessionControllerMailbox(mailbox, () => {});
+      clearSessionControllerMailbox(mailbox, () => {}, "reset");
     }
     vi.mocked(announceOutput.readChildCompletionFindings).mockRestore();
     resetCommandQueueStateForTest();

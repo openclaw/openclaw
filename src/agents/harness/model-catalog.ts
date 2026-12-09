@@ -80,6 +80,7 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   pluginRegistry?: PluginRegistry | null;
   observationConfig?: OpenClawConfig;
   providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;
@@ -199,14 +200,17 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     if (!harness?.loadModelCatalog) {
       continue;
     }
-    const discoveryProviders = harness.modelCatalogProviderIds ?? [...providers];
+    // Picker routes describe choices, not ownership of a catalog refresh.
+    const discoveryProviders =
+      harness.modelCatalogProviderIds ?? (params.requireProviderOwnership ? [] : [...providers]);
     const scopedProviders = discoveryProviders.filter(
       (provider) => !includesProvider || includesProvider(provider),
     );
     // An undeclared, unconfigured harness must be probed to learn its catalog.
     if (
       scopedProviders.length === 0 &&
-      (discoveryProviders.length > 0 ||
+      (params.requireProviderOwnership ||
+        discoveryProviders.length > 0 ||
         harness.modelCatalogProviderIds !== undefined ||
         requestedProviderIds?.length === 0)
     ) {
@@ -415,6 +419,7 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   preparedSnapshot?: ModelCatalogSnapshot;
   pluginRegistry?: PluginRegistry;
   providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;

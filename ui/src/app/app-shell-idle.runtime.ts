@@ -48,7 +48,7 @@ export function connectShellIdle(
     .getElementById("openclaw-navigation-preloads")
     ?.getAttribute("content");
   const base = new URL(`${resourceBasePath.replace(/\/$/u, "")}/`, location.origin);
-  const pending = new Set<string>();
+  const visitedOrWarmed = new Set<string>();
   const seen = new Set(performance.getEntriesByType("resource").map((entry) => entry.name));
   const links = new Map<HTMLLinkElement, () => void>();
   const intentTimers = new Map<Element, ReturnType<typeof setTimeout>>();
@@ -59,9 +59,10 @@ export function connectShellIdle(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: number | undefined;
   let intent: string | undefined;
+  const pending = (key: string) => manifest?.[key] && !visitedOrWarmed.has(key);
   // Explicit intent wins. Chat warms its controls before the existing New Session warmup.
   const nextPending = () => {
-    if (intent && pending.has(intent)) {
+    if (intent && pending(intent)) {
       return intent;
     }
     const currentRoute = router.getState().matches[0]?.routeId;
@@ -71,13 +72,13 @@ export function connectShellIdle(
         : currentRoute
           ? `${currentRoute}-next`
           : undefined;
-    if (currentNext && pending.has(currentNext)) {
+    if (currentNext && pending(currentNext)) {
       return currentNext;
     }
     if (currentRoute !== "chat" && currentNext && manifest?.[currentNext]) {
       return undefined;
     }
-    return pending.has("new-session") ? "new-session" : undefined;
+    return pending("new-session") ? "new-session" : undefined;
   };
   const available = () => {
     const state = router.getState();
@@ -100,6 +101,12 @@ export function connectShellIdle(
   };
   const schedule = () => {
     cancel();
+    // A route can be visited and left before the idle manifest arrives.
+    const state = router.getState();
+    const route = state.matches[0]?.routeId;
+    if (state.status === "success" && route) {
+      visitedOrWarmed.add(route);
+    }
     if (!available() || running || (manifest && !nextPending())) {
       return;
     }
@@ -136,21 +143,16 @@ export function connectShellIdle(
         // The build owns this hashed descriptor and its same-origin asset paths.
         const entries: Record<string, string[]> = await response.json();
         manifest = entries;
-        Object.keys(entries).forEach((key) => pending.add(key));
       }
       if (!ready()) {
         return;
-      }
-      const currentRoute = router.getState().matches[0]?.routeId;
-      if (currentRoute) {
-        pending.delete(currentRoute);
       }
       const key = nextPending();
       intent = undefined;
       if (!key) {
         return;
       }
-      pending.delete(key);
+      visitedOrWarmed.add(key);
       const loads: Promise<void>[] = [];
       for (const file of manifest?.[key] ?? []) {
         const href = new URL(file, base).href;
@@ -207,14 +209,13 @@ export function connectShellIdle(
     } catch {
       // Speculation never triggers stale-chunk recovery; navigation owns failures.
       manifest = {};
-      pending.clear();
     } finally {
       running = false;
       schedule();
     }
   };
   const prioritize = (key: string) => {
-    if (!manifest || pending.has(key)) {
+    if (!manifest || pending(key)) {
       intent = key;
       if (!running && ready()) {
         cancel();

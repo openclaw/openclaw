@@ -482,7 +482,7 @@ describe("dispatchReplyFromConfig", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver,
-      formatAbortReplyTextResolver: (_stopped, rejectionReason) =>
+      formatAbortReplyTextResolver: ({ rejectionReason }) =>
         rejectionReason === "finalizing" ? "already finalizing" : "aborted",
     });
 
@@ -1614,4 +1614,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(internalHookMocks.triggerInternalHook).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

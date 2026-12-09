@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import {
   sanitizeExecApprovalDisplayText,
@@ -19,6 +20,7 @@ import {
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
 import type { NodeSession } from "./node-registry.js";
+import { captureApprovalAuditBinding } from "./server-methods/approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
@@ -59,6 +61,7 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
   if (!manager) {
     return undefined;
   }
+  const bindAudit = captureApprovalAuditBinding(params.callerIdentity);
   return {
     async request(input) {
       const timeoutMs = resolvePluginApprovalTimeoutMs(input.timeoutMs);
@@ -148,6 +151,12 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
       if (callerIdentity) {
         record.agentRuntimeDelegatedAuthority = callerIdentity.delegatedAuthority;
+        bindAudit?.(record, {
+          kind: "plugin",
+          pluginId: params.pluginId,
+          toolName: request.toolName,
+          toolCallId: callerIdentity.nodeInvokeToolCallId,
+        });
         if (callerIdentity.executionIdentity) {
           record.executionIdentityToken = callerIdentity.executionIdentity;
         }
@@ -192,7 +201,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       ) {
         return { id: record.id, decision: null };
       }
-      return { id: record.id, decision };
+      const reviewerId = decision ? getApprovalReviewerId(record) : undefined;
+      return { id: record.id, decision, ...(reviewerId ? { reviewerId } : {}) };
     },
   };
 }

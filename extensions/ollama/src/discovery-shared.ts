@@ -5,7 +5,10 @@ import type {
   ModelProviderConfig,
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
+import {
+  coerceSecretRef,
+  normalizeResolvedSecretInputString,
+} from "openclaw/plugin-sdk/secret-input";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -53,6 +56,7 @@ export const getUnlistedOllamaConfiguredModelIds: NonNullable<
         model.provider === OLLAMA_PROVIDER_ID &&
         (!model.baseUrl ||
           resolveOllamaApiBase(model.baseUrl) === resolveOllamaApiBase(catalog.baseUrl)) &&
+        !findAvailableOllamaModelName(model.modelId, catalog.modelIds) &&
         !findAvailableOllamaModelName(normalizeOllamaWireModelId(model.modelId), catalog.modelIds),
     )
     .map((model) => model.modelId);
@@ -206,6 +210,7 @@ export async function resolveOllamaDiscoveryResult(params: {
     configuredBaseUrl?: string,
     opts?: {
       apiKey?: string;
+      headers?: Record<string, string>;
       discoveryMode?: "strict";
       onListedModels?: (names: string[]) => void;
     },
@@ -306,6 +311,19 @@ export async function resolveOllamaDiscoveryResult(params: {
           modelIds = names;
         },
         discoveryMode: "strict",
+        ...(explicit?.headers
+          ? {
+              headers: Object.fromEntries(
+                Object.entries(explicit.headers).flatMap(([name, value]) => {
+                  const header = normalizeResolvedSecretInputString({
+                    value,
+                    path: `models.providers.ollama.headers[${JSON.stringify(name)}]`,
+                  });
+                  return header === undefined ? [] : [[name, header]];
+                }),
+              ),
+            }
+          : {}),
         ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
       });
       const api = explicit?.api ?? provider.api;
@@ -335,15 +353,31 @@ export async function resolveOllamaDiscoveryResult(params: {
               if (!sameEndpoint) {
                 return [];
               }
+              const usesNativeApi = (configured.api ?? api) === "ollama";
               const thinkingLevelMap =
-                (configured.api ?? api) === "ollama" && configured.thinkingLevelMap === undefined
+                usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
                   : undefined;
-              return thinkingLevelMap || model.parameterCount !== undefined
+              const contextWindow =
+                usesNativeApi && configured.contextWindow === undefined
+                  ? model.contextWindow
+                  : undefined;
+              const contextTokens =
+                usesNativeApi &&
+                configured.contextTokens === undefined &&
+                model.contextTokens !== undefined
+                  ? Math.min(model.contextTokens, configured.contextWindow ?? model.contextTokens)
+                  : undefined;
+              return thinkingLevelMap ||
+                model.parameterCount !== undefined ||
+                contextWindow !== undefined ||
+                contextTokens !== undefined
                 ? [
                     {
                       ...configured,
                       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+                      ...(contextWindow !== undefined ? { contextWindow } : {}),
+                      ...(contextTokens !== undefined ? { contextTokens } : {}),
                       ...(model.parameterCount !== undefined
                         ? { parameterCount: model.parameterCount }
                         : {}),

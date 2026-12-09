@@ -7,6 +7,7 @@ import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictati
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   floatToG711Ulaw,
   measureRealtimeTalkAudioFrame,
@@ -21,6 +22,8 @@ registerEnglishCatalog(registerChatDictationEnglish);
 const FINAL_TRANSCRIPT_MAX_WAIT_MS = 10_000;
 const DICTATION_ENCODING = "g711_ulaw";
 const DICTATION_SAMPLE_RATE_HZ = 8000;
+const DICTATION_FIRST_FRAME_SAMPLES = 256;
+const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 
 type DictationSessionResult = {
   sessionId: string;
@@ -169,6 +172,16 @@ export function describeDictationStartError(error: unknown): [string, "busy" | "
     : [formatDictationError(error), "start"];
 }
 
+export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+  const setup = ready === false ? openSettings : undefined;
+  showToast({
+    severity: "warning",
+    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    actionLabel: setup ? t("chat.dictation.setUp") : undefined,
+    onAction: setup,
+  });
+}
+
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
@@ -197,6 +210,8 @@ export class ComposerDictationSession {
   private resumeFinalDrain: (() => void) | null = null;
   private heardSpeech = false;
   private silentSamples = 0;
+  private pendingAudio?: Float32Array;
+  private pendingSamples = 0;
 
   constructor(
     private readonly client: GatewayBrowserClient,
@@ -205,6 +220,7 @@ export class ComposerDictationSession {
       sessionKey?: string;
       inputDeviceId?: string;
       silenceTimeoutMs?: number;
+      fastFirstFrame?: boolean;
     },
   ) {}
 
@@ -297,14 +313,42 @@ export class ComposerDictationSession {
       this.callbacks.onLevel?.(level);
     });
     this.inputMeter.start(media, context);
-    this.inputPump.start(media, context, (samples) => {
-      if (this.stopped) {
-        return;
-      }
-      this.queueAudio(samples);
-      this.detectSilence(samples);
-    });
-    this.callbacks.onReady();
+    const fastFirstFrame = this.options?.fastFirstFrame;
+    let firstFrame = fastFirstFrame;
+    this.inputPump.start(
+      media,
+      context,
+      (samples) => {
+        if (this.stopped || !samples.length) {
+          return;
+        }
+        if (firstFrame || !fastFirstFrame) {
+          this.queueAudio(samples);
+        } else {
+          // The browser reuses callback buffers. Copy now, but keep normal-sized relay packets.
+          this.pendingAudio ??= new Float32Array(DICTATION_RELAY_PACKET_SAMPLES);
+          this.pendingAudio.set(samples, this.pendingSamples);
+          this.pendingSamples += samples.length;
+          if (this.pendingSamples === this.pendingAudio.length) {
+            this.queueAudio(this.pendingAudio);
+            this.pendingSamples = 0;
+          }
+        }
+        if (firstFrame) {
+          firstFrame = false;
+          this.callbacks.onReady();
+        }
+        this.detectSilence(samples);
+      },
+      fastFirstFrame ? DICTATION_FIRST_FRAME_SAMPLES : undefined,
+    );
+    if (!fastFirstFrame) {
+      this.callbacks.onReady();
+    }
+  }
+
+  hasEchoCancellation(): boolean {
+    return this.input.hasEchoCancellation();
   }
 
   transcriptSnapshot(): string {
@@ -411,6 +455,11 @@ export class ComposerDictationSession {
       return;
     }
     this.stopped = true;
+    if (!this.discarded && this.pendingAudio && this.pendingSamples > 0) {
+      this.queueAudio(this.pendingAudio.subarray(0, this.pendingSamples));
+    }
+    this.pendingAudio = undefined;
+    this.pendingSamples = 0;
     this.input.stop();
     this.inputPump.stop();
     this.unsubscribe?.();

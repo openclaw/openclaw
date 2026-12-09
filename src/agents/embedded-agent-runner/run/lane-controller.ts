@@ -270,7 +270,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
           return;
         }
         liveness.signal = undefined;
-        laneTaskAbortController.abort(createAgentRunDirectAbortError());
+        laneTaskAbortController.abort(createAgentRunDirectAbortError("interrupt"));
         input.onAbort?.();
       },
       close: () => {

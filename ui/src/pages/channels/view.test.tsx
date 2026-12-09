@@ -203,6 +203,16 @@ describe("channels plugin presentation metadata", () => {
 });
 
 describe("channels setup access", () => {
+  it("shows the empty state only after status confirms there are no configured channels", () => {
+    const props = createProps(null);
+    const container = renderHub(props);
+    expect(container.querySelector(".channels-empty")).toBeNull();
+
+    props.channels.channelsSnapshot = channelSnapshot({});
+    renderChannelView(ChannelsView, props, container);
+    expect(container.querySelector(".channels-empty")).not.toBeNull();
+  });
+
   it("keeps unconfigured recommended channels available after one channel is configured", () => {
     const props = channelProps(
       { slack: { configured: true } },
@@ -384,6 +394,45 @@ describe("channel status issues", () => {
     expect(container.textContent).not.toContain(snapshot.statusIssues[0]!.message);
   });
 
+  it("names the affected account from the same channel and distinguishes matching names", () => {
+    const accounts = [
+      { accountId: "first", name: "Support" },
+      { accountId: "second", name: "Support" },
+      { accountId: "third", name: "Announcements" },
+      { accountId: "fourth", probe: { bot: { username: "news_bot" } } },
+      { accountId: "fifth" },
+    ];
+    const ids = ["second", "third", "fourth", "fifth", "absent"];
+    const snapshot = channelSnapshot(
+      { telegram: { configured: true } },
+      {
+        channelAccounts: {
+          discord: [{ accountId: "absent", name: "Other channel" }],
+          telegram: accounts,
+        },
+        statusIssues: ids.map((accountId) => ({
+          channel: "telegram",
+          accountId,
+          kind: "config",
+          message: "Check account settings.",
+        })),
+      },
+    );
+    const props = createProps(snapshot);
+    props.selectedChannel = "telegram";
+    const container = renderHub(props);
+    const labels = () => texts(container, ".channels-detail__issue strong");
+    expect(labels()).toEqual(["Support · second", "Announcements", "@news_bot", "fifth", "absent"]);
+
+    props.channels.channelsSnapshot = {
+      ...snapshot,
+      channelAccounts: { telegram: [accounts[1]!] },
+    };
+    renderChannelView(ChannelsView, props, container);
+    // Only the one matching account is implicit; unrelated issues keep their IDs.
+    expect(labels()).toEqual(["third", "fourth", "fifth", "absent"]);
+  });
+
   it("escapes and redacts plugin issue text in the row and recovery notice", () => {
     const snapshot = createRunningSnapshot();
     snapshot.statusIssues = [
@@ -528,11 +577,12 @@ describe("channel config access", () => {
       props,
       container,
     );
+    // Without operator.admin, config.get carries no channel config: show no form of defaults.
     const inputs = [...container.querySelectorAll<HTMLInputElement>("input")];
-    expect(inputs.length).toBeGreaterThan(1);
-    expect(inputs.every((input) => input.disabled === !canAdmin)).toBe(true);
+    expect(inputs.length > 1).toBe(canAdmin);
+    expect(inputs.every((input) => !input.disabled)).toBe(true);
     expect(
-      container.textContent?.includes("You can view channels, but only admins can change them."),
+      container.textContent?.includes("These settings are managed by Gateway operators."),
     ).toBe(!canAdmin);
     const save = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(save.disabled).toBe(!canAdmin);
@@ -542,10 +592,6 @@ describe("channel config access", () => {
     expect(discard.disabled).toBe(false);
     discard.click();
     expect(props.onConfigDiscard).toHaveBeenCalledExactlyOnceWith("whatsapp");
-    if (!canAdmin) {
-      inputs[0]!.click();
-      expect(props.onConfigPatch).not.toHaveBeenCalled();
-    }
   });
 });
 

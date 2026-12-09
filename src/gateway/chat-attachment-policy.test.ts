@@ -32,6 +32,17 @@ describe("resolveChatAttachmentPolicy", () => {
     expect(MAX_ADVERTISED_BYTES).toBeLessThan(20 * MB);
   });
 
+  it("keeps legacy frames unchanged and honors smaller configured limits for separate video uploads", () => {
+    expect(resolveChatAttachmentPolicy({})).not.toHaveProperty("maxVideoUploadBytes");
+    expect(resolveChatAttachmentPolicy({}, true)).toMatchObject({
+      maxBytes: MAX_ADVERTISED_BYTES,
+      maxVideoUploadBytes: 40_000_000,
+    });
+    expect(resolveChatAttachmentPolicy(cfgWithMediaMaxMb(5), true).maxVideoUploadBytes).toBe(
+      5 * MB,
+    );
+  });
+
   it("keeps both ceilings positive so the hello-ok schema stays satisfiable", () => {
     const policy = resolveChatAttachmentPolicy(cfgWithMediaMaxMb(0.0000001));
     expect(policy.maxBytes).toBeGreaterThanOrEqual(1);

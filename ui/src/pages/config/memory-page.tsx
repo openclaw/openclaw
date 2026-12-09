@@ -10,9 +10,9 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { pathForMemoryTab } from "../../app-route-paths.ts";
+import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -208,6 +208,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       retireMutationPresentation();
     }
     const connected = snapshot.phase === "connected";
+    // plugins.list and config.schema.lookup need operator.read; without it the catalog is unavailable.
+    const readable = connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const bootId = snapshot.hello?.server?.bootId;
     const generation = snapshot.pluginCapabilities?.generation;
     const pluginsChanged = generation !== pagePluginGeneration;
@@ -217,7 +219,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       pageConnection.connected === connected &&
       pageConnection.bootId === bootId
     ) {
-      if (pluginsChanged && client && connected) {
+      if (pluginsChanged && client && readable) {
         refreshPluginReads(client, pageConnection);
       }
       return;
@@ -234,7 +236,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       draft.refreshWarnings = {};
     });
     retireSettingsReads();
-    if (!client || !connected) {
+    if (!client || !readable) {
       catalogState.value = { kind: "unavailable" };
       catalogState.read = catalogState.value;
       catalogSource.publish();
@@ -505,7 +507,12 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     if (pageSupportProbe && (pageSupportProbe.pluginId !== pluginId || !connected)) {
       pageSupportProbe = null;
     }
-    if (currentSupport !== "unknown" || pageSupportProbe || !connected) {
+    if (
+      currentSupport !== "unknown" ||
+      pageSupportProbe ||
+      !connected ||
+      !hasOperatorReadAccess(application.gateway.snapshot.hello?.auth ?? null)
+    ) {
       return;
     }
     const probe = {
@@ -586,7 +593,19 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       currentConfigObject(application.runtimeConfig.state) ?? {},
     );
     const id = selectedEngineId(selection);
-    const entry = findMemoryPlugin(catalogState.value, id);
+    const acceptedCatalog = catalogState.value;
+    const entry = findMemoryPlugin(acceptedCatalog, id);
+    const name = entry?.installed && entry.kind?.includes("memory") ? entry.name.trim() : undefined;
+    const duplicate =
+      name &&
+      acceptedCatalog.kind === "ready" &&
+      acceptedCatalog.plugins.some(
+        (other) =>
+          other.id !== id &&
+          other.installed &&
+          other.kind?.includes("memory") &&
+          other.name.trim() === name,
+      );
     return {
       agentId: application.settingsAgentSelection.state.selectedId,
       agentsLoading: application.agents.state.agentsLoading,
@@ -594,8 +613,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       engine: {
         kind: selection.kind,
         id,
+        ...(name ? { label: duplicate && name !== id ? `${name} (${id})` : name } : {}),
         availability:
-          catalogState.value.kind === "ready" && id && !entry?.installed
+          acceptedCatalog.kind === "ready" && id && !entry?.installed
             ? "missing"
             : engineState(selection),
       },
@@ -640,7 +660,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         onAddonChange={(pluginId, enabled) => void changeAddon(pluginId, enabled)}
         pluginsHref={props.pluginsHref}
-        memoryImportHref={props.memoryImportHref}
+        memoryImportHref={props.memoryImportHref + routeSearch({ agent: agentId() })}
         canImportMemory={readGatewayOperatorAccess(gateway.read().snapshot).canAdmin}
         overview={
           <ControlUiSettingsPresentation
@@ -679,7 +699,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         editor={activeTab() === "settings" ? props.buildEditor() : null}
         dreamingSettings={
-          activeTab() === "settings" ? (
+          // Read-only callers do not receive plugin config; the editor above says so once.
+          activeTab() === "settings" &&
+          readGatewayOperatorAccess(gateway.read().snapshot).canAdmin ? (
             <CuratedSettingsPanel
               presentation={DREAMING_SETTINGS}
               parameters={{ configOwner: dreamingConfigOwner() }}

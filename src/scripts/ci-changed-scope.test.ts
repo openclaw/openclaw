@@ -121,7 +121,6 @@ it.each<[string | string[], string, boolean?]>([
   ["docs/reference/templates/AGENTS.md", "Node"],
   [["src/config/defaults.ts", "docs/docs.json"], "Node"],
   [".crabbox.yaml", "Node"],
-  ["config/test-lines-allocations/regression.txt", "Node"],
   ["src/skills/runtime/refresh.ts", "Node MacosNode Windows"],
   [".github/actions/setup-android-toolchain/action.yml", "Node Android"],
   ["apps/macos/Sources/Foo.swift", "Macos MacosNode"],

@@ -37,7 +37,7 @@ export function shortenOpaqueIdRuns(text: string): string {
 
 const WORKTREE_BRANCH_PREFIX = "openclaw/";
 
-// `dm` is the pre-#11881 spelling of `direct`; those keys still persist and the
+// `dm` is the legacy spelling of `direct`; those keys still persist and the
 // canonical parser still accepts both (src/sessions/session-key-utils.ts).
 // Only direct chats take an account segment (src/routing/session-key.ts), so an
 // account-qualified group or channel key is not a shape any producer emits and
@@ -131,7 +131,7 @@ export function resolveSessionWorkContext(
     : undefined;
 }
 
-/** Compact "repo ⎇ branch" (plus node host) line for worktree/work sessions. */
+/** Compact checkout and optional node context for work sessions. */
 export function resolveSessionWorkSubtitle(row: SessionWorktreeDisplayRow): string | undefined {
   if (row.deviceFolder) {
     return `${row.deviceFolder.path} · ${shortenOpaqueIdRuns(row.deviceFolder.deviceId)}`;
@@ -145,7 +145,7 @@ export function resolveSessionWorkSubtitle(row: SessionWorktreeDisplayRow): stri
   const branch = resolveWorktreeBranch(row);
   const checkout = repoRoot
     ? branch
-      ? `${pathDisplayName(repoRoot)} ⎇ ${branch}`
+      ? `${pathDisplayName(repoRoot)} · ${branch}`
       : pathDisplayName(repoRoot)
     : undefined;
   if (checkout && node) {

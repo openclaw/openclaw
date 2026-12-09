@@ -5,6 +5,7 @@ import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
   resolveModelRefFromString,
@@ -168,12 +169,26 @@ function resolveModelInput(params: { raw: string; cfg: OpenClawConfig }) {
     cfg: params.cfg,
     defaultProvider: DEFAULT_PROVIDER,
   });
-  return resolveModelRefFromString({
+  const resolved = resolveModelRefFromString({
     cfg: params.cfg,
     raw: params.raw,
     defaultProvider: DEFAULT_PROVIDER,
     aliasIndex,
   });
+  if (!resolved || resolved.alias || params.raw.includes("/")) {
+    return resolved;
+  }
+  const provider = inferUniqueProviderFromConfiguredModels({
+    cfg: params.cfg,
+    model: params.raw.trim(),
+  });
+  return provider
+    ? resolveModelRefFromString({
+        cfg: params.cfg,
+        raw: params.raw,
+        defaultProvider: provider,
+      })
+    : resolved;
 }
 
 export function resolveModelTarget(params: { raw: string; cfg: OpenClawConfig }): ModelRef {
@@ -262,7 +277,7 @@ export function upsertCanonicalModelConfigEntry(
   // Prepared ownership facts replace legacy guesses, including an empty selection.
   const sourceKeys = canonicalModelKeys
     ? Object.keys(models).filter((sourceKey) => canonicalModelKeys.get(sourceKey) === key)
-    : [legacyModelKey(params.provider, params.model), `${params.provider}/${key}`];
+    : [legacyModelKey(params.provider, key)];
   const legacyKeys = new Set(
     sourceKeys.filter(
       (legacyKey): legacyKey is string =>

@@ -19,10 +19,13 @@ import {
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
 import {
   normalizeGeneratedHelpCommandArgv,
   normalizeRootHelpTargetArgv,
+  resolveCliArgvInvocation,
+} from "./argv-invocation.js";
+import {
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -55,6 +58,7 @@ import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
   findSubcommand,
+  isCommanderParseExit,
   isOfflineSetupExplanation,
   normalizeRootNoColorArgvForProgram,
   resolveRootOptionRole,
@@ -73,6 +77,7 @@ import {
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
+  requireInteractiveTty,
   TUI_REQUIRES_TTY,
 } from "./run-main-policy.js";
 import {
@@ -105,15 +110,6 @@ import {
 import { normalizeWindowsArgv } from "./windows-argv.js";
 
 const UNKNOWN_COMMAND_DISPLAY_LIMIT = 128;
-
-function requireInteractiveTty(message: string): boolean {
-  if (process.stdin.isTTY && process.stdout.isTTY) {
-    return true;
-  }
-  console.error(message);
-  process.exitCode = 1;
-  return false;
-}
 
 async function runGatewayRunFastPath(
   argv: string[],
@@ -176,6 +172,7 @@ async function runGatewayRunFastPath(
     if (!isCommanderParseExit(error)) {
       throw error;
     }
+    reportLauncherUsageError(error.exitCode);
     process.exitCode = error.exitCode;
   }
 }
@@ -417,19 +414,6 @@ async function resolveLocalGatewayProbeTargets(
   return { targets, auth: connection.auth };
 }
 
-function isCommanderParseExit(error: unknown): error is { exitCode: number } {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const candidate = error as { code?: unknown; exitCode?: unknown };
-  return (
-    typeof candidate.exitCode === "number" &&
-    Number.isInteger(candidate.exitCode) &&
-    typeof candidate.code === "string" &&
-    candidate.code.startsWith("commander.")
-  );
-}
-
 function findBuiltInCommandDescriptor(primary: string) {
   return [...getCoreCliCommandDescriptors(), ...getSubCliEntriesCore()].find(
     (entry) => entry.name === primary,
@@ -610,6 +594,8 @@ export async function runCli(
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
+  // Bootstrap respawns need the loop guard; commands started by this invocation must forward anew.
+  delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -732,6 +718,7 @@ async function runCliWithPreparedOutputMode(
   if (!parsedContainer.ok) {
     await installConsoleCapture();
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedContainer.error);
   }
   const containerTargetName =
@@ -750,6 +737,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (!parsedProfile.ok) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedProfile.error);
   }
   if (parsedProfile.profile) {
@@ -757,6 +745,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error("--container cannot be combined with --profile/--dev");
   }
 
@@ -1088,7 +1077,7 @@ async function runCliWithPreparedOutputMode(
     // `openclaw <typo> --help` surfaces the same Unknown command error as
     // `openclaw <typo>` instead of silently showing generic top-level help.
     // Runs after legitimate precomputed help fast paths so known help commands
-    // still dispatch normally. See #81077.
+    // still dispatch normally.
     if (resolveUnownedCliPrimaryCandidate(normalizedArgv)) {
       const config = await readBestEffortCliConfig();
       await assertCliPrimaryOwned({
@@ -1295,6 +1284,7 @@ async function runCliWithPreparedOutputMode(
         if (!isCommanderParseExit(error)) {
           throw error;
         }
+        reportLauncherUsageError(error.exitCode);
         if (isJsonOutputModeActive(parseArgv) && error.exitCode !== 0) {
           throw error;
         }
@@ -1319,4 +1309,3 @@ async function runCliWithPreparedOutputMode(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

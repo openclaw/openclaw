@@ -312,7 +312,7 @@ it.each([
           await adoption.catch(() => undefined);
           vi.useRealTimers();
           claim.dispose();
-          clearSessionQueues([key]);
+          clearSessionQueues([key], "reset");
           if (hidden) {
             clearAgentRunContext("accepted-backing-work");
           }

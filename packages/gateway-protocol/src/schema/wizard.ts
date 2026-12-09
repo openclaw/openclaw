@@ -1,8 +1,11 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
-import { SetupInferenceActivationRejectionSchema } from "./setup-inference.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
+import {
+  SetupInferenceActivationRecoverySchema,
+  SetupInferenceActivationRejectionSchema,
+} from "./setup-inference.js";
 
 const WizardRunStatusSchema = Type.Union([
   Type.Literal("running"),
@@ -22,10 +25,15 @@ export const WizardStartParamsSchema = closedObject({
   channel: Type.Optional(NonEmptyString),
 });
 
+const McpBrowserLogin = { sessionId: NonEmptyString, serverName: NonEmptyString };
+
 export const McpAuthLoginParamsSchema = Type.Union([
+  closedObject(McpBrowserLogin),
   closedObject({
-    sessionId: NonEmptyString,
-    serverName: NonEmptyString,
+    ...McpBrowserLogin,
+    // Only a browser card has an originating conversation. Settings and CLI have none.
+    sessionKey: ChatSendSessionKeyString,
+    agentId: NonEmptyString,
   }),
   closedObject({
     serverName: NonEmptyString,
@@ -148,6 +156,7 @@ const WizardResultFields = {
   // Only a finalized activation rejection may release recovery. Generic terminal
   // errors can follow committed writes; the top-level error retains their detail.
   activationRejection: Type.Optional(SetupInferenceActivationRejectionSchema),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 };
 
 export const WizardNextResultSchema = closedObject(WizardResultFields);

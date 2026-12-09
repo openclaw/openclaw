@@ -25,6 +25,8 @@ export type ExecApprovalReadAuthority = {
 };
 
 export type ExecApprovalResolveOptions = {
+  /** Set only by operator request handlers. Channel and device identity are not people. */
+  operatorReview?: { reviewerId?: string };
   /** Explicit grant expiry override; undefined defers to the configured default. */
   grantExpiresAtMs?: number | null;
   assertCurrent?: () => void;

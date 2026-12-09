@@ -10,6 +10,7 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -33,7 +34,27 @@ export async function hasSessionRestartResume(
     entry?.sessionId === target.sessionId &&
     marker !== undefined &&
     !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, runId)
+    restartResumeMarkerMatchesRun(marker, runId) &&
+    selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
+  );
+}
+
+/**
+ * The session still names this run as its unfinished lifecycle: startup restart recovery has
+ * not ruled on it yet, and always ends or resumes it when it does.
+ */
+export function isRestartRecoveryPending(
+  entry:
+    | Pick<InternalSessionEntry, "sessionId" | "lifecycleRunId" | "status" | "endedAt">
+    | undefined,
+  run: { runId: string; sessionId?: string },
+): boolean {
+  return (
+    entry !== undefined &&
+    (run.sessionId === undefined || entry.sessionId === run.sessionId) &&
+    entry.lifecycleRunId === run.runId &&
+    entry.status === undefined &&
+    entry.endedAt === undefined
   );
 }
 

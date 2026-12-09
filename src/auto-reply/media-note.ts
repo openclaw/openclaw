@@ -49,7 +49,7 @@ function formatMediaAttachedLine(fact: MediaFact, index: number, total: number):
   const urlRaw = sanitizeInlineMediaNoteValue(fact.url);
   // When the channel mirrors the local path into the fact URL (Telegram album
   // media is the canonical case), rendering ` | ${url}` adds no information
-  // and clutters the prompt with `path | path` duplication (issue #47587).
+  // and clutters the prompt with `path | path` duplication.
   const urlPart = urlRaw && urlRaw !== pathValue ? ` | ${urlRaw}` : "";
   const fileName = truncateUtf16Safe(
     sanitizeInlineMediaNoteValue(basenameFromAnyPath(fact.fileName ?? "")),
@@ -132,7 +132,7 @@ export function buildInboundMediaNoteProjection(ctx: MsgContext): InboundMediaNo
 
   const visibleEntries = entries.filter((entry) => {
     // Strip audio attachments when transcription succeeded - the transcript is already
-    // available in the context, raw audio binary would only waste tokens (issue #4197)
+    // available in the context, so raw audio would only waste tokens.
     const normalizedType = normalizeLowercaseStringOrEmpty(
       entry.fact.contentType ?? entry.fact.kind,
     );

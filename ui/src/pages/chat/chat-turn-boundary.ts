@@ -71,6 +71,13 @@ export function isInterSessionMessage(message: unknown): boolean {
   return provenance?.kind === "inter_session";
 }
 
+export function readInterSessionSummary(message: unknown): string | undefined {
+  const provenance = asRecord(asRecord(message)?.provenance);
+  return provenance?.kind === "inter_session" && typeof provenance.sourceSummary === "string"
+    ? provenance.sourceSummary
+    : undefined;
+}
+
 export function isSessionActivityGroup(group: MessageGroup): boolean {
   return (
     group.role === "assistant" &&
@@ -89,6 +96,10 @@ export function hasForwardedSource(group: MessageGroup): boolean {
 }
 
 export type ProjectedContinuationSource = "exec" | "restart" | "subagent";
+
+export function projectedContinuationBoundary(key: string, timestamp: number): ChatItem {
+  return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
+}
 
 /** What woke a row that resumes this session's own work after a hidden wake. */
 export function readProjectedContinuation(

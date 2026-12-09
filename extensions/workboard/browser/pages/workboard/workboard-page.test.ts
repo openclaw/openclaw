@@ -18,7 +18,6 @@ import {
   openBoardEditor,
   openSessionTab,
   openSessionButton,
-  visibleToast,
   sessionPicker,
 } from "./workboard-page.test-support.ts";
 
@@ -70,6 +69,36 @@ it("loads, refreshes, and searches cards through the plugin's authenticated host
     ),
   );
   expect(page.workboard.state.query).toBe("");
+});
+
+it("indexes the existing session window once and never fetches titles for board cards", async () => {
+  const page = mountPage();
+  const rows = Array.from({ length: 32 }, (_, index) =>
+    createGatewaySession({ key: "agent:main:roster-" + index }),
+  );
+  const cards = Array.from({ length: 12 }, (_, index) =>
+    createWorkboardCard({ id: "card-" + index, sessionKey: "agent:main:card-" + index }),
+  );
+  const inspectedRows = () =>
+    vi
+      .mocked(page.fixture.host.sessions.normalizeKey)
+      .mock.calls.filter(([key]) => key.startsWith("agent:main:roster-"));
+  Object.assign(page.fixture.host.sessions, { rows });
+  page.cards(cards);
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await afterWorkboardUpdate(() =>
+    expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(12),
+  );
+  expect(inspectedRows()).toHaveLength(32);
+
+  const [first, ...remaining] = cards;
+  page.cards([{ ...expectDefined(first, "first card"), title: "Refreshed card" }, ...remaining]);
+  page.fixture.emit("plugin.workboard.changed", { epoch: "current", revision: 1 });
+  await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Refreshed card"));
+  expect(inspectedRows()).toHaveLength(32);
+  expect(page.fixture.host.sessions.observe).not.toHaveBeenCalled();
+  expect(page.fixture.host.sessions.refresh).not.toHaveBeenCalled();
 });
 
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {
@@ -211,7 +240,11 @@ it("clears filters without changing the global agent context", async () => {
 
 it("suspends the session summary when its page is hidden and resumes on return", async () => {
   const page = mountPage();
-  const session = createGatewaySession({ key: "agent:main:retained", agentId: "main" });
+  const session = createGatewaySession({
+    key: "agent:main:retained",
+    agentId: "main",
+    displayName: undefined,
+  });
   observeSessions(page, { sessions: [session], hasMore: false });
   Object.assign(page.fixture.host.sessions, { rows: [session] });
   const card = createWorkboardCard({ sessionKey: session.key });
@@ -227,6 +260,12 @@ it("suspends the session summary when its page is hidden and resumes on return",
   ];
   await afterWorkboardUpdate(() =>
     expect(summaries().some((summary) => summary.presented)).toBe(true),
+  );
+  expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+    "Untitled session",
+  );
+  expect(page.container.querySelector(".workboard-detail__session-name")?.textContent).toBe(
+    "Untitled session",
   );
   page.present(false);
   await afterWorkboardUpdate(() =>
@@ -269,6 +308,7 @@ it("resolves an open subagent:workboard-default-writer card independently of the
       limit: 2,
       includeGlobal: false,
       includeUnknown: false,
+      includeDerivedTitles: true,
     }),
     expect.any(Function),
   );
@@ -296,6 +336,9 @@ it("keeps a bare unknown link unresolved despite an ambient roster owner", async
   await afterWorkboardUpdate(() =>
     expect(page.container.querySelector(".workboard-card")?.textContent).toContain("Unknown"),
   );
+  expect(page.container.querySelector(".workboard-card__session-name")?.textContent).toBe(
+    "Linked session",
+  );
   const menu = openCardMenu(page.container.querySelector(".workboard-card")!);
   expect(openSessionButton(page.container)).toBeUndefined();
   expect(page.container.querySelector('button[aria-label="Stop session"]')).toBeNull();
@@ -313,6 +356,9 @@ it("keeps a bare unknown link unresolved despite an ambient roster owner", async
   expect(
     page.container.querySelector(".workboard-detail__session-row")?.getAttribute("title"),
   ).toBe("Edit the card to select an exact session");
+  expect(page.container.querySelector(".workboard-detail__session-name")?.textContent).toBe(
+    "Linked session",
+  );
   expect(observe).not.toHaveBeenCalled();
   expect(page.fixture.host.components.mountSessionSummary).not.toHaveBeenCalled();
   expect(openSessionButton(page.container)).toBeUndefined();
@@ -435,17 +481,18 @@ it("keeps failed metadata visible through card refreshes and recovers it with pa
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Initial card"));
   metadata.reject(new Error("Agent metadata temporarily unavailable"));
   await afterWorkboardUpdate(() =>
-    expect(visibleToast(page.container)?.textContent).toContain(
+    expect(page.activeNotices().map(({ message }) => message)).toEqual([
       "Agent metadata temporarily unavailable",
-    ),
+    ]),
   );
 
   page.cards([createWorkboardCard({ title: "Updated card", agentId: "main" })]);
   page.fixture.emit("plugin.workboard.changed", { epoch: "current", revision: 1 });
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Updated card"));
-  expect(visibleToast(page.container)?.textContent).toContain(
+  expect(page.activeNotices().map(({ message }) => message)).toEqual([
     "Agent metadata temporarily unavailable",
-  );
+  ]);
+  expect(page.fixture.host.ui.showToast).toHaveBeenCalledTimes(1);
   expect(
     page.container.querySelector('.workboard-card [role="img"][aria-label="Configured operator"]'),
   ).toBeNull();
@@ -460,9 +507,7 @@ it("keeps failed metadata visible through card refreshes and recovers it with pa
       ),
     ).not.toBeNull(),
   );
-  expect(visibleToast(page.container)?.textContent ?? "").not.toContain(
-    "Agent metadata temporarily unavailable",
-  );
+  expect(page.activeNotices()).toEqual([]);
   expect(page.container.textContent).toContain("Updated card");
   expect(page.request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
 });
@@ -486,14 +531,16 @@ it("shows independent metadata and linked-session failures together", async () =
   page.fixture.notify();
 
   await afterWorkboardUpdate(() => {
-    const message = visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
+    const message = page
+      .activeNotices()
+      .find(({ placement }) => placement === "background")?.message;
     expect(message).toContain("Agent metadata temporarily unavailable");
     expect(message).toContain("Linked session temporarily unavailable");
   });
 });
 
 it.each(["cards", "sessions"] as const)(
-  "keeps one error in the %s board editor and prioritizes its save failure",
+  "reports each %s board save failure once without losing the draft",
   async (kind) => {
     const page = mountPage({ boardId: "planning" });
     const failedSave = createDeferred<unknown>();
@@ -543,18 +590,12 @@ it.each(["cards", "sessions"] as const)(
     page.fixture.connection.connected = true;
     page.fixture.notify();
     const form = await openBoardEditor(page);
-    const errorMessage = () => {
-      if (kind === "sessions") {
-        expect.soft(visibleToast(page.container)).toBeNull();
-        expect(form.querySelectorAll('[role="alert"]')).toHaveLength(1);
-        return form.querySelector('[role="alert"]')?.textContent;
-      }
-      expect(form.querySelector('[role="alert"]')).toBeNull();
-      return visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
-    };
-    await afterWorkboardUpdate(() => {
-      expect(errorMessage()).toBe("Agent metadata temporarily unavailable");
-    });
+    const actionErrors = () =>
+      page
+        .activeNotices()
+        .filter(({ placement }) => placement === "action")
+        .map(({ message }) => message);
+    expect(actionErrors()).toEqual([]);
     const name = expectDefined(
       form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
       "board name",
@@ -570,25 +611,19 @@ it.each(["cards", "sessions"] as const)(
     });
     failedSave.reject(new Error("Board update denied"));
     await afterWorkboardUpdate(() => {
-      expect(errorMessage()).toBe("Board update denied");
+      expect(actionErrors()).toEqual(["Board update denied"]);
     });
     expect(name.value).toBe("Release planning");
-    if (kind === "cards") {
-      expectDefined(
-        visibleToast(page.container)?.querySelector<HTMLButtonElement>("button"),
-        "dismiss save error",
-      ).click();
-    }
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await afterWorkboardUpdate(() => {
       expect(saves).toBe(2);
       expect(name.disabled).toBe(true);
-      expect(errorMessage()).toBe("Agent metadata temporarily unavailable");
+      expect(actionErrors()).toEqual([]);
     });
     expect(name.value).toBe("Release planning");
     retriedSave.reject(new Error("Board update denied"));
     await afterWorkboardUpdate(() => {
-      expect(errorMessage()).toBe("Board update denied");
+      expect(actionErrors()).toEqual(["Board update denied"]);
     });
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     successfulSave.resolve({ board: { id: "planning", name: "Release planning" } });
@@ -685,7 +720,7 @@ it.each(["current first", "retired first"])(
       method === "workboard.cards.list" ? list() : request(method, params),
     );
     const refresh = () => requireButton(page.container, "Refresh");
-    const alert = () => visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
+    const alert = () => page.activeNotices().find(({ severity }) => severity === "error")?.message;
     page.fixture.connection.connected = true;
     page.fixture.notify();
     await afterWorkboardUpdate(() => refresh().click());
@@ -827,8 +862,12 @@ describe("selection reconciliation", () => {
       pending.reject(new Error("Save unavailable; retry this edit."));
       await afterWorkboardUpdate(() => {
         expect(page.workboard.state.draftSaving).toBe(false);
-        expect(visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent).toBe(
-          "Save unavailable; retry this edit.",
+        expect(page.activeNotices()).toContainEqual(
+          expect.objectContaining({
+            severity: "error",
+            placement: "action",
+            message: "Save unavailable; retry this edit.",
+          }),
         );
       });
 
@@ -836,9 +875,6 @@ describe("selection reconciliation", () => {
       expect(pendingNotes).toBe("Keep these unsaved notes");
       expect(pendingBusy).toBe("true");
       expect(enabledControls).toHaveLength(0);
-      const toast = expectDefined(visibleToast(page.container), "retry guidance");
-      expect(toast.closest('[inert], [aria-hidden="true"]')).toBeNull();
-      expect(toast.closest("[data-test-dialog]")).toBe(form().closest("[data-test-dialog]"));
       expect(form().querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
         "Submitted task",
       );

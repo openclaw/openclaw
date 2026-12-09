@@ -272,9 +272,10 @@ suite.define(() => {
         );
         await page.goto(`${suite.server.baseUrl}cron`);
         await page
-          .getByText("Couldn’t view scheduled tasks. Ask an admin to grant read access.", {
-            exact: true,
-          })
+          .getByText(
+            "This connection doesn’t have read access to automations. Ask the person who manages your access to grant it.",
+            { exact: true },
+          )
           .waitFor();
         expect(await gateway.getRequests("cron.list")).toHaveLength(0);
 
@@ -366,7 +367,19 @@ suite.define(() => {
   it("briefly reveals collapsed-rail status and reopens it for pointer and keyboard access", async () => {
     await withPage(1920, async ({ page }) => {
       await installNativeWebChrome(page);
-      const gateway = await installMockGateway(page);
+      const gateway = await installMockGateway(page, {
+        sessions: [
+          {
+            key: "agent:main:main",
+            kind: "direct",
+            worktree: {
+              id: "offline-status",
+              branch: "feature/offline-status",
+              repoRoot: "/workspace/openclaw",
+            },
+          },
+        ],
+      });
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiGatewayReady(page);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor({ state: "visible" });

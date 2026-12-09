@@ -98,6 +98,8 @@ struct OpenClawChatComposer: View {
     @Environment(ChatTranscriptRoom.self) private var transcriptRoom: ChatTranscriptRoom?
     @State private var slashHighlightIndex = 0
     @State var dictationTask: Task<Void, Never>?
+    /// Send was tapped while dictating: it goes once the final words are in the field.
+    @State var sendsAfterDictation = false
     /// Set on the tap that sends a message expecting a reply; see `ChatComposerPrimaryButton.swift`.
     @State var primaryReplyMark: UUID?
     @State private var signInContext: OpenClawChatModelSignInContext?
@@ -217,6 +219,7 @@ struct OpenClawChatComposer: View {
             ChatComposerAddSheet(
                 viewModel: self.viewModel,
                 isAttachmentInputEnabled: self.isAttachmentInputEnabled,
+                onCloseButton: { self.closeAddSheet(self.addSheetReturnsFocus ? .focusDraft : nil) },
                 onAttachPhotos: { assets in
                     guard self.isAttachmentInputEnabled, !assets.isEmpty else { return }
                     self.viewModel.addRecentPhotos(
@@ -224,6 +227,7 @@ struct OpenClawChatComposer: View {
                         owner: OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel))
                 },
                 onClose: self.closeAddSheet)
+                .id(self.viewModel.composerCapabilityOwnerID)
         }
         // A picker counts as gone once it starts to leave, so the keyboard is asked for then, not after its tile
         // is ready.
@@ -433,11 +437,14 @@ struct OpenClawChatComposer: View {
 
     @ViewBuilder
     private var composerContextRows: some View {
+        // On the phone the reply is a pill above the composer (ChatReplyPill); the composer stays as it is.
+        #if !os(iOS)
         if let replyTarget = viewModel.replyTarget {
             ChatReplyPreview(target: replyTarget) {
                 self.inputModel?.clearReplyTarget()
             }
         }
+        #endif
 
         #if !os(iOS)
         // The phone composer becomes the Talk surface itself (ChatTalkComposerRow).
@@ -446,6 +453,8 @@ struct OpenClawChatComposer: View {
         }
         #endif
 
+        // The phone composer's footer becomes the dictation controls (ChatDictationFooter).
+        #if !os(iOS)
         if let dictationControl, dictationTask != nil || dictationControl.isActive {
             ChatDictationActivityRow(
                 control: dictationControl,
@@ -453,6 +462,7 @@ struct OpenClawChatComposer: View {
                     ChatDictationActions.cancel(task: self.$dictationTask, control: dictationControl)
                 })
         }
+        #endif
 
         if self.composerChrome == .clean {
             composerCapabilityNoticeRow
@@ -764,15 +774,22 @@ struct OpenClawChatComposer: View {
     @ViewBuilder
     private var cleanEditor: some View {
         #if os(iOS)
-        self.cleanPhoneEditor(expanded: self.isFocused || self.hasComposerContent)
-            .background {
-                // Read the draft in its own section so typing does not re-evaluate the whole composer.
-                ChatComposerSection {
-                    Color.clear.onChange(
-                        of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-                        initial: true) { self.hasComposerContent = $1 }
+        self.cleanPhoneEditor(expanded: self.isFocused || self.hasComposerContent || self.isDictatingInComposer)
+            // One tap as dictation starts and one as it ends; nothing while the microphone listens.
+                .sensoryFeedback(trigger: self.isDictatingInComposer) { _, dictating in dictating ? .start : .stop }
+                .onChange(of: self.dictationTask == nil) { _, ended in
+                    guard ended, self.sendsAfterDictation else { return }
+                    self.sendsAfterDictation = false
+                    self.sendDraftAfterDictation()
                 }
-            }
+                .background {
+                    // Read the draft in its own section so typing does not re-evaluate the whole composer.
+                    ChatComposerSection {
+                        Color.clear.onChange(
+                            of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
+                            initial: true) { self.hasComposerContent = $1 }
+                    }
+                }
         #elseif os(macOS)
         if self.isDesktopLayout {
             self.desktopEditor
@@ -809,8 +826,10 @@ struct OpenClawChatComposer: View {
         if !talkControl.isGatewayConnected, !talkControl.isEnabled {
             return "Connect the gateway before starting realtime chat"
         }
-        let action = talkControl.isEnabled ? "Stop" : "Start"
-        return "\(action) realtime chat for \(self.activeSessionLabel)"
+        if talkControl.isEnabled {
+            return "Stop realtime chat"
+        }
+        return "Start realtime chat for \(self.activeSessionLabel)"
     }
 
     private var activeSessionLabel: String {
@@ -826,7 +845,19 @@ struct OpenClawChatComposer: View {
 
     private var editorOverlayContent: some View {
         ZStack(alignment: editorOverlayAlignment) {
-            #if !os(macOS)
+            #if os(iOS)
+            if self.viewModel.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               self.dictationProvisionalText.isEmpty
+            {
+                // Listening with nothing heard yet: the field says so where the words will appear.
+                let listening = self.isDictatingInComposer && self.dictationControl?.phase == .listening
+                ChatComposerPlaceholder(
+                    text: listening ? String(localized: "Listening…") : self.placeholderText,
+                    compactText: listening ? String(localized: "Listening…") : self.compactMessagePlaceholder)
+                    .padding(.horizontal, self.cleanFieldTextInset)
+                    .padding(.vertical, self.composerChrome == .clean ? 0 : 4)
+            }
+            #elseif !os(macOS)
             if self.viewModel.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatComposerPlaceholder(text: self.placeholderText, compactText: self.compactMessagePlaceholder)
                     .padding(.horizontal, self.cleanFieldTextInset)
@@ -867,6 +898,7 @@ struct OpenClawChatComposer: View {
             #elseif os(iOS)
             ChatComposerTextViewIOS(
                 text: self.inputText,
+                provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
                 isEnabled: self.isComposerEnabled,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
@@ -1231,7 +1263,7 @@ extension OpenClawChatComposer {
 
     @ViewBuilder
     var sendButton: some View {
-        if self.viewModel.pendingRunCount > 0 {
+        if self.viewModel.hasAbortableRun {
             Button {
                 self.viewModel.abort()
             } label: {
@@ -1257,7 +1289,7 @@ extension OpenClawChatComposer {
             .disabled(self.viewModel.isAborting)
             .modifier(ChatStopGuard())
         }
-        if self.viewModel.pendingRunCount == 0 || self.viewModel.hasDraftToSend {
+        if !self.viewModel.hasAbortableRun || self.viewModel.hasDraftToSend {
             Button {
                 self.sendDraftIfEnabled()
             } label: {
