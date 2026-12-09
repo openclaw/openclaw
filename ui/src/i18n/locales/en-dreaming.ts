@@ -19,7 +19,8 @@ const enDreaming = {
         "The nightly dreaming sweep will stop for every agent, not only this agent. Existing memories stay; nothing new gets promoted. This applies right away.",
       disableConfirm: "Turn off dreaming",
       saving: "Saving…",
-      failed: "Couldn’t change dreaming settings. Check your connection and try again.",
+      failed:
+        "OpenClaw couldn’t confirm the change to dreaming. Select Cancel, then Refresh to check the current setting.",
     },
     status: {
       promotedSuffix: "promoted today",
@@ -86,7 +87,7 @@ const enDreaming = {
       resetDiaryComplete: "Removed {count} backfilled dream diary entries.",
       clearReplayedComplete: "Cleared {count} replayed short-term entries.",
       actionInterrupted:
-        "Connection lost before the memory action was confirmed. It may have completed. Refresh and inspect the results before trying again.",
+        "The connection dropped before OpenClaw could confirm whether the memory action completed. After you reconnect, select Refresh and check the results before trying again.",
       confirmRepairDescription:
         "This archives derived dream cache files and rebuilds them from clean inputs. Your dream diary stays untouched.",
       confirmDedupeDescription:

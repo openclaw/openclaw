@@ -182,12 +182,7 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "writeGatewayChanged"
-      | "writeUnconfirmed"
       | "reloadBlocked"
-      | "rawDraftBlocksApply"
-      | "rawDraftBlocksFormEdit"
-      | "rawDraftUnverified"
       | "fileOpenedOnGateway",
       string
     >;
@@ -515,7 +510,7 @@ const startupEnglish = {
     runtime: {},
     composerTitle: "Task progress",
 
-    clearFailed: "Could not clear saved progress card.",
+    clearFailed: "Couldn’t confirm that saved progress was cleared.",
     refresh: {},
 
     activity: {},
@@ -764,7 +759,7 @@ const startupEnglish = {
     placementWorkspaceConflicts: "{placement} · {count} workspace conflicts",
     cloudWorkerDiskWarning: "Cloud session disk space is low",
     cloudWorkerDiskCritical: "Cloud session disk space is critically low",
-    cloudWorkerDescendantConflict: "Cloud worker child: 1 workspace conflict",
+    cloudWorkerDescendantConflict: "1 workspace conflict in a nested session",
     cloudWorkerDescendantConflicts: "Cloud worker children: {count} workspace conflicts",
     sessionColor: "Session color: {color}",
     colors: {
@@ -784,7 +779,7 @@ const startupEnglish = {
     restoreSession: "Restore session",
     deleteSessionStale: {},
     deleteSessionIdentityMissing:
-      'Cannot queue deletion of "{session}" without its session identity. Refresh after reconnecting and try again.',
+      "OpenClaw couldn’t identify “{session}”, so it didn’t queue the deletion. Refresh after reconnecting and try again.",
     deleteSessionsStale: {},
     groupMenu: "Group options for {group}",
     groupOptions: "Group options",
@@ -867,16 +862,7 @@ const startupEnglish = {
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    writeGatewayChanged:
-      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
     reloadBlocked: "Finish saving or discard pending config changes before reloading.",
-    rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
-    rawDraftBlocksFormEdit:
-      "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",
-    rawDraftUnverified:
-      "Cannot verify the raw draft against the saved configuration; reload and retry.",
   },
   execApproval: {
     scope: {
@@ -1599,7 +1585,7 @@ const startupEnglish = {
     commandResults: {
       emptyExport: "No messages to export yet.",
       exportPathUnsupported:
-        "The web app exports Markdown through your browser. Run /export without a file path.",
+        "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       help: {},
       compaction: {},
       model: {},
