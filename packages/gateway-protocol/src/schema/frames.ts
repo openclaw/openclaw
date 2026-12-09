@@ -81,6 +81,8 @@ export const ConnectParamsSchema = closedObject({
       signature: NonEmptyString,
       signedAt: Type.Integer({ minimum: 0 }),
       nonce: NonEmptyString,
+      /** Canonical dual-signature device-auth v4 envelope; never falls back when present. */
+      bridge87: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
     }),
   ),
   auth: Type.Optional(

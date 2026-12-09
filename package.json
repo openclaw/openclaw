@@ -2335,6 +2335,7 @@
     "test:parallels:npm-update": "/bin/bash scripts/e2e/parallels-npm-update-smoke.sh",
     "test:parallels:windows:prepare": "/bin/bash scripts/e2e/parallels-windows-prepare.sh",
     "test:parallels:windows": "/bin/bash scripts/e2e/parallels-windows-smoke.sh",
+    "test:pqc:bridge87": "node --import ./scripts/tsx.mjs scripts/pqc-bridge87-evaluation.ts",
     "test:agents:concurrency": "node --import ./scripts/tsx.mjs scripts/bench-agent-concurrency.ts",
     "test:perf:budget": "node --import ./scripts/tsx.mjs scripts/test-perf-budget.mts",
     "test:perf:changed:bench": "node --import ./scripts/tsx.mjs scripts/bench-test-changed.mts",

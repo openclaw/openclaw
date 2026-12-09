@@ -91,6 +91,7 @@ import { withSerializedRateLimitAttempt } from "./rate-limit-attempt-serializati
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { resolveConnectAuthDecision } from "./server/ws-connection/auth-context.js";
 import { resolveDeviceSignaturePayloadVersion } from "./server/ws-connection/handshake-auth-helpers.js";
+import { prepareGatewayIdentityProfile } from "./bridge87-device-auth.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import type { QueuedNodeEvent, WatchNodeSession } from "./watch-node-http.types.js";
 
@@ -504,7 +505,9 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
       sendUnauthorized(res);
       return;
     }
-    const signatureVersion = resolveDeviceSignaturePayloadVersion({
+    const identityProfile = await prepareGatewayIdentityProfile(connect, { host: req.headers.host ?? "", origin: typeof req.headers.origin === "string" ? req.headers.origin : undefined, role: "node", scopes: [] });
+    if (!identityProfile) { sendUnauthorized(res); return; }
+    const signatureVersion = identityProfile.version ?? resolveDeviceSignaturePayloadVersion({
       device: { ...connect.device, publicKey },
       connectParams: connect,
       role: "node",
@@ -587,6 +590,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         silent: true,
       });
       const approved = await approveBootstrapDevicePairing(pairing.request.requestId, profile, {
+        isApprovalCurrent: () => { try { identityProfile.assertCurrent(); return true; } catch { return false; } },
         onTokensReplaced: options.onDeviceTokensReplaced,
       });
       if (approved?.status !== "approved") {
@@ -831,6 +835,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           usesSharedGatewayAuth: false,
           clientIp,
         };
+        identityProfile.assertCurrent();
         const nodeSession = options.nodeRegistry.registerTransport(
           client,
           {

@@ -70,6 +70,7 @@ export async function authorizeGatewayConnectDevice(
   context: GatewayConnectPhaseContext,
   state: AuthenticatedGatewayConnect,
 ): Promise<DeviceAuthorizedGatewayConnect | undefined> {
+  state.assertDeviceIdentityCurrent?.();
   // Reserved service-transport admission precedes delegation and human-owner fallback.
   let publicationTransport;
   try {
@@ -140,8 +141,10 @@ export async function authorizeGatewayConnectDevice(
     skipLocalBackendSelfPairing,
     controlUiPairingKind,
   } = state;
-  const isConnectAuthorizationCurrent = () =>
-    resolveGatewayConnectPolicyFailure(context, state) === undefined;
+  const isConnectAuthorizationCurrent = () => {
+    try { state.assertDeviceIdentityCurrent?.(); } catch { return false; }
+    return resolveGatewayConnectPolicyFailure(context, state) === undefined;
+  };
   const memberRoleScopes = await prepareOpenClawIdMemberConnect(
     context,
     state,

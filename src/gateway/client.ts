@@ -93,6 +93,9 @@ export class GatewayClient {
     if (opts.preparedSshTunnel && !opts.sshTunnel) {
       throw new Error("Prepared Gateway SSH tunnel requires its selected route");
     }
+    if (opts.bridge87DeviceAuth && !opts.deviceIdentity) {
+      throw new Error("bridge87 requires an explicitly supplied existing device identity");
+    }
     this.#options = opts;
     this.#tunnel = opts.preparedSshTunnel;
     if (!opts.sshTunnel && !this.needsDeviceIdentity()) {

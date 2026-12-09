@@ -9,6 +9,7 @@ import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../../packages/gateway-
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveControlUiLinkLocation } from "../../../config/control-ui-link-base.js";
 import { sha256Base64Url } from "../../../infra/crypto-digest.js";
+import { isBridge87EvaluationEnabled } from "../../../infra/ml-dsa-87.js";
 import {
   redeemDeviceBootstrapTokenProfile,
   restoreGenericDeviceBootstrapToken,
@@ -236,6 +237,7 @@ export async function sendGatewayHello(
         ? events
         : events.filter((event) => !event.startsWith("openclawId.")),
       capabilities: [
+        ...(isBridge87EvaluationEnabled() ? [GATEWAY_SERVER_CAPS.IDENTITY_BRIDGE87_EVALUATION] : []),
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,

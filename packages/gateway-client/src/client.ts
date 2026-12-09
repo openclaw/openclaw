@@ -166,6 +166,8 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     pathEnv?: string;
     env?: NodeJS.ProcessEnv;
     deviceIdentity?: DeviceIdentity | null;
+    /** Explicit provider-owned bridge87 proof. A failure never removes this profile. */
+    bridge87DeviceAuth?: (params: ConnectParams) => string | Promise<string>;
     hostDeps?: GatewayClientHostDeps;
     minProtocol?: number;
     maxProtocol?: number;
@@ -261,7 +263,7 @@ export class GatewayClient {
           throw new Error("gateway connect challenge timestamp invalid");
         }
         const role = this.opts.role ?? "operator";
-        const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
+        const assemble = async (storedAuth: DeviceAuthTokenRecord | null) => {
           authority.assertCurrent();
           const signedAtMs = challengeTs ?? Date.now();
           // Auth selection is intentionally centralized: retry decisions depend on
@@ -401,6 +403,11 @@ export class GatewayClient {
               signedAt: signedAtMs,
               nonce,
             };
+          }
+          if (this.opts.bridge87DeviceAuth) {
+            if (!connectParams.device) { throw new Error("bridge87 requires the existing device identity"); }
+            connectParams.device.bridge87 = await this.opts.bridge87DeviceAuth(connectParams);
+            authority.assertCurrent();
           }
           const assembled: AssembledConnect = {
             params: connectParams,

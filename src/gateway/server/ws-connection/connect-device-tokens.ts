@@ -22,6 +22,7 @@ type DeviceTokenInputs = Pick<
   AuthenticatedGatewayConnect,
   | "role"
   | "device"
+  | "assertDeviceIdentityCurrent"
   | "isBrowserOperatorUi"
   | "isControlUi"
   | "isWebchat"
@@ -147,6 +148,10 @@ export function createGatewayConnectDeviceTokenPreparation(
   // Ingress authenticates exclusively from its live principal grant and signed
   // device proof. Never mint a reusable credential that can outlive that grant.
   return async (subject: OperatorRoleSubject, isSubjectCurrent: () => boolean = () => true) => {
+    const isIssuanceCurrent = () => {
+      try { state.assertDeviceIdentityCurrent?.(); } catch { return false; }
+      return isSubjectCurrent();
+    };
     const tokensStartedAt = performance.now();
     const { deviceToken, bootstrapDeviceTokens } =
       state.remoteIngressPrincipal ||
@@ -162,7 +167,7 @@ export function createGatewayConnectDeviceTokenPreparation(
             issueToTrustedProxyCliUi:
               configSnapshot.gateway?.auth?.trustedProxy?.narrowToDeviceGrant === true &&
               !context.hasBrowserOriginHeader,
-            isIssuanceCurrent: isSubjectCurrent,
+            isIssuanceCurrent,
           });
 
     // A token issued over the OpenClaw ID tunnel belongs to the device key that obtained it.

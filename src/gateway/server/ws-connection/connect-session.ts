@@ -88,6 +88,7 @@ export async function attachAuthenticatedGatewayConnect(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
 ): Promise<void> {
+  state.assertDeviceIdentityCurrent?.();
   if (state.publicationTransport) {
     await attachPublicationTransport(context, state);
     return;
@@ -595,6 +596,7 @@ export async function attachAuthenticatedGatewayConnect(
   prepareGatewayRecipientProfile(nextClient, {
     identity: remoteIngressPrincipal?.preparedSessionProfile ?? preparedProfile?.recipient,
   });
+  state.assertDeviceIdentityCurrent?.();
   if (!setClient(nextClient)) {
     await releasePendingNodePairingCleanup();
     setCloseCause("connect-aborted-before-register", {

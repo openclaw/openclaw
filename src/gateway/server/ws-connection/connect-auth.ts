@@ -13,6 +13,7 @@ import {
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
 import { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { prepareGatewayIdentityProfile } from "../../bridge87-device-auth.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -364,7 +365,8 @@ async function authenticateGatewayConnectCore(
     return undefined;
   }
   let devicePublicKey: string | null = null;
-  let deviceAuthPayloadVersion: "v2" | "v3" | null = null;
+  let deviceAuthPayloadVersion: "v2" | "v3" | "v4" | null = null;
+  let assertDeviceIdentityCurrent: (() => void) | undefined;
   if (device) {
     const rejectDeviceAuthInvalid = async (reason: string, message: string): Promise<undefined> => {
       emitGatewayAuthSecurityEvent({
@@ -411,7 +413,10 @@ async function authenticateGatewayConnectCore(
     if (providedNonce !== context.handler.connectNonce) {
       return await rejectDeviceAuthInvalid("device-nonce-mismatch", "device nonce mismatch");
     }
-    deviceAuthPayloadVersion = resolveDeviceSignaturePayloadVersion({
+    const identityProfile = await prepareGatewayIdentityProfile(connectParams, { host: requestHost ?? "", origin: requestOrigin, role, scopes });
+    if (!identityProfile) { return await rejectDeviceAuthInvalid("device-signature", "device identity profile invalid"); }
+    assertDeviceIdentityCurrent = identityProfile.assertCurrent;
+    deviceAuthPayloadVersion = identityProfile.version ?? resolveDeviceSignaturePayloadVersion({
       device,
       connectParams,
       role,
@@ -642,6 +647,7 @@ async function authenticateGatewayConnectCore(
     device,
     devicePublicKey,
     deviceAuthPayloadVersion,
+    assertDeviceIdentityCurrent,
     hasTokenAuth,
     hasPasswordAuth,
     bootstrapTokenCandidate,
