@@ -15,10 +15,10 @@ const enSessionOrganization = {
     actionRequiresOwnership: en.sessionsView.actionRequiresOwnership,
     removePreservedWorktreeTitle: "Remove worktree {branch}?",
     deletePreservedReasons: {
-      "owner-mismatch": "couldn’t verify that the workspace belongs to this session",
-      busy: "workspace is busy",
+      "owner-mismatch": "owned elsewhere",
+      busy: "live run or cleanup active",
       "foreign-lock": "foreign Git lock",
-      "snapshot-failed": "couldn’t save a recovery snapshot of the workspace",
+      "snapshot-failed": "OpenClaw could not create a safety snapshot",
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
@@ -222,8 +222,7 @@ const enSessionOrganization = {
     archiveGroupSessionOne: "1 session",
     archiveGroupSessionOther: "{count} sessions",
     archiveGroupEmpty: "There are no unarchived sessions in this group.",
-    archiveGroupListFailed:
-      "OpenClaw couldn’t load every session in this group, so it didn’t archive any. Choose Archive all again.",
+    archiveGroupListFailed: "Couldn’t load all sessions in the group. Try again.",
     automationPauseArchiveOne: "This session’s automations will pause.",
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
@@ -244,7 +243,7 @@ const enSessionOrganization = {
     archiveRunningSessionConfirm:
       "Active work in this session stops. Other sessions aren’t archived.",
     archiveTreeChanged:
-      "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
+      "The session tree changed. Nothing was archived. Open the menu and try again.",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",

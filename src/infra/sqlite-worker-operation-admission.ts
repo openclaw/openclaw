@@ -385,7 +385,6 @@ function createOperationAdmission(
               observedLocation,
             ),
           ),
-          "parent",
         );
         publishFacts(admissions);
       } catch (error) {

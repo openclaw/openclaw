@@ -260,11 +260,7 @@ export class ChatPaneComposerHandoff {
     );
     targetState.chatMessage = sourceState.chatMessage;
     const recall = activeChatInputRecall(sourceState);
-    targetState.chatInputRecall = recall && {
-      ...recall,
-      sessionKey: targetState.sessionKey,
-      pending: undefined,
-    };
+    targetState.chatInputRecall = recall && { ...recall, sessionKey: targetState.sessionKey };
     targetState.chatMentions = sourceState.chatMentions;
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;

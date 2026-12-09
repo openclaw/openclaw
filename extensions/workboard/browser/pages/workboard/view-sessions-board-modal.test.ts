@@ -83,7 +83,6 @@ it("accepts padded board and column text up to each trimmed limit", async () => 
   form.requestSubmit();
   await vi.advanceTimersByTimeAsync(0);
   expect(form.querySelector('[role="alert"]')?.textContent).toContain("column label");
-  expect(page.activeNotices()).toEqual([]);
   expect(page.request.mock.calls.map(([method]) => method)).not.toContain(
     "workboard.boards.upsert",
   );

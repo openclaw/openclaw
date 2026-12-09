@@ -533,7 +533,7 @@ describe("session organizer destructive confirmations", () => {
     await pending;
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
-      message: "Managed worktrees:\nfeature — workspace is busy",
+      message: "Managed worktrees:\nfeature — live run or cleanup active",
     });
   });
 
@@ -610,7 +610,9 @@ describe("session organizer destructive confirmations", () => {
       })),
     );
     expectError(h, retryError);
-    expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nopenclaw/busy — workspace is busy");
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Managed worktrees:\nopenclaw/busy — live run or cleanup active",
+    );
     alertSpy.mockRestore();
   });
 
@@ -691,7 +693,7 @@ describe("session organizer destructive confirmations", () => {
       await answer();
       const worktreeActions = await waitForConfirmDialogActions();
       expect(document.body.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-        "Session needs attention: couldn’t save a recovery snapshot of the workspace.",
+        "OpenClaw could not create a safety snapshot",
       );
       answerConfirmDialog(worktreeActions, "confirm");
       await pending;

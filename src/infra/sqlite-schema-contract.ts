@@ -46,8 +46,6 @@ import {
   readSqlToken,
 } from "./sqlite-schema-sql.js";
 
-export { readSqliteSchemaCookie } from "./sqlite-pinned-read-snapshot.js";
-
 export type { SqliteSchemaCompatibility, SqliteSchemaIssue } from "./sqlite-schema-issues.js";
 
 type SqliteSchemaContract = ReadonlyMap<string, SqliteTableContract>;
@@ -536,7 +534,7 @@ function normalizeColumns(columns: readonly SqliteColumnCatalog[]) {
     .map(({ cid: _cid, name, type, dflt_value, ...column }) => ({
       ...column,
       name: normalizeSqlIdentifier(name),
-      type: column.hidden === 1 ? "" : type.toUpperCase(),
+      type: type.toUpperCase(),
       dflt_value: dflt_value === null ? null : normalizeSqlWhitespace(dflt_value),
     }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
@@ -697,4 +695,8 @@ function collectSqliteIndexContract(
 
 function containsTrigger(triggers: readonly SqliteSchemaRow[], expected: SqliteSchemaRow): boolean {
   return triggers.some((trigger) => trigger.name === expected.name && trigger.sql === expected.sql);
+}
+
+export function readSqliteSchemaCookie(database: DatabaseSync) {
+  return database.prepare("PRAGMA schema_version").get()?.schema_version;
 }

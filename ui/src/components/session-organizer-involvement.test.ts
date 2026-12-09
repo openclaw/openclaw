@@ -35,11 +35,7 @@ it.each(["operator.sessions.read", "operator.read"])(
 );
 
 it.each([
-  {
-    name: "missing read scope",
-    scopes: ["operator.approvals"],
-    expectedReason: "You need read access to show or hide this session in Involving me.",
-  },
+  { name: "missing read scope", scopes: ["operator.approvals"] },
   { name: "unavailable method", methods: [] },
   { name: "disconnected Gateway", phase: "reconnecting" as const },
 ])("denies personal visibility for $name at presentation and dispatch", async (denied) => {
@@ -49,14 +45,9 @@ it.each([
     ...denied,
   });
   const row = sessionRow(1, { sharingRole: "viewer" });
-  const reason = sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })[
-    "toggle-involving-me"
-  ];
-  if (denied.expectedReason) {
-    expect(reason).toBe(denied.expectedReason);
-  } else {
-    expect(reason).toBeDefined();
-  }
+  expect(
+    sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })["toggle-involving-me"],
+  ).toBeDefined();
 
   await setSessionInvolvement(h.host, row, true, h.scope);
 

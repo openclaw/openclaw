@@ -163,6 +163,7 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
       <div class="model-providers__probe-summary">
         <SettingsStatus {...probeStatus(result)} />
       </div>
+      {result.error ? <div>{formatUiExternalText(result.error)}</div> : undefined}
       <For each={result.results}>
         {(target) => (
           <div class="model-providers__probe-target">
@@ -457,7 +458,6 @@ function ProviderActions(props: ProviderRowProps) {
           onClick={() =>
             props.onProbe(
               props.card.id,
-              providerName(props.card),
               props.card.credentialProviderIds.length
                 ? props.card.credentialProviderIds
                 : [props.card.id],

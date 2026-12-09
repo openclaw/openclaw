@@ -100,15 +100,11 @@ export function createAssistantTextStream(holdOutput: boolean) {
 }
 
 /** Preserve snapshot presence: an absent snapshot is not an empty item. */
-export function resolveAssistantTextInput(
-  data: unknown,
-  managedMediaUrls?: unknown,
-): AssistantTextInput | undefined {
+export function resolveAssistantTextInput(data: unknown): AssistantTextInput | undefined {
   const record = asOptionalObjectRecord(data);
   if (!record || (typeof record.text !== "string" && typeof record.delta !== "string")) {
     return undefined;
   }
-  const urls = managedMediaUrls ?? record.managedMediaUrls;
   return {
     text: typeof record.text === "string" ? record.text : undefined,
     delta: typeof record.delta === "string" ? record.delta : undefined,
@@ -119,9 +115,13 @@ export function resolveAssistantTextInput(
         : undefined,
     replace: record.replace === true,
     replaceable: record.replaceable === true,
-    managedMediaUrls: Array.isArray(urls)
-      ? urls.filter((url): url is string => typeof url === "string")
-      : undefined,
+    ...(Array.isArray(record.managedMediaUrls)
+      ? {
+          managedMediaUrls: record.managedMediaUrls.filter(
+            (url): url is string => typeof url === "string",
+          ),
+        }
+      : {}),
   };
 }
 
@@ -130,19 +130,18 @@ export function mergeAssistantText(
   previous: AssistantTextSnapshot,
   input: AssistantTextInput,
   unkeyed: "live" | "append-only",
-  itemId = input.itemId,
 ): AssistantTextSnapshot & {
   /** Present only when this merge proves an append to its input snapshot. */
   appendedText?: string;
 } {
   let scope = previous.scope;
-  if (!itemId) {
+  if (!input.itemId) {
     scope = undefined;
-  } else if (scope?.itemId !== itemId) {
+  } else if (scope?.itemId !== input.itemId) {
     // Only provisional stream replacements discard earlier items.
     const prefix = input.replace && input.replaceable ? "" : previous.text;
     scope = {
-      itemId,
+      itemId: input.itemId,
       prefix,
       boundaryNewlines: !prefix || prefix.endsWith("\n\n") ? 0 : prefix.endsWith("\n") ? 1 : 2,
       separatorLength: 0,

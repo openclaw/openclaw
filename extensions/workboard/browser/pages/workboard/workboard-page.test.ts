@@ -18,6 +18,7 @@ import {
   openBoardEditor,
   openSessionTab,
   openSessionButton,
+  visibleToast,
   sessionPicker,
 } from "./workboard-page.test-support.ts";
 
@@ -481,18 +482,17 @@ it("keeps failed metadata visible through card refreshes and recovers it with pa
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Initial card"));
   metadata.reject(new Error("Agent metadata temporarily unavailable"));
   await afterWorkboardUpdate(() =>
-    expect(page.activeNotices().map(({ message }) => message)).toEqual([
+    expect(visibleToast(page.container)?.textContent).toContain(
       "Agent metadata temporarily unavailable",
-    ]),
+    ),
   );
 
   page.cards([createWorkboardCard({ title: "Updated card", agentId: "main" })]);
   page.fixture.emit("plugin.workboard.changed", { epoch: "current", revision: 1 });
   await afterWorkboardUpdate(() => expect(page.container.textContent).toContain("Updated card"));
-  expect(page.activeNotices().map(({ message }) => message)).toEqual([
+  expect(visibleToast(page.container)?.textContent).toContain(
     "Agent metadata temporarily unavailable",
-  ]);
-  expect(page.fixture.host.ui.showToast).toHaveBeenCalledTimes(1);
+  );
   expect(
     page.container.querySelector('.workboard-card [role="img"][aria-label="Configured operator"]'),
   ).toBeNull();
@@ -507,7 +507,9 @@ it("keeps failed metadata visible through card refreshes and recovers it with pa
       ),
     ).not.toBeNull(),
   );
-  expect(page.activeNotices()).toEqual([]);
+  expect(visibleToast(page.container)?.textContent ?? "").not.toContain(
+    "Agent metadata temporarily unavailable",
+  );
   expect(page.container.textContent).toContain("Updated card");
   expect(page.request.mock.calls.filter(([method]) => method === "agents.list")).toHaveLength(2);
 });
@@ -531,16 +533,14 @@ it("shows independent metadata and linked-session failures together", async () =
   page.fixture.notify();
 
   await afterWorkboardUpdate(() => {
-    const message = page
-      .activeNotices()
-      .find(({ placement }) => placement === "background")?.message;
+    const message = visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
     expect(message).toContain("Agent metadata temporarily unavailable");
     expect(message).toContain("Linked session temporarily unavailable");
   });
 });
 
 it.each(["cards", "sessions"] as const)(
-  "reports each %s board save failure once without losing the draft",
+  "keeps one error in the %s board editor and prioritizes its save failure",
   async (kind) => {
     const page = mountPage({ boardId: "planning" });
     const failedSave = createDeferred<unknown>();
@@ -590,12 +590,18 @@ it.each(["cards", "sessions"] as const)(
     page.fixture.connection.connected = true;
     page.fixture.notify();
     const form = await openBoardEditor(page);
-    const actionErrors = () =>
-      page
-        .activeNotices()
-        .filter(({ placement }) => placement === "action")
-        .map(({ message }) => message);
-    expect(actionErrors()).toEqual([]);
+    const errorMessage = () => {
+      if (kind === "sessions") {
+        expect.soft(visibleToast(page.container)).toBeNull();
+        expect(form.querySelectorAll('[role="alert"]')).toHaveLength(1);
+        return form.querySelector('[role="alert"]')?.textContent;
+      }
+      expect(form.querySelector('[role="alert"]')).toBeNull();
+      return visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
+    };
+    await afterWorkboardUpdate(() => {
+      expect(errorMessage()).toBe("Agent metadata temporarily unavailable");
+    });
     const name = expectDefined(
       form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"),
       "board name",
@@ -611,19 +617,25 @@ it.each(["cards", "sessions"] as const)(
     });
     failedSave.reject(new Error("Board update denied"));
     await afterWorkboardUpdate(() => {
-      expect(actionErrors()).toEqual(["Board update denied"]);
+      expect(errorMessage()).toBe("Board update denied");
     });
     expect(name.value).toBe("Release planning");
+    if (kind === "cards") {
+      expectDefined(
+        visibleToast(page.container)?.querySelector<HTMLButtonElement>("button"),
+        "dismiss save error",
+      ).click();
+    }
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await afterWorkboardUpdate(() => {
       expect(saves).toBe(2);
       expect(name.disabled).toBe(true);
-      expect(actionErrors()).toEqual([]);
+      expect(errorMessage()).toBe("Agent metadata temporarily unavailable");
     });
     expect(name.value).toBe("Release planning");
     retriedSave.reject(new Error("Board update denied"));
     await afterWorkboardUpdate(() => {
-      expect(actionErrors()).toEqual(["Board update denied"]);
+      expect(errorMessage()).toBe("Board update denied");
     });
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     successfulSave.resolve({ board: { id: "planning", name: "Release planning" } });
@@ -720,7 +732,7 @@ it.each(["current first", "retired first"])(
       method === "workboard.cards.list" ? list() : request(method, params),
     );
     const refresh = () => requireButton(page.container, "Refresh");
-    const alert = () => page.activeNotices().find(({ severity }) => severity === "error")?.message;
+    const alert = () => visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent;
     page.fixture.connection.connected = true;
     page.fixture.notify();
     await afterWorkboardUpdate(() => refresh().click());
@@ -862,12 +874,8 @@ describe("selection reconciliation", () => {
       pending.reject(new Error("Save unavailable; retry this edit."));
       await afterWorkboardUpdate(() => {
         expect(page.workboard.state.draftSaving).toBe(false);
-        expect(page.activeNotices()).toContainEqual(
-          expect.objectContaining({
-            severity: "error",
-            placement: "action",
-            message: "Save unavailable; retry this edit.",
-          }),
+        expect(visibleToast(page.container)?.querySelector('[role="alert"]')?.textContent).toBe(
+          "Save unavailable; retry this edit.",
         );
       });
 
@@ -875,6 +883,9 @@ describe("selection reconciliation", () => {
       expect(pendingNotes).toBe("Keep these unsaved notes");
       expect(pendingBusy).toBe("true");
       expect(enabledControls).toHaveLength(0);
+      const toast = expectDefined(visibleToast(page.container), "retry guidance");
+      expect(toast.closest('[inert], [aria-hidden="true"]')).toBeNull();
+      expect(toast.closest("[data-test-dialog]")).toBe(form().closest("[data-test-dialog]"));
       expect(form().querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
         "Submitted task",
       );

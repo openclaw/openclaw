@@ -62,7 +62,7 @@ it("removes the native listener and stops delivery on dispose", () => {
   expect(listener).not.toHaveBeenCalled();
 });
 
-it("applies native drafts through the real Chat draft owner", async () => {
+it("applies native drafts through the real Chat draft owner", () => {
   const state: ChatInputHistoryState = {
     sessionKey: "s1",
     chatLoading: false,
@@ -70,7 +70,7 @@ it("applies native drafts through the real Chat draft owner", async () => {
     chatMessages: [],
     chatLocalInputHistoryBySession: { s1: [{ text: "previous input", ts: 1 }] },
   };
-  await handleChatInputHistoryKey(state, {
+  handleChatInputHistoryKey(state, {
     key: "ArrowUp",
     selectionStart: 0,
     selectionEnd: 0,

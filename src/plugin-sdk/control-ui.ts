@@ -348,16 +348,6 @@ export type ControlUiReplacement<S extends ControlUiSurface = ControlUiSurface> 
   };
 }[S];
 
-/** A transient, plain-text notice presented by the Control UI. */
-type ControlUiToast = {
-  message: string;
-  severity: "info" | "error";
-  /** Action results are centered; unsolicited background notices use the arrivals lane. */
-  placement: "action" | "background";
-  /** Optionally retire the notice when its result is superseded or recovered. */
-  signal?: AbortSignal;
-};
-
 export type ControlUiHost = {
   readonly apiVersion: 1;
   readonly pluginId: string;
@@ -440,8 +430,6 @@ export type ControlUiHost = {
     ) => string;
   };
   ui: {
-    /** Uses the host's announcement, placement, dismissal and timing policy. */
-    showToast: (toast: ControlUiToast) => void;
     /** Refresh contributions whose presentation depends on plugin-owned state. */
     invalidate: () => void;
     registerPage: (page: ControlUiPage) => ControlUiDisposer;

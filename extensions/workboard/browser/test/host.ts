@@ -113,7 +113,6 @@ export function createWorkboardTestHost() {
       },
     },
     ui: {
-      showToast: vi.fn(),
       invalidate: vi.fn(),
       registerPage: register("page"),
       registerNavigation: register("navigation"),

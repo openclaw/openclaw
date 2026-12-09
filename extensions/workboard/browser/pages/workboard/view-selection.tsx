@@ -3,6 +3,7 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { createMemo, Show } from "solid-js";
 import { Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
+import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -32,6 +33,7 @@ import { DraftChoices } from "./view-draft-choices.tsx";
 import {
   canMutate,
   formatPriorityLabel,
+  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -648,6 +650,10 @@ function SelectionDialogContent(props: { workboard: WorkboardProps; draft: Workb
           </button>
         </openclaw-modal-actions>
       </form>
+      <WorkboardErrorToast
+        owner={state()}
+        error={workboardErrorMessage(state(), props.workboard.pageError)}
+      />
     </Dialog>
   );
 }

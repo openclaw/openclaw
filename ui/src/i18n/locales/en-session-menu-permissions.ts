@@ -3,30 +3,29 @@ import { en } from "./en.ts";
 
 const catalog = {
   sessionsView: {
-    renamePermissionDenied: "You need write access to rename this session.",
-    iconPermissionDenied: "You need write access to change this session’s appearance.",
+    renamePermissionDenied: "You don’t have permission to rename this session.",
+    iconPermissionDenied: "You don’t have permission to change this session’s icon.",
     colorPermissionDenied: "You don’t have permission to change this session’s color.",
     communicationPermissionDenied:
-      "You need Gateway write access to change how this session exchanges messages with other sessions.",
-    promotePermissionDenied: "You need write access to move this session to the top level.",
-    readStatusPermissionDenied: "You need session write access to mark sessions as read or unread.",
+      "You don’t have permission to change this session’s communication settings.",
+    promotePermissionDenied: "You don’t have permission to move this session to the top level.",
+    readStatusPermissionDenied: "You don’t have permission to change the read status.",
     involvementPermissionDenied:
-      "You need read access to show or hide this session in Involving me.",
-    moveGroupPermissionDenied:
-      "You need Gateway write access to move sessions into or out of groups.",
+      "You don’t have permission to change whether this session involves you.",
+    moveGroupPermissionDenied: "You don’t have permission to move sessions to a group.",
     createGroupPermissionDenied: "You don’t have permission to create a group.",
-    archivePermissionDenied: "You need write access to archive this session.",
-    restorePermissionDenied: "You need write access to restore this session.",
-    archiveBatchPermissionDenied: "You need write access to archive the selected sessions.",
-    restoreBatchPermissionDenied: "You need write access to restore the selected sessions.",
-    snoozePermissionDenied: "You need write access to snooze this session.",
-    wakePermissionDenied: "You need write access to wake this session.",
+    archivePermissionDenied: "You don’t have permission to archive this session.",
+    restorePermissionDenied: "You don’t have permission to restore this session.",
+    archiveBatchPermissionDenied: "You don’t have permission to archive these sessions.",
+    restoreBatchPermissionDenied: "You don’t have permission to restore these sessions.",
+    snoozePermissionDenied: "You don’t have permission to snooze this session.",
+    wakePermissionDenied: "You don’t have permission to wake this session.",
     deletePermissionDenied: "You don’t have permission to delete this session.",
     deleteBatchPermissionDenied: "You don’t have permission to delete these sessions.",
     forkPermissionDenied:
       "You don’t have permission to fork this session or create a child session.",
-    stopWorkerPermissionDenied: "You need Gateway write access to stop this session on its device.",
-    assignPermissionDenied: "You need Gateway write access to assign this session.",
+    stopWorkerPermissionDenied: "You don’t have permission to stop this session on its device.",
+    assignPermissionDenied: "You don’t have permission to assign this session.",
   },
 } satisfies TranslationMap;
 

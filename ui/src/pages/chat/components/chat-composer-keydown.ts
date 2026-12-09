@@ -158,17 +158,7 @@ export function createComposerKeyDownHandler({
       if (handled) {
         state.editRevision += 1;
         event.preventDefault();
-        const revision = state.editRevision;
-        const key = event.key;
-        if (handled instanceof Promise) {
-          void handled.then((recalled) => {
-            if (recalled && state.editRevision === revision) {
-              restoreHistoryCaret(target, key);
-            }
-          });
-        } else {
-          restoreHistoryCaret(target, key);
-        }
+        restoreHistoryCaret(target, event.key);
         return;
       }
     }

@@ -249,19 +249,11 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
     expect(first.height).toBeCloseTo(compactHeight);
     expect(nextRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(first.bottom);
   });
-  // Focus traversal leaves a later row active. Measure the first two rows from the top.
-  find('input[type="search"]').focus({ preventScroll: true });
   container.style.width = "360px";
   await page.viewport(390, 844);
-  container.scrollTop = 0;
   await waitForSolid(() => {
-    const first = card(0);
-    const second = card(1);
-    expect(container.scrollTop).toBe(0);
-    expect(first).not.toBeNull();
-    expect(second).not.toBeNull();
-    expect(second.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      first.getBoundingClientRect().bottom,
+    expect(card(1).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      card(0).getBoundingClientRect().bottom,
     );
     expect(cards().length).toBeLessThan(100);
   });

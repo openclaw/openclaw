@@ -3,10 +3,21 @@ import {
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
-import { action, createOptimistic, createSignal, Show, For, onSettled } from "solid-js";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  Show,
+  Errored,
+  For,
+  Loading,
+  onSettled,
+} from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { AppearancePicker, Dialog } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
+import { WorkboardErrorToast, WorkboardToast } from "../../components/toast.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
 import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
@@ -107,7 +118,7 @@ export function BoardModal(props: {
   draft: BoardDraft;
   automation?: BoardAutomationState;
   pageError?: string | null;
-  onSaveError: (message?: string) => void;
+  toastOwner: object;
   client: GatewayBrowserClient | null;
   /** Session choices for a Sessions board's picked-session filter. */
   sessions: readonly SessionsScopeChoice[];
@@ -133,7 +144,8 @@ export function BoardModal(props: {
   let disposed = false;
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
-  const [validationError, setValidationError] = createSignal<string>();
+  const [completion, setCompletion] = createSignal<Promise<void>>();
+  const completed = createMemo(() => completion()?.then(() => null) ?? null);
   const presentSaving = action(function* (pending: Promise<void>) {
     setSaving(true);
     yield pending;
@@ -184,14 +196,13 @@ export function BoardModal(props: {
     );
   const fallbackValue = liveInputValue(() => columns().find((c) => c.fallback)?.id ?? "");
   const nameValue = liveInputValue(() => draft().name);
-  const persist = async (
-    initialDraft: BoardDraft,
-    client: GatewayBrowserClient,
-    sessions: WorkboardSessionsBoardSpec | undefined,
-  ) => {
+  const persist = async (initialDraft: BoardDraft, client: GatewayBrowserClient) => {
     busy = true;
     const isCurrent = () => !disposed && props.client === client;
     try {
+      const sessions = initialDraft.sessions
+        ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
+        : undefined;
       const input: Record<string, unknown> = { id: initialDraft.id };
       if (initialDraft.unlinkAutomation) {
         input.automationJobId = null;
@@ -267,7 +278,7 @@ export function BoardModal(props: {
       }
     } catch (error) {
       if (isCurrent()) {
-        props.onSaveError(formatUiError(error, t("workboard.unknownError")));
+        throw error;
       }
     } finally {
       busy = false;
@@ -277,24 +288,20 @@ export function BoardModal(props: {
     if (!props.client || !props.canWrite || busy || !draft().name.trim()) {
       return;
     }
-    setValidationError(undefined);
     const invalid = columns().find((c) => !c.label.trim() || !c.description.trim());
     if (invalid) {
       openDetail({ columnId: invalid.id, invalid: true }, addButton);
       return;
     }
-    props.onSaveError();
-    const initialDraft = draft();
-    let sessions: WorkboardSessionsBoardSpec | undefined;
-    try {
-      if (initialDraft.sessions) {
-        sessions = normalizeWorkboardSessionsBoardSpec(initialDraft.sessions);
-      }
-    } catch (error) {
-      void setValidationError(formatUiError(error, t("workboard.unknownError")));
-      return;
+    const pending = persist(draft(), props.client);
+    // A disconnected or disposed view must still consume its admitted write.
+    void pending.catch(() => undefined);
+    void setCompletion(pending);
+    // Publish the new outcome before the saving transition can hold it.
+    await Promise.resolve();
+    if (!disposed) {
+      await presentSaving(pending).catch(() => undefined);
     }
-    await presentSaving(persist(initialDraft, props.client, sessions));
   };
   return (
     <Dialog
@@ -617,11 +624,33 @@ export function BoardModal(props: {
             </Show>
           </div>
           <div class="workboard-board-draft__footer">
-            {(validationError() ?? props.pageError) && (
-              <div class="workboard-sessions__warning" role="alert">
-                {validationError() ?? props.pageError}
-              </div>
-            )}
+            {draft().sessions ? (
+              <Loading
+                on={completion()}
+                fallback={
+                  props.pageError && (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {props.pageError}
+                    </div>
+                  )
+                }
+              >
+                <Errored
+                  fallback={(error) => (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {formatUiError(error())}
+                    </div>
+                  )}
+                >
+                  {completed()}
+                  {props.pageError && (
+                    <div class="workboard-sessions__warning" role="alert">
+                      {props.pageError}
+                    </div>
+                  )}
+                </Errored>
+              </Loading>
+            ) : undefined}
             <openclaw-modal-actions
               class={phone() ? "oc-mobile-panel__capsule" : "workboard-modal__actions"}
               hidden={Boolean(detail())}
@@ -649,6 +678,27 @@ export function BoardModal(props: {
             </openclaw-modal-actions>
           </div>
         </form>
+        {!draft().sessions ? (
+          <Loading
+            on={completion()}
+            fallback={<WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />}
+          >
+            <Errored
+              fallback={(error) => (
+                <WorkboardToast
+                  owner={draft()}
+                  message={formatUiError(error())}
+                  key={completion()}
+                  tone="error"
+                  outcomeSource
+                />
+              )}
+            >
+              {completed()}
+              <WorkboardErrorToast owner={props.toastOwner} error={props.pageError} />
+            </Errored>
+          </Loading>
+        ) : undefined}
       </>
     </Dialog>
   );

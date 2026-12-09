@@ -239,3 +239,10 @@ export function statusButton(container: Element, label: string) {
     label,
   );
 }
+
+export function toast(container: Element) {
+  return expectDefined(
+    container.querySelector<HTMLElement>("openclaw-workboard-toast:not([hidden])"),
+    "openclaw-workboard-toast:not([hidden])",
+  );
+}

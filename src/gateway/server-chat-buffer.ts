@@ -3,7 +3,6 @@ import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import { mergeAssistantText, type AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import {
   capLiveAssistantText,
-  MAX_LIVE_CHAT_BUFFER_CHARS,
   type createLiveAssistantTextProjection,
 } from "./live-chat-projector.js";
 
@@ -25,7 +24,6 @@ export type ChatRunBufferState = {
   >;
   assistantScope?: AssistantTextSnapshot["scope"];
   assistantScopeOffset?: number;
-  assistantSnapshot?: string;
   assistantOccurrenceId?: string;
   managedMediaUrls?: Set<string>;
   display?: {
@@ -95,13 +93,13 @@ export const bufferVisibleText = (record: ChatRunBufferState) => {
 
 export const updateBuffer = (
   record: ChatRunBufferState,
-  input: BufferInput,
+  incoming: BufferInput,
   source?: AgentAssistantSourceReceipt,
-  appendBase?: string,
 ) => {
   const sourceId = source ? (source.itemId ??= randomUUID()) : undefined;
-  const scopeId = sourceId ?? input.itemId;
-  const itemId = sourceId ?? input.occurrenceId ?? scopeId;
+  const itemId = sourceId ?? incoming.occurrenceId ?? incoming.itemId;
+  // Embedded messages have their own merge scope; native occurrences share one.
+  const input = sourceId ? { ...incoming, itemId: sourceId } : incoming;
   const display = record.display;
   if (input.managedMediaUrls?.length) {
     const urls = (record.managedMediaUrls ??= new Set<string>());
@@ -116,15 +114,15 @@ export const updateBuffer = (
   if (source) {
     retireSource(record, source);
   }
+  const item = items.get(itemId) ?? {};
   const previousOccurrence = items.get(record.assistantOccurrenceId);
   const anonymous = itemId ? items.get(undefined) : undefined;
   if (anonymous) {
     items.set(Symbol("anonymous assistant interval"), anonymous);
     items.delete(undefined);
   }
+  const sameItem = input.itemId && input.itemId === record.assistantScope?.itemId;
   const retainedOffset = record.rawOffset ?? 0;
-  const oldScope = record.assistantScope;
-  const sameItem = scopeId !== undefined && scopeId === oldScope?.itemId;
   const previousEnd = retainedOffset + previous.length;
   const canAppendRawDelta =
     previous.length === 0 ||
@@ -133,57 +131,35 @@ export const updateBuffer = (
       previousOccurrence.end === previousEnd &&
       (previousOccurrence.start ?? previousEnd) < previousEnd);
   const oldScopeOffset = record.assistantScopeOffset;
-  const delta = input.delta ?? "";
-  const append =
-    previous.length + delta.length <= MAX_LIVE_CHAT_BUFFER_CHARS &&
-    (!scopeId ||
-      (sameItem &&
-        oldScope &&
-        previous.length - oldScope.prefix.length - oldScope.separatorLength >= 2)) &&
-    (input.text === undefined ||
-      (!input.replace &&
-        sameItem &&
-        retainedOffset === 0 &&
-        appendBase !== undefined &&
-        appendBase === record.assistantSnapshot &&
-        input.text.length === appendBase.length + delta.length &&
-        !/^[\uDC00-\uDFFF]/u.test(delta)));
-  const snapshot = append
-    ? undefined
-    : mergeAssistantText({ text: previous, scope: oldScope }, input, "live", scopeId);
-  const merged = snapshot
-    ? snapshot.text
-    : input.text !== undefined && !oldScope?.prefix && !oldScope?.separatorLength
-      ? input.text
-      : previous + delta;
-  const mergedScope = snapshot ? snapshot.scope : scopeId ? oldScope : undefined;
-  const appendedText = snapshot ? snapshot.appendedText : delta;
+  const snapshot = mergeAssistantText(
+    { text: previous, scope: record.assistantScope },
+    input,
+    "live",
+  );
   const resetSource =
-    (!itemId && appendedText === undefined) || (input.replace && input.replaceable && !sameItem);
+    (!itemId && snapshot.appendedText === undefined) ||
+    (input.replace && input.replaceable && !sameItem);
   const sourceOffset =
-    resetSource || (!scopeId && merged === input.text)
+    resetSource || (!input.itemId && snapshot.text === input.text)
       ? 0
       : sameItem &&
           input.text !== undefined &&
-          mergedScope &&
+          snapshot.scope &&
           oldScopeOffset !== undefined &&
           retainedOffset > oldScopeOffset
         ? Math.min(
             retainedOffset,
-            oldScopeOffset - mergedScope.prefix.length - mergedScope.separatorLength,
+            oldScopeOffset - snapshot.scope.prefix.length - snapshot.scope.separatorLength,
           )
         : retainedOffset;
-  const end = sourceOffset + merged.length;
-  const scopeOffset = mergedScope
+  const end = sourceOffset + snapshot.text.length;
+  const scopeOffset = snapshot.scope
     ? sameItem && input.text === undefined
       ? oldScopeOffset
-      : sourceOffset + mergedScope.prefix.length + mergedScope.separatorLength
+      : sourceOffset + snapshot.scope.prefix.length + snapshot.scope.separatorLength
     : undefined;
   let commonEnd = Math.min(retainedOffset, end);
-  if (
-    appendedText !== undefined ||
-    (mergedScope && mergedScope !== oldScope && mergedScope.prefix === previous)
-  ) {
+  if (snapshot.appendedText !== undefined) {
     commonEnd = previousEnd;
   } else {
     const limit = Math.min(previousEnd, end);
@@ -192,13 +168,13 @@ export const updateBuffer = (
     if (
       previous &&
       end >= previousEnd &&
-      merged.slice(retainedOffset - sourceOffset, previousEnd - sourceOffset) === previous
+      snapshot.text.slice(retainedOffset - sourceOffset, previousEnd - sourceOffset) === previous
     ) {
       commonEnd = previousEnd - 1;
     }
     while (commonEnd < limit) {
       const point = previous.codePointAt(commonEnd - retainedOffset);
-      if (point !== merged.codePointAt(commonEnd - sourceOffset)) {
+      if (point !== snapshot.text.codePointAt(commonEnd - sourceOffset)) {
         break;
       }
       commonEnd += point !== undefined && point > 0xffff ? 2 : 1;
@@ -222,10 +198,6 @@ export const updateBuffer = (
   const scope = sameItem
     ? (previousOccurrence?.scope ?? scopeOffset)
     : (scopeOffset ?? sourceOffset);
-  let item = items.get(itemId);
-  if (!item) {
-    items.set(itemId, (item = {}));
-  }
   const start = resetSource
     ? (scopeOffset ?? 0)
     : sameItem
@@ -234,28 +206,28 @@ export const updateBuffer = (
   item.start = start;
   item.end = end;
   item.scope = scope;
-  record.assistantScope = mergedScope;
+  items.set(itemId, item);
+  record.assistantScope = snapshot.scope;
   record.assistantScopeOffset = scopeOffset;
   record.assistantOccurrenceId = itemId;
-  const text = snapshot ? capLiveAssistantText(snapshot) : merged;
-  record.rawOffset = end - text.length;
-  record.assistantSnapshot = record.rawOffset === 0 && scopeId ? input.text : undefined;
+  const text = capLiveAssistantText(snapshot);
+  record.rawOffset = sourceOffset + snapshot.text.length - text.length;
   record.rawBuffer = text;
   if (display) {
     display.reset ||=
-      text.length !== merged.length ||
+      text.length !== snapshot.text.length ||
       input.replace === true ||
       replacing ||
       item.committed === true;
     display.pendingRawDelta =
-      appendedText !== undefined &&
+      snapshot.appendedText !== undefined &&
       display.pendingRawDelta !== null &&
       !display.reset &&
       canAppendRawDelta
-        ? (display.pendingRawDelta ?? "") + appendedText
+        ? (display.pendingRawDelta ?? "") + snapshot.appendedText
         : null;
   }
-  return text.length;
+  return text;
 };
 
 export const retireBuffer = (record: ChatRunBufferState, itemIds: readonly string[]) => {

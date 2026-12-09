@@ -78,7 +78,6 @@ export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly admitLifecyclePublication?: () => boolean;
   readonly assistantSource?: AgentAssistantSourceReceipt;
   readonly assistantProjection?: AgentAssistantProjection;
-  readonly assistantAppendBase?: string;
   readonly controlUiVisible?: boolean;
   readonly contextClaimId?: string;
   readonly deliverySessionKey?: string;

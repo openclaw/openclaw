@@ -42,10 +42,7 @@ export type ControlUiRootState =
   | { kind: "failed" }
   | { kind: "missing" };
 
-export type ReadyControlUiRoot = Extract<
-  ControlUiRootState,
-  { path: string; kind: "bundled" | "resolved" }
->;
+type ReadyRoot = Extract<ControlUiRootState, { path: string; kind: "bundled" | "resolved" }>;
 type PreparedRepresentation = { asset: ControlUiRootAsset; selected: ControlUiPreparedFile };
 type RootFiles = {
   controller: AbortController;
@@ -100,7 +97,7 @@ function sameFile(a: ControlUiPreparedFile, b: ControlUiPreparedFile): boolean {
 
 /** Bundled bytes belong to this root generation; custom roots only share concurrent reads. */
 export function readControlUiRootAsset(
-  root: ReadyControlUiRoot,
+  root: ReadyRoot,
   fileRel: string,
   readBody: boolean,
   encodings: readonly HttpRepresentationEncoding[] = ["identity"],

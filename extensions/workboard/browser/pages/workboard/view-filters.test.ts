@@ -17,6 +17,7 @@ import {
   textButton,
   filterPicker,
   statusButton,
+  toast,
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
@@ -35,13 +36,15 @@ describe("WorkboardView", () => {
       openTestPopover(requireButton(container, "Filters"));
       openTestPopover(requireButton(container, "Status: All work"));
       const resultContent =
-        ".workboard-empty-state[role=status], .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
+        ".workboard-empty-state, .workboard-column, .workboard-filter-option__count, .workboard-mobile-status__count";
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
       first.reject(new Error("Card inventory unavailable"));
       await loading;
       renderView({ client });
       expect.soft(container.querySelectorAll(resultContent)).toHaveLength(0);
-      expect(state.error).toBe("Card inventory unavailable");
+      await waitForFast(() =>
+        expect(toast(container)?.textContent).toContain("Card inventory unavailable"),
+      );
       expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
       const card = createWorkboardCard();
       client.request.mockResolvedValue({ cards: [card] });
@@ -78,15 +81,15 @@ describe("WorkboardView", () => {
     state.loading = false;
     state.lastRefreshError = "Card refresh unavailable";
     renderView();
-    expect(container.querySelector(".workboard-refresh")?.parentElement?.title).toBe(
-      "Refresh failed",
+    await waitForFast(() =>
+      expect(toast(container)?.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+        "Card refresh unavailable",
+      ),
     );
     expect(buttonByLabel(container, "Refresh")?.disabled).toBe(false);
     state.lastRefreshError = null;
     renderView();
-    expect(container.querySelector(".workboard-refresh")?.parentElement?.title).not.toBe(
-      "Refresh failed",
-    );
+    await waitForFast(() => expect(toast(container)?.querySelector('[role="alert"]')).toBeNull());
   });
 
   it("filters cards by multiple selected statuses from menu", () => {

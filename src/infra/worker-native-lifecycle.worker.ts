@@ -161,7 +161,9 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
       if (key === SQLITE_DATABASE_ADMISSIONS_KEY) {
         const admissions = readSqliteDatabaseAdmissions(value);
         if (admissions) {
-          databaseAdmissions.install(admissions, "bootstrap");
+          if (!databaseAdmissions.install(admissions)) {
+            databaseAdmissions.publish();
+          }
           continue;
         }
       }

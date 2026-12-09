@@ -58,9 +58,7 @@ describe("AppSidebar session delete access", () => {
       await waitForFast(() => expect(harness.deleteSession).toHaveBeenCalledOnce());
       await waitForFast(() => expect(alertSpy).toHaveBeenCalledOnce());
 
-      expect(alertSpy).toHaveBeenCalledWith(
-        "Managed worktrees:\nfeature — couldn’t verify that the workspace belongs to this session",
-      );
+      expect(alertSpy).toHaveBeenCalledWith("Managed worktrees:\nfeature — owned elsewhere");
 
       expect(request).not.toHaveBeenCalledWith("worktrees.remove", expect.anything());
     } finally {

@@ -11,7 +11,6 @@ export type EmbeddedAgentEvent = {
   stream: string;
   /** Internal callback facts; never included in publicly emitted event data. */
   transcriptStart?: PreparedReplyTranscriptStart | null;
-  assistantAppendBase?: string;
   data: Record<string, unknown> &
     Omit<Partial<AgentCommandOutputEventFields>, "phase" | "status"> & {
       phase?: string;

@@ -18,47 +18,6 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel", "unavailable"])(
-  "recovers capped prompts without replacing a newer draft: %s",
-  async (action) => {
-    const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
-    const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
-    const { state } = createNativeShowEarlierPane(vi.fn(() => response.promise));
-    state.connected = true;
-    state.currentSessionId = "saved-session";
-    state.chatMessage = "Unsent draft";
-    state.chatMessages = [
-      {
-        role: "user",
-        content: [{ type: "text", text: full.slice(0, 8_000) }],
-        __openclaw: { id: "long-prompt", truncated: true },
-      },
-    ];
-    const pending = state.handleChatInputHistoryKey(keyInput("ArrowUp"));
-    expect(state.chatMessage).toBe("Unsent draft");
-    if (action === "edit") {
-      state.handleChatDraftChange("New draft");
-    } else if (action === "cancel") {
-      await state.handleChatInputHistoryKey(keyInput("ArrowDown", state.chatMessage.length));
-    }
-    response.resolve({
-      ok: action !== "unavailable",
-      message: { role: "user", content: [{ type: "text", text: full }] },
-    });
-    expect(await pending).toBe(action === "recall");
-    expect(state.chatMessage).toBe(
-      action === "recall" ? full : action === "edit" ? "New draft" : "Unsent draft",
-    );
-    if (action === "recall") {
-      await state.handleChatInputHistoryKey(keyInput("ArrowDown", full.length));
-      expect(state.chatMessage).toBe("Unsent draft");
-    }
-    if (action === "unavailable") {
-      expect(state.chatError).toMatch(/full prompt.*draft.*ArrowUp/u);
-    }
-  },
-);
-
 it("bounds recall by users and refreshes only after leaving a round", async () => {
   const seqs = Array.from({ length: 204 }, (_, i) => i + 1);
   const request = vi.fn(async () => ({
@@ -119,7 +78,7 @@ it.each(["original", "replacement", "unavailable"])(
     const { state: dock } = createNativeShowEarlierPane(vi.fn(), 1);
     dock.currentSessionId = "original";
     dock.chatMessage = "Unsent Home follow-up.";
-    await handleChatInputHistoryKey(dock, keyInput("ArrowUp"));
+    handleChatInputHistoryKey(dock, keyInput("ArrowUp"));
     state.chatMessage = dock.chatMessage;
     state.chatInputRecall = dock.chatInputRecall;
     await loadChatHistory(state, { deferBranches: true });
@@ -152,17 +111,17 @@ it("keeps drafts across refreshes, not transcript replacements", async () => {
     handleChatInputHistoryKey(state, keyInput(key));
   await refresh();
   state.chatMessage = "Keep my unsent draft";
-  await press("ArrowUp");
+  press("ArrowUp");
   expect(state.chatMessage).toBe("message 1");
   await refresh();
-  await press("ArrowDown");
+  press("ArrowDown");
   expect(state.chatMessage).toBe("Keep my unsent draft");
-  await press("ArrowUp");
+  press("ArrowUp");
   expect(state.chatMessage).toBe("message 3");
   await refresh();
-  await press("ArrowDown");
+  press("ArrowDown");
   expect(state.chatMessage).toBe("Keep my unsent draft");
-  await press("ArrowUp");
+  press("ArrowUp");
   await refresh();
   expect(press("ArrowDown")).toBe(false);
 });

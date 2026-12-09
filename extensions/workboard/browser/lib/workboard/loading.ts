@@ -15,7 +15,6 @@ import {
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
-  source?: WorkboardRefreshSource;
   force?: boolean;
   more?: boolean;
   refreshDiagnostics?: boolean;
@@ -61,7 +60,6 @@ async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean>
       : result;
   }
   runtime.loadClient = client;
-  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
   state.loadAttempted = true;
   state.loading = true;
   if (!params.preserveError) {
@@ -216,7 +214,6 @@ export async function refreshWorkboard(
   return await loadWorkboard({
     host: params.host,
     client: params.client,
-    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
     includeCardId: params.includeCardId,

@@ -102,9 +102,7 @@ export function openEngineStore(ref: {
     }
     ref.prepareAnchor();
     databaseEngineAdapters.sqlite.schema.bootstrap({ ...ref, input: ref.input }, anchor);
-    if (!known || !getSqliteDatabaseAdmission(anchor, admissionKey, { existingOnly: true })) {
-      publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
-    }
+    publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
     return databaseEngineAdapters.sqlite.openConnection({ ...ref, input: ref.input });
   }
   if (known?.engine === "sqlite") {

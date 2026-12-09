@@ -7,7 +7,6 @@ import { isControlUiFocusPath } from "@openclaw/session-url-contract";
 import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
 import { resolveAvatarMime } from "../shared/avatar-policy.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import {
@@ -52,11 +51,7 @@ import {
 } from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
-import {
-  readControlUiRootAsset,
-  type ControlUiRootState,
-  type ReadyControlUiRoot,
-} from "./server-control-ui-root.js";
+import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
 import { isTerminalConfigEnabled } from "./terminal/enabled.js";
 
 const ROOT_PREFIX = "/";
@@ -228,29 +223,6 @@ function isSafeRelativePath(relPath: string) {
   );
 }
 
-async function readTrialReleaseAsset(
-  root: ReadyControlUiRoot,
-  fileRel: string,
-  readBody: boolean,
-  encodings: readonly HttpRepresentationEncoding[],
-) {
-  const { readTrial, resolvePrefix } = await import("../update/store.js");
-  const trial = await readTrial().catch(() => null);
-  for (const release of trial ? [trial.target, trial.previous] : []) {
-    const uiRoot = path.join(path.resolve(resolvePrefix(), release), "dist", "control-ui");
-    const realPath = await fs.promises.realpath(uiRoot).catch(() => null);
-    if (!realPath || realPath === root.realPath) {
-      continue;
-    }
-    const source = { kind: "bundled" as const, path: uiRoot, realPath };
-    const asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
-    if (asset) {
-      return { source, asset };
-    }
-  }
-  return undefined;
-}
-
 export async function handleControlUiHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -418,15 +390,7 @@ export async function handleControlUiHttpRequest(
     // of the immutable cache policy used by fingerprinted assets.
     precompressed: fingerprintedAsset || (isBundledRoot && fileRel === "sw.js"),
   });
-  let source = rootState;
-  let asset = await readControlUiRootAsset(source, fileRel, readBody, encodings);
-  const sibling =
-    !asset && fingerprintedAsset
-      ? await readTrialReleaseAsset(rootState, fileRel, readBody, encodings)
-      : undefined;
-  if (sibling) {
-    ({ source, asset } = sibling);
-  }
+  let asset = await readControlUiRootAsset(rootState, fileRel, readBody, encodings);
   if (!asset) {
     // Missing assets stay 404; dotted routes can still use the SPA document.
     if (isControlUiStaticAssetExtension(path.extname(fileRel).toLowerCase())) {
@@ -506,7 +470,7 @@ export async function handleControlUiHttpRequest(
     ) {
       return true;
     }
-    asset = await readControlUiRootAsset(source, fileRel, true, encodings);
+    asset = await readControlUiRootAsset(rootState, fileRel, true, encodings);
   }
   if (!opts?.onUnavailableDocument?.()) {
     respondControlUiNotFound(res);

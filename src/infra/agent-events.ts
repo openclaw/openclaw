@@ -334,12 +334,9 @@ function recordExecutionActivity(
   }
 }
 
-type AgentEventInput = Omit<AgentEventPayload, "seq" | "ts"> &
-  Pick<AgentEventRuntimePayload, "assistantAppendBase">;
-
 function enrichAgentEvent(
   state: AgentEventState,
-  event: AgentEventInput,
+  event: Omit<AgentEventPayload, "seq" | "ts">,
   claimId?: string,
   expectedContext?: AgentRunContext,
   reservedPublication?: symbol,
@@ -480,11 +477,6 @@ function enrichAgentEvent(
   Object.defineProperty(enriched, "assistantSource", metadata);
   metadata.value = assistantProjection;
   Object.defineProperty(enriched, "assistantProjection", metadata);
-  if ("assistantAppendBase" in event) {
-    metadata.value = event.assistantAppendBase;
-    metadata.writable = metadata.configurable = false;
-    Object.defineProperty(enriched, "assistantAppendBase", metadata);
-  }
   if (
     context?.execSourceRunId &&
     event.stream === "lifecycle" &&
@@ -523,7 +515,7 @@ function enrichAgentEvent(
 }
 
 function dispatchAgentEvent(
-  event: AgentEventInput,
+  event: Omit<AgentEventPayload, "seq" | "ts">,
   claimId?: string,
   expectedContext?: AgentRunContext,
   reservedPublication?: symbol,
@@ -602,7 +594,7 @@ function dispatchAgentEvent(
 }
 
 /** Emits an event only when its run ownership is still current. */
-export function emitAgentEventIfCurrent(event: AgentEventInput): boolean {
+export function emitAgentEventIfCurrent(event: Omit<AgentEventPayload, "seq" | "ts">): boolean {
   return dispatchAgentEvent(event);
 }
 
@@ -644,7 +636,7 @@ export function emitAgentRunOutputTokens(params: {
 }
 
 /** Emits an agent event after assigning per-run sequence, timestamp, and context metadata. */
-export function emitAgentEvent(event: AgentEventInput) {
+export function emitAgentEvent(event: Omit<AgentEventPayload, "seq" | "ts">) {
   emitAgentEventIfCurrent(event);
 }
 

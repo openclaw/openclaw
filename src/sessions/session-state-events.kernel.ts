@@ -289,6 +289,7 @@ function writeMaterialCursors(db: EngineConnection, writes: readonly MaterialCur
         ),
     );
   }
+  publishSqliteDatabaseAdmission(db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
 }
 
 const SESSION_STATE_OCCURRED_AT_MAX_SKEW_MS = 24 * 60 * 60_000;
@@ -379,7 +380,6 @@ export function recordSessionStateEventsInDatabase(
           )
         : undefined;
     const writes: MaterialCursorWrite[] | undefined = cursors ? [] : undefined;
-    let wroteMaterialCursor = false;
     for (const watcherSessionKey of watcherSessionKeys) {
       if (input.kind === "child_spawned") {
         upsertSeedCursor({
@@ -406,7 +406,6 @@ export function recordSessionStateEventsInDatabase(
         now,
       });
       if (write) {
-        wroteMaterialCursor = true;
         if (writes) {
           writes.push(write);
         } else {
@@ -418,9 +417,6 @@ export function recordSessionStateEventsInDatabase(
     }
     if (writes) {
       writeMaterialCursors(db, writes);
-    }
-    if (wroteMaterialCursor && registeredWatcherKeys.length === 0) {
-      publishSqliteDatabaseAdmission(db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
     }
   }
   const finalHeads = [...heads.values()];
