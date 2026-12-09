@@ -2623,7 +2623,7 @@ function Main {
     $refreshResults = @(Refresh-GatewayServiceIfLoaded)
     if ($hadNpmOwner) {
         if (-not (Test-BooleanSuccessResult -Results $refreshResults)) {
-            Write-Host "[!] Gateway service could not be refreshed; keeping the previous npm install." -ForegroundColor Yellow
+            Write-Host "[!] Gateway service could not be refreshed; keeping the previous npm install. Run 'openclaw gateway status --no-probe' to inspect it, then rerun this installer. Leave disabled tasks disabled." -ForegroundColor Yellow
             Fail-Install
             return
         }
