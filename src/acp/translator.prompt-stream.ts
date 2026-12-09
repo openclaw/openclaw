@@ -756,17 +756,21 @@ export class AcpTranslatorPromptStream {
                 (type === "tool_result" || type === "toolresult") &&
                 (starts.has(id) || pending.toolCalls?.has(id))
               ) {
+                const blockMetadata = asRecord(block["__openclaw"]);
+                const omitted =
+                  blockMetadata.truncated === true && blockMetadata.reason === "oversized";
+                const content = omitted ? undefined : block.content;
                 results.set(id, {
                   order: order++,
                   data: {
                     phase: "result",
                     toolCallId: id,
                     isError: block.is_error === true || block.isError === true,
-                    outputTruncated: asRecord(message["__openclaw"]).truncated === true,
+                    outputTruncated: omitted || asRecord(message["__openclaw"]).truncated === true,
                     result:
-                      type === "tool_result" && !Array.isArray(block.content)
-                        ? block.content
-                        : { content: block.content, details: block.details },
+                      type === "tool_result" && !Array.isArray(content)
+                        ? content
+                        : { content, details: block.details },
                   },
                 });
               }

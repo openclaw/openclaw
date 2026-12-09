@@ -216,7 +216,7 @@ export class AcpTranslatorAgentEvents {
                 ...(content ?? []),
                 {
                   type: "content",
-                  content: { type: "text", text: "Only part of the output is available." },
+                  content: { type: "text", text: "The full output is unavailable." },
                 },
               ]
             : content,

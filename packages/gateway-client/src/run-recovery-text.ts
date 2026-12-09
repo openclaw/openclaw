@@ -1,4 +1,5 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "./protocol-request.js";
 
 export type RecoveryRequest = (
   method: string,
@@ -139,7 +140,7 @@ export async function recoverTerminalReply(params: {
               signal,
             );
           } catch (error) {
-            if (needsFullMessage || signal.aborted) {
+            if (needsFullMessage || signal.aborted || !isGatewayProtocolResponseError(error)) {
               throw error;
             }
           }

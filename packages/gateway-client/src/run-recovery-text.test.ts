@@ -49,9 +49,10 @@ it("recovers native tool results across pages back to the submitted prompt", asy
     second,
     human: { ...user("User text"), __openclaw: { runId: "run", id: "human" } },
   };
+  const lookup = vi.fn((id: unknown) => ({ ok: true, message: originals[String(id)] }));
   const request: RecoveryRequest = async (method, { offset, messageId }) =>
     method === "chat.message.get"
-      ? { ok: true, message: originals[String(messageId)] }
+      ? lookup(messageId)
       : {
           sessionId: "session",
           messages:
@@ -62,7 +63,7 @@ it("recovers native tool results across pages back to the submitted prompt", asy
           nextOffset: 200,
         };
   const onMessage = vi.fn();
-  await expect(
+  const replay = () =>
     recoverTerminalReply({
       runId: "run",
       scope,
@@ -70,9 +71,13 @@ it("recovers native tool results across pages back to the submitted prompt", asy
       request,
       signal: new AbortController().signal,
       onMessage,
-    }),
-  ).resolves.toEqual({ outputText: "Finished." });
+    });
+  await expect(replay()).resolves.toEqual({ outputText: "Finished." });
   expect(onMessage.mock.calls).toEqual([[fullFirst], [second], [answer]]);
+  lookup.mockImplementationOnce(() => {
+    throw new Error("gateway closed (1006): connection lost");
+  });
+  await expect(replay()).resolves.toEqual({ unavailable: "history-request-failed" });
 });
 
 it.each(["answer", "other"])("requires the matching full occurrence (%s)", async (id) => {
