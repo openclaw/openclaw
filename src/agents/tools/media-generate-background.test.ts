@@ -43,6 +43,7 @@ const announce = announceDeliveryMocks.deliverSubagentAnnouncement;
 const mediaTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 vi.mock("../subagents/announce/subagent-announce-delivery.js", () => announceDeliveryMocks);
+// mock-isolation: Keep the session database outside this routing fixture.
 vi.mock("../../config/sessions/session-transcript-hydration.js", () => ({
   prepareSessionTranscriptHydration: () => ({
     readRecentActiveEvents: async () => transcriptMocks.events,

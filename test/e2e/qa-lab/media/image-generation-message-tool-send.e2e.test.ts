@@ -71,9 +71,7 @@ describe("image generation after a message-tool send", () => {
     expect(media(), `${summary()}\n${logs.slice(-4000)}`).toHaveLength(1);
     expect(media()[0]?.text ?? "", summary()).toContain(CAPTION);
     expect(
-      outbound().filter(
-        (message) => message.isError === true || /⚠️/u.test(String(message.text ?? "")),
-      ),
+      outbound().filter((message) => message.isError === true || /⚠️/u.test(message.text ?? "")),
       summary(),
     ).toHaveLength(0);
   }, 240_000);

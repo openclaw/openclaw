@@ -150,7 +150,8 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
   },
   handleAction: async (context) => {
     const { action, cfg, accountId, params } = context;
-    const account = resolveQaChannelAccount({ cfg: cfg as CoreConfig, accountId });
+    const coreCfg = cfg as CoreConfig;
+    const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
     const baseUrl = account.baseUrl;
     // These aliases shipped before QA adopted the shared message-action fields.
     // Canonical fields win while direct API consumers retain compatibility.
@@ -190,7 +191,7 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         );
         if (mediaUrls.length > 0) {
           const sent = await sendQaChannelMediaBatch({
-            cfg: cfg as CoreConfig,
+            cfg: coreCfg,
             accountId: account.accountId,
             to,
             text,
