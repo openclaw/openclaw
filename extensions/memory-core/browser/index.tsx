@@ -12,6 +12,10 @@ import { memoriesView } from "./memories.tsx";
 import { createMemoryOverview, type MemoryOverviewStatus } from "./overview.tsx";
 
 export const pluginId = "memory-core";
+type StatusAction =
+  | { kind: "refresh" }
+  | { kind: "probe"; beforeResult: (payload: DoctorMemoryStatusPayload | null) => void };
+
 export const settingsViews: readonly ControlUiSettingsView[] = [
   {
     placement: { section: "memory", panel: "overview" },
@@ -19,15 +23,15 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
       void loadMessages(context.props.locale);
       let current = context.props;
       let active = true;
-      let request: object | undefined;
+      let request: { action?: StatusAction["kind"] } | undefined;
       const [snapshot, setSnapshot] = createSignal(current, { ownedWrite: true });
       const [read, setRead] = createSignal<
-        | { kind: "loading" }
+        | { kind: "loading"; action?: StatusAction["kind"] }
         | { kind: "error"; error: unknown }
         | {
             kind: "ready";
             payload: DoctorMemoryStatusPayload;
-            revalidate?: "refresh" | "probe";
+            action?: StatusAction["kind"];
           }
       >({ kind: "loading" }, { ownedWrite: true });
       const scope = (value: ControlUiSettingsSnapshot) =>
@@ -41,7 +45,7 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           value.routeIntent,
         ]);
 
-      function load(revalidate?: "refresh" | "probe") {
+      function load(action?: StatusAction) {
         if (!active || context.signal.aborted) {
           return;
         }
@@ -50,27 +54,38 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           setRead({ kind: "loading" });
           return;
         }
-        const pending = {};
+        if (action && (request?.action === "probe" || request?.action === action.kind)) {
+          return;
+        }
+        const pending = { action: action?.kind };
         request = pending;
         const isCurrent = () => active && request === pending && !context.signal.aborted;
         setRead((previous) =>
-          revalidate && previous.kind === "ready"
-            ? { kind: "ready", payload: previous.payload, revalidate }
-            : { kind: "loading" },
+          action && previous.kind === "ready"
+            ? { kind: "ready", payload: previous.payload, action: action.kind }
+            : { kind: "loading", action: action?.kind },
         );
         context
           .request<DoctorMemoryStatusPayload>("doctor.memory.status", {
             agentId: current.agentId,
-            ...(revalidate === "probe" ? { probe: true } : {}),
+            ...(action?.kind === "probe" ? { probe: true } : {}),
           })
           .then(
             (payload) => {
               if (isCurrent()) {
+                if (action?.kind === "probe") {
+                  action.beforeResult(payload);
+                }
+                request = undefined;
                 setRead({ kind: "ready", payload });
               }
             },
             (error: unknown) => {
               if (isCurrent()) {
+                if (action?.kind === "probe") {
+                  action.beforeResult(null);
+                }
+                request = undefined;
                 setRead({ kind: "error", error });
               }
             },
@@ -103,7 +118,7 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
         });
         const pending = () => {
           const result = read();
-          return result.kind === "ready" ? result.revalidate : undefined;
+          return result.kind === "error" ? undefined : result.action;
         };
         return (
           <MemoryOverview
@@ -117,12 +132,12 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
                 return;
               }
               if (current.agentId) {
-                load(status().kind === "ready" ? "refresh" : undefined);
+                load({ kind: "refresh" });
               } else {
                 context.refreshAgents();
               }
             }}
-            onProbeEmbeddings={() => load("probe")}
+            onProbeEmbeddings={(beforeResult) => load({ kind: "probe", beforeResult })}
             onNavigate={context.navigate}
           />
         );

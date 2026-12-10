@@ -113,6 +113,49 @@ suite.define(() => {
     });
   });
 
+  it("keeps keyboard focus in the settings field after completing an edit", async () => {
+    await withPage(async ({ page }) => {
+      const { gateway, connection } = await openConnection(page, "token");
+      const browser = settingsSection(page, "Browser");
+      const url = field(connection, "Gateway URL");
+      const session = field(browser, "Default session");
+      const originalUrl = await url.inputValue();
+      const originalSession = await session.inputValue();
+      const socketCount = await gateway.getSocketCount();
+
+      await url.fill("wss://regional-gateway.example.test");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      const discardConnection = button(connection, "Discard changes");
+      expect(await discardConnection.evaluate((element) => element.matches(":focus"))).toBe(true);
+      await page.keyboard.press("Enter");
+      await discardConnection.waitFor({ state: "hidden" });
+      expect(await url.evaluate((element) => element.matches(":focus"))).toBe(true);
+      expect(await url.inputValue()).toBe(originalUrl);
+
+      await session.fill("agent:main:dropped-draft");
+      await page.keyboard.press("Tab");
+      const discardSession = button(browser, "Discard changes");
+      expect(await discardSession.evaluate((element) => element.matches(":focus"))).toBe(true);
+      await page.keyboard.press("Enter");
+      await discardSession.waitFor({ state: "hidden" });
+      expect(await session.evaluate((element) => element.matches(":focus"))).toBe(true);
+      expect(await session.inputValue()).toBe(originalSession);
+
+      await session.fill("agent:main:retained-draft");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      const save = button(browser, "Save");
+      expect(await save.evaluate((element) => element.matches(":focus"))).toBe(true);
+      await page.keyboard.press("Enter");
+      await save.waitFor({ state: "hidden" });
+      expect(await session.evaluate((element) => element.matches(":focus"))).toBe(true);
+      expect(await session.inputValue()).toBe("agent:main:retained-draft");
+      expect(await gateway.getSocketCount()).toBe(socketCount);
+    });
+  });
+
   it("switches Gateway targets while the original connection is still retrying", async () => {
     await withPage(async ({ page }) => {
       const { gateway, connection } = await openConnection(page, "token");

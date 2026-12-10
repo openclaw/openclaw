@@ -172,28 +172,33 @@ function ConfigBody(props: {
     </>
   );
   const config = createMemo(() => ({ ...props.config, renderSection, sectionPrelude: prelude }));
-  const editor = (section: string, label: string, schema = config().schema) => (
-    <Config
-      {...config()}
-      schema={schema}
-      uiHints={
-        section === "talk"
-          ? {
-              ...config().uiHints,
-              "talk.realtime.speakerVoiceId": {
-                ...config().uiHints["talk.realtime.speakerVoiceId"],
-                advanced: false,
-              },
-            }
-          : config().uiHints
-      }
-      activeSection={section}
-      activeSubsection={null}
-      showModeToggle={false}
-      embeddedEditor
-      navRootLabel={label}
-    />
-  );
+  const EmbeddedEditor = (editor: { section: "memory" | "talk"; label: string }) => {
+    const schema = createMemo(() =>
+      (editor.section === "talk" ? talkSettingsSchema : memorySettingsSchema)(config().schema),
+    );
+    return (
+      <Config
+        {...config()}
+        schema={schema()}
+        uiHints={
+          editor.section === "talk"
+            ? {
+                ...config().uiHints,
+                "talk.realtime.speakerVoiceId": {
+                  ...config().uiHints["talk.realtime.speakerVoiceId"],
+                  advanced: false,
+                },
+              }
+            : config().uiHints
+        }
+        activeSection={editor.section}
+        activeSubsection={null}
+        showModeToggle={false}
+        embeddedEditor
+        navRootLabel={editor.label}
+      />
+    );
+  };
   return (
     <>
       <Show when={props.pageId === "updates"}>
@@ -217,9 +222,7 @@ function ConfigBody(props: {
           memoryImportHref={pathForRoute("memory-import", context().basePath)}
           routeData={props.routeData}
           admittedRoute={props.state.admittedRoute}
-          buildEditor={() =>
-            editor("memory", t("tabs.memory"), memorySettingsSchema(config().schema))
-          }
+          buildEditor={() => <EmbeddedEditor section="memory" label={t("tabs.memory")} />}
         />
       </Show>
       <Show when={props.pageId === "talk"}>
@@ -229,7 +232,7 @@ function ConfigBody(props: {
           settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
           schema={config().schema}
-          buildEditor={() => editor("talk", t("tabs.talk"), talkSettingsSchema(config().schema))}
+          buildEditor={() => <EmbeddedEditor section="talk" label={t("tabs.talk")} />}
         />
       </Show>
       <Show when={props.pageId === "mcp"}>
@@ -272,7 +275,7 @@ function ConfigBody(props: {
               <McpServerEditor
                 config={config()}
                 linkedSetting={props.routeData?.targetBlockId}
-                server={server}
+                server={server()}
                 onRenamed={onRenamed}
               />
             </Loading>
