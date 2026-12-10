@@ -54,6 +54,7 @@ export type AppSidebarProps = {
   connectionPending?: boolean;
   navigationView: SidebarNavigationView;
   navigationCollapsed: boolean;
+  sidebarAlongsidePage: boolean;
   /** The saved collapse choice; a page without a sidebar reads as collapsed without it. */
   navigationCollapsedByChoice?: boolean;
   sidebarAgentsMode: "chip" | "roster";
@@ -96,6 +97,7 @@ export const appSidebarProperties = {
   connectionPending: { default: false, attribute: false },
   navigationView: { default: "sessions", attribute: false },
   navigationCollapsed: { default: false, type: Boolean },
+  sidebarAlongsidePage: { default: false, attribute: false },
   navigationCollapsedByChoice: { default: undefined, attribute: false },
   sidebarAgentsMode: { default: "chip", attribute: false },
   newSessionInRail: { default: false, attribute: false },
@@ -144,6 +146,7 @@ export abstract class AppSidebarBase {
   declare connectionPending: AppSidebarProps["connectionPending"];
   declare navigationView: AppSidebarProps["navigationView"];
   declare navigationCollapsed: AppSidebarProps["navigationCollapsed"];
+  declare sidebarAlongsidePage: AppSidebarProps["sidebarAlongsidePage"];
   declare navigationCollapsedByChoice: AppSidebarProps["navigationCollapsedByChoice"];
   declare sidebarAgentsMode: AppSidebarProps["sidebarAgentsMode"];
   declare newSessionInRail: AppSidebarProps["newSessionInRail"];

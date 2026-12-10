@@ -41,9 +41,14 @@ describe("Browser English loading", () => {
       expect(manager.t("common.health")).toBe("Gesundheit");
       expect(manager.t("browser.downloading")).toBe("Downloading…");
       expect(manager.t("browser.downloadFile")).toBe("Download file");
-      expect(manager.t("browser.navigationBlocked")).toBe(
-        "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
-      );
+      expect({
+        blocked: manager.t("browser.navigationBlocked"),
+        unverified: manager.t("browser.navigationCheckFailed"),
+      }).toEqual({
+        blocked:
+          "Browser rules block this address. Select another tab or enter an allowed address.",
+        unverified: "Couldn’t verify this tab’s address. Select Reload to try again.",
+      });
       expect(manager.t("browser.errors.downloadEmpty")).toBe(
         "The browser didn’t return the information needed to save the file.",
       );
@@ -53,7 +58,7 @@ describe("Browser English loading", () => {
         "I annotated the page at https://example.com — the attached screenshot shows my markup.",
       );
       expect(manager.t("browser.errors.downloadFailed", { error: "HTTP 403" })).toBe(
-        "Couldn’t download this file. Try again, or open it in your browser to save it.\nHTTP 403",
+        "Couldn’t confirm the file was saved. Try again.\nHTTP 403",
       );
     },
   );

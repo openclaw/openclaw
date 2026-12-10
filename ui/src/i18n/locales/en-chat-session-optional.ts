@@ -125,7 +125,7 @@ const catalog = {
         publishedBadge: "Published",
         failed: "Couldn’t publish",
         unavailable: "Publication unavailable",
-        discoveryUnavailable: "Account discovery unavailable",
+        discoveryUnavailable: "Couldn’t load publishing options",
         confirm: "Confirm publication",
         unconfirmed: "Publication not confirmed",
         verifyBeforeRetry: "Verify the result before publishing again",

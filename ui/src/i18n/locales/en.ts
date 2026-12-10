@@ -182,7 +182,6 @@ type EnglishCatalog = TranslationMap & {
       | "recoveryUnknown"
       | "recoveryBackup"
       | "discardUnconfirmed"
-      | "reloadBlocked"
       | "fileOpenedOnGateway",
       string
     >;
@@ -610,15 +609,14 @@ const startupEnglish = {
     failureReasons: {
       dirty: "Commit or stash changes, then retry.",
       noUpstream: "Set an upstream branch, then retry.",
-      notGitInstall:
-        "Not a git checkout. Run `openclaw update` from the CLI for a global reinstall.",
-      notOpenclawRoot:
-        "Run the update from an OpenClaw checkout or use the CLI global reinstall path.",
+      notGitInstall: "Use the original install method to update OpenClaw.",
+      notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty:
         "The selected revision's build changed checkout files. Retry with a revision that includes its generated artifacts.",
-      uiBuildFailed: "Couldn’t rebuild the web app. Fix the build error and retry.",
+      uiBuildFailed:
+        "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
       globalInstallFailed:
         "The global package install did not verify on disk. Retry or reinstall from the CLI.",
       restartDisabled:
@@ -626,23 +624,23 @@ const startupEnglish = {
       restartUnavailable:
         "This global install cannot be safely replaced while restarts are disabled and no supervisor is present.",
       externalSupervisorUpdateRequired:
-        "This Gateway is managed by an external supervisor. Use your server or deployment's update workflow to update OpenClaw and restart the Gateway. The OpenClaw app and `openclaw update` cannot update this installation. No package changes or Gateway restart were attempted.",
+        "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
       restartUnhealthy:
-        "The replacement process never became healthy. The previous process stayed up so you can recover.",
+        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
       restartRevisionMismatch:
-        "The restarted Gateway is running a different revision. Check the service install root and retry.",
+        "The Gateway is running a different Git commit. Check the service install root and retry.",
       restartRevisionUnavailable:
-        "The restarted Gateway could not report its revision. Check the service install root and logs before retrying.",
+        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
-        "Stop the foreground Gateway, run `openclaw update`, then launch it again. For automatic updates, install a managed Gateway service.",
-      doctorFailed: "Doctor repair failed. Run `openclaw doctor --non-interactive` and retry.",
+        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
+      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
-        "The update helper stopped before finishing. Run `openclaw update` in the terminal to see why.",
+        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
       managedServiceHandoffSpawnFailed:
-        "The Gateway could not start the update helper. Run `openclaw update` in the terminal instead.",
+        "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:
         "The Gateway stayed up too long for the update helper. Start the update again, or run `openclaw update`.",
       default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
@@ -669,7 +667,7 @@ const startupEnglish = {
   agentScope: agentEn.agentScope,
   newSession: {
     title: "New session",
-    placementReloadBlocked: "Recovery needs a reload. Unsaved starts will be lost.",
+    placementReloadBlocked: "Page not reloaded. Reloading would discard an unsaved session start.",
     discardUnsavedAndReload: "Discard unsaved starts and reload",
   },
   dashboardsPage: {},
@@ -856,13 +854,12 @@ const startupEnglish = {
     connection: {},
     fileOpenedOnGateway: "Configuration file opened on Gateway host.",
     recoveryNotRestored:
-      "OpenClaw couldn’t restore the previous settings. Check the Gateway’s config file at {path} before saving again.",
+      "Settings weren’t restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryUnknown:
-      "OpenClaw couldn’t confirm that it restored the previous settings. Check the Gateway’s config file at {path} before saving again.",
+      "OpenClaw can’t confirm whether settings were restored. Any unsaved edits are still here. Ask the person who manages this Gateway to check {path} on the Gateway host.",
     recoveryBackup: "Inspect the recovery backup at {path}.",
     discardUnconfirmed:
       "The last save could not be confirmed. Your draft is kept. Reload configuration before discarding this setting.",
-    reloadBlocked: "Finish saving or discard pending config changes before reloading.",
   },
   execApproval: {
     scope: {
@@ -1515,7 +1512,7 @@ const startupEnglish = {
       continuePrompt:
         "Continue from where you stopped. Check which actions already completed before retrying anything.",
     },
-    errorStartSummary: "Couldn’t start this session. Try again.",
+    errorStartSummary: "Session setup needs attention.",
     checkStatus: "Check status",
     details: "Details",
     usageLimit: {},

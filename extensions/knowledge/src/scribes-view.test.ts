@@ -654,6 +654,29 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
+it("counts a finished run whose reply reports a failure as failed", async () => {
+  const { render, ui } = fixture({
+    sessions: reviewSession,
+    jobs: [reviewJob],
+    runs: [
+      {
+        ts: 1_793_000_000_000,
+        status: "ok",
+        summary: "Stopped before reading.\nScribe status: failed — the checkpoint needs a repair",
+      },
+      { ts: 1_792_000_000_000, status: "ok", summary: "Scribe status: on — 2 pages reviewed" },
+    ],
+  });
+  ui.s.scribe = "claim-consolidation";
+  const view = await render();
+  expect(view.textContent).toContain("1 of 2 recent runs failed");
+  expect(view.textContent).not.toContain("all succeeded");
+  const [reported, healthy] = view.querySelectorAll(".scribe-run");
+  expect(reported!.textContent).toContain("the checkpoint needs a repair");
+  expect(reported!.querySelector(".scribe-chip-warn")?.textContent).toBe("Failing");
+  expect(healthy!.querySelector(".scribe-chip-warn")).toBeNull();
+});
+
 it.each([true, false])(
   "repairs a failing scribe by declaring its automation on (existing conversation: %s)",
   async (existing) => {
@@ -1030,4 +1053,24 @@ it("asks for the upgrade before changing a turn-created scribe's settings", asyn
   expect(calls.some(([method]) => method === "cron.update" || method === "cron.remove")).toBe(
     false,
   );
+});
+
+it.each([
+  ["Learn from Memory", "Import…", "Start import", "knowledge_memory_import_progress"],
+  ["Learn from chat history", "Set up…", "Start", "skills_read"],
+  ["Knowledge Consolidation", "Turn on…", "Turn on", "skills_read"],
+])("does not start %s without its required tools", async (title, setup, start, missing) => {
+  const { render, page, calls, create } = fixture({ missingTools: [missing] });
+  const view = await render();
+  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
+    node.textContent?.includes(title),
+  )!;
+  buttonNamed(row, setup).click();
+  const dialog = page.querySelector("dialog")!;
+  buttonNamed(dialog, start).click();
+  await flush();
+  expect(calls.filter(([method]) => method === "chat.send" || method === "cron.add")).toEqual([]);
+  expect(create).not.toHaveBeenCalled();
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain(missing);
 });

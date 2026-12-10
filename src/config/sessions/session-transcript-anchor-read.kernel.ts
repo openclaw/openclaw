@@ -19,7 +19,6 @@ import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
@@ -27,9 +26,10 @@ import {
   readActiveTranscriptEntryAnchorFromProjection,
   readActiveTranscriptEntryAnchorInTransaction,
 } from "./session-accessor.sqlite-transcript-anchor.js";
-import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-identity.js";
 import {
   hasSessionTranscriptMessageInDatabase,
+  readTranscriptAppendIdentities,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";

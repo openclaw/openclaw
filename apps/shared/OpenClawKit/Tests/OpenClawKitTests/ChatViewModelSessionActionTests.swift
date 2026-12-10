@@ -1226,6 +1226,8 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.sessionBranches = staleBranches
         viewModel.messages = [self.userMessage(entryID: "pre-switch")]
+        let originalSession = viewModel.currentSessionSnapshot()
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
 
         if remoteEvent {
             viewModel.handleTransportEvent(.sessionsChanged(.init(
@@ -1245,6 +1247,10 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches.isEmpty)
         #expect(viewModel.hasAppliedLiveHistory == false)
         #expect(viewModel.isLoading)
+        #expect(viewModel.didRecoverBranch(from: originalSession))
+        var otherRoute = originalSession
+        otherRoute.sessionRoutingContract = "another-route"
+        #expect(!viewModel.didRecoverBranch(from: otherRoute))
 
         historyReloadGate.release()
         branchesReloadGate.release()
@@ -1252,6 +1258,8 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches == freshBranches)
         #expect(viewModel.isLoading == false)
         #expect(viewModel.sessionBranches.first(where: \.active)?.leafEntryId == "leaf-new")
+        viewModel.switchSession(to: "other")
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
     }
 
     @Test func `branch switch does not dispatch while busy`() async {

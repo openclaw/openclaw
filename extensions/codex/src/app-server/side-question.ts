@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  AgentHarnessPreflightError,
   buildAgentHookContextChannelFields,
   embeddedAgentLog,
   formatErrorMessage,
@@ -142,6 +143,10 @@ import { buildCodexUserInput } from "./user-input.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 const SIDE_QUESTION_COMPLETION_TIMEOUT_MS = 600_000;
+
+class CodexSideQuestionUnavailableError extends AgentHarnessPreflightError {
+  override readonly code = "SIDE_QUESTION_UNAVAILABLE";
+}
 
 class CodexSideQuestionTimeoutError extends Error {
   override name = "TimeoutError";
@@ -337,10 +342,10 @@ export async function runCodexAppServerSideQuestion(
       surface: "/btw side-question mode",
     });
     if (nativeExecutionBlock) {
-      throw new Error(nativeExecutionBlock);
+      throw new CodexSideQuestionUnavailableError(nativeExecutionBlock);
     }
     if (!nativeToolSurfaceEnabled) {
-      throw new Error(
+      throw new CodexSideQuestionUnavailableError(
         "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
       );
     }

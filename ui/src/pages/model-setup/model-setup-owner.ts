@@ -143,7 +143,7 @@ export function createModelSetup(
     requestFailedMessage: () => t("modelSetup.errors.requestFailed"),
     cancelledMessage: () => t("modelSetup.wizard.cancelled"),
     sessionExpiredMessage: () => t("modelSetup.wizard.sessionExpired"),
-    gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
+    gatewayNotRespondingMessage: () => t("modelSetup.wizard.setupStartUnconfirmed"),
   });
 
   const ownsDetection = (outcome: {
@@ -495,7 +495,7 @@ export function createModelSetup(
         const prepareOption = pendingPrepareOption;
         pendingPrepareOption = null;
         await completeModelSetupWizard(
-          { state, firstRun, wizard, detect, activate },
+          { state, firstRun, isFirstRun: routeData()?.firstRun === true, wizard, detect, activate },
           completion,
           prepareOption,
         );

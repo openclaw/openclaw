@@ -80,6 +80,8 @@ const enChatCommandResults = {
         costPartial: " (partial)",
         costStale: " (stale)",
         costUnpriced: "unpriced",
+        promptCacheWarm: "Prompt cache: warm for {time}",
+        promptCacheExpired: "Prompt cache: expired",
         costCacheNote: "Usage totals may be incomplete ({status}). Run `/usage cost` again later.",
         footerSet: "⚙️ Usage footer: {mode}.",
         footerReset: "⚙️ Usage footer reset to default.",

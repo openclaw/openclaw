@@ -14,6 +14,7 @@ import { renderOAuthPage } from "../shared/oauth-page.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import type { GatewayAuthPolicy } from "./auth-policy.types.js";
 import { isLoopbackHost } from "./net.js";
+import { isOpenClawIdClawOrigin } from "./openclaw-id/claw-origin.js";
 import { isGatewayHostBrowserOrigin } from "./origin-check.js";
 import type { GatewayWsBrowserOrigin } from "./server/ws-types.js";
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
@@ -46,14 +47,24 @@ function resolveBrowserAuthOrigin(
   {
     signal = getGatewayRestartDrainSignal(),
     authPolicy,
+    cookieBound = false,
   }: {
     signal?: AbortSignal;
     authPolicy?: GatewayAuthPolicy;
+    cookieBound?: boolean;
   } = {},
 ) {
   const published = getTailscalePublishedOrigin();
   if (!browser || browser.origin === published?.origin) {
     return published;
+  }
+  if (
+    browser.openclawIdTunnel &&
+    !cookieBound &&
+    browser.origin &&
+    isOpenClawIdClawOrigin(browser.origin)
+  ) {
+    return { origin: new URL(browser.origin).origin, signal };
   }
   const config = authPolicy?.authMethod === "trusted-proxy" ? readRuntimeConfig() : null;
   const isPublicProxyOrigin = Boolean(
@@ -86,10 +97,12 @@ export function createProviderBrowserAuthSession(params: {
   onRefusal?: (failure: ProviderAuthFailure) => void;
 }) {
   const lifetime = new AbortController();
+  const cookieBound = params.browserBinding !== undefined;
   const browserOriginSignal = params.browserOrigin
     ? resolveBrowserAuthOrigin(params.browserOrigin, {
         signal: lifetime.signal,
         authPolicy: params.authPolicy,
+        cookieBound,
       })?.signal
     : undefined;
   const signal = AbortSignal.any([
@@ -104,8 +117,8 @@ export function createProviderBrowserAuthSession(params: {
   const originClosed = () => lifetime.abort(new ProviderAuthFailure("timed_out"));
   const isOriginCurrent = () =>
     !origin ||
-    resolveBrowserAuthOrigin(params.browserOrigin, { authPolicy: params.authPolicy })?.origin ===
-      origin.origin;
+    resolveBrowserAuthOrigin(params.browserOrigin, { authPolicy: params.authPolicy, cookieBound })
+      ?.origin === origin.origin;
   const assertCurrent = () => {
     signal.throwIfAborted();
     origin?.signal.throwIfAborted();
@@ -133,6 +146,7 @@ export function createProviderBrowserAuthSession(params: {
     const published = resolveBrowserAuthOrigin(params.browserOrigin, {
       signal: lifetime.signal,
       authPolicy: params.authPolicy,
+      cookieBound,
     });
     if (!published) {
       throw new ProviderAuthFailure("secure_origin_unavailable");
@@ -207,6 +221,7 @@ export function createProviderBrowserAuthSession(params: {
         resolveBrowserAuthOrigin(params.browserOrigin, {
           signal: lifetime.signal,
           authPolicy: params.authPolicy,
+          cookieBound,
         }),
       );
     },

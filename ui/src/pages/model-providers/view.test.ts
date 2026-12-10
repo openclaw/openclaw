@@ -238,7 +238,7 @@ describe("renderModelProviders", () => {
 
   it.each([
     ["unavailable", "Models unavailable"],
-    ["auth-rejected", "Credentials rejected"],
+    ["auth-rejected", "Can’t access the provider’s model list"],
   ] as const)("shows %s discovery on an unconnected provider", (catalogStatus, label) => {
     const container = mount(
       props({
@@ -704,7 +704,7 @@ describe("renderModelProviders", () => {
       );
 
       const provider = container.querySelector('[data-provider-id="openai"]');
-      expect(text(provider)).toContain("Credentials rejected");
+      expect(text(provider)).toContain("Can’t access the provider’s model list");
       expect(text(provider)).not.toContain("Signed in");
       // The outcome is card-wide, so no single account takes the blame or the credit.
       expect(text(container.querySelector(".model-providers__profile-status"))).toBe("");
@@ -734,7 +734,7 @@ describe("renderModelProviders", () => {
     summary("anthropic").click();
     flush();
     expect(detail("anthropic")).toBeNull();
-    expect(text(summary("anthropic"))).toContain("Credentials rejected");
+    expect(text(summary("anthropic"))).toContain("Can’t access the provider’s model list");
   });
 
   it("does not invent config key provenance when auth status is unavailable", () => {

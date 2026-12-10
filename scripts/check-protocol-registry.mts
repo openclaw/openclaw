@@ -34,6 +34,7 @@ const excludedNames =
   exclusionElements?.filter(ts.isStringLiteral).map((value) => value.text) ?? [];
 const excluded = new Set(excludedNames);
 check(excluded.size === excludedNames.length, "schema exclusions must not contain duplicates");
+const skillSchemaSpecifier = "./skill-library-schemas.js";
 const skillNames: string[] = [];
 for (const statement of selection.statements) {
   if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -41,10 +42,10 @@ for (const statement of selection.statements) {
   }
   const specifier = statement.moduleSpecifier.text;
   check(
-    ["typebox", "../schema-modules.js", "./skill-library.js"].includes(specifier),
+    ["typebox", "../schema-modules.js", skillSchemaSpecifier].includes(specifier),
     `${selectionPath} must resolve schemas through the existing canonical source owners`,
   );
-  if (specifier === "./skill-library.js") {
+  if (specifier === skillSchemaSpecifier) {
     const bindings = statement.importClause?.namedBindings;
     check(
       bindings && ts.isNamedImports(bindings),
@@ -60,7 +61,7 @@ for (const statement of selection.statements) {
 check(new Set(skillNames).size === skillNames.length, "skill-library selection must be unique");
 const schemaModules = await import("../packages/gateway-protocol/src/schema-modules.ts");
 const skills: Readonly<Record<string, unknown>> =
-  await import("../packages/gateway-protocol/src/schema/skill-library.ts");
+  await import("../packages/gateway-protocol/src/schema/skill-library-schemas.ts");
 for (const name of skillNames) {
   check(
     name.endsWith("Schema") && Object.hasOwn(skills, name),
@@ -152,10 +153,40 @@ check(
   schemaModulesSource.split("\n").filter(Boolean).length === ownerModules.length,
   "schema-modules.ts may contain only owner-module exports",
 );
+// Keep these compatibility exports outside the source-only schema owner barrel.
+const expectedSchemaExports = [
+  "./schema-modules.js:*",
+  "./schema/diagnostics.js:validateDiagnosticsCpuProfileParams,validateDiagnosticsHeapProfileParams,validateDiagnosticsHeapSnapshotParams",
+  "./schema/presence.js:validatePresenceActivityParams,validatePresenceQueryParams",
+  "./schema/system-event.js:validateSystemEventParams",
+  "./schema/protocol-schemas.js:*",
+];
+const schemaExports = parse("packages/gateway-protocol/src/schema.ts").statements.map(
+  (statement) => {
+    if (
+      !ts.isExportDeclaration(statement) ||
+      statement.isTypeOnly ||
+      !statement.moduleSpecifier ||
+      !ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      return null;
+    }
+    const { exportClause, moduleSpecifier } = statement;
+    if (!exportClause) {
+      return `${moduleSpecifier.text}:*`;
+    }
+    if (
+      !ts.isNamedExports(exportClause) ||
+      exportClause.elements.some((element) => element.propertyName || element.isTypeOnly)
+    ) {
+      return null;
+    }
+    return `${moduleSpecifier.text}:${exportClause.elements.map((element) => element.name.text).join(",")}`;
+  },
+);
 check(
-  withoutComments(read("packages/gateway-protocol/src/schema.ts")) ===
-    'export * from "./schema-modules.js";\nexport * from "./schema/protocol-schemas.js";',
-  "schema.ts must remain a schema-modules/protocol-schemas wrapper",
+  JSON.stringify(schemaExports) === JSON.stringify(expectedSchemaExports),
+  "schema.ts must only wrap the schema owners, protocol registry, and compatibility validators",
 );
 check(
   withoutComments(read("packages/gateway-protocol/src/schema-types.ts")) ===

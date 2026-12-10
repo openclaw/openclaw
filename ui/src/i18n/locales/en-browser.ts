@@ -52,8 +52,7 @@ const enBrowser = {
     errors: {
       pasteFailed: "Couldn’t paste. Reconnect to a managed browser and try again.",
       requestFailed: "Couldn’t complete the browser action. Try again.\n{error}",
-      downloadFailed:
-        "Couldn’t download this file. Try again, or open it in your browser to save it.\n{error}",
+      downloadFailed: "Couldn’t confirm the file was saved. Try again.\n{error}",
       downloadEmpty: "The browser didn’t return the information needed to save the file.",
       screenshotPathMissing: "The browser didn’t say where to find the screenshot.",
       screenshotFetchTimedOut: "The screenshot took too long to load.",
@@ -86,8 +85,8 @@ const enBrowser = {
     unavailable:
       "Browser control is unavailable for this connection. Reconnect with browser access.",
     navigationBlocked:
-      "The current browser navigation rules block this address. Select another tab or enter an allowed address.",
-    navigationCheckFailed: "Couldn’t verify this tab’s address. Refresh to try again.",
+      "Browser rules block this address. Select another tab or enter an allowed address.",
+    navigationCheckFailed: "Couldn’t verify this tab’s address. Select Reload to try again.",
     tabUnavailable: "This tab is no longer available. Select another tab.",
     noChatTarget: "Open a chat session first so the annotation has somewhere to go.",
     annotationLimitReached:
