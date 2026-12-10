@@ -2119,18 +2119,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-@container chat-conversation (max-width: 768px) {
-  :where(.sidebar-region__primary[data-region="side"]) .chat-group.chat-group--reply > .chat-avatar,
-  :where(.sidebar-region__primary[data-region="side"])
-    .chat-group.chat-group--reply
-    > .chat-avatar-slot,
-  :where(.sidebar-region__primary[data-region="side"]) .chat-message--reply > .chat-avatar,
-  :where(.sidebar-region__primary[data-region="side"]) .chat-message--reply > .chat-avatar-slot,
-  :where(.sidebar-region__primary[data-region="side"]) .chat-reply-connector {
-    display: none;
-  }
-}
-
 /* Optional two-sided conversation skin. Keep activity/tool surfaces and
    forwarded identities with their existing owners rather than nesting cards. */
 .chat--bubbles {

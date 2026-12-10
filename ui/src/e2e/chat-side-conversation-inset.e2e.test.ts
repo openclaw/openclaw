@@ -119,7 +119,7 @@ suite.define(() => {
           .poll(() =>
             side
               .locator(
-                ".chat-group > .chat-avatar, .chat-group > .chat-avatar-slot, .chat-message--reply > .chat-avatar, .chat-message--reply > .chat-avatar-slot, .chat-reply-connector",
+                ".chat-group > .chat-avatar, .chat-group > .chat-avatar-slot, .chat-message--reply > .chat-avatar, .chat-message--reply > .chat-avatar-slot, .chat-message-avatar-anchor > .chat-avatar, .chat-message-avatar-anchor > .chat-avatar-slot, .chat-reply-connector",
               )
               .filter({ visible: true })
               .count(),

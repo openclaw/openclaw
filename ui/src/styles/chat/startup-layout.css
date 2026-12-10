@@ -373,8 +373,13 @@ div.chat-thread:where(.chat-thread--annotations) {
     --chat-avatar-gap: 0px;
   }
 
-  :where(.sidebar-region__primary[data-region="side"]) .chat-group .chat-avatar,
-  :where(.sidebar-region__primary[data-region="side"]) .chat-group .chat-avatar-slot {
+  .sidebar-region__primary[data-region="side"]
+    :is(.chat-group, .chat-message--reply, .chat-message-avatar-anchor)
+    > .chat-avatar,
+  .sidebar-region__primary[data-region="side"]
+    :is(.chat-group, .chat-message--reply, .chat-message-avatar-anchor)
+    > .chat-avatar-slot,
+  .sidebar-region__primary[data-region="side"] .chat-reply-connector {
     display: none;
   }
 }
@@ -1379,8 +1384,7 @@ openclaw-chat-sidebar-region,
   }
 }
 
-.sidebar-region--desktop.sidebar-region--right.sidebar-region--open:not(.sidebar-region--expanded)
-  > .sidebar-region__primary[data-region="side"]:not([hidden])
+.sidebar-region__primary[data-region="side"]:not([hidden])
   ~ .chat-mobile-host
   .sidebar-column__divider {
   background: none;
