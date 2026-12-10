@@ -139,12 +139,6 @@ export default definePluginEntry({
   list operation below closes. Prepare the facts needed by late host mapping
   before that boundary.
 
-  A provider can declare `sessionEntryScope` when its listing and returned
-  `sessionKey` bindings use only entries matched by `pluginOwnerId`, the named
-  `pluginFields` under a plugin's session extension, or `cliBackend`. The Gateway
-  can then capture only matching entries using the resident row indexes. In a
-  multi-provider listing the shared snapshot can include other providers' entries.
-
   `sessionEntries.revision`, when present, is an opaque token for immutable local
   entry facts, including configuration and selection scope. Providers may weakly
   cache derived metadata by that token, together with their own query and config
@@ -212,8 +206,9 @@ export default definePluginEntry({
   `"suggest"`, or `"write"`). Source publication and receiver roles are checked
   independently. Core rechecks the receiver's access after asynchronous reads;
   the provider must recheck that the source session remains published before
-  returning its transcript. Provider attribution remains display metadata and
-  does not adopt the source session into the receiving Gateway.
+  returning its transcript. Catalog listings can use the provider's attribution
+  while the receiving Gateway prepares its local sessions. Attribution is display
+  metadata and does not adopt the source session into the receiving Gateway.
 
   Native source titles are presentation, not unique session labels. When adopting
   a new source, pass its title as `displayName` to the owner-authorized

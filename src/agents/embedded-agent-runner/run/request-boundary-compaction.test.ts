@@ -1759,7 +1759,10 @@ describe("idle summary held by keep-warm", () => {
       }
       const resumed = await fixture({
         history: await SessionManager.openAsync(f.scope),
-        config: change === "disabled" ? {} : idleOn,
+        config:
+          change === "disabled"
+            ? { agents: { defaults: { compaction: { idle: false } } } }
+            : idleOn,
       });
       const lookup = vi
         .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")
@@ -1833,7 +1836,9 @@ describe("idle summary held by keep-warm", () => {
             },
           }
         : {}),
-      ...(change === "idle-off" ? { config: {} } : {}),
+      ...(change === "idle-off"
+        ? { config: { agents: { defaults: { compaction: { idle: false } } } } }
+        : {}),
     });
     if (change === "reply") {
       await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
