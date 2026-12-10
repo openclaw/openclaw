@@ -76,6 +76,18 @@ describe("message schema variants", () => {
     expect(check({ plugin: "@scope/name", official: true })).toBe(false);
   });
 
+  it("exposes file output only when a capture-capable action is available", () => {
+    for (const action of ["read", "channel-list"]) {
+      const schema = buildMessageToolSchemaFromActions([action], options);
+      expect(schema.properties).toHaveProperty("output");
+      expect(Value.Check(schema, { action, output: "file" })).toBe(true);
+      expect(Value.Check(schema, { action, output: "other" })).toBe(false);
+    }
+    expect(buildMessageToolSchemaFromActions(["send"], options).properties).not.toHaveProperty(
+      "output",
+    );
+  });
+
   it("refreshes the action surface without changing an earlier schema", () => {
     const actions = ["send"];
     const first = buildMessageToolSchemaFromActions(actions, options);

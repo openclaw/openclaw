@@ -33,6 +33,12 @@ export type { DesktopSizingOptions } from "./desktop-panel-rail.tsx";
 
 registerEnglishCatalog(registerDesktopEnglish);
 
+function retainDesktopContentFocus(button: HTMLButtonElement): void {
+  if (button.ownerDocument.activeElement === button) {
+    button.closest<HTMLElement>(".desktop-content")?.focus({ preventScroll: true });
+  }
+}
+
 export function DesktopPanelView(props: {
   embedded: boolean;
   desktopPresentation?: boolean;
@@ -168,7 +174,7 @@ export function DesktopPanelContent(props: {
 }) {
   const Notice = () => props.notice();
   return (
-    <div class="desktop-content">
+    <div class="desktop-content" role="group" aria-label={t("desktop.title")} tabindex={-1}>
       <Notice />
       <Show when={props.state === "picker"}>{(shown) => shown() && props.picker()}</Show>
       <Show when={props.state === "inventory-error" || props.state === "disconnected"}>
@@ -352,7 +358,10 @@ function DesktopEnvironment(props: {
         class="desktop-button desktop-button--primary"
         type="button"
         aria-describedby={nameId}
-        onClick={() => props.onConnect(props.environment.id)}
+        onClick={(event) => {
+          retainDesktopContentFocus(event.currentTarget);
+          props.onConnect(props.environment.id);
+        }}
       >
         {t("desktop.connect")}
       </button>
@@ -502,7 +511,10 @@ function DesktopConnection(
             type="button"
             title={t("desktop.disconnect")}
             aria-label={t("desktop.disconnect")}
-            onClick={() => props.onDisconnect()}
+            onClick={(event) => {
+              retainDesktopContentFocus(event.currentTarget);
+              props.onDisconnect();
+            }}
           >
             {t("desktop.disconnect")}
           </button>
@@ -599,9 +611,26 @@ export function DesktopPanelRecovery(props: {
   onRetry: () => void;
   presentation?: "desktop" | "mobile";
   kind?: "error" | "lost" | "closed" | null;
+  reconnectRef?: (button: HTMLButtonElement) => void;
 }) {
+  const onRetry = (button: HTMLButtonElement) => {
+    if (!props.inventoryError) {
+      retainDesktopContentFocus(button);
+    }
+    props.onRetry();
+  };
+  const reconnectRef = (button: HTMLButtonElement) => {
+    if (!props.inventoryError && props.kind === "closed") {
+      props.reconnectRef?.(button);
+    }
+  };
   const retry = () => (
-    <button class="desktop-button" type="button" onClick={() => props.onRetry()}>
+    <button
+      ref={reconnectRef}
+      class="desktop-button"
+      type="button"
+      onClick={(event) => onRetry(event.currentTarget)}
+    >
       <Icon name="refresh" />
       {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
     </button>
@@ -619,9 +648,10 @@ export function DesktopPanelRecovery(props: {
             </div>
           )}
           <button
+            ref={reconnectRef}
             class="desktop-button desktop-button--primary"
             type="button"
-            onClick={() => props.onRetry()}
+            onClick={(event) => onRetry(event.currentTarget)}
           >
             {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
           </button>
