@@ -1,9 +1,4 @@
 import { createAgentRegistry } from "acpx/agent-registry";
-import {
-  ANTIGRAVITY_ACP_ARGS,
-  ANTIGRAVITY_CLI_BIN,
-  resolveAntigravityAcpDefaultCommand,
-} from "./antigravity-adapter.js";
 import { renderAgentCommand } from "./command-line.js";
 import { AcpxNativeAgentsSchema, type AcpxNativeAgentId } from "./config-schema.js";
 import { resolveAcpxPluginConfig } from "./config.js";
@@ -28,34 +23,11 @@ export function isAcpxNativeAgentEnabled(flags: unknown, agent: AcpxNativeAgentI
   return AcpxNativeAgentsSchema.parse(flags)?.[agent] !== false;
 }
 
-const ANTIGRAVITY_AGENT_ID = "antigravity";
-
-function resolveDefaultAntigravityOverride(): string[] | undefined {
-  // Probe through acpx's own registry first so unit tests mocking createAgentRegistry
-  // stay isolated from the host filesystem.
-  const probe = createAgentRegistry({
-    overrides: { [ANTIGRAVITY_AGENT_ID]: [ANTIGRAVITY_CLI_BIN, ...ANTIGRAVITY_ACP_ARGS] },
-  }).inspect(ANTIGRAVITY_AGENT_ID);
-  if (probe?.launch.kind === "installed") {
-    return [ANTIGRAVITY_CLI_BIN, ...ANTIGRAVITY_ACP_ARGS];
-  }
-  if (process.env.VITEST) {
-    return undefined;
-  }
-  return resolveAntigravityAcpDefaultCommand();
-}
-
 export function resolveAcpxAgentOverrides(
   configured: Readonly<Record<string, string | string[]>>,
+  options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
 ): Record<string, string | string[]> {
-  const overrides = withNativeCliLaunches(configured);
-  if (Object.hasOwn(overrides, ANTIGRAVITY_AGENT_ID)) {
-    return overrides;
-  }
-  const antigravityDefault = resolveDefaultAntigravityOverride();
-  return antigravityDefault
-    ? { ...overrides, [ANTIGRAVITY_AGENT_ID]: antigravityDefault }
-    : overrides;
+  return withNativeCliLaunches(configured, options);
 }
 
 export function createAcpxAgentRegistry(rawConfig: unknown) {
@@ -66,15 +38,18 @@ export function createAcpxAgentRegistry(rawConfig: unknown) {
 export function listAcpxNativeAgents(
   rawConfig: Record<string, unknown> | undefined,
   agents: readonly NativeAgentDescriptor[],
+  options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  const registry = createAgentRegistry({ overrides: resolveAcpxAgentOverrides(config.agents) });
+  const registry = createAgentRegistry({
+    overrides: resolveAcpxAgentOverrides(config.agents, options),
+  });
   const enabled = AcpxNativeAgentsSchema.parse(rawConfig?.nativeAgents);
   return agents.map((agent): AcpxNativeAgentStatus => {
     // A configured command replaces the agent's own CLI launch.
     const cli = Object.hasOwn(config.agents, agent.id)
       ? undefined
-      : resolveNativeCliLaunch(agent.id);
+      : resolveNativeCliLaunch(agent.id, options);
     return {
       ...agent,
       installation: cli ? "installed" : (registry.inspect(agent.id)?.launch.kind ?? "unverified"),

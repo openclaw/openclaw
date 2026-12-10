@@ -30,7 +30,13 @@ export function resolveStoredAcpSession(
   stored: AcpSessionStoreEntry | null,
 ): AcpSessionResolution {
   if (stored?.acp) {
-    return { kind: "ready", ...target, meta: stored.acp, entry: stored.entry };
+    return {
+      kind: "ready",
+      ...target,
+      meta: stored.acp,
+      entry: stored.entry,
+      storePath: stored.storePath,
+    };
   }
   return isAcpSessionKey(target.sessionKey)
     ? { kind: "stale", ...target, error: resolveMissingMetaError(target.sessionKey) }

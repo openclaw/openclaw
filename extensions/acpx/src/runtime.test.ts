@@ -740,4 +740,58 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     await runtime.close(closeInput);
     expect(killProcess).not.toHaveBeenCalled();
   });
+
+  it("preserves MCP registration across handle spread and replaces persistent handle on MCP signature drift", async () => {
+    const serverA = [
+      {
+        name: "openclaw",
+        command: process.execPath,
+        args: ["bridge.mjs"],
+        env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-1" }],
+      },
+    ];
+    const serverB = [
+      {
+        name: "openclaw",
+        command: process.execPath,
+        args: ["bridge.mjs"],
+        env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-2" }],
+      },
+    ];
+    const { runtime, delegate } = makeRuntime(makeEmptySessionStore(), {
+      mcpHttpBridgeEnabled: true,
+    });
+    const ensureSpy = vi
+      .spyOn(delegate, "ensureSession")
+      .mockResolvedValue({ ...testHandle, acpxRecordId: sessionKey, backendSessionId: "acp-s1" });
+    const closeSpy = vi.spyOn(delegate, "close").mockResolvedValue(undefined);
+    const startTurnSpy = vi.spyOn(delegate, "startTurn").mockImplementation((input) => {
+      const scopeServers = Reflect.get(runtime, "sessionMcpServersScope") as {
+        getStore: () => unknown;
+      };
+      expect(scopeServers.getStore()).toBeDefined();
+      return makeTurn(input);
+    });
+
+    const first = await runtime.ensureSession({ ...ensureInput, mcpServers: serverA });
+    const registrations = Reflect.get(runtime, "sessionMcpServersByKey") as Map<
+      string,
+      Map<symbol, unknown>
+    >;
+    expect(registrations.get(sessionKey)?.size).toBe(1);
+
+    await collectEvents(runtime.runTurn({ ...turnInput, handle: first }));
+    expect(startTurnSpy).toHaveBeenCalledTimes(1);
+
+    // Calling ensureSession again on the persistent session with drifted MCP closes cleanly
+    // without discardPersistentState and launches a new registration.
+    const second = await runtime.ensureSession({ ...ensureInput, mcpServers: serverB });
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy.mock.calls[0]?.[0]?.discardPersistentState).not.toBe(true);
+    expect(ensureSpy).toHaveBeenCalledTimes(2);
+    expect(registrations.get(sessionKey)?.size).toBe(1);
+
+    await runtime.close({ handle: second, reason: "cleanup" });
+    expect(registrations.has(sessionKey)).toBe(false);
+  });
 });

@@ -9,17 +9,21 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
+  isAcpLoopbackMcpBridgeEnabled,
   prepareAcpTurnLoopbackMcp,
   type PreparedAcpTurnLoopbackMcp,
 } from "../../acp/control-plane/acp-loopback-mcp.js";
-import { prepareAcpTurnPromptContext } from "../../acp/control-plane/acp-prompt-bootstrap.js";
+import {
+  prepareAcpTurnPromptContext,
+  readAcpPromptBootstrapFingerprint,
+  recordAcpPromptBootstrapFingerprint,
+} from "../../acp/control-plane/acp-prompt-bootstrap.js";
 import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
 import {
   AcpRuntimeError,
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
 } from "../../acp/runtime/errors.js";
-import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   getAdmittedRunDelegatedAuthority,
@@ -32,6 +36,7 @@ import {
   resolveSessionAgentId,
 } from "../../agents/agent-scope.js";
 import { runAgentEndSideEffectsAsync } from "../../agents/harness/agent-end-side-effects.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
   PreparedQuestionAnswerRefusedError,
   QuestionAnswerUnconfirmedError,
@@ -63,7 +68,6 @@ import type {
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
-import { maybeRunAcpMemoryFlush } from "./acp-memory-flush.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
@@ -619,6 +623,23 @@ export async function tryDispatchAcpReplyCore(
       return { queuedFinal: false, counts };
     }
 
+    const resolvedAcpBackend = normalizeOptionalLowercaseString(
+      acpResolution.kind === "ready" ? acpResolution.meta.backend : params.cfg.acp?.backend,
+    );
+    const shouldPrepareLoopbackMcp =
+      isAcpLoopbackMcpBridgeEnabled(params.cfg) && resolvedAcpBackend === "acpx";
+    const bootstrapIdentity = {
+      agentId: acpAgentId,
+      sessionKey: canonicalSessionKey,
+      sessionId: transcriptSessionId,
+      lifecycleRevision:
+        acpResolution.kind === "ready" ? acpResolution.entry?.lifecycleRevision : undefined,
+      runtimeSessionName:
+        acpResolution.kind === "ready" ? acpResolution.meta.runtimeSessionName : undefined,
+      agentSessionId:
+        acpResolution.kind === "ready" ? acpResolution.meta.identity?.agentSessionId : undefined,
+    };
+    const previousBootstrapFingerprint = readAcpPromptBootstrapFingerprint(bootstrapIdentity);
     const preparedPrompt = await prepareAcpTurnPromptContext({
       cfg: params.cfg,
       agentId: acpAgentId,
@@ -628,6 +649,8 @@ export async function tryDispatchAcpReplyCore(
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
       workspaceDir: preparedWorkspaceDir,
       channelId: normalizedDispatchChannel ?? undefined,
+      hasLoopbackMcp: shouldPrepareLoopbackMcp,
+      previousBootstrapFingerprint,
     });
     preparedWorkspaceDir = preparedPrompt.workspaceDir;
     transcriptPromptText = preparedPrompt.transcriptPromptText;
@@ -674,35 +697,39 @@ export async function tryDispatchAcpReplyCore(
       logVerbose(`dispatch-acp: start reply lifecycle failed: ${formatErrorMessage(error)}`);
     }
     await assertPreparedConversationBindingRouteCurrent(params.ctx);
-    try {
-      loopbackMcp = await prepareAcpTurnLoopbackMcp({
-        cfg: params.cfg,
-        sessionKey: canonicalSessionKey,
-        agentId: acpAgentId,
-        sessionId: transcriptSessionId,
-        runId: requestId,
-        workspaceDir: preparedWorkspaceDir,
-        cwd: acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined,
-        admittedRunContext,
-        sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
-        senderId: params.ctx.SenderId,
-        senderIsOwner: admittedRunContext.channelOwner === true,
-        messageProvider: params.ctx.Provider ?? params.ctx.Surface,
-        accountId: effectiveDispatchAccountId,
-        currentChannelId: params.ctx.To,
-        currentThreadTs:
-          params.ctx.MessageThreadId != null ? String(params.ctx.MessageThreadId) : undefined,
-        currentMessageId: params.ctx.MessageSid,
-        conversationToolPolicy: resolveInboundConversationToolPolicy({
-          ctx: params.ctx,
-          config: params.cfg,
-          sessionKey: params.sessionKey,
-        }),
-        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-        abortSignal: params.abortSignal,
-      });
-    } catch (err) {
-      logVerbose(`dispatch-acp: loopback MCP preparation skipped: ${formatErrorMessage(err)}`);
+    if (shouldPrepareLoopbackMcp) {
+      try {
+        loopbackMcp = await prepareAcpTurnLoopbackMcp({
+          cfg: params.cfg,
+          sessionKey: canonicalSessionKey,
+          agentId: acpAgentId,
+          sessionId: transcriptSessionId,
+          runId: requestId,
+          workspaceDir: preparedWorkspaceDir,
+          cwd: acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined,
+          admittedRunContext,
+          sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+          storePath: acpResolution.kind === "ready" ? acpResolution.storePath : undefined,
+          senderId: params.ctx.SenderId,
+          senderIsOwner: admittedRunContext.channelOwner === true,
+          messageProvider: params.ctx.Provider ?? params.ctx.Surface,
+          accountId: effectiveDispatchAccountId,
+          currentChannelId: params.ctx.To,
+          currentThreadTs:
+            params.ctx.MessageThreadId != null ? String(params.ctx.MessageThreadId) : undefined,
+          currentMessageId: params.ctx.MessageSid,
+          clientCaps: params.clientCaps ?? params.ctx.GatewayClientCaps,
+          conversationToolPolicy: resolveInboundConversationToolPolicy({
+            ctx: params.ctx,
+            config: params.cfg,
+            sessionKey: params.sessionKey,
+          }),
+          sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+          abortSignal: params.abortSignal,
+        });
+      } catch (err) {
+        logVerbose(`dispatch-acp: loopback MCP preparation skipped: ${formatErrorMessage(err)}`);
+      }
     }
     const turnInput: Parameters<typeof acpManager.runTurn>[0] = {
       admittedRunContext,
@@ -760,7 +787,11 @@ export async function tryDispatchAcpReplyCore(
       messagingEvidence = loopbackMcp?.getMessagingEvidence();
     }
 
-    if (!messagingEvidence?.didSendViaMessagingTool) {
+    const completedSourceReplyDelivery =
+      messagingEvidence !== undefined &&
+      hasCompletedSourceReplyDeliveryEvidence(messagingEvidence);
+
+    if (!completedSourceReplyDelivery) {
       await projector.flush();
       await delivery.flushBlockText();
     }
@@ -778,7 +809,7 @@ export async function tryDispatchAcpReplyCore(
           ttsAccountId: effectiveDispatchAccountId,
           shouldDeferVisibleTextForTts,
           shouldEmitResolvedIdentityNotice,
-          suppressFinalDelivery: messagingEvidence?.didSendViaMessagingTool,
+          suppressFinalDelivery: completedSourceReplyDelivery,
           abortSignal: params.abortSignal,
         })) || queuedFinal;
     }
@@ -801,49 +832,10 @@ export async function tryDispatchAcpReplyCore(
 
     await persistTranscript(delivery.getAccumulatedTranscriptText());
 
-    const activeMeta = acpResolution.kind === "ready" ? acpResolution.meta : undefined;
-    const activeEntry = acpResolution.kind === "ready" ? acpResolution.entry : undefined;
-    try {
-      const flushOutcome = await maybeRunAcpMemoryFlush({
-        cfg: params.cfg,
-        agentId: acpAgentId,
-        sessionKey: canonicalSessionKey,
-        workspaceDir: preparedWorkspaceDir,
-        meta: activeMeta,
-        summaryText: delivery.getAccumulatedTranscriptText(),
-      });
-      if (
-        activeMeta &&
-        (preparedPrompt.injectedBootstrap ||
-          flushOutcome.nextTurnCount !== activeMeta.memoryFlushTurnCount)
-      ) {
-        await upsertAcpSessionMeta({
-          cfg: params.cfg,
-          sessionKey: canonicalSessionKey,
-          agentId: acpAgentId,
-          mutate: (current, entry) => {
-            if (
-              !current ||
-              !entry ||
-              !activeEntry ||
-              entry.sessionId !== activeEntry.sessionId ||
-              entry.lifecycleRevision !== activeEntry.lifecycleRevision
-            ) {
-              return undefined;
-            }
-            return {
-              ...current,
-              ...(preparedPrompt.injectedBootstrap
-                ? { bootstrapFingerprint: preparedPrompt.bootstrapFingerprint }
-                : {}),
-              memoryFlushTurnCount: flushOutcome.nextTurnCount,
-            };
-          },
-        });
-      }
-    } catch (error) {
-      logVerbose(
-        `dispatch-acp: post-turn memory flush/meta update failed: ${formatErrorMessage(error)}`,
+    if (preparedPrompt.injectedBootstrap) {
+      recordAcpPromptBootstrapFingerprint(
+        bootstrapIdentity,
+        preparedPrompt.bootstrapFingerprint,
       );
     }
 
@@ -855,13 +847,16 @@ export async function tryDispatchAcpReplyCore(
     params.turnAdoption?.assertCurrent();
     await loopbackMcp?.drain().catch(() => {});
     messagingEvidence = loopbackMcp?.getMessagingEvidence();
+    const completedSourceReplyDelivery =
+      messagingEvidence !== undefined &&
+      hasCompletedSourceReplyDeliveryEvidence(messagingEvidence);
     const acpError = toAcpRuntimeError({
       error: err,
       fallbackCode: "ACP_TURN_FAILED",
       fallbackMessage: "ACP turn failed before completion.",
     });
     emitAuditTerminal(acpError);
-    if (!messagingEvidence?.didSendViaMessagingTool) {
+    if (!completedSourceReplyDelivery) {
       await projector.flush();
       await delivery.flushBlockText();
       queuedFinal = (await deliverDeferredTextFallback()) || queuedFinal;
@@ -874,7 +869,7 @@ export async function tryDispatchAcpReplyCore(
     // Snapshot streamed output before delivering the error: delivery accumulates
     // what it sends, so reading after would fold the error text in twice.
     const partialText = delivery.getAccumulatedTranscriptText();
-    const delivered = messagingEvidence?.didSendViaMessagingTool
+    const delivered = completedSourceReplyDelivery
       ? false
       : await delivery.deliver("final", {
           text: errorText,

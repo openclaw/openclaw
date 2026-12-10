@@ -106,8 +106,7 @@
         "type": "boolean"
       },
       "mcpHttpBridge": {
-        "type": "boolean",
-        "default": true
+        "type": "boolean"
       },
       "timeoutSeconds": {
         "type": "number",
@@ -219,7 +218,7 @@
     },
     "mcpHttpBridge": {
       "label": "Gateway Loopback MCP Bridge",
-      "help": "Default on. When enabled, inject the Gateway loopback MCP server into embedded ACP sessions so ACP agents can access OpenClaw core, plugin, and configured mcp.servers tools.",
+      "help": "Opt-in. When enabled, inject the Gateway loopback MCP server into embedded ACP sessions so ACP agents can access OpenClaw core, plugin, and configured mcp.servers tools.",
       "advanced": true
     },
     "timeoutSeconds": {

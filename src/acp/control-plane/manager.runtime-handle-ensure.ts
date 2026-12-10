@@ -20,7 +20,10 @@ import {
 } from "../runtime/session-control-owner.js";
 import type { AcpSessionRuntimeLocator } from "../runtime/session-meta-control.types.js";
 import { assertAcpSessionMutationEntry } from "../runtime/session-meta-entry.kernel.js";
-import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
+import {
+  computeMcpServersSignature,
+  type ManagerRuntimeHandleCache,
+} from "./manager.runtime-handle-cache.js";
 import {
   assertAcpRuntimeOwnerSupport,
   isAcpOwnerRepairRequired,
@@ -109,12 +112,15 @@ export async function ensureManagerRuntimeHandle(
   const backend = params.deps.requireRuntimeBackend(configuredBackend || undefined);
   const runtime = backend.runtime;
   assertAcpRuntimeOwnerSupport(runtime, params);
+  const requestedMcpSignature = computeMcpServersSignature(params.mcpServers);
   const cached = params.runtimeHandles.get(params);
   if (cached) {
     const backendMatches = !configuredBackend || cached.backend === configuredBackend;
     const agentMatches = cached.agent === agent;
     const modeMatches = cached.mode === mode;
     const cwdMatches = (cached.cwd ?? "") === (cwd ?? "");
+    const mcpMatches =
+      params.mcpServers === undefined || (cached.mcpSignature ?? "") === requestedMcpSignature;
     const handleMatchesMeta = params.runtimeHandles.handleMatchesMeta({
       handle: cached.handle,
       meta: params.meta,
@@ -124,6 +130,7 @@ export async function ensureManagerRuntimeHandle(
       agentMatches &&
       modeMatches &&
       cwdMatches &&
+      mcpMatches &&
       cached.runtime === runtime &&
       handleMatchesMeta &&
       (await params.runtimeHandles.isReusable({
@@ -148,7 +155,7 @@ export async function ensureManagerRuntimeHandle(
       assertActive: params.assertActive,
       sessionKey: params.sessionKey,
       agentId: params.agentId,
-      reason: "runtime-handle-replaced",
+      reason: mcpMatches ? "runtime-handle-replaced" : "runtime-mcp-replaced",
       expectedHandle: cached.handle,
     });
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
@@ -369,6 +376,7 @@ export async function ensureManagerRuntimeHandle(
       mode,
       cwd: effectiveCwd,
       appliedControlSignature: undefined,
+      mcpSignature: requestedMcpSignature,
     });
     return {
       runtime,

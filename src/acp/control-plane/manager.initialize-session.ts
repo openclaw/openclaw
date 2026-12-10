@@ -3,7 +3,10 @@ import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/ty
 import { logVerbose } from "../../globals.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { AcpRuntimeError, withAcpRuntimeErrorBoundary } from "../runtime/errors.js";
-import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
+import {
+  computeMcpServersSignature,
+  type ManagerRuntimeHandleCache,
+} from "./manager.runtime-handle-cache.js";
 import { closeSupersededRuntimeHandle } from "./manager.runtime-handle-ensure.js";
 import {
   assertAcpRuntimeOwnerSupport,
@@ -169,6 +172,7 @@ export async function runManagerInitializeSession(params: {
     agent,
     mode: input.mode,
     cwd: effectiveCwd,
+    mcpSignature: computeMcpServersSignature(input.mcpServers),
   });
   return {
     runtime,

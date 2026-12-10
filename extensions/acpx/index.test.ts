@@ -120,9 +120,14 @@ describe("acpx plugin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     nativePrograms.clear();
+    vi.stubEnv("PATH", "");
+    vi.stubEnv("LOCALAPPDATA", "");
     createServiceMock.mockImplementation(() => {
       throw new Error("Catalog inspection must not start the runtime");
     });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("registers the ACP reply_dispatch hook without starting the runtime", () => {

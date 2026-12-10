@@ -242,3 +242,45 @@ it("fails fast in --loopback-bridge mode when required env vars are missing", as
     }),
   ).rejects.toThrow(OPENCLAW_MCP_LOOPBACK_URL_ENV);
 });
+
+it("closes readline and exits promptly when aborted while stdin stays open", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const chunks: string[] = [];
+  stdout.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+  const controller = new AbortController();
+  const fetchImpl = vi.fn(
+    async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      }),
+  );
+
+  const bridgePromise = runLoopbackBridge({
+    stdin,
+    stdout,
+    env: {
+      [OPENCLAW_MCP_LOOPBACK_URL_ENV]: "http://127.0.0.1:18789/mcp",
+      [OPENCLAW_MCP_TOKEN_ENV]: "tok-123",
+      [OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV]: "cap-456",
+    },
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+    signal: controller.signal,
+  });
+
+  stdin.write('{"jsonrpc":"2.0","id":9,"method":"tools/list"}\n');
+  await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+  controller.abort(new Error("shutdown"));
+  await expect(bridgePromise).resolves.toBeUndefined();
+
+  // Buffered/late lines after abort must be ignored while stdin remains unclosed.
+  stdin.write('{"jsonrpc":"2.0","id":10,"method":"tools/list"}\n');
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(chunks).toEqual([]);
+});

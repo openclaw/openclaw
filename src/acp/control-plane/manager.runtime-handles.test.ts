@@ -71,6 +71,52 @@ describe("AcpSessionManager runtime handles", () => {
     expectCalledWith(f.close, { reason: "runtime-handle-replaced" });
   });
 
+  it("replaces cached handle without discarding persistent state when mcpServers drift or toggle off while status keeps it", async () => {
+    const f = fixture();
+    const serverA = [
+      {
+        name: "openclaw",
+        command: process.execPath,
+        args: ["bridge.mjs"],
+        env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-a" }],
+      },
+    ];
+    const serverB = [
+      {
+        name: "openclaw",
+        command: process.execPath,
+        args: ["bridge.mjs"],
+        env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-b" }],
+      },
+    ];
+
+    await f.run("turn-a", { mcpServers: serverA });
+    expect(f.ensureSession).toHaveBeenCalledTimes(1);
+    expect(f.ensureSession.mock.calls[0]?.[0]).toMatchObject({ mcpServers: serverA });
+
+    // Same signature reuses the cached handle; getSessionStatus preserves it without MCP args.
+    await f.run("turn-a-again", { mcpServers: serverA });
+    await f.manager.getSessionStatus(f.target);
+    expect(f.ensureSession).toHaveBeenCalledTimes(1);
+    expect(f.close).not.toHaveBeenCalled();
+
+    // Drifting token/args closes the cached handle cleanly without discardPersistentState and re-ensures.
+    await f.run("turn-b", { mcpServers: serverB });
+    expect(f.close).toHaveBeenCalledTimes(1);
+    expectCalledWith(f.close, { reason: "runtime-mcp-replaced" });
+    expect(f.close.mock.calls[0]?.[0]?.discardPersistentState).not.toBe(true);
+    expect(f.ensureSession).toHaveBeenCalledTimes(2);
+    expect(f.ensureSession.mock.calls[1]?.[0]).toMatchObject({ mcpServers: serverB });
+
+    // Toggling MCP off (empty/omitted mcpServers on turn) replaces the MCP-bound handle cleanly.
+    await f.run("turn-off");
+    expect(f.close).toHaveBeenCalledTimes(2);
+    expect(f.close.mock.calls[1]?.[0]?.reason).toBe("runtime-mcp-replaced");
+    expect(f.close.mock.calls[1]?.[0]?.discardPersistentState).not.toBe(true);
+    expect(f.ensureSession).toHaveBeenCalledTimes(3);
+    expect(f.ensureSession.mock.calls[2]?.[0]?.mcpServers).toBeUndefined();
+  });
+
   it("disposes every retained handle and cancels the active turn before its close", async () => {
     const f = fixture();
     const idleSessionKey = "agent:claude:acp:idle";

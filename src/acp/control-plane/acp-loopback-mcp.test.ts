@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { prepareChannelRunAdmission } from "../../auto-reply/reply/channel-run-admission.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
-import { prepareAcpTurnLoopbackMcp } from "./acp-loopback-mcp.js";
+import { isAcpLoopbackMcpBridgeEnabled, prepareAcpTurnLoopbackMcp } from "./acp-loopback-mcp.js";
 
 const prepareBundleMock = vi.hoisted(() => vi.fn());
+const messageExecuteOverride = vi.hoisted(() => ({
+  impl: undefined as
+    | ((args: Record<string, unknown>) => Promise<Record<string, unknown>>)
+    | undefined,
+}));
 vi.mock("../../agents/loopback-bundle-mcp-shared.js", () => ({
   prepareLoopbackBundleMcpShared: prepareBundleMock,
 }));
@@ -23,9 +29,14 @@ vi.mock("../../gateway/tool-resolution.js", () => ({
       label: "message",
       description: "Send a message",
       parameters: { type: "object", properties: { action: { type: "string" } } },
-      execute: vi.fn(async () => ({
-        content: [{ type: "text" as const, text: JSON.stringify({ ok: true }) }],
-      })),
+      execute: vi.fn(async (_toolCallId: string, args: Record<string, unknown>) => {
+        if (messageExecuteOverride.impl) {
+          return await messageExecuteOverride.impl(args);
+        }
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify({ ok: true }) }],
+        };
+      }),
     } as unknown as AnyAgentTool;
     const tools = [messageTool, ...(params.bundledTools ?? [])];
     return {
@@ -45,6 +56,7 @@ const admissionsToClose: Array<
 > = [];
 
 afterEach(async () => {
+  messageExecuteOverride.impl = undefined;
   vi.clearAllMocks();
   for (const ctx of admissionsToClose.splice(0)) {
     closeAdmittedRunDelegatedAuthority(ctx);
@@ -255,5 +267,159 @@ describe("prepareAcpTurnLoopbackMcp", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }),
     });
     expect(postCleanupRes.status).toBe(401);
+  });
+
+  it("gates isAcpLoopbackMcpBridgeEnabled as opt-in and forwards memoryAudience, storePath, and clientCaps", async () => {
+    expect(isAcpLoopbackMcpBridgeEnabled(undefined)).toBe(false);
+    expect(isAcpLoopbackMcpBridgeEnabled({})).toBe(false);
+    expect(
+      isAcpLoopbackMcpBridgeEnabled({ plugins: { entries: { acpx: { config: {} } } } }),
+    ).toBe(false);
+    expect(
+      isAcpLoopbackMcpBridgeEnabled({
+        plugins: { entries: { acpx: { enabled: false, config: { mcpHttpBridge: true } } } },
+      }),
+    ).toBe(false);
+    expect(
+      isAcpLoopbackMcpBridgeEnabled({
+        plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+      }),
+    ).toBe(true);
+
+    const memoryAudienceRuntime =
+      await import("../../agents/embedded-agent-runner/run/attempt-memory-audience.js");
+    const memoryAudienceSpy = vi
+      .spyOn(memoryAudienceRuntime, "resolveEmbeddedAttemptMemoryAudience")
+      .mockResolvedValue({ release: () => {} });
+    const toolResolution = await import("../../gateway/tool-resolution.js");
+    prepareBundleMock.mockResolvedValue({ tools: [], takeCleanup: () => async () => {} });
+    try {
+      const admittedRunContext = await createAdmittedContext("run-forward-caps");
+      const sessionEntry = { sessionId: "sess-forward", updatedAt: 10 };
+      const memoryAudience = { kind: "owner-private" as const, agentId: "main" };
+      const prepared = await prepareAcpTurnLoopbackMcp({
+        cfg: {},
+        sessionKey: "agent:main:acp:forward",
+        agentId: "main",
+        sessionId: "sess-forward",
+        runId: "run-forward-caps",
+        workspaceDir: process.cwd(),
+        admittedRunContext,
+        memoryAudience,
+        sessionEntry,
+        storePath: "/tmp/sessions-acp.sqlite",
+        clientCaps: ["inline-widgets"],
+        senderIsOwner: true,
+      });
+
+      expect(memoryAudienceSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          run: expect.objectContaining({ memoryAudience }),
+          admission: { entry: sessionEntry, storePath: "/tmp/sessions-acp.sqlite" },
+        }),
+      );
+
+      const envMap = Object.fromEntries(prepared.acpMcpServer.env.map((e) => [e.name, e.value]));
+      await ensureMcpLoopbackServer();
+      const res = await fetch(envMap.OPENCLAW_MCP_LOOPBACK_URL!, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${envMap.OPENCLAW_MCP_TOKEN}`,
+          "x-openclaw-cli-capture-key": envMap.OPENCLAW_MCP_CLI_CAPTURE_KEY!,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(res.status).toBe(200);
+      expect(vi.mocked(toolResolution.resolveGatewayScopedTools)).toHaveBeenCalledWith(
+        expect.objectContaining({ clientCaps: ["inline-widgets"] }),
+      );
+      await prepared.cleanup();
+    } finally {
+      memoryAudienceSpy.mockRestore();
+    }
+  });
+
+  it("distinguishes cross-target, non-final, failed, and final current-source message deliveries", async () => {
+    prepareBundleMock.mockResolvedValue({ tools: [], takeCleanup: () => async () => {} });
+    const admittedRunContext = await createAdmittedContext("run-source-delivery");
+    await ensureMcpLoopbackServer();
+    const prepared = await prepareAcpTurnLoopbackMcp({
+      cfg: {},
+      sessionKey: "agent:main:acp:source-delivery",
+      agentId: "main",
+      sessionId: "sess-source",
+      runId: "run-source-delivery",
+      workspaceDir: process.cwd(),
+      admittedRunContext,
+      messageProvider: "telegram",
+      currentChannelId: "123",
+      senderIsOwner: true,
+    });
+    const envMap = Object.fromEntries(prepared.acpMcpServer.env.map((e) => [e.name, e.value]));
+    const callMessageTool = async (id: number, argumentsObj: Record<string, unknown>) =>
+      fetch(envMap.OPENCLAW_MCP_LOOPBACK_URL!, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${envMap.OPENCLAW_MCP_TOKEN}`,
+          "x-openclaw-cli-capture-key": envMap.OPENCLAW_MCP_CLI_CAPTURE_KEY!,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "message", arguments: argumentsObj },
+        }),
+      });
+
+    // 1) Failed message send must not set either flag.
+    messageExecuteOverride.impl = async () => ({
+      isError: true,
+      details: { status: "error" },
+      content: [{ type: "text" as const, text: JSON.stringify({ status: "error", error: "boom" }) }],
+    });
+    await callMessageTool(1, { action: "send", channel: "telegram", target: "123", message: "fail" });
+    expect(prepared.getMessagingEvidence().didSendViaMessagingTool).toBe(false);
+    expect(prepared.getMessagingEvidence().didDeliverSourceReplyViaMessageTool).toBe(false);
+    expect(hasCompletedSourceReplyDeliveryEvidence(prepared.getMessagingEvidence())).toBe(false);
+
+    // 2) Cross-target send marks didSendViaMessagingTool but NOT current-source completion.
+    messageExecuteOverride.impl = async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify({ ok: true }) }],
+    });
+    await callMessageTool(2, {
+      action: "send",
+      channel: "discord",
+      target: "999",
+      message: "cross-channel note",
+    });
+    expect(prepared.getMessagingEvidence().didSendViaMessagingTool).toBe(true);
+    expect(prepared.getMessagingEvidence().didDeliverSourceReplyViaMessageTool).toBe(false);
+    expect(hasCompletedSourceReplyDeliveryEvidence(prepared.getMessagingEvidence())).toBe(false);
+
+    // 3) Current-source progress update (final: false) does not mark completion.
+    await callMessageTool(3, {
+      action: "send",
+      channel: "telegram",
+      target: "123",
+      message: "working...",
+      final: false,
+    });
+    expect(prepared.getMessagingEvidence().didDeliverSourceReplyViaMessageTool).toBe(false);
+    expect(hasCompletedSourceReplyDeliveryEvidence(prepared.getMessagingEvidence())).toBe(false);
+
+    // 4) Current-source final delivery completes source reply evidence.
+    await callMessageTool(4, {
+      action: "send",
+      channel: "telegram",
+      target: "123",
+      message: "final answer",
+    });
+    expect(prepared.getMessagingEvidence().didDeliverSourceReplyViaMessageTool).toBe(true);
+    expect(prepared.getMessagingEvidence().sourceReplyDelivered).toBe(true);
+    expect(hasCompletedSourceReplyDeliveryEvidence(prepared.getMessagingEvidence())).toBe(true);
+
+    await prepared.cleanup();
   });
 });

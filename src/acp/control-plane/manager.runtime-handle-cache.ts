@@ -5,6 +5,7 @@ import {
 import type {
   AcpRuntime,
   AcpRuntimeHandle,
+  AcpRuntimeMcpServer,
   AcpRuntimeSessionMode,
   AcpRuntimeStatus,
 } from "@openclaw/acp-core/runtime/types";
@@ -16,6 +17,27 @@ import { acpSessionActorKey } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
 import type { SessionActorQueue } from "./session-actor-queue.js";
 
+function canonicalizeMcpJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeMcpJson);
+  }
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).toSorted()) {
+      sorted[key] = canonicalizeMcpJson((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function computeMcpServersSignature(mcpServers?: readonly AcpRuntimeMcpServer[]): string {
+  if (!mcpServers || mcpServers.length === 0) {
+    return "";
+  }
+  return JSON.stringify(canonicalizeMcpJson(mcpServers));
+}
+
 /** Cached runtime handle bound to the backend instance that admitted it. */
 export type CachedRuntimeState = {
   runtime: AcpRuntime;
@@ -25,6 +47,7 @@ export type CachedRuntimeState = {
   mode: AcpRuntimeSessionMode;
   cwd?: string;
   appliedControlSignature?: string;
+  mcpSignature?: string;
 };
 
 /** Process-local cache of live ACP runtime handles keyed by canonical session actor. */

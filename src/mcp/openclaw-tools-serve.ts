@@ -197,20 +197,28 @@ export async function runLoopbackBridge(
   const fetchImpl = params.fetchImpl ?? fetch;
 
   const controller = new AbortController();
-  const onAbort = () => controller.abort(params.signal?.reason);
+  const rl = createInterface({ input: stdin, crlfDelay: Infinity });
+  let aborted = false;
+  const closeBridge = (reason?: unknown) => {
+    if (aborted) {
+      return;
+    }
+    aborted = true;
+    controller.abort(reason);
+    rl.close();
+    if (typeof (stdin as { pause?: () => void }).pause === "function") {
+      (stdin as { pause: () => void }).pause();
+    }
+  };
+  const onAbort = () => closeBridge(params.signal?.reason);
   if (params.signal) {
     if (params.signal.aborted) {
-      controller.abort(params.signal.reason);
+      closeBridge(params.signal.reason);
     } else {
       params.signal.addEventListener("abort", onAbort, { once: true });
     }
   }
-  const onSigint = () => controller.abort(new Error("SIGINT"));
-  const onSigterm = () => controller.abort(new Error("SIGTERM"));
-  process.on("SIGINT", onSigint);
-  process.on("SIGTERM", onSigterm);
 
-  const rl = createInterface({ input: stdin, crlfDelay: Infinity });
   const inFlight = new Set<Promise<void>>();
   let writeQueue = Promise.resolve();
   const writeLine = (line: string) => {
@@ -225,7 +233,14 @@ export async function runLoopbackBridge(
 
   try {
     await new Promise<void>((resolve) => {
+      if (aborted) {
+        resolve();
+        return;
+      }
       rl.on("line", (line) => {
+        if (aborted || controller.signal.aborted) {
+          return;
+        }
         const task = (async () => {
           const replyLine = await forwardLoopbackJsonRpcLine({
             line,
@@ -235,7 +250,7 @@ export async function runLoopbackBridge(
             fetchImpl,
             signal: controller.signal,
           });
-          if (replyLine) {
+          if (replyLine && !controller.signal.aborted) {
             await writeLine(replyLine);
           }
         })();
@@ -248,15 +263,23 @@ export async function runLoopbackBridge(
     await writeQueue;
   } finally {
     rl.close();
-    process.off("SIGINT", onSigint);
-    process.off("SIGTERM", onSigterm);
     params.signal?.removeEventListener("abort", onAbort);
   }
 }
 
 async function serveOpenClawToolsMcp(): Promise<void> {
   if (process.argv.includes(OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG)) {
-    await runLoopbackBridge();
+    const controller = new AbortController();
+    const onSigint = () => controller.abort(new Error("SIGINT"));
+    const onSigterm = () => controller.abort(new Error("SIGTERM"));
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    try {
+      await runLoopbackBridge({ signal: controller.signal });
+    } finally {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    }
     return;
   }
   const { selectStandaloneProcessDatabaseEngine } =

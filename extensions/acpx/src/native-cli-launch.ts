@@ -1,4 +1,9 @@
 import { createAgentRegistry } from "acpx/agent-registry";
+import {
+  ANTIGRAVITY_ACP_ARGS,
+  ANTIGRAVITY_CLI_BIN,
+  resolveAntigravityAcpDefaultCommand,
+} from "./antigravity-adapter.js";
 
 type NativeCliLaunch = {
   argv: readonly string[];
@@ -10,9 +15,13 @@ type NativeCliLaunch = {
 
 // Antigravity CLI 1.5+ serves ACP itself (`agy acp`) with the CLI's own sign-in, so it
 // needs no separate registry runtime, harness helper, or settings file. Presence on PATH
-// selects it, like every other native agent; the registry runtime is the fallback.
+// (or standard Windows %LOCALAPPDATA% install locations) selects it; the registry runtime is the fallback.
 const NATIVE_CLI_LAUNCHES: Readonly<Record<string, NativeCliLaunch>> = {
-  antigravity: { argv: ["agy", "acp"], signInArgs: ["--login"], updateArgs: ["update"] },
+  antigravity: {
+    argv: [ANTIGRAVITY_CLI_BIN, ...ANTIGRAVITY_ACP_ARGS],
+    signInArgs: ["--login"],
+    updateArgs: ["update"],
+  },
 };
 
 type ResolvedNativeCliLaunch = {
@@ -21,8 +30,11 @@ type ResolvedNativeCliLaunch = {
   updateCommand: string[];
 };
 
-/** Resolves a native agent's own CLI launch when the CLI is on PATH. Never runs the CLI. */
-export function resolveNativeCliLaunch(agentId: string): ResolvedNativeCliLaunch | undefined {
+/** Resolves a native agent's own CLI launch from PATH or platform install locations. Never runs the CLI. */
+export function resolveNativeCliLaunch(
+  agentId: string,
+  options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
+): ResolvedNativeCliLaunch | undefined {
   const launch = Object.hasOwn(NATIVE_CLI_LAUNCHES, agentId) ? NATIVE_CLI_LAUNCHES[agentId] : null;
   if (!launch) {
     return undefined;
@@ -30,13 +42,19 @@ export function resolveNativeCliLaunch(agentId: string): ResolvedNativeCliLaunch
   const inspected = createAgentRegistry({ overrides: { [agentId]: [...launch.argv] } }).inspect(
     agentId,
   )?.launch;
-  if (inspected?.kind !== "installed") {
+  const argv =
+    inspected?.kind === "installed"
+      ? inspected.argv
+      : agentId === "antigravity"
+        ? resolveAntigravityAcpDefaultCommand({ env: options?.env, platform: options?.platform })
+        : undefined;
+  if (!argv?.length) {
     return undefined;
   }
-  const [cli = ""] = inspected.argv;
+  const [cli = ""] = argv;
   return {
-    argv: inspected.argv,
-    signInCommand: [...inspected.argv, ...launch.signInArgs],
+    argv,
+    signInCommand: [...argv, ...launch.signInArgs],
     updateCommand: [cli, ...launch.updateArgs],
   };
 }
@@ -47,10 +65,13 @@ export function resolveNativeCliLaunch(agentId: string): ResolvedNativeCliLaunch
  */
 export function withNativeCliLaunches(
   configured: Readonly<Record<string, string | string[]>>,
+  options?: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
 ): Record<string, string | string[]> {
   const overrides: Record<string, string | string[]> = {};
   for (const agentId of Object.keys(NATIVE_CLI_LAUNCHES)) {
-    const launch = Object.hasOwn(configured, agentId) ? undefined : resolveNativeCliLaunch(agentId);
+    const launch = Object.hasOwn(configured, agentId)
+      ? undefined
+      : resolveNativeCliLaunch(agentId, options);
     if (launch) {
       overrides[agentId] = launch.argv;
     }

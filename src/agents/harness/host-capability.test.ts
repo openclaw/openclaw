@@ -1027,4 +1027,62 @@ describe("agent harness host capability", () => {
       host.close();
     }
   });
+
+  it("gates prepareLoopbackMcpBridge on opt-in mcpHttpBridge and forwards memoryAudience and sourceReplyDeliveryMode", async () => {
+    const { attempt: disabledAttempt } = await admittedAttempt("run-loopback-disabled", {
+      config: {},
+    });
+    const disabledHost = createAgentHarnessHostCapabilities({
+      attempt: disabledAttempt,
+      pluginId: "acpx",
+    });
+    try {
+      expect(disabledHost.capabilities.prepareLoopbackMcpBridge).toBeUndefined();
+    } finally {
+      disabledHost.close();
+    }
+
+    const memoryAudience = { kind: "owner-private" as const, agentId: "main" };
+    const { attempt: enabledAttempt } = await admittedAttempt("run-loopback-enabled", {
+      config: { plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } } },
+      memoryAudience,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const loopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
+    const prepareSpy = vi.spyOn(loopbackMcp, "prepareAcpTurnLoopbackMcp").mockResolvedValueOnce({
+      acpMcpServer: { name: "openclaw", command: "node", args: [], env: [] },
+      getMessagingEvidence: () => ({
+        didSendViaMessagingTool: false,
+        didDeliverSourceReplyViaMessageTool: false,
+        messagingToolSentTexts: [],
+        messagingToolSentMediaUrls: [],
+        messagingToolSentTargets: [],
+        messagingToolSourceReplyPayloads: [],
+        toolMediaUrls: [],
+      }),
+      drain: async () => {},
+      cleanup: async () => {},
+    });
+    const enabledHost = createAgentHarnessHostCapabilities({
+      attempt: enabledAttempt,
+      pluginId: "acpx",
+    });
+    try {
+      expect(enabledHost.capabilities.prepareLoopbackMcpBridge).toBeDefined();
+      const prepared = await enabledHost.capabilities.prepareLoopbackMcpBridge?.({
+        workspaceDir: "/workspace",
+        cwd: "/attempt/worktree",
+      });
+      expect(prepared?.server.name).toBe("openclaw");
+      expect(prepareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          memoryAudience,
+          sourceReplyDeliveryMode: "message_tool_only",
+        }),
+      );
+    } finally {
+      prepareSpy.mockRestore();
+      enabledHost.close();
+    }
+  });
 });

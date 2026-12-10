@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
-import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
+import { renderAgentCommand } from "./command-line.js";
+import {
+  createAcpxAgentRegistry,
+  listAcpxNativeAgents,
+  resolveAcpxAgentOverrides,
+} from "./native-agents.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -11,6 +16,7 @@ const antigravity = [
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 function writeExecutable(dir: string, name: string, body: string) {
@@ -28,6 +34,7 @@ function hostPath(files: Record<string, string>) {
     writeExecutable(dir, name, body);
   }
   vi.stubEnv("PATH", dir);
+  vi.stubEnv("LOCALAPPDATA", "");
   return dir;
 }
 
@@ -79,4 +86,27 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   const [agent] = listAcpxNativeAgents(rawConfig, antigravity);
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");
+});
+
+it("discovers Windows Antigravity CLI from LOCALAPPDATA across overrides and status when PATH is empty", () => {
+  const localAppData = "C:\\Users\\test\\AppData\\Local";
+  const expectedExe = path.win32.join(localAppData, "Programs", "agy", "bin", "agy.exe");
+  vi.spyOn(fs, "existsSync").mockImplementation((target) => target === expectedExe);
+
+  const overrides = resolveAcpxAgentOverrides(
+    {},
+    { env: { PATH: "", LOCALAPPDATA: localAppData }, platform: "win32" },
+  );
+  expect(overrides.antigravity).toEqual([expectedExe, "acp"]);
+
+  const [agent] = listAcpxNativeAgents({}, antigravity, {
+    env: { PATH: "", LOCALAPPDATA: localAppData },
+    platform: "win32",
+  });
+  expect(agent).toMatchObject({
+    id: "antigravity",
+    installation: "installed",
+    signInCommand: renderAgentCommand([expectedExe, "acp", "--login"]),
+    updateCommand: renderAgentCommand([expectedExe, "update"]),
+  });
 });

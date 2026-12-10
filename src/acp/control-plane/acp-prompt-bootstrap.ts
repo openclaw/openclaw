@@ -5,6 +5,55 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { prepareMemoryPromptSection } from "../../plugins/memory-state.js";
+import { resolveGlobalMap } from "../../shared/global-singleton.js";
+
+const MAX_ACP_PROMPT_BOOTSTRAP_FINGERPRINTS = 2048;
+const acpPromptBootstrapFingerprints = resolveGlobalMap<string, string>(
+  Symbol.for("openclaw.acpPromptBootstrapFingerprints"),
+  "close-and-restart",
+);
+
+export type AcpPromptBootstrapIdentity = {
+  agentId: string;
+  sessionKey: string;
+  sessionId?: string;
+  lifecycleRevision?: number;
+  runtimeSessionName?: string;
+  agentSessionId?: string;
+};
+
+function resolveAcpPromptBootstrapKey(identity: AcpPromptBootstrapIdentity): string {
+  return JSON.stringify([
+    identity.agentId,
+    identity.sessionKey,
+    identity.sessionId ?? "",
+    identity.lifecycleRevision ?? "",
+    identity.runtimeSessionName ?? "",
+    identity.agentSessionId ?? "",
+  ]);
+}
+
+export function readAcpPromptBootstrapFingerprint(
+  identity: AcpPromptBootstrapIdentity,
+): string | undefined {
+  return acpPromptBootstrapFingerprints.get(resolveAcpPromptBootstrapKey(identity));
+}
+
+export function recordAcpPromptBootstrapFingerprint(
+  identity: AcpPromptBootstrapIdentity,
+  fingerprint: string,
+): void {
+  const key = resolveAcpPromptBootstrapKey(identity);
+  if (acpPromptBootstrapFingerprints.has(key)) {
+    acpPromptBootstrapFingerprints.delete(key);
+  } else if (acpPromptBootstrapFingerprints.size >= MAX_ACP_PROMPT_BOOTSTRAP_FINGERPRINTS) {
+    const oldestKey = acpPromptBootstrapFingerprints.keys().next().value;
+    if (oldestKey !== undefined) {
+      acpPromptBootstrapFingerprints.delete(oldestKey);
+    }
+  }
+  acpPromptBootstrapFingerprints.set(key, fingerprint);
+}
 
 /** Parameters for preparing an ACP turn's persona, memory digest, and prompt hooks. */
 export type PrepareAcpTurnPromptContextParams = {
@@ -19,6 +68,8 @@ export type PrepareAcpTurnPromptContextParams = {
   channelId?: string;
   accountId?: string;
   senderId?: string;
+  hasLoopbackMcp?: boolean;
+  previousBootstrapFingerprint?: string;
 };
 
 /** Result of preparing an ACP turn's prompt context without polluting the persisted user transcript. */
@@ -37,31 +88,39 @@ export type PreparedAcpTurnPromptContext = {
 
 type BootstrapContextFile = Awaited<ReturnType<typeof resolveBootstrapContextForRun>>["contextFiles"][number];
 
-function formatChannelRuntimeNotes(channelId?: string): string {
-  const normalizedChannel = channelId?.trim().toLowerCase();
-  const lines = ["## Channel Formatting & Runtime Notes"];
-  if (normalizedChannel && normalizedChannel !== "webchat") {
+function formatChannelRuntimeNotes(params: {
+  channelId?: string;
+  hasLoopbackMcp?: boolean;
+}): string | undefined {
+  const normalizedChannel = params.channelId?.trim().toLowerCase();
+  const lines: string[] = [];
+  if (normalizedChannel === "telegram") {
     lines.push(
-      `- Current reply channel: \`${normalizedChannel}\`. Format file paths as plain inline code (e.g. \`/path/to/file\`), NEVER as \`file://\` markdown links, because \`file://\` links are treated as document attachments and fail on empty or non-deliverable files.`,
+      "- Current reply channel: `telegram`. Format file paths as plain inline code (e.g. `/path/to/file`), NEVER as `file://` markdown links, because `file://` links are treated as document attachments and fail on empty or non-deliverable files.",
     );
   }
-  lines.push(
-    "- OpenClaw injects its `openclaw` MCP server dynamically per ACP session via ACP `mcpServers` (not via static `mcp_config.json`). Inspect your active runtime MCP tools rather than assuming static client config files reflect active OpenClaw tools.",
-  );
-  return lines.join("\n");
+  if (params.hasLoopbackMcp === true) {
+    lines.push(
+      "- OpenClaw injects its `openclaw` MCP server dynamically per ACP session via ACP `mcpServers` (not via static `mcp_config.json`). Inspect your active runtime MCP tools rather than assuming static client config files reflect active OpenClaw tools.",
+    );
+  }
+  if (lines.length === 0) {
+    return undefined;
+  }
+  return ["## Channel Formatting & Runtime Notes", ...lines].join("\n");
 }
 
 function computeBootstrapFingerprint(params: {
   agentSessionId?: string;
   contextFiles: readonly BootstrapContextFile[];
   memoryLines: readonly string[];
-  channelNotes: string;
+  channelNotes?: string;
 }): string {
   const parts = [
     params.agentSessionId ?? "",
     ...params.contextFiles.map((file) => `${file.path}:${file.content}`),
     ...params.memoryLines,
-    params.channelNotes,
+    params.channelNotes ?? "",
   ];
   return sha256Hex(parts.join("\n\0"));
 }
@@ -69,7 +128,7 @@ function computeBootstrapFingerprint(params: {
 function formatPersonaAndMemoryBlock(params: {
   contextFiles: readonly BootstrapContextFile[];
   memoryLines: readonly string[];
-  channelNotes: string;
+  channelNotes?: string;
 }): string | undefined {
   const sections: string[] = [];
   const presentFiles = params.contextFiles.filter(
@@ -85,7 +144,7 @@ function formatPersonaAndMemoryBlock(params: {
   if (nonEmptyMemory.length > 0) {
     sections.push(nonEmptyMemory.join("\n"));
   }
-  if (params.channelNotes.trim().length > 0) {
+  if (params.channelNotes?.trim()) {
     sections.push(params.channelNotes.trim());
   }
   if (sections.length === 0) {
@@ -128,7 +187,10 @@ export async function prepareAcpTurnPromptContext(
     }),
   ]);
 
-  const channelNotes = formatChannelRuntimeNotes(params.channelId);
+  const channelNotes = formatChannelRuntimeNotes({
+    channelId: params.channelId,
+    hasLoopbackMcp: params.hasLoopbackMcp,
+  });
   const bootstrapFingerprint = computeBootstrapFingerprint({
     agentSessionId: params.meta?.identity?.agentSessionId,
     contextFiles,
@@ -136,7 +198,7 @@ export async function prepareAcpTurnPromptContext(
     channelNotes,
   });
 
-  const injectedBootstrap = bootstrapFingerprint !== params.meta?.bootstrapFingerprint;
+  const injectedBootstrap = bootstrapFingerprint !== params.previousBootstrapFingerprint;
   const personaBlock = injectedBootstrap
     ? formatPersonaAndMemoryBlock({
         contextFiles,

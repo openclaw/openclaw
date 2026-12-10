@@ -54,6 +54,7 @@ export type AcpSessionResolution =
       agentId: string;
       meta: SessionAcpMeta;
       entry?: SessionEntry;
+      storePath?: string;
     };
 
 /** Input required to create or resume an ACP runtime session. */

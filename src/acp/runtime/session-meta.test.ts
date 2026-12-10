@@ -605,4 +605,33 @@ it("persists bare global metadata under a configured fixed-store owner", async (
       unsubscribe();
     }
   });
+
+  it("round-trips SessionAcpMeta cleanly without schema migration or dropped fields", async () => {
+    await withTestDir({ prefix: "openclaw-acp-roundtrip-" }, async (dir) => {
+      const storePath = path.join(dir, "sessions.json");
+      const databasePath = path.join(dir, "state", "openclaw.sqlite");
+      const cfg = { session: { store: storePath } } satisfies OpenClawConfig;
+      await replaceSessionEntry(
+        { agentId: "main", storePath, sessionKey: "agent:main:acp:roundtrip" },
+        { sessionId: "sess-rt-1", updatedAt: 100 },
+      );
+      const expectedMeta = createMeta("runtime-rt-1", {
+        cwd: "/tmp/ws-rt",
+        lastActivityAt: 123,
+      });
+      await upsertAcpSessionMeta({
+        cfg,
+        databasePath,
+        sessionKey: "agent:main:acp:roundtrip",
+        mutate: () => expectedMeta,
+      });
+      const stored = readAcpSessionEntry({
+        cfg,
+        databasePath,
+        sessionKey: "agent:main:acp:roundtrip",
+      });
+      expect(stored?.acp).toEqual(expectedMeta);
+      expect(stored?.storePath).toBeTruthy();
+    });
+  });
 });

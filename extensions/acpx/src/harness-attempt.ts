@@ -626,9 +626,24 @@ export async function runAcpHarnessAttempt(params: {
       : {}),
     toolMetas,
     didSendViaMessagingTool: messagingEvidence?.didSendViaMessagingTool ?? false,
+    ...(messagingEvidence?.didDeliverSourceReplyViaMessageTool !== undefined
+      ? {
+          didDeliverSourceReplyViaMessageTool:
+            messagingEvidence.didDeliverSourceReplyViaMessageTool,
+        }
+      : {}),
+    ...(messagingEvidence?.sourceReplyDelivered
+      ? { sourceReplyDelivered: messagingEvidence.sourceReplyDelivered }
+      : {}),
     messagingToolSentTexts: messagingEvidence?.messagingToolSentTexts ?? [],
     messagingToolSentMediaUrls: messagingEvidence?.messagingToolSentMediaUrls ?? [],
     messagingToolSentTargets: messagingEvidence?.messagingToolSentTargets ?? [],
+    ...(messagingEvidence?.messagingToolSourceReplyPayloads?.length
+      ? { messagingToolSourceReplyPayloads: messagingEvidence.messagingToolSourceReplyPayloads }
+      : {}),
+    ...(messagingEvidence?.toolMediaUrls.length
+      ? { toolMediaUrls: messagingEvidence.toolMediaUrls }
+      : {}),
     cloudCodeAssistFormatError: false,
     replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
     itemLifecycle: {

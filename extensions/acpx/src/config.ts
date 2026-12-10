@@ -213,7 +213,7 @@ export function resolveAcpxPluginConfig(params: {
   );
   const pluginToolsMcpBridge = normalized.pluginToolsMcpBridge === true;
   const openClawToolsMcpBridge = normalized.openClawToolsMcpBridge === true;
-  const mcpHttpBridge = normalized.mcpHttpBridge !== false;
+  const mcpHttpBridge = normalized.mcpHttpBridge === true;
   const mcpServers = resolveConfiguredMcpServers({
     mcpServers: normalized.mcpServers,
     pluginToolsMcpBridge,

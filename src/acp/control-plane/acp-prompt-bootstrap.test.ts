@@ -139,7 +139,8 @@ describe("prepareAcpTurnPromptContext", () => {
       agentId: "finance",
       sessionKey: "agent:finance:acp:1",
       promptText: "Turn 2",
-      meta: createMeta({ bootstrapFingerprint: turn1.bootstrapFingerprint }),
+      meta: createMeta(),
+      previousBootstrapFingerprint: turn1.bootstrapFingerprint,
     });
 
     expect(turn2.injectedBootstrap).toBe(false);
@@ -167,7 +168,8 @@ describe("prepareAcpTurnPromptContext", () => {
       agentId: "finance",
       sessionKey: "agent:finance:acp:1",
       promptText: "Turn 2",
-      meta: createMeta({ bootstrapFingerprint: turn1.bootstrapFingerprint }),
+      meta: createMeta(),
+      previousBootstrapFingerprint: turn1.bootstrapFingerprint,
     });
     expect(afterEdit.injectedBootstrap).toBe(true);
     expect(afterEdit.bootstrapFingerprint).not.toBe(turn1.bootstrapFingerprint);
@@ -180,7 +182,6 @@ describe("prepareAcpTurnPromptContext", () => {
       sessionKey: "agent:finance:acp:1",
       promptText: "Turn 3",
       meta: createMeta({
-        bootstrapFingerprint: turn1.bootstrapFingerprint,
         identity: {
           state: "resolved",
           agentSessionId: "agy-session-2",
@@ -188,6 +189,7 @@ describe("prepareAcpTurnPromptContext", () => {
           lastUpdatedAt: 2_000,
         },
       }),
+      previousBootstrapFingerprint: turn1.bootstrapFingerprint,
     });
     expect(afterSessionChange.injectedBootstrap).toBe(true);
     expect(afterSessionChange.bootstrapFingerprint).not.toBe(turn1.bootstrapFingerprint);
@@ -206,7 +208,8 @@ describe("prepareAcpTurnPromptContext", () => {
       agentId: "finance",
       sessionKey: "agent:finance:acp:1",
       promptText: "User question",
-      meta: createMeta({ bootstrapFingerprint: "force-skip-mismatch" }),
+      meta: createMeta(),
+      previousBootstrapFingerprint: "force-skip-mismatch",
       channelId: "telegram",
     });
 
@@ -242,30 +245,55 @@ describe("prepareAcpTurnPromptContext", () => {
     ).rejects.toThrow("ACP cannot enforce this prompt-hook tool restriction");
   });
 
-  it("injects Telegram file-link formatting and dynamic MCP runtime notes into bootstrap", async () => {
-    const telegramResult = await prepareAcpTurnPromptContext({
+  it("scopes Telegram file-link formatting and dynamic MCP runtime notes cleanly", async () => {
+    const telegramWithMcp = await prepareAcpTurnPromptContext({
       cfg,
       agentId: "finance",
       sessionKey: "agent:finance:acp:1",
       promptText: "Check config",
       channelId: "telegram",
+      hasLoopbackMcp: true,
     });
 
-    expect(telegramResult.injectedBootstrap).toBe(true);
-    expect(telegramResult.promptText).toContain("NEVER as `file://` markdown links");
-    expect(telegramResult.promptText).toContain("Current reply channel: `telegram`");
-    expect(telegramResult.promptText).toContain("`openclaw` MCP server dynamically");
+    expect(telegramWithMcp.injectedBootstrap).toBe(true);
+    expect(telegramWithMcp.promptText).toContain("NEVER as `file://` markdown links");
+    expect(telegramWithMcp.promptText).toContain("Current reply channel: `telegram`");
+    expect(telegramWithMcp.promptText).toContain("`openclaw` MCP server dynamically");
 
-    const webchatResult = await prepareAcpTurnPromptContext({
+    const telegramWithoutMcp = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Check config",
+      channelId: "telegram",
+      hasLoopbackMcp: false,
+    });
+    expect(telegramWithoutMcp.promptText).toContain("NEVER as `file://` markdown links");
+    expect(telegramWithoutMcp.promptText).not.toContain("`openclaw` MCP server dynamically");
+    expect(telegramWithoutMcp.bootstrapFingerprint).not.toBe(telegramWithMcp.bootstrapFingerprint);
+
+    const discordResult = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Check config",
+      channelId: "discord",
+      hasLoopbackMcp: true,
+    });
+    expect(discordResult.promptText).not.toContain("NEVER as `file://` markdown links");
+    expect(discordResult.promptText).toContain("`openclaw` MCP server dynamically");
+    expect(discordResult.bootstrapFingerprint).not.toBe(telegramWithMcp.bootstrapFingerprint);
+
+    const webchatNoMcp = await prepareAcpTurnPromptContext({
       cfg,
       agentId: "finance",
       sessionKey: "agent:finance:acp:1",
       promptText: "Check config",
       channelId: "webchat",
+      hasLoopbackMcp: false,
     });
-
-    expect(webchatResult.promptText).not.toContain("NEVER as `file://` markdown links");
-    expect(webchatResult.promptText).toContain("`openclaw` MCP server dynamically");
-    expect(webchatResult.bootstrapFingerprint).not.toBe(telegramResult.bootstrapFingerprint);
+    expect(webchatNoMcp.promptText).not.toContain("NEVER as `file://` markdown links");
+    expect(webchatNoMcp.promptText).not.toContain("`openclaw` MCP server dynamically");
+    expect(webchatNoMcp.promptText).not.toContain("Channel Formatting & Runtime Notes");
   });
 });

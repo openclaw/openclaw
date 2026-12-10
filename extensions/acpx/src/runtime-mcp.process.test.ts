@@ -330,6 +330,40 @@ it("merges per-session input.mcpServers and skips legacy openclaw bridges when o
     {
       pluginToolsMcpBridgeEnabled: true,
       openclawToolsMcpBridgeEnabled: true,
+      mcpHttpBridgeEnabled: true,
+      mcpServers: mcpServers(),
+    },
+  );
+});
+
+it("does not inject per-session input.mcpServers unless mcpHttpBridgeEnabled is enabled", async () => {
+  await withProcessRuntime(
+    "acpx-session-mcp-opt-in",
+    async ({ runtime }) => {
+      const handle = await runtime.ensureSession({
+        ...fixtureSession("session-mcp-opt-in", "oneshot"),
+        agentId: "main",
+        mcpServers: [
+          {
+            name: "openclaw",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OPENCLAW_MCP_TOKEN", value: "ignored-by-default" }],
+          },
+        ],
+      });
+      const result = await promptJson(runtime, handle, "show context", "main");
+      expect(result.mcpServers).toEqual([
+        {
+          name: "user-server",
+          command: process.execPath,
+          args: ["server.mjs"],
+          env: [],
+        },
+      ]);
+      await runtime.close({ handle, reason: "opt-in default complete" });
+    },
+    {
       mcpServers: mcpServers(),
     },
   );
@@ -378,14 +412,17 @@ it("does not reuse a closed injected bridge on the next serverless turn", async 
     },
     {
       pluginToolsMcpBridgeEnabled: true,
-      openClawToolsMcpBridgeEnabled: true,
+      openclawToolsMcpBridgeEnabled: true,
+      mcpHttpBridgeEnabled: true,
       mcpServers: mcpServers(),
     },
   );
 });
 
 it("keeps a newer overlapping oneshot MCP registration when the older handle closes", async () => {
-  await withProcessRuntime("acpx-session-mcp-overlap", async ({ runtime }) => {
+  await withProcessRuntime(
+    "acpx-session-mcp-overlap",
+    async ({ runtime }) => {
     const target = {
       ...fixtureSession("session-mcp-overlap", "oneshot"),
       agentId: "main",
@@ -414,25 +451,33 @@ it("keeps a newer overlapping oneshot MCP registration when the older handle clo
       ]),
     );
     await runtime.close({ handle: newer, reason: "newer handle complete" });
-  });
+    },
+    { mcpHttpBridgeEnabled: true },
+  );
 });
 
 it("cleans up its MCP registration when ensureSession fails", async () => {
-  await withProcessRuntime("acpx-session-mcp-launch-failure", async ({ runtime }) => {
-    const target = {
-      ...fixtureSession("session-mcp-launch-failure"),
-      agentId: "main",
-      agentCommand: ["missing-acp-executable-openclaw-test"],
-      mcpServers: mcpServers("main", "session-mcp-launch-failure"),
-    };
-    await expect(runtime.ensureSession(target)).rejects.toThrow();
-    const registrations = Reflect.get(runtime, "sessionMcpServersByKey") as Map<string, unknown>;
-    expect(registrations.has("session-mcp-launch-failure")).toBe(false);
-  });
+  await withProcessRuntime(
+    "acpx-session-mcp-launch-failure",
+    async ({ runtime }) => {
+      const target = {
+        ...fixtureSession("session-mcp-launch-failure"),
+        agentId: "main",
+        agentCommand: ["missing-acp-executable-openclaw-test"],
+        mcpServers: mcpServers("main", "session-mcp-launch-failure"),
+      };
+      await expect(runtime.ensureSession(target)).rejects.toThrow();
+      const registrations = Reflect.get(runtime, "sessionMcpServersByKey") as Map<string, unknown>;
+      expect(registrations.has("session-mcp-launch-failure")).toBe(false);
+    },
+    { mcpHttpBridgeEnabled: true },
+  );
 });
 
 it("keeps an older handle MCP registration when an overlapping ensureSession fails", async () => {
-  await withProcessRuntime("acpx-session-mcp-overlap-failure", async ({ runtime }) => {
+  await withProcessRuntime(
+    "acpx-session-mcp-overlap-failure",
+    async ({ runtime }) => {
     const live = await runtime.ensureSession({
       ...fixtureSession("session-mcp-overlap-failure", "oneshot"),
       agentId: "main",
@@ -470,5 +515,75 @@ it("keeps an older handle MCP registration when an overlapping ensureSession fai
       ]),
     );
     await runtime.close({ handle: live, reason: "live handle complete" });
-  });
+    },
+    { mcpHttpBridgeEnabled: true },
+  );
+});
+
+it("replaces a persistent live session client on per-session mcpServers drift while preserving acpSessionId", async () => {
+  await withProcessRuntime(
+    "acpx-session-mcp-drift",
+    async ({ runtime }) => {
+      const target = {
+        ...fixtureSession("session-mcp-drift", "persistent"),
+        agentId: "main",
+      };
+      const first = await runtime.ensureSession({
+        ...target,
+        mcpServers: [
+          {
+            name: "openclaw",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-drift-a" }],
+          },
+        ],
+      });
+      const firstResult = await promptJson(runtime, first, "drift turn 1", "drift-1");
+      expect(firstResult.mcpServers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "openclaw",
+            env: expect.arrayContaining([expect.objectContaining({ value: "tok-drift-a" })]),
+          }),
+        ]),
+      );
+
+      // Re-ensuring the same persistent session with rotated MCP token without explicit close
+      // replaces the retained acpx client cleanly and preserves the underlying ACP session id.
+      const second = await runtime.ensureSession({
+        ...target,
+        mcpServers: [
+          {
+            name: "openclaw",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-drift-b" }],
+          },
+        ],
+      });
+      expect(second.backendSessionId).toBe(first.backendSessionId);
+      const secondResult = await promptJson(runtime, second, "drift turn 2", "drift-2");
+      expect(secondResult.loadedMcpServers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "openclaw",
+            env: expect.arrayContaining([expect.objectContaining({ value: "tok-drift-b" })]),
+          }),
+        ]),
+      );
+      expect(secondResult.loadedMcpServers).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            env: expect.arrayContaining([expect.objectContaining({ value: "tok-drift-a" })]),
+          }),
+        ]),
+      );
+      await runtime.close({ handle: second, reason: "drift complete" });
+    },
+    {
+      mcpHttpBridgeEnabled: true,
+      mcpServers: mcpServers(),
+    },
+  );
 });

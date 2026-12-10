@@ -149,8 +149,21 @@ const transcriptMocks = vi.hoisted(() => ({
 
 const loopbackMcpMocks = vi.hoisted(() => ({
   didSendViaMessagingTool: false,
+  didDeliverSourceReplyViaMessageTool: false,
+  sourceReplyDelivered: undefined as true | undefined,
+  messagingToolSentTargets: [] as Array<{
+    tool: string;
+    provider: string;
+    to?: string;
+    sourceReplyFinal?: boolean;
+  }>,
+  messagingToolSourceReplyPayloads: [] as Array<{
+    text?: string;
+    sourceReplyFinal?: boolean;
+  }>,
   drain: vi.fn(async () => {}),
   cleanup: vi.fn(async () => {}),
+  prepareAcpTurnLoopbackMcp: vi.fn(),
 }));
 
 const { mocks: bindingServiceMocks, module: bindingServiceModule } = await vi.hoisted(async () => {
@@ -159,8 +172,11 @@ const { mocks: bindingServiceMocks, module: bindingServiceModule } = await vi.ho
 });
 
 vi.mock("../../infra/outbound/session-binding-service.js", () => bindingServiceModule);
-vi.mock("../../acp/control-plane/acp-loopback-mcp.js", () => ({
-  prepareAcpTurnLoopbackMcp: vi.fn(async () => ({
+vi.mock("../../acp/control-plane/acp-loopback-mcp.js", async () => {
+  const { isAcpLoopbackMcpBridgeEnabled } = await import(
+    "../../acp/control-plane/acp-loopback-mcp-config.js"
+  );
+  loopbackMcpMocks.prepareAcpTurnLoopbackMcp.mockImplementation(async () => ({
     acpMcpServer: {
       name: "openclaw",
       command: process.execPath,
@@ -169,15 +185,24 @@ vi.mock("../../acp/control-plane/acp-loopback-mcp.js", () => ({
     },
     getMessagingEvidence: () => ({
       didSendViaMessagingTool: loopbackMcpMocks.didSendViaMessagingTool,
+      didDeliverSourceReplyViaMessageTool: loopbackMcpMocks.didDeliverSourceReplyViaMessageTool,
+      ...(loopbackMcpMocks.sourceReplyDelivered
+        ? { sourceReplyDelivered: loopbackMcpMocks.sourceReplyDelivered }
+        : {}),
       messagingToolSentTexts: [],
       messagingToolSentMediaUrls: [],
-      messagingToolSentTargets: [],
+      messagingToolSentTargets: [...loopbackMcpMocks.messagingToolSentTargets],
+      messagingToolSourceReplyPayloads: [...loopbackMcpMocks.messagingToolSourceReplyPayloads],
       toolMediaUrls: [],
     }),
     drain: loopbackMcpMocks.drain,
     cleanup: loopbackMcpMocks.cleanup,
-  })),
-}));
+  }));
+  return {
+    isAcpLoopbackMcpBridgeEnabled,
+    prepareAcpTurnLoopbackMcp: loopbackMcpMocks.prepareAcpTurnLoopbackMcp,
+  };
+});
 vi.mock("./dispatch-acp-manager.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dispatch-acp-manager.runtime.js")>()),
   getAcpSessionManager: () => managerMocks,
@@ -421,7 +446,10 @@ describe("tryDispatchAcpReplyCore", () => {
     const { dispatcher } = createDispatcher();
     await runDispatch({
       bodyForAgent: "hello",
-      cfg: createAcpTestConfig({ commands: { ownerAllowFrom: ["discord:owner-1"] } }),
+      cfg: createAcpTestConfig({
+        commands: { ownerAllowFrom: ["discord:owner-1"] },
+        plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+      }),
       dispatcher,
       ctxOverrides: { SenderId: senderId },
     });
@@ -430,7 +458,15 @@ describe("tryDispatchAcpReplyCore", () => {
     ).toBe(expected);
   });
   beforeEach(() => {
+    (
+      globalThis as Record<PropertyKey, Map<string, string> | undefined>
+    )[Symbol.for("openclaw.acpPromptBootstrapFingerprints")]?.clear();
     loopbackMcpMocks.didSendViaMessagingTool = false;
+    loopbackMcpMocks.didDeliverSourceReplyViaMessageTool = false;
+    loopbackMcpMocks.sourceReplyDelivered = undefined;
+    loopbackMcpMocks.messagingToolSentTargets = [];
+    loopbackMcpMocks.messagingToolSourceReplyPayloads = [];
+    loopbackMcpMocks.prepareAcpTurnLoopbackMcp.mockClear();
     loopbackMcpMocks.drain.mockReset();
     loopbackMcpMocks.drain.mockImplementation(async () => {});
     loopbackMcpMocks.cleanup.mockClear();
@@ -1345,11 +1381,41 @@ describe("tryDispatchAcpReplyCore", () => {
     managerMocks.runTurn.mockRejectedValueOnce(new Error("turn failed after tool send"));
     loopbackMcpMocks.drain.mockImplementationOnce(async () => {
       loopbackMcpMocks.didSendViaMessagingTool = true;
+      loopbackMcpMocks.didDeliverSourceReplyViaMessageTool = true;
+      loopbackMcpMocks.sourceReplyDelivered = true;
     });
     const { dispatcher } = createDispatcher();
-    await runDispatch({ bodyForAgent: "send then fail", dispatcher });
+    await runDispatch({
+      bodyForAgent: "send then fail",
+      cfg: createAcpTestConfig({
+        plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+      }),
+      dispatcher,
+    });
     expect(loopbackMcpMocks.drain).toHaveBeenCalledOnce();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("delivers failed-turn error when loopback only performed a non-source-final send", async () => {
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("turn failed after side send"));
+    loopbackMcpMocks.drain.mockImplementationOnce(async () => {
+      loopbackMcpMocks.didSendViaMessagingTool = true;
+      loopbackMcpMocks.didDeliverSourceReplyViaMessageTool = false;
+      loopbackMcpMocks.messagingToolSentTargets = [
+        { tool: "message", provider: "discord", to: "channel:other", sourceReplyFinal: false },
+      ];
+    });
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "side send then fail",
+      cfg: createAcpTestConfig({
+        plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+      }),
+      dispatcher,
+    });
+    expect(loopbackMcpMocks.drain).toHaveBeenCalledOnce();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+    expect(dispatcherCall(dispatcher.sendFinalReply).isError).toBe(true);
   });
 
   it("honors the configured default account when checking bound-session identity notices", async () => {
@@ -2007,37 +2073,164 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
 
-  it("suppresses redundant final reply recovery when didSendViaMessagingTool is true", async () => {
+  it("suppresses redundant final reply recovery only when current-source final delivery completed", async () => {
     loopbackMcpMocks.didSendViaMessagingTool = true;
-    try {
-      const cfg = createAcpTestConfig({
-        acp: {
-          enabled: true,
-          stream: {
-            deliveryMode: "final_only",
-          },
+    loopbackMcpMocks.didDeliverSourceReplyViaMessageTool = true;
+    loopbackMcpMocks.sourceReplyDelivered = true;
+    const cfg = createAcpTestConfig({
+      acp: {
+        enabled: true,
+        stream: {
+          deliveryMode: "final_only",
         },
-      });
-      mockVisibleTextTurn("redundant final text");
+      },
+      plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+    });
+    mockVisibleTextTurn("redundant final text");
 
-      const { dispatcher } = createDispatcher();
-      const result = await runDispatch({
-        bodyForAgent: "send via message tool",
-        cfg,
-        dispatcher,
-        ctxOverrides: {
-          Provider: "telegram",
-          Surface: "telegram",
-        },
-      });
+    const { dispatcher } = createDispatcher();
+    const result = await runDispatch({
+      bodyForAgent: "send via message tool",
+      cfg,
+      dispatcher,
+      ctxOverrides: {
+        Provider: "telegram",
+        Surface: "telegram",
+      },
+    });
 
-      expect(result.queuedFinal).toBe(true);
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(loopbackMcpMocks.cleanup).toHaveBeenCalledTimes(1);
-    } finally {
-      loopbackMcpMocks.didSendViaMessagingTool = false;
-    }
+    expect(result.queuedFinal).toBe(true);
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(loopbackMcpMocks.cleanup).toHaveBeenCalledTimes(1);
   });
+
+  it("delivers final reply when messaging tool only sent cross-target or final:false progress", async () => {
+    const cfg = createAcpTestConfig({
+      acp: {
+        enabled: true,
+        stream: {
+          deliveryMode: "final_only",
+        },
+      },
+      plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+    });
+
+    // Cross-target send (didSendViaMessagingTool true, didDeliverSourceReplyViaMessageTool false)
+    loopbackMcpMocks.didSendViaMessagingTool = true;
+    loopbackMcpMocks.didDeliverSourceReplyViaMessageTool = false;
+    loopbackMcpMocks.messagingToolSentTargets = [
+      { tool: "message", provider: "discord", to: "channel:other" },
+    ];
+    mockVisibleTextTurn("summary for current channel");
+    const first = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "cross-target send",
+      cfg,
+      dispatcher: first.dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(dispatcherCall(first.dispatcher.sendFinalReply).text).toBe("summary for current channel");
+
+    // Current-source progress update (sourceReplyFinal: false)
+    loopbackMcpMocks.messagingToolSentTargets = [
+      { tool: "message", provider: "telegram", to: "chat-1", sourceReplyFinal: false },
+    ];
+    mockVisibleTextTurn("final text after progress");
+    const second = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "progress send",
+      cfg,
+      dispatcher: second.dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(dispatcherCall(second.dispatcher.sendFinalReply).text).toBe("final text after progress");
+  });
+
+  it("does not prepare loopback MCP when mcpHttpBridge defaults to opt-in false", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
+    const bootstrapSpy = vi.spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext");
+    onTestFinished(() => bootstrapSpy.mockRestore());
+
+    mockVisibleTextTurn("plain reply");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "hello without bridge",
+      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      dispatcher,
+    });
+
+    expect(acpLoopbackMcp.prepareAcpTurnLoopbackMcp).not.toHaveBeenCalled();
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]).toMatchObject({ hasLoopbackMcp: false });
+    const turnInput = managerMocks.runTurn.mock.calls.at(-1)?.[0] as { mcpServers?: unknown[] };
+    expect(turnInput?.mcpServers).toBeUndefined();
+  });
+
+  it("forwards storePath and clientCaps to loopback MCP and commits bootstrap fingerprint only on turn success", async () => {
+    const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
+    const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
+    const bootstrapSpy = vi.spyOn(acpPromptBootstrap, "prepareAcpTurnPromptContext");
+    onTestFinished(() => bootstrapSpy.mockRestore());
+
+    const readyMeta = createAcpSessionMeta({ cwd: "/tmp/acp-cwd" });
+    const readyResolution = {
+      kind: "ready" as const,
+      sessionKey,
+      agentId: "codex-acp",
+      meta: readyMeta,
+      entry: { sessionId: "sess-fp-1", lifecycleRevision: 2, updatedAt: 100 },
+      storePath: "/tmp/acp-store.sqlite",
+    };
+    managerMocks.resolveSessionAsync.mockResolvedValue(readyResolution);
+
+    const cfg = createAcpTestConfig({
+      acp: { enabled: true },
+      plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+    });
+
+    // Turn 1 fails -> fingerprint must not commit; clientCaps falls back to ctx.GatewayClientCaps.
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("turn 1 failed"));
+    const failedDispatch = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 1 fail",
+      cfg,
+      dispatcher: failedDispatch.dispatcher,
+      ctxOverrides: { GatewayClientCaps: ["inline-widgets"] },
+    });
+    expect(vi.mocked(acpLoopbackMcp.prepareAcpTurnLoopbackMcp).mock.calls.at(-1)?.[0]).toMatchObject({
+      storePath: "/tmp/acp-store.sqlite",
+      clientCaps: ["inline-widgets"],
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBeUndefined();
+
+    // Turn 2 succeeds -> receives undefined previousBootstrapFingerprint and commits on completion.
+    mockVisibleTextTurn("ok");
+    const turn2 = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 2 succeed",
+      cfg,
+      dispatcher: turn2.dispatcher,
+      ctxOverrides: { GatewayClientCaps: ["inline-widgets"] },
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBeUndefined();
+    const expectedFp = (await bootstrapSpy.mock.results.at(-1)?.value)?.bootstrapFingerprint;
+    expect(expectedFp).toBeTruthy();
+
+    // Turn 3 deduplicates using process-local fingerprint without DB schema writes.
+    mockVisibleTextTurn("ok 2");
+    const turn3 = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "turn 3 deduped",
+      cfg,
+      dispatcher: turn3.dispatcher,
+      clientCaps: ["explicit-cap"],
+    });
+    expect(bootstrapSpy.mock.calls.at(-1)?.[0]?.previousBootstrapFingerprint).toBe(expectedFp);
+    expect(vi.mocked(acpLoopbackMcp.prepareAcpTurnLoopbackMcp).mock.calls.at(-1)?.[0]).toMatchObject({
+      clientCaps: ["explicit-cap"],
+    });
+  });
+
   it("injects persona context into acpManager.runTurn while keeping transcript clean and running agent_end side effects", async () => {
     const acpPromptBootstrap = await import("../../acp/control-plane/acp-prompt-bootstrap.js");
     const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
@@ -2088,7 +2281,10 @@ describe("tryDispatchAcpReplyCore", () => {
     const { dispatcher } = createDispatcher();
     await runDispatch({
       bodyForAgent: "hello world",
-      cfg: createAcpTestConfig({ acp: { enabled: true } }),
+      cfg: createAcpTestConfig({
+        acp: { enabled: true },
+        plugins: { entries: { acpx: { config: { mcpHttpBridge: true } } } },
+      }),
       dispatcher,
       ctxOverrides: { MediaUnderstandingTranscriptText: "recognized media text" },
     });

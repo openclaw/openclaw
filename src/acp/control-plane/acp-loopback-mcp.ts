@@ -8,10 +8,28 @@ import {
   captureCronRequesterGrantIssuer,
 } from "../../agents/cron-creator-authority-context.js";
 import {
-  isMessagingToolDeliveryAction,
-  isMessagingToolTargetEvidenceAction,
-} from "../../agents/embedded-agent-messaging.js";
-import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+  readDeliveredMessageText,
+  readEmbeddedMessageDeliveryFact,
+} from "../../agents/embedded-agent-message-delivery.js";
+import {
+  isDeliveredMessagingToolResult,
+  isDeliveredMessageToolOnlySourceReplyResult,
+  resolveMessageToolSourceReplyFinal,
+} from "../../agents/embedded-agent-message-tool-source-reply.js";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+  extractMessagingToolSourceReplyPayload,
+  isDeliveredMessagingToolSendToCurrentSource,
+  resolveSourceReplyMediaUrls,
+} from "../../agents/embedded-agent-messaging-extraction.js";
+import { isMessagingToolTargetEvidenceAction } from "../../agents/embedded-agent-messaging.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
+import { isToolResultError, readToolResultDetails } from "../../agents/tool-result-error.js";
+import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import { resolveEmbeddedAttemptMemoryAudience } from "../../agents/embedded-agent-runner/run/attempt-memory-audience.js";
 import { prepareLoopbackBundleMcpShared } from "../../agents/loopback-bundle-mcp-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -44,11 +62,16 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { isAgentHarnessSessionKey } from "../../sessions/agent-harness-session-key.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 
+export { isAcpLoopbackMcpBridgeEnabled } from "./acp-loopback-mcp-config.js";
+
 export type AcpLoopbackMessagingEvidence = {
   didSendViaMessagingTool: boolean;
+  didDeliverSourceReplyViaMessageTool: boolean;
+  sourceReplyDelivered?: true;
   messagingToolSentTexts: string[];
   messagingToolSentMediaUrls: string[];
   messagingToolSentTargets: MessagingToolSend[];
+  messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[];
   toolMediaUrls: string[];
 };
 
@@ -68,6 +91,7 @@ export type PrepareAcpTurnLoopbackMcpParams = {
   workspaceDir: string;
   cwd?: string;
   admittedRunContext: AdmittedRunContext;
+  memoryAudience?: MemoryAudience;
   sessionEntry?: SessionEntry;
   storePath?: string;
   userTurnEntryId?: string;
@@ -147,6 +171,22 @@ function extractStringField(
   return undefined;
 }
 
+function collectArgMediaUrls(record: Record<string, unknown>): string[] {
+  const urls = new Set<string>();
+  const single = extractStringField(record, ["media", "mediaUrl"]);
+  if (single) {
+    urls.add(single);
+  }
+  if (Array.isArray(record.mediaUrls)) {
+    for (const entry of record.mediaUrls) {
+      if (typeof entry === "string" && entry.trim()) {
+        urls.add(entry.trim());
+      }
+    }
+  }
+  return [...urls];
+}
+
 /**
  * Prepare a per-turn Gateway loopback MCP grant and stdio bridge descriptor
  * for an ACP turn (both bound channel/WebChat ACP and native harness ACP).
@@ -212,6 +252,7 @@ export async function prepareAcpTurnLoopbackMcp(
         config: params.cfg,
         senderIsOwner: params.senderIsOwner,
         admittedRunContext: params.admittedRunContext,
+        ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
       },
       agentId,
       sessionKey,
@@ -307,9 +348,12 @@ export async function prepareAcpTurnLoopbackMcp(
     grantCaptureActivated = true;
 
     let didSendViaMessagingTool = false;
+    let didDeliverSourceReplyViaMessageTool = false;
+    let sourceReplyDelivered: true | undefined;
     const messagingToolSentTexts: string[] = [];
     const messagingToolSentMediaUrls: string[] = [];
     const messagingToolSentTargets: MessagingToolSend[] = [];
+    const messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
     const toolMediaUrls: string[] = [];
 
     beginMcpLoopbackToolCallCapture({
@@ -319,28 +363,104 @@ export async function prepareAcpTurnLoopbackMcp(
           return;
         }
         const toolName = call.toolName.trim();
-        if (call.args.dryRun === true || !isMessagingToolDeliveryAction(toolName, call.args)) {
+        const args = call.args;
+        if (args.dryRun === true) {
+          return;
+        }
+        const deliveryFact = readEmbeddedMessageDeliveryFact(
+          readToolResultDetails(call.result)?.messageDelivery,
+        );
+        const callIsError = isToolResultError(call.result);
+        const extractionArgs =
+          toolName === "message" &&
+          params.messageProvider &&
+          typeof args.provider !== "string" &&
+          typeof args.channel !== "string"
+            ? { ...args, provider: params.messageProvider }
+            : args;
+        const pendingSend = extractMessagingToolSend(toolName, extractionArgs, {
+          config: params.cfg,
+          currentChannelId: params.currentChannelId,
+          currentMessagingTarget: params.currentChannelId,
+          currentThreadId: params.currentThreadTs,
+          currentMessageId: params.currentMessageId,
+        });
+        const confirmedSend =
+          pendingSend && extractMessagingToolSendResult(pendingSend, call.result);
+        const deliveredOutbound = deliveryFact
+          ? deliveryFact.status === "settled"
+          : isDeliveredMessagingToolResult({
+              toolName,
+              args,
+              result: call.result,
+              isError: callIsError,
+            });
+        const deliveredCurrentSourceReply = isDeliveredMessageToolOnlySourceReplyResult({
+          sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+          toolName,
+          args,
+          result: call.result,
+          isError: callIsError,
+          allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
+            send: confirmedSend,
+            config: params.cfg,
+            currentProvider: params.messageProvider,
+            currentAccountId: params.accountId,
+            currentChannelId: params.currentChannelId,
+            currentMessagingTarget: params.currentChannelId,
+            currentThreadId: params.currentThreadTs,
+            sessionKey,
+            deliveredPayload: call.result,
+          }),
+          deliveryConfirmed: deliveredOutbound,
+        });
+        if (!deliveredOutbound && !deliveredCurrentSourceReply) {
           return;
         }
         didSendViaMessagingTool = true;
-        const text = extractStringField(call.args, ["message", "text", "content"]);
+        const sourceReplyFinal = deliveredCurrentSourceReply
+          ? resolveMessageToolSourceReplyFinal(args, true)
+          : undefined;
+        if (deliveredCurrentSourceReply && sourceReplyFinal) {
+          didDeliverSourceReplyViaMessageTool = true;
+          sourceReplyDelivered = true;
+        }
+        const sourceReplyPayload = deliveredCurrentSourceReply
+          ? extractMessagingToolSourceReplyPayload(call.result)
+          : undefined;
+        const text =
+          sourceReplyPayload?.text ??
+          readDeliveredMessageText(call.result) ??
+          extractStringField(args, ["message", "text", "content", "body"]);
+        const mediaUrls = sourceReplyPayload
+          ? resolveSourceReplyMediaUrls(sourceReplyPayload)
+          : collectArgMediaUrls(args);
         if (text) {
           messagingToolSentTexts.push(text);
         }
-        const mediaUrl = extractStringField(call.args, ["media", "mediaUrl"]);
-        if (mediaUrl) {
-          messagingToolSentMediaUrls.push(mediaUrl);
-          toolMediaUrls.push(mediaUrl);
+        if (mediaUrls.length > 0) {
+          messagingToolSentMediaUrls.push(...mediaUrls);
+          toolMediaUrls.push(...mediaUrls);
         }
-        if (isMessagingToolTargetEvidenceAction(toolName, call.args)) {
+        if (sourceReplyPayload) {
+          messagingToolSourceReplyPayloads.push({
+            ...sourceReplyPayload,
+            ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
+          });
+        }
+        if (confirmedSend || isMessagingToolTargetEvidenceAction(toolName, args)) {
           messagingToolSentTargets.push({
-            tool: toolName,
-            provider:
-              extractStringField(call.args, ["channel", "provider"]) ??
-              params.messageProvider ??
-              "unknown",
-            to: extractStringField(call.args, ["target", "to"]),
+            ...(confirmedSend ?? {
+              tool: toolName,
+              provider:
+                extractStringField(args, ["channel", "provider"]) ??
+                params.messageProvider ??
+                "unknown",
+              to: extractStringField(args, ["target", "to", "channelId"]),
+            }),
             ...(text ? { text } : {}),
+            ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
+            ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
           });
         }
       },
@@ -373,9 +493,12 @@ export async function prepareAcpTurnLoopbackMcp(
       acpMcpServer,
       getMessagingEvidence: () => ({
         didSendViaMessagingTool,
+        didDeliverSourceReplyViaMessageTool,
+        ...(sourceReplyDelivered ? { sourceReplyDelivered } : {}),
         messagingToolSentTexts: [...messagingToolSentTexts],
         messagingToolSentMediaUrls: [...messagingToolSentMediaUrls],
         messagingToolSentTargets: [...messagingToolSentTargets],
+        messagingToolSourceReplyPayloads: [...messagingToolSourceReplyPayloads],
         toolMediaUrls: [...toolMediaUrls],
       }),
       drain,
