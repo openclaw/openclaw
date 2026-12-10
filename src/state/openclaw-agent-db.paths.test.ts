@@ -1,8 +1,12 @@
+import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import {
+  AUTH_PROBE_TEMP_DIR_PREFIX,
+  isAuthProbeAgentDatabasePath,
+  isPersistentOpenClawAgentDatabasePath,
   resolveIncognitoOpenClawAgentSqlitePath as incognitoPath,
   resolveOpenClawAgentSqlitePath as agentPath,
 } from "./openclaw-agent-db.paths.js";
@@ -65,4 +69,53 @@ it("keeps home and updater invocation-base changes visible", () => {
       expectPaths({ OPENCLAW_STATE_DIR: "relative-state" }, path.join(home, "relative-state"));
     });
   }
+});
+
+it("treats only direct tmpdir auth-probe directories as non-persistent probe databases", () => {
+  const customTmp = tempDirs.make("openclaw-custom-tmp-");
+  const outsideRoot = tempDirs.make("openclaw-custom-agent-root-");
+  const env = { OPENCLAW_STATE_DIR: path.join(outsideRoot, "state"), TMPDIR: customTmp };
+
+  const defaultTmpProbe = path.join(
+    os.tmpdir(),
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}abc123`,
+    "openclaw-agent.sqlite",
+  );
+  const customTmpProbe = path.join(
+    customTmp,
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}xyz789`,
+    "openclaw-agent.sqlite",
+  );
+  const nestedUnderProbe = path.join(
+    customTmp,
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}xyz789`,
+    "nested",
+    "openclaw-agent.sqlite",
+  );
+  const normalAgentUnderTmp = path.join(
+    customTmp,
+    "state",
+    "agents",
+    "main",
+    "agent",
+    "openclaw-agent.sqlite",
+  );
+  const customOutsideTmp = path.join(
+    outsideRoot,
+    "nested",
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}custom`,
+    "openclaw-agent.sqlite",
+  );
+
+  expect(isAuthProbeAgentDatabasePath(defaultTmpProbe, env)).toBe(true);
+  expect(isPersistentOpenClawAgentDatabasePath(defaultTmpProbe, env)).toBe(false);
+  expect(isAuthProbeAgentDatabasePath(customTmpProbe, env)).toBe(true);
+  expect(isPersistentOpenClawAgentDatabasePath(customTmpProbe, env)).toBe(false);
+
+  expect(isAuthProbeAgentDatabasePath(nestedUnderProbe, env)).toBe(false);
+  expect(isPersistentOpenClawAgentDatabasePath(nestedUnderProbe, env)).toBe(true);
+  expect(isAuthProbeAgentDatabasePath(normalAgentUnderTmp, env)).toBe(false);
+  expect(isPersistentOpenClawAgentDatabasePath(normalAgentUnderTmp, env)).toBe(true);
+  expect(isAuthProbeAgentDatabasePath(customOutsideTmp, env)).toBe(false);
+  expect(isPersistentOpenClawAgentDatabasePath(customOutsideTmp, env)).toBe(true);
 });
