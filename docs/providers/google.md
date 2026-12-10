@@ -595,8 +595,9 @@ OpenClaw adapts telephony/Meet bridge audio to Gemini's PCM Live API stream and
 keeps tool calls on the shared realtime voice contract. Leave `temperature`
 unset unless you need sampling changes; OpenClaw omits non-positive values
 because Google Live can return transcripts without audio for `temperature: 0`.
-Gemini API transcription is enabled without `languageCodes`; the current Google
-SDK rejects language-code hints on this API path.
+Gemini API input transcription passes normalized `languageCodes` when a session
+`language` hint is supplied (leaving `inputAudioTranscription: {}` when unset or
+on translation models).
 </Note>
 
 <Note>

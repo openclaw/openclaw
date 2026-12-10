@@ -47,6 +47,7 @@ export type RealtimeVoiceBrowserSessionCreateRequest = {
   vadThreshold?: number;
   silenceDurationMs?: number;
   prefixPaddingMs?: number;
+  language?: string;
   reasoningEffort?: string;
   runAgentConsult?: RealtimeVoiceAgentConsultRunner;
 } & (
