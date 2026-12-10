@@ -13,6 +13,7 @@ import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accesso
 import {
   admitCanonicalSqliteSessionRead,
   canonicalSessionInvalidSiblingError,
+  canonicalSessionKeyMigrationRequiredError,
   hasCanonicalSessionValidationProjection,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
@@ -33,12 +34,23 @@ export function readSelectedSessionEntriesInDatabase(
 ): SessionEntrySummary[] {
   return readWithCanonicalSessionReaderContinuation(database, options.continuation, () => {
     const keys = new Set(sessionKeys);
-    const admission =
-      sessionKeys.length > 0 ? admitCanonicalSqliteSessionRead(database) : undefined;
+    const hasSelector =
+      sessionKeys.length > 0 ||
+      options.label !== undefined ||
+      options.sessionIdOrKey !== undefined ||
+      options.transcriptSessionIds !== undefined;
+    const admission = hasSelector ? admitCanonicalSqliteSessionRead(database) : undefined;
+    const invalidSessionKeys = admission ? new Set(admission.invalidSessionKeys) : undefined;
+    const requestedKeys =
+      sessionKeys.length > 0
+        ? sessionKeys
+        : options.sessionIdOrKey !== undefined
+          ? [options.sessionIdOrKey]
+          : [];
     const siblingError = admission
       ? canonicalSessionInvalidSiblingError(
           admission.invalidSessionKeys,
-          sessionKeys,
+          requestedKeys,
           admission.invalidSessionErrors,
         )
       : undefined;
@@ -138,23 +150,34 @@ export function readSelectedSessionEntriesInDatabase(
       if (!entry) {
         continue;
       }
-      try {
-        validateCanonicalSessionEntryFacts(row, entry);
-      } catch (error) {
-        // Requested keys surface their own repair refusal; sibling pending rows are quarantined.
-        if (keys.has(row.session_key)) {
-          throw error;
-        }
-        continue;
-      }
-      if (
+      const matchesSelection =
         keys.has(row.session_key) ||
         row.transcript_selected ||
         (options.label !== undefined && entry.label === options.label) ||
         (options.sessionIdOrKey !== undefined &&
           (row.session_key === options.sessionIdOrKey ||
-            entry.sessionId === options.sessionIdOrKey))
-      ) {
+            entry.sessionId === options.sessionIdOrKey));
+      if (invalidSessionKeys?.has(row.session_key)) {
+        if (!matchesSelection) {
+          continue;
+        }
+        throw (
+          admission?.invalidSessionErrors?.get(row.session_key) ??
+          canonicalSessionKeyMigrationRequiredError(
+            `invalid persisted session row requires repair for ${row.session_key}`,
+          )
+        );
+      }
+      try {
+        validateCanonicalSessionEntryFacts(row, entry);
+      } catch (error) {
+        // Requested rows surface their own repair refusal; sibling pending rows are quarantined.
+        if (matchesSelection) {
+          throw error;
+        }
+        continue;
+      }
+      if (matchesSelection) {
         entries.push({ sessionKey: row.session_key, entry });
       }
     }

@@ -46,6 +46,7 @@ import {
 import { prepareChatDeliveryLease } from "./session-delivery-generation.js";
 import {
   readSessionEntriesFromStoreInWorker,
+  readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
   withSessionEntriesFromStoresInWorker,
 } from "./session-entry-read-runtime.js";
@@ -614,6 +615,98 @@ it.each(["sharing", "list"] as const)(
       } else {
         expect(result.sharing).toBeUndefined();
       }
+    }),
+);
+
+it("keeps healthy production reads available and reports a quarantined sibling", () =>
+  withDatabase(async (database, env) => {
+    const healthy = "agent:main:healthy-production";
+    const broken = "agent:main:broken-production";
+    for (const sessionKey of [healthy, broken]) {
+      writeSessionEntry(database, sessionKey, { sessionId: sessionKey, updatedAt: 1 });
+    }
+    markCanonicalSessionValidationPending(database, [broken]);
+    database.db
+      .prepare("UPDATE session_nodes SET entry_json = '{', entry_valid = 0 WHERE session_key = ?")
+      .run(broken);
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+
+    const healthyEntry = await readSessionEntryReadOnlyInWorker({
+      agentId: database.agentId,
+      storePath: database.path,
+      sessionKey: healthy,
+      env,
+    });
+    const quarantined: string[][] = [];
+    const summaries = await readSessionEntrySummariesInWorker({
+      agentId: database.agentId,
+      storePath: database.path,
+      env,
+      captureInvalidSessionKeys: (keys) => quarantined.push([...keys]),
+    });
+
+    expect(healthyEntry?.sessionId).toBe(healthy);
+    expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual([healthy]);
+    expect(quarantined).toEqual([[broken]]);
+    await expect(
+      readSessionEntryReadOnlyInWorker({
+        agentId: database.agentId,
+        storePath: database.path,
+        sessionKey: broken,
+        env,
+      }),
+    ).rejects.toThrow(
+      /invalid persisted session row requires repair for agent:main:broken-production.*openclaw doctor --fix/,
+    );
+  }));
+
+it.each(["label", "session-id-or-key", "transcript-aliases"] as const)(
+  "refuses a quarantined row selected by %s",
+  (selector) =>
+    withDatabase(async (database, env) => {
+      const sessionKey = "agent:main:selector-quarantine";
+      writeSessionEntry(database, sessionKey, {
+        sessionId: "selector-session",
+        updatedAt: 1,
+        label: "selector-label",
+      });
+      markCanonicalSessionValidationPending(database, [sessionKey]);
+      database.db
+        .prepare("UPDATE session_nodes SET entry_valid = -1 WHERE session_key = ?")
+        .run(sessionKey);
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+
+      const request =
+        selector === "label"
+          ? {
+              kind: "session-exact-entries" as const,
+              database: { agentId: database.agentId, path: database.path },
+              env,
+              selection: { kind: "label" as const, label: "selector-label" },
+              projection: "list" as const,
+            }
+          : selector === "session-id-or-key"
+            ? {
+                kind: "session-exact-entries" as const,
+                database: { agentId: database.agentId, path: database.path },
+                env,
+                selection: { kind: "session-id-or-key" as const, sessionIdOrKey: sessionKey },
+                projection: "list" as const,
+              }
+            : {
+                kind: "session-exact-entries" as const,
+                database: { agentId: database.agentId, path: database.path },
+                env,
+                sessionKeys: [],
+                selection: {
+                  kind: "transcript-aliases" as const,
+                  sessionIds: ["selector-session"],
+                },
+                projection: "list" as const,
+              };
+      expect(() => readExactSessionEntriesWithLifecycle(request)).toThrow(
+        /invalid persisted session row requires repair for agent:main:selector-quarantine.*openclaw doctor --fix/,
+      );
     }),
 );
 

@@ -29,6 +29,7 @@ import {
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
+  admitCanonicalSqliteSessionRead,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
@@ -92,6 +93,9 @@ export function listSqliteSessionEntriesFromDatabase(
   } = {},
 ): SessionEntrySummary[] {
   captureListingSource(database, scope);
+  if (scope.captureInvalidSessionKeys) {
+    scope.captureInvalidSessionKeys(admitCanonicalSqliteSessionRead(database).invalidSessionKeys);
+  }
   const deferParticipants =
     options.deferParticipants || scope.includeParticipants === false ? true : undefined;
   if (scope.sessionKeys && !scope.cronRetention && !scope.expiredCronRuns) {

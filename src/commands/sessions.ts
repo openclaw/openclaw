@@ -200,16 +200,32 @@ export async function sessionsCommand(
 
   const classifyCliProvider = prepareCliProviderClassifier(cfg);
   const activeSince = activeMinutes === undefined ? undefined : Date.now() - activeMinutes * 60_000;
+  const quarantinedSessionKeys: string[] = [];
   const allEntries = targets.flatMap((target) => {
     return listSessionEntriesReadOnly({
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      captureInvalidSessionKeys: (keys) => {
+        for (const key of keys) {
+          if (!quarantinedSessionKeys.includes(key)) {
+            quarantinedSessionKeys.push(key);
+          }
+        }
+      },
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
   });
   const totalCount = allEntries.length;
+  if (quarantinedSessionKeys.length > 0) {
+    const shown = quarantinedSessionKeys.slice(0, 10).join(", ");
+    const extra =
+      quarantinedSessionKeys.length > 10 ? ` and ${quarantinedSessionKeys.length - 10} more` : "";
+    runtime.error(
+      `Quarantined ${quarantinedSessionKeys.length} session(s) with invalid rows (${shown}${extra}); run openclaw doctor --fix to repair.`,
+    );
+  }
   const sessionEntries = sortAndLimitBy(
     allEntries,
     limit,
@@ -468,6 +484,7 @@ export async function sessionsCommand(
       allAgents: aggregateAgents ? true : undefined,
       count: rows.length,
       totalCount,
+      ...(quarantinedSessionKeys.length > 0 ? { quarantinedSessionKeys } : {}),
       limitApplied: limit ?? null,
       hasMore,
       activeMinutes: activeMinutes ?? null,

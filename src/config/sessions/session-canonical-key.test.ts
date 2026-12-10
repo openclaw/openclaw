@@ -204,6 +204,20 @@ it("does not publish a partial snapshot after a later malformed row", () => {
   expect(list(scope).map(({ entry }) => entry.label)).toEqual(["repaired", "repaired"]);
 });
 
+it("reads parseable uncertified rows while keeping canonical readiness pending", () => {
+  const scope = createScope({ label: "uncertified" });
+  const database = open(scope);
+  markCanonicalSessionValidationPending(database, [scope.sessionKey]);
+  updateRow(database.db, scope.sessionKey, "entry_valid = 0");
+  closeOpenClawAgentDatabasesForTest();
+
+  expect(list(scope).map(({ sessionKey }) => sessionKey)).toEqual([scope.sessionKey]);
+  expect(loadSessionEntryReadOnly(scope)).toMatchObject({
+    sessionId: "cold-key",
+    label: "uncertified",
+  });
+});
+
 it("preserves a literal main key after the main alias changes with a warm reader", () => {
   const scope = createScope({ sessionId: "main-alias" }, "agent:main:main");
   const read = () => listSessionEntryRows(scope);

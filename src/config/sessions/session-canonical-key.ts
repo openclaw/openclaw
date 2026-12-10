@@ -604,19 +604,25 @@ export function scanCanonicalSqliteSessionEntries(
     database.db,
     canonicalSessionValidationQuery(database, {
       metadata: Boolean(metadata),
-    }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
+    })
+      .$if(!metadata, (query) => query.select("session_nodes.updated_at"))
+      .$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
     let entry: SessionEntry | undefined;
     try {
+      const validationMode = options.validationMode ?? "admission";
+      const readUncertified = validationMode === "read" && row.entry_valid === 0;
+      const decodable = row.entry_valid === 1 || readUncertified;
       entry = validateCanonicalSessionRowEntry(
         row,
-        row.entry_valid === 1
+        decodable
           ? parseCanonicalSqliteSessionEntry({
               entry_json: row.entry_json,
               current_session_id: row.current_session_id,
+              ...(readUncertified ? { updated_at: row.updated_at } : {}),
             })
           : null,
-        options.validationMode ?? "admission",
+        validationMode,
       );
     } catch (error) {
       if (!(error instanceof SessionCanonicalKeyMigrationRequiredError) || !options.onInvalidRow) {
@@ -679,19 +685,35 @@ export function admitCanonicalSqliteSessionRead(
   database: { agentId: string; db: EngineConnection; path?: string },
   options: { collectMetadata?: boolean } = {},
 ): CanonicalSessionReadAdmission {
+  const readScope = canonicalReadScope.current;
   const storedMainKey = readCanonicalSessionMainKey(database);
   const identity = findOpenClawAgentDatabaseIdentity(database);
   const pathname = database.path ?? identity?.filename;
   const physicalValidation = pathname
     ? getOpenClawAgentDatabaseValidation({ ...database, path: pathname })
     : undefined;
+  const canonicalReady = hasOpenClawAgentCanonicalValidation(database);
+  const continuation = readScope?.database === database.db ? readScope.continuation : undefined;
+  if (
+    readScope &&
+    continuation &&
+    physicalValidation &&
+    continuation.mainKey === storedMainKey &&
+    continuation.canonicalReady === canonicalReady &&
+    matchesReaderContinuationDatabase(database, continuation)
+  ) {
+    readScope.usedContinuation = true;
+    if (canonicalReady) {
+      return { invalidSessionKeys: [] };
+    }
+  }
   const remember = () =>
     rememberReaderAdmission(database.db, {
       mainKey: storedMainKey,
       physicalValidation,
       canonicalReady: hasOpenClawAgentCanonicalValidation(database),
     });
-  if (hasOpenClawAgentCanonicalValidation(database)) {
+  if (canonicalReady) {
     remember();
     return { invalidSessionKeys: [] };
   }
