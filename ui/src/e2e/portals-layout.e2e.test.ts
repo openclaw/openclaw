@@ -304,14 +304,14 @@ suite.define(() => {
           await headerName.getByText(short.title, { exact: true }).waitFor();
           const textOffset = await headerName.evaluate((label) => {
             const title = label.querySelector("bdi");
-            const origin = label.nextElementSibling?.firstElementChild;
-            if (!title || !origin) {
+            const originElement = label.nextElementSibling?.firstElementChild;
+            if (!title || !originElement) {
               throw new Error("Missing Portal header identity");
             }
             const range = document.createRange();
             range.selectNodeContents(title);
             const titleLeft = range.getBoundingClientRect().left;
-            range.selectNodeContents(origin);
+            range.selectNodeContents(originElement);
             return Math.abs(titleLeft - range.getBoundingClientRect().left);
           });
           expect(textOffset).toBeLessThanOrEqual(1);
