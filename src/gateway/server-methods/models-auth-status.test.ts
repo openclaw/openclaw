@@ -783,6 +783,34 @@ describe("models.authStatus", () => {
     }
   });
 
+  it("invalidates cached health when a refresh grant enters its warning window and expires", async () => {
+    await useRealHealth();
+    const now = 1_000_000;
+    const day = 86_400_000;
+    const grantExpiry = now + day + 1;
+    setPreparedProfiles({
+      "anthropic:default": {
+        type: "oauth",
+        provider: "anthropic",
+        access: "access",
+        refresh: "refresh",
+        expires: now + 3 * day,
+        refreshExpiresAt: grantExpiry,
+      },
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(now);
+      expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
+      vi.setSystemTime(now + 1);
+      expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
+      vi.setSystemTime(grantExpiry);
+      expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])(
     "does not publish usage captured before a concurrent logout (refreshUsage=%s)",
     async (refreshUsage) => {

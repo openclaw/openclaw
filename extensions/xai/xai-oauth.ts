@@ -1,7 +1,7 @@
 import { matchesNoProxy, resolveEnvHttpProxyAgentOptions } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   positiveSecondsToSafeMilliseconds,
-  resolveExpiresAtMsFromDurationSeconds,
+  resolveExpiresAtMsFromDurationMs,
   resolveExpiresAtMsFromEpochSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -158,15 +158,16 @@ function parseXaiOAuthTokenResponse(
   // RFC 6749 expires_in preferred; access-token JWT exp is the only legitimate
   // fallback for an access-token expiry — id_token exp reflects the OIDC
   // session, not the access token, and may extend it past actual expiry.
+  const lifetimeMs = positiveSecondsToSafeMilliseconds(json.expires_in);
+  const durationExpiry = resolveExpiresAtMsFromDurationMs(lifetimeMs);
   const expires =
-    resolveExpiresAtMsFromDurationSeconds(json.expires_in, { nowMs: Date.now() }) ??
-    resolveExpiresAtMsFromEpochSeconds(decodeJwtPayload(accessToken).exp);
+    durationExpiry ?? resolveExpiresAtMsFromEpochSeconds(decodeJwtPayload(accessToken).exp);
   if (expires === undefined) {
     throw new Error("xAI OAuth token response is missing a usable access-token lifetime.");
   }
   return {
     accessToken,
-    accessTokenLifetimeMs: positiveSecondsToSafeMilliseconds(json.expires_in),
+    ...(durationExpiry !== undefined && { accessTokenLifetimeMs: lifetimeMs }),
     ...(refreshToken ? { refreshToken } : {}),
     ...(idToken ? { idToken } : {}),
     expires,
@@ -513,7 +514,9 @@ export async function loginXaiDeviceCode(ctx: ProviderAuthContext): Promise<Prov
       profileName: identity.email ?? identity.accountId,
       configPatch: applyXaiOAuthConfig(ctx.credentialOnly ? {} : ctx.config, provider),
       credentialExtra: {
-        accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
+        ...(tokens.accessTokenLifetimeMs !== undefined && {
+          accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
+        }),
         tokenEndpoint,
         deviceAuthorizationEndpoint,
         issuer: XAI_OAUTH_ISSUER,
@@ -544,14 +547,17 @@ export async function refreshXaiOAuthCredential(
   const tokens = await requestXaiOAuthRefresh(tokenEndpoint, refreshToken);
   // Token rotation must not overwrite or restore a locally managed account label.
   const { displayName: _providerDisplayName, ...identity } = resolveXaiOAuthIdentity(tokens);
+  const { accessTokenLifetimeMs: _oldLifetime, ...previous } = credential;
   return {
-    ...credential,
+    ...previous,
     type: "oauth",
     provider: PROVIDER_ID,
     access: tokens.accessToken,
     refresh: tokens.refreshToken ?? refreshToken,
     expires: tokens.expires,
-    accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
+    ...(tokens.accessTokenLifetimeMs !== undefined && {
+      accessTokenLifetimeMs: tokens.accessTokenLifetimeMs,
+    }),
     ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
     ...identity,
     tokenEndpoint,

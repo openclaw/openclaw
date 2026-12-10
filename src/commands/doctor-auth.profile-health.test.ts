@@ -181,6 +181,27 @@ describe("inspectAuthProfileHealth", () => {
     expect(finding?.fixHint).toBe("No sign-in needed for token expiry.");
   });
 
+  it("asks for sign-in rather than an access refresh when the grant is expiring", async () => {
+    useLocalStore(
+      createAuthProfileStoreFixture({
+        "xai:bounded": createOAuthRefreshCredential({
+          provider: "xai",
+          expires: now + 3_600_000,
+          accessTokenLifetimeMs: 3_600_000,
+          refreshExpiresAt: now + 2 * 3_600_000,
+        }),
+      }),
+    );
+    const findings = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    expect(findings).toMatchObject([
+      {
+        target: "xai:bounded",
+        message: expect.stringContaining("Refresh grant expires in 2h"),
+        fixHint: "Re-authenticate this profile.",
+      },
+    ]);
+  });
+
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);
     authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(

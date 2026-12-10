@@ -559,6 +559,7 @@ describe("xAI OAuth", () => {
       access: "access-1",
       refresh: "refresh-1",
       expires: 1_060_000,
+      accessTokenLifetimeMs: 60_000,
       tokenEndpoint: TOKEN_URL,
     };
     for (const now of [1_000_000, 1_001_000, 4_299_999]) {
@@ -568,6 +569,11 @@ describe("xAI OAuth", () => {
       }
       expect(credential.expires).toBe(4_600_000);
       expect(hasUsableOAuthCredential(credential)).toBe(true);
+    }
+    if (source === "JWT exp") {
+      expect(credential).not.toHaveProperty("accessTokenLifetimeMs");
+    } else {
+      expect(credential.accessTokenLifetimeMs).toBe(3_600_000);
     }
     expect(fetchImpl).toHaveBeenCalledOnce();
     vi.setSystemTime(4_300_000);

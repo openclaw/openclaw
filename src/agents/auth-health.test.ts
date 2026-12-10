@@ -6,6 +6,7 @@ import {
   createAuthProfileStoreFixture,
   createOAuthRefreshCredential,
 } from "./auth-profiles/credential-fixtures.test-support.js";
+import { DEFAULT_OAUTH_REFRESH_MARGIN_MS } from "./auth-profiles/credential-state.js";
 import { parseLegacyCredentialEntry } from "./auth-profiles/legacy-flat-credential.js";
 import {
   createFailedOAuthRefreshFence,
@@ -129,6 +130,59 @@ describe("buildAuthHealthSummary", () => {
       manual: "expiring",
     });
   });
+
+  it("keeps the access refresh margin independent of the manual warning window", () => {
+    const margin = DEFAULT_OAUTH_REFRESH_MARGIN_MS;
+    const short = { ...oauth(now + margin + 1), accessTokenLifetimeMs: DEFAULT_OAUTH_WARN_MS };
+    const long = { ...short, accessTokenLifetimeMs: DEFAULT_OAUTH_WARN_MS + 1 };
+    expect(
+      profileStatuses(
+        health(
+          {
+            short,
+            long,
+            longOutsideWindow: { ...long, expires: now + 2 * margin + 1 },
+            atMargin: { ...short, expires: now + margin },
+            manual: { ...short, refresh: "" },
+          },
+          { warnForLongLivedOAuth: true, warnAfterMs: 2 * margin },
+        ),
+      ),
+    ).toEqual({
+      short: "ok",
+      long: "expiring",
+      longOutsideWindow: "ok",
+      atMargin: "expiring",
+      manual: "expiring",
+    });
+  });
+
+  it.each([undefined, 2 * 3_600_000])(
+    "warns at the manual refresh-grant deadline (%s)",
+    (warnAfterMs) => {
+      const window = warnAfterMs ?? DEFAULT_OAUTH_WARN_MS;
+      const short = { ...oauth(now + 3_600_000), accessTokenLifetimeMs: 3_600_000 };
+      const summary = health(
+        {
+          beforeAccess: { ...short, refreshExpiresAt: short.expires - 1 },
+          sameAsAccess: { ...short, refreshExpiresAt: short.expires },
+          atGrantWindow: { ...short, refreshExpiresAt: now + window },
+          outsideWindow: { ...short, refreshExpiresAt: now + window + 1 },
+          expiredAccess: { ...short, expires: now - 1, refreshExpiresAt: now + window },
+          expiredGrant: { ...short, refreshExpiresAt: now },
+        },
+        { warnForLongLivedOAuth: true, warnAfterMs },
+      );
+      expect(profileStatuses(summary)).toEqual({
+        beforeAccess: "expiring",
+        sameAsAccess: "expiring",
+        atGrantWindow: "expiring",
+        outsideWindow: "ok",
+        expiredAccess: "expired",
+        expiredGrant: "expired",
+      });
+    },
+  );
 
   it.each<[string, AuthProfileCredential, string, string?]>([
     [

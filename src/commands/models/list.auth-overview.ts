@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
 import {
-  formatAutoRefreshExpiry,
+  describeOAuthExpiry,
   formatRemainingShort,
   type AuthHealthSummary,
 } from "../../agents/auth-health.js";
@@ -51,9 +51,9 @@ export async function formatAuthProfileStatus(
   if (profile.reasonCode === "refresh_failed") {
     return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
   }
-  const refreshExpiry = await formatAutoRefreshExpiry(profile, store, cfg);
+  const refreshExpiry = await describeOAuthExpiry(profile, store, cfg);
   if (refreshExpiry) {
-    return colorize(rich, theme.warn, refreshExpiry);
+    return colorize(rich, theme.warn, refreshExpiry.message);
   }
   if (profile.status === "static") {
     return colorize(rich, theme.muted, "static");

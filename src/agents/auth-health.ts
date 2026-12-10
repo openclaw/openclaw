@@ -18,7 +18,11 @@ import { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
 import { resolveEffectiveOAuthCredential } from "./auth-profiles/effective-oauth.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  OAuthCredential,
+} from "./auth-profiles/types.js";
 import {
   type ProviderAuthAliasLookupParams,
   resolveProviderIdForAuth,
@@ -34,6 +38,7 @@ type AuthProfileHealth = {
   reasonCode?: AuthCredentialReasonCode;
   expiresAt?: number;
   remainingMs?: number;
+  expiringRefreshGrantAt?: number;
   source: "store";
   label: string;
 };
@@ -90,18 +95,30 @@ export function formatRemainingShort(
   return `${days}d`;
 }
 
-/** Describe access-token expiry without implying the sign-in expires with it. */
-export async function formatAutoRefreshExpiry(
+function canRenewAccessToken(credential: OAuthCredential, now = Date.now()): boolean {
+  return (
+    hasRefreshableOAuthGrant(credential, now) &&
+    (credential.refreshExpiresAt === undefined || credential.refreshExpiresAt > credential.expires)
+  );
+}
+
+export async function describeOAuthExpiry(
   profile: AuthProfileHealth,
   store: AuthProfileStore,
   cfg: OpenClawConfig,
-): Promise<string | undefined> {
+): Promise<{ message: string; requiresSignIn: boolean } | undefined> {
+  if (profile.expiringRefreshGrantAt !== undefined) {
+    return {
+      message: `Refresh grant expires in ${formatRemainingShort(profile.expiringRefreshGrantAt - Date.now())}. Sign in again before then.`,
+      requiresSignIn: true,
+    };
+  }
   const credential = store.profiles[profile.profileId];
   if (profile.status !== "expiring" || profile.type !== "oauth" || credential?.type !== "oauth") {
     return undefined;
   }
   const effective = resolveEffectiveOAuthCredential({ profileId: profile.profileId, credential });
-  if (!hasRefreshableOAuthGrant(effective)) {
+  if (!canRenewAccessToken(effective)) {
     return undefined;
   }
   const { canRefreshOAuthCredential } =
@@ -113,7 +130,10 @@ export async function formatAutoRefreshExpiry(
   ) {
     return undefined;
   }
-  return `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`;
+  return {
+    message: `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`,
+    requiresSignIn: false,
+  };
 }
 
 function resolveOAuthStatus(
@@ -259,15 +279,25 @@ export function buildAuthHealthSummary(params: {
 
       const shortLived =
         (effectiveCredential.accessTokenLifetimeMs ?? Infinity) <= DEFAULT_OAUTH_WARN_MS;
-      const autoRefresh = hasRefreshableOAuthGrant(effectiveCredential, now);
-      const oauthWarnAfterMs = Math.max(
-        profileWarnAfterMs ??
-          (autoRefresh && (!params.warnForLongLivedOAuth || shortLived)
-            ? 0
-            : DEFAULT_OAUTH_WARN_MS),
-        DEFAULT_OAUTH_REFRESH_MARGIN_MS,
+      const useRefreshMargin =
+        canRenewAccessToken(effectiveCredential, now) &&
+        (params.warnForLongLivedOAuth ? shortLived : profileWarnAfterMs === undefined);
+      const access = expiringProfileHealth(
+        effectiveCredential.expires,
+        useRefreshMargin
+          ? DEFAULT_OAUTH_REFRESH_MARGIN_MS
+          : Math.max(warnAfterMs, DEFAULT_OAUTH_REFRESH_MARGIN_MS),
       );
-      return expiringProfileHealth(effectiveCredential.expires, oauthWarnAfterMs);
+      const grantExpiry = effectiveCredential.refreshExpiresAt;
+      if (
+        grantExpiry !== undefined &&
+        (access.status === "ok" || access.status === "expiring") &&
+        resolveTokenExpiryState(grantExpiry, now, { expiringWithinMs: warnAfterMs }) === "expiring"
+      ) {
+        access.status = "expiring";
+        access.expiringRefreshGrantAt = grantExpiry;
+      }
+      return access;
     })
     .toSorted((a, b) => {
       if (a.provider !== b.provider) {

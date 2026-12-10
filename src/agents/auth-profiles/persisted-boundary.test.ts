@@ -42,6 +42,18 @@ describe("persisted auth profile boundary", () => {
       oauth("access", "refresh", 4_102_444_800_000, "google"),
     );
   });
+  it.each([0, -1, 0.5, Number.NaN, Infinity, "3600000"])(
+    "drops an invalid stored access-token lifetime (%s) without dropping the credential",
+    (accessTokenLifetimeMs) => {
+      const credential = oauth("access", "refresh", 4_102_444_800_000, "google");
+      const store = coercePersistedAuthProfileStore({
+        version: AUTH_STORE_VERSION,
+        profiles: { "google:default": { ...credential, accessTokenLifetimeMs } },
+      });
+      expect(store?.profiles["google:default"]).toEqual(credential);
+    },
+  );
+
   it.each([
     { mode: "api_key", provider: "example", apiKey: "synthetic-key" },
     { type: "api_key", provider: "example", key: { source: "env", id: "SYNTHETIC_KEY" } },

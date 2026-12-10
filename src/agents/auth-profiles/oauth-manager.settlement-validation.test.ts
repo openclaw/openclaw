@@ -109,6 +109,7 @@ describe("createOAuthManager settlement credential validation", () => {
   it("preserves an independent local rotation beside shared storage", async () => {
     const localAgentDir = await fx.agentDirectory("independent");
     const local = expiredStore("original", {
+      accessTokenLifetimeMs: 3_600_000,
       accountId: "workspace-a",
       email: "same@example.test",
     });
@@ -147,6 +148,7 @@ describe("createOAuthManager settlement credential validation", () => {
       },
     });
     expect(readLocal(localAgentDir)).toMatchObject(rotated);
+    expect(readLocal(localAgentDir)).not.toHaveProperty("accessTokenLifetimeMs");
     expect(readShared()).toMatchObject(tokens("workspace-b", "shared", "workspace-b-refresh"));
   });
 

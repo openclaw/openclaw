@@ -36,6 +36,7 @@ import {
   OAuthRefreshFailureError,
   OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
+import { mergeRefreshedOAuthCredential } from "./oauth-shared.js";
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
@@ -165,13 +166,7 @@ export async function refreshOAuthCredentialForRuntime(params: {
   cfg?: OpenClawConfig;
 }): Promise<OAuthCredential | null> {
   const refreshed = await refreshOAuthCredential(params.credential, { cfg: params.cfg });
-  return refreshed
-    ? {
-        ...params.credential,
-        ...refreshed,
-        type: "oauth",
-      }
-    : null;
+  return refreshed ? mergeRefreshedOAuthCredential(params.credential, refreshed) : null;
 }
 
 const oauthManager = createOAuthManager();

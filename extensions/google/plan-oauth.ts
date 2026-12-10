@@ -7,7 +7,11 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
+import {
+  positiveSecondsToSafeMilliseconds,
+  resolveExpiresAtMsFromDurationMs,
+  resolveExpiresAtMsFromDurationSeconds,
+} from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderAuthContext,
   ProviderAuthMethod,
@@ -192,7 +196,8 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
   }
   const access = readNonBlankString(payload.access_token);
   const nowMs = Date.now();
-  const expires = resolveExpiresAtMsFromDurationSeconds(payload.expires_in, { nowMs });
+  const accessTokenLifetimeMs = positiveSecondsToSafeMilliseconds(payload.expires_in);
+  const expires = resolveExpiresAtMsFromDurationMs(accessTokenLifetimeMs, { nowMs });
   if (!access || expires === undefined) {
     const message = "Google token response had no usable access_token or expires_in.";
     throw refreshing
@@ -207,10 +212,10 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
   return {
     access,
     expires,
-    accessTokenLifetimeMs: expires - nowMs,
+    accessTokenLifetimeMs,
     refresh: readNonBlankString(payload.refresh_token),
     refreshExpiresAt: resolveExpiresAtMsFromDurationSeconds(payload.refresh_token_expires_in, {
-      nowMs: Date.now(),
+      nowMs,
     }),
     scope: readNonBlankString(payload.scope),
     idToken: readNonBlankString(payload.id_token),

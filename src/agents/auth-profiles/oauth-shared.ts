@@ -7,11 +7,24 @@ import {
   isSafeToCopyOAuthIdentity,
   type OAuthIdentity,
 } from "./oauth-identity.js";
-import type { AuthProfileStore, OAuthCredential, RuntimeAuthProfileStore } from "./types.js";
+import type {
+  AuthProfileStore,
+  OAuthCredential,
+  OAuthCredentials,
+  RuntimeAuthProfileStore,
+} from "./types.js";
 
 export { hasOAuthIdentity } from "./oauth-identity.js";
 
 export type RuntimeExternalOAuthProfile = ProviderExternalAuthProfile;
+
+export function mergeRefreshedOAuthCredential(
+  previous: OAuthCredential,
+  refreshed: OAuthCredentials,
+): OAuthCredential {
+  const { accessTokenLifetimeMs: _oldLifetime, ...retained } = previous;
+  return { ...retained, ...refreshed, type: "oauth" };
+}
 
 export function areOAuthCredentialsEquivalent(
   a: OAuthCredential | undefined,

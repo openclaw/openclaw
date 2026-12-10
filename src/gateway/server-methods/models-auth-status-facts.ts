@@ -244,6 +244,17 @@ function buildModelAuthStatusFacts(
   // Credential warning/expiry boundaries are semantic invalidations, not a polling TTL.
   let refreshAt = Infinity;
   for (const profile of authHealth.profiles) {
+    const credential = store.profiles[profile.profileId];
+    if (credential?.type === "oauth" && credential.refreshExpiresAt !== undefined) {
+      for (const at of [
+        credential.refreshExpiresAt - DEFAULT_OAUTH_WARN_MS,
+        credential.refreshExpiresAt,
+      ]) {
+        if (at > now) {
+          refreshAt = Math.min(refreshAt, at);
+        }
+      }
+    }
     if (profile.expiresAt === undefined) {
       continue;
     }

@@ -53,6 +53,7 @@ import {
 import { createOAuthRefreshQueue } from "./oauth-refresh-queue.js";
 import {
   isSafeOAuthOwnerRefreshResult,
+  mergeRefreshedOAuthCredential,
   isSafeOAuthPostClaimSettlement,
   isSafeToAdoptBootstrapOAuthIdentity,
   isSafeToAdoptMainStoreOAuthIdentity,
@@ -679,11 +680,10 @@ export function createOAuthManager() {
         return await settleFailure();
       }
       try {
-        const rotated = {
-          ...claim.credential,
-          ...(params.personalStore ? structuredClone(refreshed) : refreshed),
-          type: "oauth",
-        } satisfies OAuthCredential;
+        const rotated = mergeRefreshedOAuthCredential(
+          claim.credential,
+          params.personalStore ? structuredClone(refreshed) : refreshed,
+        );
         if (!hasUsableOAuthCredential(rotated, { refreshMarginMs: 0 })) {
           throw new Error("OAuth refresh returned an unusable credential");
         }
