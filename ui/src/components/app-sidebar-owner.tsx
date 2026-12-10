@@ -27,10 +27,7 @@ import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
-import type {
-  RenderableSessionSection,
-  SessionListHost,
-} from "./app-sidebar-session-render-types.ts";
+import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
   SIDEBAR_SESSION_PAGE_SIZE,
@@ -391,50 +388,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
-    const projection = this.sessionProjection;
-    if (!section) {
-      return this.readSidebarPages();
-    }
-    if (projection.groupWindow?.pending && projection.groupWindow.readers.has(section.id)) {
-      return projection.groupWindow.pending;
-    }
-    if (
-      this.revealHeldPage(section) ||
-      (this.sessionData.sessionsLoading && !projection.groupWindow?.pending)
-    ) {
-      return Promise.resolve();
-    }
-    projection.groupWindow ??= { readers: new Set() };
-    const window = projection.groupWindow;
-    window.readers.add(section.id);
-    // Primary and filtered rosters both publish through this scan; a joining group
-    // never submits a second append (including one at the same offset).
-    window.pending ??= this.readSidebarPages(window).finally(() => {
-      window.readers.clear();
-      window.pending = undefined;
-      projection.revision++;
-      this.invalidate();
-    });
-    projection.revision++;
-    this.invalidate();
-    return window.pending;
-  }
-
-  private revealHeldPage({ id, visibleRowCount, totalRowCount }: RenderableSessionSection) {
-    if (visibleRowCount >= totalRowCount) {
-      return false;
-    }
-    this.setVisibleSessionLimit(
-      id,
-      Math.min(totalRowCount, visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE),
-    );
-    return true;
-  }
-
-  private async readSidebarPages(
-    window?: typeof this.sessionProjection.groupWindow,
-  ): Promise<void> {
+  async loadMoreSidebarSessions(): Promise<void> {
     if (this.sessionData.sessionsLoading) {
       return;
     }
@@ -448,22 +402,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const groups = () => this.zonedVisibleSections(readRows()).sections;
-    const previousKeys = window ? undefined : new Set(readRows().map((row) => row.key));
-    if (window) {
-      // Freeze every group before publication. Only readers with new matches reopen slots.
-      const limits = new Map(this.sessionData.visibleSessionLimits);
-      for (const group of groups()) {
-        if (!group.id.startsWith("catalog:")) {
-          const count =
-            group.renderHeader && this.collapsedSessionSections.has(group.id)
-              ? group.visibleLimit
-              : group.visibleRowCount;
-          limits.set(sidebarSessionPagination(grouping, group.id).key, count);
-        }
-      }
-      this.sessionData.visibleSessionLimits = limits;
-    }
+    const initialRows = readRows();
+    const previousKeys = new Set(initialRows.map((row) => row.key));
+    const previousGroups = new Map(
+      this.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
+    );
     // Server pages include workers and scheduled/system sessions hidden by the projection.
     for (;;) {
       const previous = this.sessionData.sessionsResult;
@@ -475,7 +418,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         this.effectiveSessionsGrouping() !== grouping ||
         !sessions.isConnectionScopeCurrent(scope) ||
         query() !== initialQuery ||
-        (window && this.sessionProjection.groupWindow !== window)
+        this.sessionData.sessionListError
       ) {
         return;
       }
@@ -484,21 +427,20 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         result?.hasMore &&
         result.nextOffset !== null &&
         (result.nextOffset ?? result.sessions.length) !== offset;
-      if (window) {
-        for (const group of groups()) {
-          if (window.readers.has(group.id) && this.revealHeldPage(group)) {
-            window.readers.delete(group.id);
-          }
-        }
-        if (!more || !window.readers.size) {
-          return;
-        }
-      } else if (!more || readRows().some((row) => !previousKeys?.has(row.key))) {
+      if (!more || readRows().some((row) => !previousKeys.has(row.key))) {
         break;
       }
     }
-    for (const group of groups()) {
-      this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    for (const group of this.zonedVisibleSections(readRows()).sections) {
+      const previousGroup = previousGroups.get(group.id);
+      if (
+        group.visibleRowCount > 0 &&
+        group.visibleRowCount < group.totalRowCount &&
+        group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
+        (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
+      ) {
+        this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+      }
     }
   }
 
