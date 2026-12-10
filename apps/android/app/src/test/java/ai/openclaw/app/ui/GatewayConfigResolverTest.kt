@@ -1153,4 +1153,62 @@ class GatewayConfigResolverTest {
   }
 
   private fun encodeSetupCode(payloadJson: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
+
+  @Test
+  fun reusedUnchangedCredentialInputsResolveAsBlank() {
+    assertEquals("", resolveEffectiveManualAuthInput("saved-token", "saved-token"))
+    assertEquals("edited-token", resolveEffectiveManualAuthInput("edited-token", "saved-token"))
+    assertEquals("saved-token", resolveEffectiveManualAuthInput("saved-token", null))
+    assertEquals("", resolveEffectiveManualAuthInput("", "saved-token"))
+  }
+
+  @Test
+  fun unchangedReuseSavePreservesPairedGatewayAuth() {
+    val plan =
+      resolveConnectPlanFixture(
+        savedManualHost = "gateway.example",
+        savedManualPort = "443",
+        savedManualTls = true,
+        manualHostInput = "https://gateway.example",
+        manualPortInput = "443",
+        manualTlsInput = true,
+        tokenInput = resolveEffectiveManualAuthInput("saved-token", "saved-token"),
+      )
+
+    assertEquals(GatewaySavedAuthAction.PRESERVE, plan?.savedAuthAction)
+  }
+
+  @Test
+  fun editedReusedCredentialStillReplaces() {
+    val plan =
+      resolveConnectPlanFixture(
+        savedManualHost = "gateway.example",
+        savedManualPort = "443",
+        savedManualTls = true,
+        manualHostInput = "https://gateway.example",
+        manualPortInput = "443",
+        manualTlsInput = true,
+        tokenInput = resolveEffectiveManualAuthInput("edited-token", "saved-token"),
+      )
+
+    assertEquals(GatewaySavedAuthAction.REPLACE_CREDENTIALS, plan?.savedAuthAction)
+  }
+
+  @Test
+  fun reuseUrlCarriesContextPathIntoEndpointConfig() {
+    val plan =
+      resolveConnectPlanFixture(
+        savedManualHost = "gateway.example",
+        savedManualPort = "443",
+        savedManualTls = true,
+        manualHostInput = "https://gateway.example/openclaw-gw",
+        manualPortInput = "443",
+        manualTlsInput = true,
+      )
+
+    assertEquals("/openclaw-gw", plan?.config?.contextPath)
+    assertEquals("gateway.example", plan?.config?.host)
+    assertEquals(443, plan?.config?.port)
+    assertEquals(true, plan?.config?.tls)
+  }
 }

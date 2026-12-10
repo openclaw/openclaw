@@ -248,6 +248,12 @@ private fun GatewayEndpointConfig.sameEndpoint(config: GatewayConnectConfig): Bo
     tls == config.tls &&
     contextPath == config.contextPath
 
+/** Treats a reuse-copied credential left unchanged as no replacement input. */
+internal fun resolveEffectiveManualAuthInput(
+  input: String,
+  reusedValue: String?,
+): String = if (reusedValue != null && input == reusedValue) "" else input
+
 internal fun parseGatewayEndpoint(rawInput: String): GatewayEndpointConfig? = parseGatewayEndpointResult(rawInput).config
 
 internal fun parseGatewayEndpointResult(rawInput: String): GatewayEndpointParseResult {
