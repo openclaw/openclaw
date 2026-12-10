@@ -18,6 +18,10 @@ generic [SSH backend](/gateway/sandboxing#ssh-backend), and adds OpenShell
 lifecycle (`sandbox create/get/delete/ssh-config`) plus an optional `mirror`
 workspace sync mode.
 
+For brokered inference inside an OpenShell-hosted node, see
+[OpenShell worker inference](/gateway/openshell-workers). That opt-in flow works
+without OCE or Kubernetes and does not change this sandbox-only backend.
+
 ## Prerequisites
 
 - `openshell` CLI installed and on the OpenClaw Gateway process's `PATH` (or a
@@ -122,8 +126,7 @@ fallback when no ambient selection exists.
 
 ### mirror (default)
 
-`plugins.entries.openshell.config.mode: "mirror"` keeps the **local workspace
-canonical**:
+`plugins.entries.openshell.config.mode: "mirror"` keeps the **local workspace as the source of truth**:
 
 - Before `exec`, OpenClaw syncs the local workspace into the sandbox.
 - After `exec`, OpenClaw syncs the remote workspace back to local.
@@ -145,12 +148,17 @@ next exec, and the sandbox behaves close to the Docker backend.
 Tradeoff: upload + download cost on every exec turn.
 
 External editors and other Gateway processes do not participate in that lock.
-Avoid changing the local workspace while a mirrored command is running, because
-its download can replace those external edits.
+After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version is a regular file or directory the mirror can copy, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
+
+The same conflict rule applies if an editor saves a regular file during copy-back. OpenClaw stages the sandbox file beside its destination. If neither a hard link nor an exclusive rename is available on the host volume, OpenClaw leaves the host file in place and reports the sandbox recovery path.
+
+If copy-back is interrupted, a `.openclaw-mirror-` directory with a six-letter-or-digit suffix can remain beside the destination. New staging directories contain a host-only ownership marker that the sandbox cannot copy back, plus their own `.gitignore`. Workspace sync leaves these directories on the host, and normal Git status omits their contents. Ordinary files and directories with similar names still sync. Leftovers created before the marker existed cannot be identified by name alone; inspect them before the next mirrored command. OpenShell does not delete leftovers because `previous` may be the only copy of the host file. With no mirror command running, compare `previous` and the staged sandbox file (`ready` or `incoming`) with the destination before removing the directory.
+
+Copy-back leaves `.openclaw/sandbox-skills` and the host paths shadowed by nested agent workspace mounts in place. A host save there survives even if it happens while other files are being copied back. If OpenClaw cannot tell whether a filename refers to one of these paths, it reports the filename instead of skipping it. Download any needed sandbox changes with the OpenShell CLI before the next mirrored command.
 
 ### remote
 
-`mode: "remote"` makes the **remote workspace canonical**:
+`mode: "remote"` makes the **remote workspace the source of truth**:
 
 - On first use after sandbox creation, OpenClaw seeds the remote workspace
   from local once. If the Gateway restarts before that first use, the next use
@@ -182,7 +190,7 @@ Editing files on the host outside OpenClaw after the initial seed is invisible t
 
 |                          | `mirror`                   | `remote`                  |
 | ------------------------ | -------------------------- | ------------------------- |
-| **Canonical workspace**  | Local host                 | Remote OpenShell          |
+| **Source of truth**      | Local host                 | Remote OpenShell          |
 | **Sync direction**       | Bidirectional (every exec) | One-time seed             |
 | **Per-turn overhead**    | Higher (upload + download) | Lower (direct remote ops) |
 | **Local edits visible?** | Yes, on next exec          | No, until recreate        |
@@ -368,10 +376,10 @@ openclaw sandbox recreate --agent researcher
 openclaw sandbox recreate --session "agent:researcher:main"
 ```
 
-For `remote` mode, recreate is especially important: it deletes the canonical
+For `remote` mode, recreate is especially important: it deletes the primary
 remote workspace for that scope, and the next use seeds a fresh one from
 local. For `mirror` mode, recreate mainly resets the remote execution
-environment since local stays canonical.
+environment since local stays the source of truth.
 
 Sandbox list and recreate commands activate the configured backend's owning
 plugin plus the owner of each recorded runtime before inspecting or deleting
@@ -388,7 +396,7 @@ Docker-backed sandbox may remain in a non-Ready phase after the gateway
 upgrade. OpenClaw preserves the registered runtime identity, refuses to create
 a replacement implicitly, and reports the scoped `openclaw sandbox recreate`
 command. Treat that recreation as destructive in `remote` mode because the
-remote workspace is canonical.
+remote workspace is the source of truth.
 
 Recreate after changing any of:
 
@@ -414,20 +422,35 @@ configured workspace or delete the registry entry to hide the failure.
 ## Security hardening
 
 The mirror-mode filesystem bridge pins the local workspace root and rechecks
-canonical paths (via realpath) before every read, write, mkdir, remove, and
+resolved filesystem paths (via realpath) before every read, write, mkdir, remove, and
 rename, rejecting mid-path symlinks. A symlink swap or a remounted local
 workspace cannot redirect file access outside the mirrored tree.
 
-Workspace synchronization excludes `.git`, `hooks`, and `git-hooks` in both
-directions. Repository credentials, history, and trusted hook code remain on
-the OpenClaw Gateway host instead of being copied into an untrusted sandbox.
+Workspace synchronization excludes `.git` files and directories at every depth,
+including nested repositories, and excludes `hooks` and `git-hooks` at the
+workspace root, in both directions. This includes alternate filenames that resolve
+to the same entries on the host filesystem. Excluded host entries and their parent
+directories survive sandbox deletions. Repository credentials, history, and
+trusted hook code remain on the OpenClaw Gateway host instead of being copied
+into an untrusted sandbox. A repository created inside a mirrored sandbox loses
+its `.git` metadata before the next command; use `remote` mode for Git workflows
+that must persist inside the sandbox. Remote-mode seeding also omits `.git` at
+every depth, so initialize or clone repositories inside that sandbox.
+If a sandbox file would replace a host directory containing repository metadata,
+synchronization reports each conflict by workspace-relative path. Download the files
+directly with the OpenShell CLI before another mirrored command discards them.
 
 Mirror synchronization never copies entries it cannot represent, such as
 symlinks, FIFOs, or Unix sockets, into either workspace. Existing host entries
 of those types remain intact at every depth, along with their parent directories,
 even if the sandbox deletes those directories or replaces them with files.
-Remote replacements that conflict with these preserved host paths are ignored.
+If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version can be copied. If a sandbox symlink or special file replaces a regular host file, the host file stays in place and the conflict names the path. OpenClaw does not follow the link or save a recovery copy of the unsupported entry.
 Ordinary files and directories still receive remote changes and deletions.
+
+Local filesystem inspection errors, such as permission or I/O failures, stop the
+affected synchronization instead of treating the path as missing. Fix the reported
+filesystem error before retrying; materialized skills are inspected before the
+existing remote skills view is cleared.
 
 ## Custom image contract
 
@@ -531,21 +554,12 @@ openclaw logs --follow
   OpenShell's documented credential flow. If `autoProviders` is disabled,
   required providers must already exist.
 - **Remote files are missing locally:** This is expected in `remote` mode.
-  Remote files are canonical and are not synchronized back to the host. Use
+  Remote files are the source of truth and are not synchronized back to the host. Use
   `mirror` mode when host-visible changes are required. Recreating a remote
   sandbox destroys its remote-only files.
 - **An image or attachment cannot be sent:** Use a path under the configured
   `remoteWorkspaceDir`, such as `/sandbox/report.png`, rather than assuming
   every backend uses Docker's `/workspace` directory.
-- **Mirror synchronization reports recovery paths:** OpenClaw kept a host shadow
-  outside the workspace because its move or restoration could not finish. The
-  error identifies the preserved path and the workspace path and retains the
-  original failure. Compare both paths and recover the needed files before
-  deleting either copy. A partial move can leave different files in each path.
-  OpenClaw preserves remaining workspace entries instead of overwriting them
-  with an incomplete or unverified backup. If restoration completed and only
-  cleanup of the preservation directory failed, the error confirms the restored
-  workspace path and identifies the leftover directory instead.
 - **Recreate or prune cannot delete a sandbox:** Restore access to the original
   OpenShell gateway and workspace, confirm the sandbox still exists with
   `openshell --workspace <workspace-name> sandbox get <sandbox-name>`, and retry

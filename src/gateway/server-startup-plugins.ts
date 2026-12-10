@@ -3,6 +3,10 @@ import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default.js"
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import { validateConfiguredBindings } from "../channels/plugins/configured-binding-registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { readInstallOwner } from "../infra/install-owner.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { installationRoot } from "../infra/update-immutable-install.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
   collectRegisteredEmbeddingProviderIds,
@@ -12,7 +16,7 @@ import {
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
-import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
 import {
   completePluginMetadataSnapshot,
@@ -34,7 +38,6 @@ import {
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 import { listGatewayMethods } from "./server-methods-list.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
-import type { GatewayPluginRuntimeClaim } from "./server-plugin-runtime-generation.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
 
 type GatewayPluginBootstrapLog = {
@@ -48,12 +51,41 @@ type GatewayPluginBootstrapLog = {
 export async function runGatewayPostReadyStartupMaintenance(params: {
   getConfig: () => OpenClawConfig;
   getPluginRegistry: () => PluginRegistry;
+  pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "registrySource">;
   databases: readonly import("./server-startup-session-migration.js").PreparedStartupSessionDatabase[];
   signal: AbortSignal;
   log: Pick<GatewayPluginBootstrapLog, "info" | "warn">;
   startupTrace?: GatewayStartupTrace;
 }): Promise<void> {
   const tasks = [
+    [
+      "plugin-registry",
+      async () => {
+        if (params.pluginMetadataSnapshot?.registrySource !== "derived") {
+          return;
+        }
+        const [{ withPluginLifecycleLeaseAsync }, { refreshPluginRegistryAfterConfigMutation }] =
+          await Promise.all([
+            import("../plugins/plugin-lifecycle-lease.js"),
+            import("../plugins/registry-refresh.js"),
+          ]);
+        await withPluginLifecycleLeaseAsync(
+          {
+            signal: params.signal,
+            assertCurrent: () => params.signal.throwIfAborted(),
+            processBound: true,
+            ...pluginIndexWriteLeaseOptions,
+          },
+          (lease) =>
+            refreshPluginRegistryAfterConfigMutation({
+              reason: "source-changed",
+              lease,
+              invalidateRuntimeCache: false,
+              logger: params.log,
+            }),
+        );
+      },
+    ],
     [
       "channels",
       async () => {
@@ -79,6 +111,40 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
       },
     ],
     [
+      // An earlier updater can leave this installation's pnpm launcher pointing at its
+      // removed stage while the Gateway runs the new version; heal it without a command.
+      "cli-launcher",
+      async () => {
+        const [{ repairPublishedPnpmLaunchers }, { repairLegacyGitReleaseLauncher }] =
+          await Promise.all([
+            import("../infra/update-launcher-repair.js"),
+            import("../update/repair-launcher.js"),
+          ]);
+        const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+        params.signal.throwIfAborted();
+        if (!root) {
+          return;
+        }
+        const legacyLauncher = await repairLegacyGitReleaseLauncher({ root });
+        if (legacyLauncher) {
+          params.log.info(
+            `Repaired the legacy release launcher ${legacyLauncher}: status checks no longer count as Gateway starts.`,
+          );
+        }
+        const { repaired, failed } = await repairPublishedPnpmLaunchers({ root });
+        for (const repair of repaired) {
+          params.log.info(
+            `Repaired the openclaw launcher ${repair.file}: it still pointed at the removed update stage ${repair.stage}.`,
+          );
+        }
+        for (const { file, error } of failed) {
+          params.log.warn(
+            `The openclaw launcher ${file} still points at a removed update stage and could not be repaired: ${formatErrorMessageWithCode(error)}. Recreate it with pnpm add -g --allow-build=openclaw openclaw@<installed-version>.`,
+          );
+        }
+      },
+    ],
+    [
       "pairing",
       async () => {
         const { listLegacyPairingStoreFiles } = await import("../infra/pairing-files.js");
@@ -99,7 +165,9 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
         await measureStartup(params.startupTrace, `startup.maintenance.${name}`, run);
       } catch (error) {
         if (!params.signal.aborted) {
-          params.log.warn(`Gateway post-ready ${name} maintenance failed: ${String(error)}`);
+          params.log.warn(
+            `Gateway post-ready ${name} maintenance failed: ${formatErrorMessageWithCode(error)}`,
+          );
         }
       }
     }),
@@ -167,7 +235,21 @@ export async function prepareGatewayPluginBootstrap(params: {
         )
       : new Set<string>();
 
-  const baseMethods = listGatewayMethods();
+  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  // Advertisement uses only packaging markers and layout shape, never adoption records.
+  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  if (!externallyManaged && installRoot) {
+    try {
+      externallyManaged = Boolean(await installationRoot(installRoot));
+    } catch (error) {
+      params.log.warn(
+        `Gateway update ownership inspection failed: ${formatErrorMessageWithCode(error)}`,
+      );
+    }
+  }
+  const baseMethods = listGatewayMethods().filter(
+    (method) => method !== "update.run" || !externallyManaged,
+  );
   // Core requests need a live local registry without displacing another Gateway's plugins.
   const emptyPluginRegistry = createEmptyPluginRegistry();
   markPluginRegistryActive(emptyPluginRegistry);
@@ -233,7 +315,7 @@ export function warnUnregisteredConfiguredMemoryEmbeddingProviders(params: {
   for (const provider of unregistered) {
     const path = `memory.search.${provider.source}`;
     params.log.warn(
-      `${path}="${provider.configuredId}" is configured, but no loaded plugin registered a memory embedding provider that can serve "${provider.configuredId}". Semantic memory recall will fall back to keyword/FTS-only search. Ensure the plugin that provides "${provider.configuredId}" is installed and enabled.`,
+      `${path}="${provider.configuredId}" is configured, but no loaded plugin registered a memory embedding provider that can serve "${provider.configuredId}". Semantic memory recall will fall back to keyword/FTS-only search. Check that the plugin that provides "${provider.configuredId}" is installed and enabled.`,
     );
   }
 }
@@ -307,24 +389,28 @@ export async function loadGatewayStartupPluginRuntime(params: {
   startupTrace?: Pick<GatewayStartupTrace, "detail">;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
   resolveGatewayContext?: GatewayContextResolver;
-  pluginRuntimeClaim?: GatewayPluginRuntimeClaim;
-  getCurrentPluginRegistry?: () => PluginRegistry;
+  signal?: AbortSignal;
 }) {
+  const { confirmPluginStateMigrationReadiness } =
+    await import("../plugins/plugin-state-migration-readiness.js");
+  try {
+    await confirmPluginStateMigrationReadiness({
+      config: params.activationSourceConfig ?? params.cfg,
+      env: process.env,
+      signal: params.signal ?? new AbortController().signal,
+      warn: (message) => params.log.warn(message),
+    });
+  } catch (error) {
+    params.log.warn(`Plugin data/settings readiness could not be confirmed: ${String(error)}`);
+  }
   // Keep server-plugin-bootstrap behind one lazy boundary; startup config tests can exercise
   // planning without importing plugin package runtimes.
+  const beforeBootstrapImport = performance.now();
   const { prepareGatewayPluginLoad } = await import("./server-plugin-bootstrap.js");
-  await params.pluginRuntimeClaim?.waitForUnblocked();
-  if (params.pluginRuntimeClaim && !params.pluginRuntimeClaim.isCurrent()) {
-    const currentPluginRegistry = params.getCurrentPluginRegistry?.();
-    if (!currentPluginRegistry) {
-      throw new Error("superseded Gateway startup cannot resolve the current plugin runtime");
-    }
-    return {
-      pluginRegistry: currentPluginRegistry,
-      gatewayMethods: params.baseMethods,
-    };
-  }
-  const loaded = prepareGatewayPluginLoad({
+  params.startupTrace?.detail("plugins.gateway-bootstrap-import", [
+    ["durationMs", performance.now() - beforeBootstrapImport],
+  ]);
+  const loaded = await prepareGatewayPluginLoad({
     loadIntent: "startup",
     cfg: params.cfg,
     activationSourceConfig: params.activationSourceConfig,
@@ -366,12 +452,6 @@ export async function loadGatewayStartupPluginRuntime(params: {
     ).catch((error: unknown) => {
       params.log.warn(`Memory embedding setup checks failed: ${String(error)}`);
     });
-    const metadata = getPluginRuntimeLoadContext(loaded.pluginRegistry)?.metadataSnapshot;
-    const { settlePluginNativeAdmissions } =
-      await import("../plugins/plugin-native-admission-state.js");
-    await settlePluginNativeAdmissions(
-      metadata ? getPluginMetadataSnapshotCache(metadata) : undefined,
-    );
     return loaded;
   } catch (error) {
     loaded.retireGatewayRuntimeBindings();

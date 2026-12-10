@@ -1,4 +1,5 @@
 import path from "node:path";
+import { currentMemoryReadObserver } from "../../packages/memory-host-sdk/src/host/read-source.js";
 import type {
   MemoryWorkspaceFiles,
   MemoryWorkspaceMaintenance,
@@ -11,8 +12,8 @@ export function createWorkspaceMemoryFileClient(options: {
   /** POSIX workspace path on the remote host. */
   remoteWorkspaceDir: string;
   signal: AbortSignal;
-  /** Deliver one JSON request on stdin and return stdout; reject incomplete replies. */
-  request: (request: string, signal: AbortSignal) => Promise<string>;
+  /** Recheck supplied caller authority at dispatch; reject incomplete replies. */
+  request: (request: string, signal: AbortSignal, assertCurrent?: () => void) => Promise<string>;
   /** Deliver one JSON line, stream reply lines, and close the remote worker on abort. */
   subscribe: (
     request: string,
@@ -40,14 +41,15 @@ export function createWorkspaceMemoryFileClient(options: {
       return typeof entry === "string" ? mapped(entry) : { ...entry, path: mapped(entry.path) };
     });
 
-  async function call<T>(request: Record<string, unknown>): Promise<T> {
+  async function call<T>(request: Record<string, unknown>, assertCurrent?: () => void): Promise<T> {
     options.signal.throwIfAborted();
+    assertCurrent?.();
     let response: {
       result: T;
       error?: { message: string; code?: string; name?: string; publication?: string };
     };
     try {
-      const reply = await options.request(JSON.stringify(request), options.signal);
+      const reply = await options.request(JSON.stringify(request), options.signal, assertCurrent);
       options.signal.throwIfAborted();
       // SAFETY: The same-version Memory worker serializes this operation's result or error envelope.
       response = JSON.parse(reply) as typeof response;
@@ -85,16 +87,35 @@ export function createWorkspaceMemoryFileClient(options: {
         maintain("commitContent", { ...params, filePath: host(params.filePath) }),
       resolveDreamsPath: async () => gateway(await maintain("resolveDreamsPath")),
       readDreams: (file) => maintain("readDreams", host(file)),
-      writeDreams: (file, content) => maintain("writeDreams", host(file), content),
-      replaceReport: (file, content) => maintain("replaceReport", host(file), content),
-      appendCorpus: (file, content) => maintain("appendCorpus", host(file), content),
+      writeDreams: (file, content, assertCurrent, workspaceFileMode) =>
+        call(
+          {
+            operation: "maintenance",
+            method: "writeDreams",
+            args: [host(file), content, ...(workspaceFileMode ? [workspaceFileMode] : [])],
+          },
+          assertCurrent,
+        ),
+      replaceReport: (file, content, workspaceFileMode) =>
+        maintain(
+          "replaceReport",
+          host(file),
+          content,
+          ...(workspaceFileMode ? [workspaceFileMode] : []),
+        ),
+      appendCorpus: (file, content, assertCurrent) =>
+        call(
+          { operation: "maintenance", method: "appendCorpus", args: [host(file), content] },
+          assertCurrent,
+        ),
     },
     assertCurrent: () => options.signal.throwIfAborted(),
-    async listFiles(_workspace, extraPaths, multimodal, skipped) {
+    async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
       const result = await call<{ files: string[]; skipped: string[] }>({
         operation: "list",
         extraPaths: extra(extraPaths),
         multimodal,
+        excludePaths,
       });
       for (const file of result.skipped) {
         skipped?.(gateway(file));
@@ -109,15 +130,27 @@ export function createWorkspaceMemoryFileClient(options: {
       });
       return result ? { ...result, absPath: gateway(result.absPath) } : null;
     },
-    readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {
-      return call({
-        operation: "read",
-        params: {
-          ...params,
-          extraPaths: extra(extraPaths),
-          relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
-        },
-      });
+    async readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {
+      const read = {
+        ...params,
+        extraPaths: extra(extraPaths),
+        relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
+      };
+      const observe = currentMemoryReadObserver();
+      if (!observe) {
+        return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
+          operation: "read",
+          params: read,
+        });
+      }
+      const { result, source } = await call<{
+        result: Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>;
+        source?: { relativePath: string; fileHash: string };
+      }>({ operation: "readForRecall", params: read });
+      if (source) {
+        observe({ ...source, workspaceDir });
+      }
+      return result;
     },
     readForIndexing: (file) => call({ operation: "readForIndexing", filePath: host(file) }),
     buildMultimodalChunk: (entry) =>
@@ -130,6 +163,7 @@ export function createWorkspaceMemoryFileClient(options: {
         agentId: request.agentId,
         settings: {
           extraPaths: extra(request.settings.extraPaths),
+          excludePaths: request.settings.excludePaths,
           multimodal: request.settings.multimodal,
           sync: { watchDebounceMs: request.settings.sync.watchDebounceMs },
         },

@@ -1,7 +1,9 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
+import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import type { ResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { DurableMessageSendIntent, OutboundReplyFacts } from "../../channels/message/types.js";
 import {
@@ -16,6 +18,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { ChannelProgressDraftCompositorSnapshot } from "../../channels/progress-draft-compositor.types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -29,7 +32,6 @@ import type {
   OutboundMessageGatewayOptionsInput,
 } from "./message-gateway-options.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
-import type { OutboundMirror } from "./mirror.js";
 import type { ResolvedMessagingTarget } from "./target-resolver.js";
 
 export type MessageActionGateway = Omit<
@@ -39,7 +41,6 @@ export type MessageActionGateway = Omit<
   resolveAgentRuntimeIdentityToken?: (
     context?: OutboundGatewayRequestContext,
   ) => Promise<string | undefined>;
-  terminalSourceReplyReceiptOwner?: "caller";
   clientName: GatewayClientName;
   clientDisplayName?: string;
   mode: GatewayClientMode;
@@ -50,12 +51,14 @@ export type MessageActionInput = Pick<
   | "cfg"
   | "runId"
   | "executionIdentityToken"
+  | "gatewayClientScopes"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"
   | "deliveryIntentId"
   | "deliveryCompletion"
   | "onDeliveryAttempt"
+  | "withDirectAdapterHandoff"
   | "onDeliveryResult"
   | "onPlatformSendDispatch"
   | "assertDirectAdapterHandoff"
@@ -68,7 +71,10 @@ export type MessageActionInput = Pick<
   progressSnapshot?: ChannelProgressDraftCompositorSnapshot;
   /** @internal Identifies model-authored calls for lossy input normalization. */
   actionOrigin?: "message-tool";
+  /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
+  responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
@@ -77,6 +83,8 @@ export type MessageActionInput = Pick<
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
+  /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
+  workspaceReadiness?: AgentWorkspaceReadiness;
   /** @internal Host-owned route plan computed before broadcast SecretRef resolution. */
   broadcastAccountPlan?: MessageBroadcastAccountPlan;
   /**
@@ -90,13 +98,13 @@ export type MessageActionInput = Pick<
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
   sessionKey?: string;
-  /** @internal Durable session key for source-reply transcript and receipt state. */
+  /**
+   * @internal Session the producing run writes to. runMessageAction settles it (falling back to
+   * `sessionKey`) before any reader runs, so identity readers (producer, transcript, route) read
+   * this field and policy readers (media, sandbox, authorization) read `sessionKey`.
+   */
   sourceReplySessionKey?: string;
   agentId?: string;
-  /** Caller owns durable outbound context and must avoid the generic delivery mirror. */
-  suppressTranscriptMirror?: boolean;
-  /** @internal Explicit durable transcript destination owned by the caller. */
-  transcriptMirror?: OutboundMirror;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
@@ -117,11 +125,24 @@ export type MessageActionInput = Pick<
   sandboxContainerWorkdir?: string;
   dryRun?: boolean;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  /** The run answers another session, so an internal sink write reaches only its transcript. */
+  sourceReplyTranscriptOnly?: boolean;
   sourceReplyFinal?: boolean;
   sourceReplyToolCallId?: string;
   inboundEventKind?: InboundEventKind;
   inboundAudio?: boolean;
 };
+
+export function messageActionRequesterMediaContext(input: MessageActionInput) {
+  return {
+    workspaceMediaAccess: input.workspaceMediaAccess,
+    sessionKey: input.sessionKey,
+    requesterSenderId: input.requesterSenderId,
+    requesterSenderName: input.requesterSenderName,
+    requesterSenderUsername: input.requesterSenderUsername,
+    requesterSenderE164: input.requesterSenderE164,
+  };
+}
 
 export type MessageActionNormalization = {
   locationOmitted: true;
@@ -134,6 +155,8 @@ export type MessageActionResult =
       channel: ChannelId;
       action: "send";
       to: string;
+      /** Account selected by the message routing owner, not the original tool arguments. */
+      accountId?: string;
       handledBy: "plugin" | "core" | "internal-source";
       payload: unknown;
       normalization?: MessageActionNormalization;
@@ -178,6 +201,7 @@ export type MessageActionResult =
       channel: ChannelId;
       action: Exclude<ChannelMessageActionName, "send" | "poll">;
       to?: string;
+      accountId?: string;
       handledBy: "plugin" | "dry-run";
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
@@ -191,27 +215,21 @@ function resolveMessageSendOutcome(
   if (sendResult?.deliveryStatus === undefined || sendResult.deliveryStatus === "sent") {
     return { ok: true };
   }
-  switch (sendResult.deliveryStatus) {
-    case "suppressed":
-      return {
-        ok: false,
-        error: `${action} send suppressed: ${sendResult.suppressionReason ?? "unknown reason"}.`,
-        ...(sendResult.sentBeforeError ? { sentBeforeError: true } : {}),
-      };
-    case "failed":
-      return {
-        ok: false,
-        error: sendResult.error ?? `${action} send failed.`,
-        ...(sendResult.sentBeforeError ? { sentBeforeError: true } : {}),
-      };
-    case "partial_failed":
-      return {
-        ok: false,
-        error: sendResult.error ?? `${action} send partially failed.`,
-        sentBeforeError: true,
-      };
+  const status = sendResult.deliveryStatus;
+  if (status === "suppressed" || status === "failed" || status === "partial_failed") {
+    return {
+      ok: false,
+      error:
+        status === "suppressed"
+          ? `${action} send suppressed: ${sendResult.suppressionReason ?? "unknown reason"}.`
+          : (sendResult.error ??
+            `${action} send ${status === "failed" ? "failed" : "partially failed"}.`),
+      ...(status === "partial_failed" || sendResult.sentBeforeError
+        ? { sentBeforeError: true }
+        : {}),
+    };
   }
-  return sendResult.deliveryStatus satisfies never;
+  return status satisfies never;
 }
 
 export function resolveMessageActionOutcome(
@@ -279,6 +297,9 @@ export function createChannelActionContext(params: {
     cfg: params.ctx.cfg,
     params: params.ctx.params,
     ...(params.reply ? { reply: params.reply } : {}),
+    // The message tool owns the turn's cancellation; hand it to channel actions so
+    // their transports can drop queued work instead of waiting out a rate limit.
+    ...(params.ctx.abortSignal ? { abortSignal: params.ctx.abortSignal } : {}),
     ...(mediaAccess ? { mediaAccess } : {}),
     mediaLocalRoots: mediaAccess?.localRoots,
     mediaReadFile: mediaAccess?.readFile,
@@ -294,8 +315,10 @@ export function createChannelActionContext(params: {
     inboundEventKind: params.ctx.input.inboundEventKind,
     agentId: params.ctx.agentId,
     gateway: params.ctx.gateway,
+    gatewayClientScopes: params.ctx.input.gatewayClientScopes,
     toolContext: params.ctx.input.toolContext,
     dryRun: params.ctx.dryRun,
+    deliveryRetryOwner: params.ctx.input.actionOrigin === "message-tool" ? "caller" : undefined,
     onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
     ...(params.action === "send" ? { skipQueue: params.ctx.input.skipQueue } : {}),

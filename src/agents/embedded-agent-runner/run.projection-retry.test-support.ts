@@ -2,14 +2,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { makeAttemptResult, makeCompactionSuccess } from "./run.overflow-compaction.fixture.js";
+import {
+  makeAttemptResult,
+  makeCompactionSuccess,
+  makeOverflowError,
+} from "./run.overflow-compaction.fixture.js";
 import {
   createOverflowRunParams,
   mockedCompactDirect,
   mockedRunEmbeddedAttempt,
-  resetSharedRunIntegrationHarnessMocks,
 } from "./run.overflow-compaction.harness.js";
-import { loadSharedRunIntegrationHarness } from "./run.shared-integration-harness.test-support.js";
+import {
+  createFreshRunIntegrationState,
+  loadSharedRunIntegrationHarness,
+} from "./run.shared-integration-harness.test-support.js";
 
 let state: OpenClawTestState;
 let runEmbeddedAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
@@ -32,9 +38,7 @@ describe("runEmbeddedAgent transcript projection retry", () => {
   });
 
   beforeEach(async () => {
-    resetSharedRunIntegrationHarnessMocks();
-    const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    state = await createOpenClawTestState({ label: "run.projection-retry" });
+    state = await createFreshRunIntegrationState("run.projection-retry");
   });
 
   afterEach(async () => {
@@ -66,13 +70,25 @@ describe("runEmbeddedAgent transcript projection retry", () => {
     const databaseOptions = sqliteScope.toDatabaseOptions(
       sqliteScope.resolveSqliteTranscriptReadScope(sessionTarget),
     );
+    const readPage = () =>
+      activeEvents.readSessionTranscriptMessageEventPage(sessionTarget, {
+        maxMessages: 1,
+        offset: 0,
+      });
     const controller = new AbortController();
     const originalWaitForProjection = reconcile.waitForSessionTranscriptProjection;
+    let compactionFinished = false;
     let ownedProjectionSettled = false;
+    let ownedProjectionSignal: AbortSignal | undefined;
     const waitForProjection = vi
       .spyOn(reconcile, "waitForSessionTranscriptProjection")
       .mockImplementation(async (scope, abortSignal) => {
         await originalWaitForProjection(scope, abortSignal);
+        // The foreground startup barrier cannot settle a later compaction.
+        if (!compactionFinished) {
+          return;
+        }
+        ownedProjectionSignal = abortSignal;
         expect(
           agentDatabase
             .openOpenClawAgentDatabase(databaseOptions)
@@ -88,22 +104,18 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       mockedRunEmbeddedAttempt
         .mockResolvedValueOnce(
           makeAttemptResult({
-            timedOut: true,
+            promptError: makeOverflowError(),
             sessionIdUsed: sessionId,
-            lastAssistant: { usage: { input: 160_000 } } as never,
+            assistantTexts: [],
           }),
         )
         .mockImplementationOnce(async () => {
           expect(ownedProjectionSettled).toBe(true);
-          expect(
-            activeEvents.readSessionTranscriptMessageEventPage(sessionTarget, {
-              maxMessages: 1,
-              offset: 0,
-            }).totalMessages,
-          ).toBe(1);
+          expect(readPage().totalMessages).toBe(1);
           return makeAttemptResult({ sessionIdUsed: sessionId });
         });
       mockedCompactDirect.mockImplementationOnce(async () => {
+        expect(ownedProjectionSettled).toBe(false);
         const database = agentDatabase.openOpenClawAgentDatabase(databaseOptions);
         database.db
           .prepare(
@@ -111,16 +123,12 @@ describe("runEmbeddedAgent transcript projection retry", () => {
           )
           .run(sessionId);
 
-        expect(() =>
-          activeEvents.readSessionTranscriptMessageEventPage(sessionTarget, {
-            maxMessages: 1,
-            offset: 0,
-          }),
-        ).toThrow(activeEvents.SessionTranscriptProjectionUnavailableError);
+        expect(readPage).toThrow(activeEvents.SessionTranscriptProjectionUnavailableError);
         reconcile.startSessionTranscriptIndexReconcile({
           ...databaseOptions,
           preferredSessionId: sessionId,
         });
+        compactionFinished = true;
         return makeCompactionSuccess({
           summary: "compacted before projection retry",
           tokensBefore: 160_000,
@@ -139,7 +147,6 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       });
 
       expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
-      expect(waitForProjection).toHaveBeenCalledOnce();
       expect(waitForProjection).toHaveBeenCalledWith(
         { ...sessionTarget, expectedWriterRunId: "run-owned-projection-retry" },
         expect.any(AbortSignal),
@@ -147,15 +154,10 @@ describe("runEmbeddedAgent transcript projection retry", () => {
       await agentDatabase.closeOpenClawAgentDatabaseByPathAsync(
         agentDatabase.resolveOpenClawAgentSqlitePath(databaseOptions),
       );
-      expect(
-        activeEvents.readSessionTranscriptMessageEventPage(sessionTarget, {
-          maxMessages: 1,
-          offset: 0,
-        }).totalMessages,
-      ).toBe(1);
+      expect(readPage().totalMessages).toBe(1);
       const cancellation = new Error("caller stopped projection work");
       controller.abort(cancellation);
-      expect(waitForProjection.mock.calls[0]?.[1]?.reason).toBe(cancellation);
+      expect(ownedProjectionSignal?.reason).toBe(cancellation);
     } finally {
       waitForProjection.mockRestore();
       await reconcile.waitForSessionTranscriptIndexReconcile(databaseOptions);

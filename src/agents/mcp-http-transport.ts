@@ -1,16 +1,25 @@
 import {
+  CLIENT_CAPABILITIES_META_KEY,
+  type ClientCapabilities,
   SSEClientTransport,
   SseError,
   type SSEClientTransportOptions,
-} from "@modelcontextprotocol/sdk/client/sse.js";
-import {
   StreamableHTTPClientTransport,
-  StreamableHTTPError,
+  SdkHttpError,
+  SdkErrorCode,
   type StreamableHTTPClientTransportOptions,
-} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
-import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  type FetchLike,
+  type Transport,
+  type JSONRPCMessage,
+} from "@modelcontextprotocol/client";
+import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import {
+  collectRequestHeaderSecretValues,
+  createNormalizedSecretRedactor,
+} from "../infra/request-header-secrets.js";
+import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -38,6 +47,7 @@ function isEventStreamResponse(response: Response): boolean {
 function limitMcpResponseStream<Chunk extends Uint8Array>(
   body: ReadableStream<Chunk>,
   eventStream: boolean,
+  onSseLine?: (bytes: Uint8Array, complete: boolean) => void,
 ): ReadableStream<Chunk> {
   // Match the SDK stdio cap per MCP message. Resetting at each SSE event keeps
   // long-lived streams healthy without allowing one event to grow unbounded.
@@ -108,6 +118,7 @@ function limitMcpResponseStream<Chunk extends Uint8Array>(
             previousByteWasCr = false;
             checkEventLimit();
           }
+          onSseLine?.(bytes.subarray(cursor, end), delimiter >= 0);
           if (delimiter < 0) {
             break;
           }
@@ -183,7 +194,10 @@ function toEventSourceByteStream(
   });
 }
 
-function limitMcpEventSourceResponse(response: EventSourceResponse): Response {
+function limitMcpEventSourceResponse(
+  response: EventSourceResponse,
+  onEndpoint: (data: string) => void,
+): Response {
   // EventSource needs redirect and auth response metadata. Replace only the
   // body so the size boundary does not change its connection behavior.
   if (!response.body && response instanceof Response) {
@@ -198,8 +212,13 @@ function limitMcpEventSourceResponse(response: EventSourceResponse): Response {
       }
     }
   }
+  const observeLine =
+    response.status === 200 &&
+    headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream"
+      ? createSseEndpointObserver(onEndpoint)
+      : undefined;
   const body = response.body
-    ? limitMcpResponseStream(toEventSourceByteStream(response.body), true)
+    ? limitMcpResponseStream(toEventSourceByteStream(response.body), true, observeLine)
     : null;
   const limitedResponse = new Response(body, {
     status: response.status,
@@ -213,7 +232,98 @@ function limitMcpEventSourceResponse(response: EventSourceResponse): Response {
   return limitedResponse;
 }
 
+// Reuse the size limiter's linear CR/LF scanner, including split CRLF handling.
+function createSseEndpointObserver(onEndpoint: (data: string) => void) {
+  const decoder = new TextDecoder();
+  const fragments: string[] = [];
+  let eventType = "";
+  const dataLines: string[] = [];
+  return (bytes: Uint8Array, complete: boolean) => {
+    const text = decoder.decode(bytes, { stream: true });
+    if (!complete) {
+      fragments.push(text);
+      return;
+    }
+    const line = fragments.length > 0 ? fragments.join("") + text : text;
+    fragments.length = 0;
+    if (line === "") {
+      if (eventType === "endpoint" && dataLines.length > 0) {
+        onEndpoint(dataLines.join("\n"));
+      }
+      eventType = "";
+      dataLines.length = 0;
+      return;
+    }
+    const colon = line.indexOf(":");
+    const field = colon < 0 ? line : line.slice(0, colon);
+    const value = colon < 0 ? "" : line.slice(colon + (line[colon + 1] === " " ? 2 : 1));
+    if (field === "event") {
+      eventType = value;
+    } else if (field === "data") {
+      dataLines.push(value);
+    }
+  };
+}
+
+/** Only known credentials on this connection are eligible, not token-looking identifiers. */
+export function createMcpHttpErrorRedactor(url: URL, headers?: HeadersInit) {
+  const values = new Set<string>();
+  for (const part of [url.href, url.pathname, ...url.pathname.split("/")]) {
+    if (isSecretValueRegisteredForRedaction(part)) {
+      values.add(part);
+    }
+    try {
+      const decoded = decodeURIComponent(part);
+      if (isSecretValueRegisteredForRedaction(decoded)) {
+        values.add(decoded);
+      }
+    } catch {
+      // A literal percent sign is valid in a URL path.
+    }
+  }
+  for (const [name, value] of url.searchParams) {
+    if (isSensitiveUrlQueryParamName(name) || isSecretValueRegisteredForRedaction(value)) {
+      values.add(value);
+    }
+  }
+  let redact: ReturnType<typeof createNormalizedSecretRedactor> | undefined;
+  return {
+    observeAuthorization: (authorization: string) => {
+      for (const value of collectRequestHeaderSecretValues({ authorization })) {
+        if (!values.has(value)) {
+          values.add(value);
+          redact = undefined;
+        }
+      }
+    },
+    redact: (message: string) => {
+      if (!redact) {
+        for (const [name, value] of new Headers(headers)) {
+          if (
+            isSensitiveUrlQueryParamName(name) ||
+            name === "proxy-authorization" ||
+            name === "x-goog-api-key" ||
+            name === "cookie" ||
+            isSecretValueRegisteredForRedaction(value)
+          ) {
+            for (const secret of collectRequestHeaderSecretValues(
+              { [name]: value },
+              { includeCookieComponents: true },
+            )) {
+              values.add(secret);
+            }
+          }
+        }
+        redact = createNormalizedSecretRedactor([...values]);
+      }
+      return redact(message);
+    },
+  };
+}
+
 abstract class OpenClawMcpHttpTransport implements Transport {
+  constructor(private readonly redactErrorMessage: (message: string) => string) {}
+
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
@@ -240,7 +350,15 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   async start(): Promise<void> {
     // The SDK transport exposes callback properties rather than EventTarget listeners.
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    this.transport.onmessage = (message) => this.onmessage?.(message);
+    this.transport.onmessage = (message) =>
+      this.onmessage?.(
+        "error" in message
+          ? {
+              ...message,
+              error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
+            }
+          : message,
+      );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
@@ -267,9 +385,15 @@ abstract class OpenClawMcpHttpTransport implements Transport {
 /** Converts legacy SSE terminal HTTP failures into the lifecycle close the SDK omits. */
 export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   protected readonly transport: SSEClientTransport;
+  private announcedEndpoint?: string;
+  private sessionReplacedError?: McpSseSessionExpiredError;
 
-  constructor(url: URL, options?: SSEClientTransportOptions) {
-    super();
+  constructor(
+    url: URL,
+    options?: SSEClientTransportOptions,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options?.requestInit?.headers).redact,
+  ) {
+    super(redactErrorMessage);
     const baseFetch = options?.fetch ?? fetch;
     const limitedFetch = withMcpHttpResponseLimits(baseFetch);
     const eventSourceInit = options?.eventSourceInit;
@@ -292,10 +416,39 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
           const raw = configuredEventSourceFetch
             ? await configuredEventSourceFetch(eventUrl, init)
             : await baseFetch(eventUrl, init);
-          return limitMcpEventSourceResponse(raw);
+          return limitMcpEventSourceResponse(raw, (data) =>
+            this.handleAnnouncedEndpoint(data, url),
+          );
         },
       },
     });
+  }
+
+  // The SDK changes its POST endpoint on reconnect without reinitializing it.
+  // Retire a replacement session before a tool call can reach that endpoint.
+  private handleAnnouncedEndpoint(data: string, url: URL): void {
+    let endpoint: string;
+    try {
+      endpoint = new URL(data, url).href;
+    } catch {
+      return;
+    }
+    if (this.announcedEndpoint === undefined) {
+      this.announcedEndpoint = endpoint;
+      return;
+    }
+    if (endpoint === this.announcedEndpoint || this.sessionReplacedError) {
+      return;
+    }
+    this.sessionReplacedError = new McpSseSessionExpiredError(
+      `MCP SSE server reconnected onto a replacement session endpoint: ${endpoint}`,
+    );
+    materializeErrorStack(this.sessionReplacedError);
+    this.emitError(this.sessionReplacedError);
+    void this.close();
+    // EventSource can arm its reconnect timer after this callback returns.
+    // Close again on the next turn so that new timer cannot survive.
+    setTimeout(() => void this.transport.close(), 0).unref();
   }
 
   protected onTransportError(error: Error): void {
@@ -307,11 +460,14 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
       void this.close();
       // EventSource schedules reconnect after its error callback returns.
       // Close again on the next turn so that new timer cannot survive.
-      setTimeout(() => void this.transport.close(), 0).unref?.();
+      setTimeout(() => void this.transport.close(), 0).unref();
     }
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
+    if (this.sessionReplacedError) {
+      throw this.sessionReplacedError;
+    }
     if (this.closed) {
       throw new Error("MCP SSE transport is closed");
     }
@@ -319,17 +475,27 @@ export class OpenClawSSEClientTransport extends OpenClawMcpHttpTransport {
   }
 }
 
-/** Owns Streamable HTTP notification recovery and stateful cleanup around SDK 1.30.0. */
+/** Owns Streamable HTTP notification recovery and stateful cleanup. */
 export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransport {
   protected readonly transport: StreamableHTTPClientTransport;
+  /** Protocol 2026-07-28 cancels a request by closing its own response stream. */
+  readonly hasPerRequestStream = true;
+  /** Whether the last POST was refused: it could not be sent, or sign-in was rejected. */
+  postRefused?: boolean;
   private readonly url: URL;
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
+  private failedStartupSessionId?: string;
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
-  constructor(url: URL, options: StreamableHTTPClientTransportOptions = {}) {
-    super();
+  constructor(
+    url: URL,
+    options: StreamableHTTPClientTransportOptions = {},
+    private readonly modernClientCapabilities?: ClientCapabilities,
+    redactErrorMessage = createMcpHttpErrorRedactor(url, options.requestInit?.headers).redact,
+  ) {
+    super(redactErrorMessage);
     this.url = url;
     this.cleanupFetch = options.fetch ?? fetch;
     this.requestInit = options.requestInit;
@@ -337,7 +503,31 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       if (this.closed) {
         throw new Error("MCP Streamable HTTP transport is closed");
       }
-      const response = limitMcpHttpResponse(await this.cleanupFetch(input, init));
+      const post = init?.method === "POST";
+      if (post) {
+        this.postRefused = false;
+      }
+      const response = limitMcpHttpResponse(
+        await this.cleanupFetch(input, init).catch((error: unknown) => {
+          // Giving up on a silent server aborts its request; that is not a refusal.
+          if (post && !init.signal?.aborted) {
+            this.postRefused = true;
+          }
+          throw error;
+        }),
+      );
+      if (post && (response.status === 401 || response.status === 403)) {
+        this.postRefused = true;
+      }
+      if (init?.method === "GET" && !response.ok) {
+        // Notification GETs have no error-body contract. Do not let a body that stays open block recovery.
+        void response.body?.cancel().catch(() => undefined);
+      }
+      if (init?.method === "POST" && !response.ok && this.transport.sessionId === undefined) {
+        // V2 only records successful handshakes. A failed startup can still allocate a session.
+        this.failedStartupSessionId =
+          response.headers.get("mcp-session-id") || this.failedStartupSessionId;
+      }
       if (init?.method === "GET" && response.status === 404 && this.sessionId !== undefined) {
         this.pendingExpiredNotificationGet = true;
       }
@@ -350,7 +540,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   get sessionId(): string | undefined {
-    return this.transport.sessionId;
+    return this.transport.sessionId ?? this.failedStartupSessionId;
   }
 
   get protocolVersion(): string | undefined {
@@ -361,14 +551,12 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     if (this.closed) {
       // SDK reconnect callbacks can finish after close() cleared their old timer.
       // Defer a second close so any timer armed later in that callback is cancelled.
-      setTimeout(() => void this.transport.close(), 0).unref?.();
+      setTimeout(() => void this.transport.close(), 0).unref();
       return;
     }
     this.emitError(error);
     const sessionExpired =
-      this.pendingExpiredNotificationGet &&
-      error instanceof StreamableHTTPError &&
-      error.code === 404;
+      this.pendingExpiredNotificationGet && error instanceof SdkHttpError && error.status === 404;
     if (sessionExpired) {
       this.pendingExpiredNotificationGet = false;
     }
@@ -382,7 +570,28 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    await this.transport.send(message, options);
+    // The SDK shares capabilities between eras. Use the actual transport version when
+    // projecting the modern envelope, including the probe before negotiation completes.
+    if (
+      this.modernClientCapabilities &&
+      "method" in message &&
+      (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
+    ) {
+      return this.transport.send(
+        {
+          ...message,
+          params: {
+            ...message.params,
+            _meta: {
+              ...message.params?._meta,
+              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+            },
+          },
+        },
+        options,
+      );
+    }
+    return this.transport.send(message, options);
   }
 
   /** Uses a fresh request signal because failed initialization makes the SDK's signal unusable. */
@@ -406,9 +615,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
     // A terminated session is no longer addressable; MCP servers report 404
     // for that id, which is already the desired outcome of cleanup.
     if (!response.ok && response.status !== 404 && response.status !== 405) {
-      throw new StreamableHTTPError(
-        response.status,
+      throw new SdkHttpError(
+        SdkErrorCode.ClientHttpFailedToTerminateSession,
         `Failed to terminate session: ${response.statusText}`,
+        { status: response.status, statusText: response.statusText },
       );
     }
     this.terminatedSessionId = sessionId;

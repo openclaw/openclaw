@@ -1,5 +1,5 @@
 // PERMANENT logical-identity guard above durable event_id tombstones. Feishu
-// can redeliver one text message with a fresh message_id/event_id (#46778),
+// can redeliver one text message with a fresh message_id/event_id,
 // and multi-account groups receive one logical broadcast per bot account.
 // Queue tombstones cannot cover either twin; claims commit at turn adoption.
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
@@ -63,15 +63,6 @@ export async function finalizeFeishuMessageProcessing(params: {
     return false;
   }
   return await ("kind" in claim ? claim.handle : claim).commit();
-}
-
-/** Forgets a recorded message so a retryable synthetic event can be handled on redelivery. */
-export async function forgetProcessedFeishuMessage(
-  messageId: string | undefined | null,
-  namespace = "global",
-  log?: FeishuDedupeLog,
-): Promise<boolean> {
-  return await feishuDedupeState.guard.forget(messageId, dedupeOptions(namespace, log));
 }
 
 /** Checks recency without claiming or recording. */

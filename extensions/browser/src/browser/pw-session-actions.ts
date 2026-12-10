@@ -3,6 +3,9 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
+import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
+import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
   appendCdpPath,
   assertCdpEndpointAllowed,
@@ -20,6 +23,11 @@ import {
   assertBrowserNavigationAllowed,
   type BrowserNavigationPolicyOptions,
 } from "./navigation-guard.js";
+import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import {
+  filterObservedBrowserState,
+  type BrowserObservationPolicy,
+} from "./pw-observation-policy.js";
 import {
   clearBlockedPageRef,
   clearBlockedPageRefsForCdpUrl,
@@ -41,7 +49,6 @@ import {
   cachedByCdpUrl,
   connectingByCdpUrl,
   pageStates,
-  retainedClosingByCdpUrl,
   type BrowserObservedState,
 } from "./pw-session-contracts.js";
 import {
@@ -49,36 +56,64 @@ import {
   gotoPageWithNavigationGuard,
   isPolicyDenyNavigationError,
 } from "./pw-session-navigation.js";
-import { isConnectionScopedPage } from "./pw-session-page-target.js";
+import { pageCloseClosesConnection } from "./pw-session-page-target.js";
 import type { PlaywrightOwnedPage } from "./pw-session-page.types.js";
 import {
   ensurePageState,
   getObservedBrowserStateForPage,
   normalizeCdpUrl,
 } from "./pw-session-state.js";
+import { guardHeadlessContexts } from "./pw-session-webauthn.js";
 import {
   BROWSER_REF_MARKER_ATTRIBUTE,
   readDocumentIdentitiesForPage,
+  withPageScopedCdpClient,
 } from "./pw-session.page-cdp.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
 
-export async function getObservedBrowserStateViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
-}): Promise<BrowserObservedState> {
+/** Opening navigation budget when the caller does not request one. */
+const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
+
+export async function getObservedBrowserStateViaPlaywright(
+  opts: BrowserObservationPolicy & {
+    cdpUrl: string;
+    targetId?: string;
+    cdpPolicy: SsrFPolicy;
+  },
+): Promise<BrowserObservedState> {
   const page = await getPageForTargetId(opts);
-  return getObservedBrowserStateForPage(page);
+  return await filterObservedBrowserState(getObservedBrowserStateForPage(page), opts);
 }
 
 /** Resolve a page and read its committed document identities. */
 export async function getDocumentIdentitiesViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }) {
   const page = await getPageForTargetId(opts);
-  return await readDocumentIdentitiesForPage(page, opts.timeoutMs);
+  return await readDocumentIdentitiesForPage(page, opts.timeoutMs, opts.signal);
+}
+
+export async function getCurrentHistoryUrlViaPlaywright(opts: {
+  cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
+  targetId?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) {
+  opts.signal?.throwIfAborted();
+  const page = await getPageForTargetId(opts);
+  const url = await withPageScopedCdpClient({
+    page,
+    fn: readCdpCurrentHistoryUrl,
+    timeoutMs: opts.timeoutMs,
+    signal: opts.signal,
+  });
+  opts.signal?.throwIfAborted();
+  return url;
 }
 
 export function refLocator(page: Page, ref: string) {
@@ -126,11 +161,7 @@ export async function closePlaywrightBrowserConnection(opts?: { cdpUrl?: string 
     return;
   }
 
-  const cdpUrls = new Set([
-    ...cachedByCdpUrl.keys(),
-    ...connectingByCdpUrl.keys(),
-    ...retainedClosingByCdpUrl.keys(),
-  ]);
+  const cdpUrls = new Set([...cachedByCdpUrl.keys(), ...connectingByCdpUrl.keys()]);
   clearBlockedTargetsForCdpUrl();
   clearBlockedPageRefsForCdpUrl();
   const results = await Promise.allSettled(
@@ -156,11 +187,11 @@ function cdpSocketNeedsAttach(wsUrl: string): boolean {
 async function tryTerminateExecutionViaCdp(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   isCurrent: () => boolean;
 }): Promise<void> {
-  await assertCdpEndpointAllowed(opts.cdpUrl, opts.ssrfPolicy);
-  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.ssrfPolicy);
+  await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
+  const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
   const cdpHttpBase = normalizeCdpHttpBaseForJsonEndpoints(opts.cdpUrl);
   const listUrl = appendCdpPath(cdpHttpBase, "/json/list");
 
@@ -169,7 +200,7 @@ async function tryTerminateExecutionViaCdp(opts: {
       id?: string;
       webSocketDebuggerUrl?: string;
     }>
-  >(listUrl, 2000, undefined, cdpControlPolicy).catch(() => null);
+  >(listUrl, 2000, undefined, cdpControlPolicy);
   if (!pages || pages.length === 0 || !opts.isCurrent()) {
     return;
   }
@@ -194,27 +225,23 @@ async function tryTerminateExecutionViaCdp(opts: {
     wsUrl,
     async (send) => {
       let sessionId: string | undefined;
-      try {
-        if (needsAttach) {
-          const attached = (await send("Target.attachToTarget", {
-            targetId: opts.targetId,
-            flatten: true,
-          })) as { sessionId?: unknown };
-          sessionId = normalizeOptionalString(attached?.sessionId);
-        }
-        if (opts.isCurrent()) {
-          await send("Runtime.terminateExecution", undefined, sessionId);
-        }
-        if (sessionId) {
-          // Best-effort cleanup; not required for termination to take effect.
-          void send("Target.detachFromTarget", { sessionId }).catch(() => {});
-        }
-      } catch {
-        // Best-effort; ignore
+      if (needsAttach) {
+        const attached = (await send("Target.attachToTarget", {
+          targetId: opts.targetId,
+          flatten: true,
+        })) as { sessionId?: unknown };
+        sessionId = normalizeOptionalString(attached?.sessionId);
+      }
+      if (opts.isCurrent()) {
+        await send("Runtime.terminateExecution", undefined, sessionId);
+      }
+      if (sessionId) {
+        // Best-effort cleanup; not required for termination to take effect.
+        void send("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
     },
     { handshakeTimeoutMs: 2000, commandTimeoutMs: 1500, lookup: wsPin?.lookup },
-  ).catch(() => {});
+  );
 }
 
 // Closing Playwright's shared Connection would prevent later reconnects. Retire
@@ -224,7 +251,7 @@ export async function forceDisconnectPlaywrightForTarget(opts: {
   cdpUrl: string;
   page: Page;
   targetId?: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
 }): Promise<void> {
   const normalized = normalizeCdpUrl(opts.cdpUrl);
   const browser = opts.page.context().browser();
@@ -240,7 +267,7 @@ export async function forceDisconnectPlaywrightForTarget(opts: {
     await tryTerminateExecutionViaCdp({
       cdpUrl: normalized,
       targetId,
-      ssrfPolicy: opts.ssrfPolicy,
+      cdpPolicy: opts.cdpPolicy,
       isCurrent: () => cachedByCdpUrl.get(normalized) === cur,
     }).catch(() => {});
   }
@@ -253,12 +280,12 @@ async function withPlaywrightSafeReadReconnect<T>(
   opts: {
     cdpUrl: string;
     engine?: BrowserEngineId;
-    ssrfPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal: AbortSignal;
   },
   run: (browser: Browser) => Promise<T>,
 ): Promise<T> {
-  const connected = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+  const connected = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
   try {
     return await run(connected.browser);
   } catch (err) {
@@ -273,187 +300,16 @@ async function withPlaywrightSafeReadReconnect<T>(
     if (opts.signal.aborted) {
       throw err;
     }
-    const retry = await connectBrowser(opts.cdpUrl, opts.ssrfPolicy, undefined, opts.engine);
+    const retry = await connectBrowser(opts.cdpUrl, opts.cdpPolicy, undefined, opts.engine);
     return await run(retry.browser);
   }
-}
-
-async function readPagesViaPlaywright(
-  opts: {
-    cdpUrl: string;
-    engine?: BrowserEngineId;
-    ssrfPolicy?: SsrFPolicy;
-    requireCompleteTargetList?: boolean;
-  },
-  signal: AbortSignal,
-): Promise<Array<{ targetId: string; title: string; url: string; type: "page" }>> {
-  return await withPlaywrightSafeReadReconnect(
-    { cdpUrl: opts.cdpUrl, ssrfPolicy: opts.ssrfPolicy, signal, engine: opts.engine },
-    async (browser) => {
-      signal.throwIfAborted();
-      const contexts = opts.requireCompleteTargetList ? browser.contexts() : [];
-      let publication = createDeferred<void>();
-      const wake = () => publication.resolve();
-      const observedPages = new Set<Page>();
-      let nativeTargetsChanged = false;
-      const onPageClosed = () => {
-        nativeTargetsChanged = true;
-        wake();
-      };
-      const observePage = (page: Page) => {
-        if (!observedPages.has(page)) {
-          observedPages.add(page);
-          page.on("close", onPageClosed);
-        }
-      };
-      const onPage = (page: Page) => {
-        observePage(page);
-        wake();
-      };
-      let disconnected = false;
-      const onDisconnected = () => {
-        disconnected = true;
-        wake();
-      };
-      // CDP discovery can finish before Playwright initializes and publishes each Page.
-      // Subscribe before discovery so publication during either read cannot be lost.
-      for (const context of contexts) {
-        context.on("page", onPage);
-        for (const page of context.pages()) {
-          observePage(page);
-        }
-      }
-      browser.on("disconnected", onDisconnected);
-      signal.addEventListener("abort", wake, { once: true });
-      try {
-        const readNativeTargetIds = async () => {
-          const session = browser.newBrowserCDPSession();
-          let detaching: Promise<void> | undefined;
-          const detach = () => {
-            detaching ??= session.then((owned) => owned.detach()).catch(() => {});
-          };
-          const read = racePromiseWithAbortSignal(
-            session.then((owned) => {
-              signal.throwIfAborted();
-              return owned.send("Target.getTargets");
-            }),
-            signal,
-            ({ reason }) => reason,
-          );
-          signal.addEventListener("abort", detach, { once: true });
-          if (signal.aborted) {
-            detach();
-          }
-          try {
-            const result = await read;
-            signal.throwIfAborted();
-            if (!Array.isArray(result.targetInfos)) {
-              throw new Error("Browser target enumeration was unavailable.");
-            }
-            return new Set(
-              result.targetInfos
-                .filter(
-                  (info) => info.type === "page" && !isBlockedTarget(opts.cdpUrl, info.targetId),
-                )
-                .map((info) => info.targetId),
-            );
-          } finally {
-            signal.removeEventListener("abort", detach);
-            detach();
-          }
-        };
-        let nativeTargetIds = opts.requireCompleteTargetList
-          ? await readNativeTargetIds()
-          : undefined;
-        for (;;) {
-          publication = createDeferred<void>();
-          signal.throwIfAborted();
-          if (disconnected) {
-            throw new Error("Browser disconnected during page enumeration.");
-          }
-          const pages = await getAllPages(browser);
-          const candidatePages = pages.filter((page) => !isBlockedPageRef(opts.cdpUrl, page));
-          const pageResults = await Promise.all(
-            candidatePages.map(async (page) => {
-              let targetInfo: Awaited<ReturnType<typeof pageTargetInfo>>;
-              try {
-                targetInfo = await pageTargetInfo(page);
-              } catch (err) {
-                if (isRecoverablePlaywrightDisconnectError(err)) {
-                  if (page.isClosed() && browser.isConnected()) {
-                    return { status: "closed" as const };
-                  }
-                  throw err;
-                }
-                targetInfo = null;
-              }
-              if (!targetInfo) {
-                return { status: "unresolved" as const };
-              }
-              if (isBlockedTarget(opts.cdpUrl, targetInfo.targetId)) {
-                return { status: "blocked" as const };
-              }
-              return {
-                status: "available" as const,
-                page: {
-                  targetId: targetInfo.targetId,
-                  title: targetInfo.title,
-                  url: page.url(),
-                  type: "page" as const,
-                },
-              };
-            }),
-          );
-          signal.throwIfAborted();
-          if (disconnected) {
-            throw new Error("Browser disconnected during page enumeration.");
-          }
-          if (
-            nativeTargetIds &&
-            (nativeTargetsChanged || pageResults.some((result) => result.status === "closed"))
-          ) {
-            nativeTargetsChanged = false;
-            nativeTargetIds = await readNativeTargetIds();
-          }
-          const remainingTargetIds = nativeTargetIds ? new Set(nativeTargetIds) : undefined;
-          // Keep page order and native snapshot identities. A quarantined Page reference
-          // cannot identify a missing native target without exposing its metadata.
-          const resolvedPages = pageResults.flatMap((result) =>
-            result.status === "available" &&
-            (!remainingTargetIds || remainingTargetIds.delete(result.page.targetId))
-              ? [result.page]
-              : [],
-          );
-          if (
-            (opts.requireCompleteTargetList || resolvedPages.length === 0) &&
-            pageResults.some((result) => result.status === "unresolved")
-          ) {
-            throw new Error("Playwright page target identities are temporarily unavailable.");
-          }
-          if (!remainingTargetIds?.size) {
-            return resolvedPages;
-          }
-          await publication.promise;
-        }
-      } finally {
-        for (const context of contexts) {
-          context.off("page", onPage);
-        }
-        for (const page of observedPages) {
-          page.off("close", onPageClosed);
-        }
-        browser.off("disconnected", onDisconnected);
-        signal.removeEventListener("abort", wake);
-      }
-    },
-  );
 }
 
 /** List pages through the persistent Playwright connection. */
 export async function listPagesViaPlaywright(opts: {
   cdpUrl: string;
   engine?: BrowserEngineId;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   timeoutMs?: number;
   requireCompleteTargetList?: boolean;
   signal?: AbortSignal;
@@ -479,12 +335,173 @@ export async function listPagesViaPlaywright(opts: {
   if (timeoutMs !== undefined) {
     timer = setTimeout(() => {
       controller.abort(new Error(`Playwright page enumeration timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-    timer.unref?.();
+    }, timeoutMs).unref();
   }
+  const signal = controller.signal;
   try {
     return await racePromiseWithAbortSignal(
-      readPagesViaPlaywright(opts, controller.signal),
+      withPlaywrightSafeReadReconnect(
+        { cdpUrl: opts.cdpUrl, cdpPolicy: opts.cdpPolicy, signal, engine: opts.engine },
+        async (browser) => {
+          signal.throwIfAborted();
+          const contexts = opts.requireCompleteTargetList ? browser.contexts() : [];
+          let publication = createDeferred<void>();
+          const wake = () => publication.resolve();
+          const observedPages = new Set<Page>();
+          let nativeTargetsChanged = false;
+          const onPageClosed = () => {
+            nativeTargetsChanged = true;
+            wake();
+          };
+          const observePage = (page: Page) => {
+            if (!observedPages.has(page)) {
+              observedPages.add(page);
+              page.on("close", onPageClosed);
+            }
+          };
+          const onPage = (page: Page) => {
+            observePage(page);
+            wake();
+          };
+          let disconnected = false;
+          const onDisconnected = () => {
+            disconnected = true;
+            wake();
+          };
+          // CDP discovery can finish before Playwright initializes and publishes each Page.
+          // Subscribe before discovery so publication during either read cannot be lost.
+          for (const context of contexts) {
+            context.on("page", onPage);
+            for (const page of context.pages()) {
+              observePage(page);
+            }
+          }
+          browser.on("disconnected", onDisconnected);
+          signal.addEventListener("abort", wake, { once: true });
+          try {
+            const readNativeTargetIds = async () => {
+              const session = browser.newBrowserCDPSession();
+              let detaching: Promise<void> | undefined;
+              const detach = () => {
+                detaching ??= session.then((owned) => owned.detach()).catch(() => {});
+              };
+              const read = racePromiseWithAbortSignal(
+                session.then((owned) => {
+                  signal.throwIfAborted();
+                  return owned.send("Target.getTargets");
+                }),
+                signal,
+                ({ reason }) => reason,
+              );
+              signal.addEventListener("abort", detach, { once: true });
+              if (signal.aborted) {
+                detach();
+              }
+              try {
+                const result = await read;
+                signal.throwIfAborted();
+                if (!Array.isArray(result.targetInfos)) {
+                  throw new Error("Browser target enumeration was unavailable.");
+                }
+                return new Set(
+                  result.targetInfos
+                    .filter(
+                      (info) =>
+                        isSelectableCdpBrowserTarget(info) &&
+                        !isBlockedTarget(opts.cdpUrl, info.targetId),
+                    )
+                    .map((info) => info.targetId),
+                );
+              } finally {
+                signal.removeEventListener("abort", detach);
+                detach();
+              }
+            };
+            let nativeTargetIds = opts.requireCompleteTargetList
+              ? await readNativeTargetIds()
+              : undefined;
+            for (;;) {
+              publication = createDeferred<void>();
+              signal.throwIfAborted();
+              if (disconnected) {
+                throw new Error("Browser disconnected during page enumeration.");
+              }
+              const pages = await getAllPages(browser);
+              const candidatePages = pages.filter((page) => !isBlockedPageRef(opts.cdpUrl, page));
+              const pageResults = await Promise.all(
+                candidatePages.map(async (page) => {
+                  let targetInfo: Awaited<ReturnType<typeof pageTargetInfo>>;
+                  try {
+                    targetInfo = await pageTargetInfo(page);
+                  } catch (err) {
+                    if (isRecoverablePlaywrightDisconnectError(err)) {
+                      if (page.isClosed() && browser.isConnected()) {
+                        return { status: "closed" as const };
+                      }
+                      throw err;
+                    }
+                    targetInfo = null;
+                  }
+                  if (!targetInfo) {
+                    return { status: "unresolved" as const };
+                  }
+                  if (isBlockedTarget(opts.cdpUrl, targetInfo.targetId)) {
+                    return { status: "blocked" as const };
+                  }
+                  return {
+                    status: "available" as const,
+                    page: {
+                      targetId: targetInfo.targetId,
+                      title: targetInfo.title,
+                      url: page.url(),
+                      type: "page" as const,
+                    },
+                  };
+                }),
+              );
+              signal.throwIfAborted();
+              if (disconnected) {
+                throw new Error("Browser disconnected during page enumeration.");
+              }
+              if (
+                nativeTargetIds &&
+                (nativeTargetsChanged || pageResults.some((result) => result.status === "closed"))
+              ) {
+                nativeTargetsChanged = false;
+                nativeTargetIds = await readNativeTargetIds();
+              }
+              const remainingTargetIds = nativeTargetIds ? new Set(nativeTargetIds) : undefined;
+              // Keep page order and native snapshot identities. A quarantined Page reference
+              // cannot identify a missing native target without exposing its metadata.
+              const resolvedPages = pageResults.flatMap((result) =>
+                result.status === "available" &&
+                (!remainingTargetIds || remainingTargetIds.delete(result.page.targetId))
+                  ? [result.page]
+                  : [],
+              );
+              if (
+                (opts.requireCompleteTargetList || resolvedPages.length === 0) &&
+                pageResults.some((result) => result.status === "unresolved")
+              ) {
+                throw new Error("Playwright page target identities are temporarily unavailable.");
+              }
+              if (!remainingTargetIds?.size) {
+                return resolvedPages;
+              }
+              await publication.promise;
+            }
+          } finally {
+            for (const context of contexts) {
+              context.off("page", onPage);
+            }
+            for (const page of observedPages) {
+              page.off("close", onPageClosed);
+            }
+            browser.off("disconnected", onDisconnected);
+            signal.removeEventListener("abort", wake);
+          }
+        },
+      ),
       controller.signal,
       ({ reason }) => reason,
     );
@@ -502,22 +519,29 @@ export async function createPageViaPlaywright(
     cdpUrl: string;
     engine?: BrowserEngineId;
     url: string;
-    cdpPolicy?: SsrFPolicy;
+    cdpPolicy: SsrFPolicy;
     signal?: AbortSignal;
     /** Caller authority is checked at each effect boundary, independently of cancellation. */
     assertCurrent?: () => void;
     /** Own an empty context; never reuse profile cookies for a session-scoped dashboard. */
     isolatedContext?: true;
+    /** Launch-owner fact for managed headless Chromium. */
+    headless?: true;
+    timeoutMs?: number;
   } & BrowserNavigationPolicyOptions,
 ): Promise<PlaywrightOwnedPage> {
   const assertCurrent = () => {
     opts.signal?.throwIfAborted();
     opts.assertCurrent?.();
+    opts.assertNavigationCurrent?.();
   };
   assertCurrent();
   const targetUrl = opts.url.trim() || "about:blank";
   const navigationPolicy = withBrowserNavigationPolicy(opts.ssrfPolicy, {
     browserProxyMode: opts.browserProxyMode,
+    assertNavigationCurrent: opts.assertNavigationCurrent,
+    standingSsrfPolicy: opts.standingSsrfPolicy,
+    allowOperatorPages: opts.allowOperatorPages,
   });
   await assertBrowserNavigationAllowed({
     url: targetUrl,
@@ -525,9 +549,9 @@ export async function createPageViaPlaywright(
     signal: opts.signal,
   });
   assertCurrent();
-  const { browser, engine } = await connectBrowser(
+  const { browser, engine, headless } = await connectBrowser(
     opts.cdpUrl,
-    opts.cdpPolicy ?? opts.ssrfPolicy,
+    opts.cdpPolicy,
     undefined,
     opts.engine,
   );
@@ -551,17 +575,28 @@ export async function createPageViaPlaywright(
   const close = async () => {
     if (opts.isolatedContext) {
       await context.close();
-    } else if (adapter.descriptor.sessionScope === "connection") {
+    } else if (adapter.closePageClosesConnection) {
       await closeConnectionScopedPageBrowser(opts.cdpUrl, browser);
     } else {
       await page?.close();
     }
   };
+  let abortCleanup: Promise<void> | undefined;
+  const onAbort = () => {
+    // This owner may interrupt its new page, never the shared browser context.
+    abortCleanup = close().catch(() => {});
+  };
   let navigationClosedBlockedTarget = false;
   try {
     assertCurrent();
     ensureContextState(context);
+    if (headless || opts.headless) {
+      await guardHeadlessContexts([context]);
+      assertCurrent();
+    }
     page = await context.newPage();
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    // Cancellation during allocation still owns the page that just arrived.
     assertCurrent();
     ensurePageState(page);
     clearBlockedPageRef(opts.cdpUrl, page);
@@ -570,13 +605,15 @@ export async function createPageViaPlaywright(
     clearBlockedTarget(opts.cdpUrl, createdTargetId ?? undefined);
 
     if (targetUrl !== "about:blank") {
-      let response: Response | null;
+      let response: Response | null = null;
       try {
         response = await gotoPageWithNavigationGuard({
           cdpUrl: opts.cdpUrl,
           page,
           url: targetUrl,
-          timeoutMs: 30_000,
+          timeoutMs: resolveBrowserNavigationTimeoutMs(
+            opts.timeoutMs ?? DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS,
+          ),
           ...navigationPolicy,
           targetId: createdTargetId ?? undefined,
           assertPageCurrent: assertCurrent,
@@ -584,7 +621,15 @@ export async function createPageViaPlaywright(
       } catch (error) {
         // Guarded navigation already owns close/quarantine for a policy denial.
         navigationClosedBlockedTarget = isPolicyDenyNavigationError(error);
-        throw error;
+        // A committed page can be usable while subresources still delay load.
+        // Return it through normal adoption after the same safety checks.
+        if (
+          !(error instanceof getPlaywrightCore().errors.TimeoutError) ||
+          page.isClosed() ||
+          page.url() === "about:blank"
+        ) {
+          throw error;
+        }
       }
       assertCurrent();
       await assertPageNavigationCompletedSafely({
@@ -615,9 +660,12 @@ export async function createPageViaPlaywright(
     };
   } catch (error) {
     if (opts.isolatedContext || !navigationClosedBlockedTarget) {
-      await close().catch(() => {});
+      await (abortCleanup ?? close().catch(() => {}));
     }
+    opts.signal?.throwIfAborted();
     throw error;
+  } finally {
+    opts.signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -628,7 +676,7 @@ export async function createPageViaPlaywright(
 export async function closePageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
 }): Promise<void> {
   const page = await getPageForTargetId(opts);
@@ -656,7 +704,7 @@ export async function closeResolvedPageViaPlaywright(
     undefined,
     async () => {
       opts.signal?.throwIfAborted();
-      if (isConnectionScopedPage(page)) {
+      if (pageCloseClosesConnection(page)) {
         const browser = page.context().browser();
         if (browser) {
           await closeConnectionScopedPageBrowser(opts.cdpUrl, browser);
@@ -676,7 +724,7 @@ export async function closeResolvedPageViaPlaywright(
 export async function focusPageByTargetIdViaPlaywright(opts: {
   cdpUrl: string;
   targetId: string;
-  ssrfPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   signal?: AbortSignal;
   assertCurrent?: () => void | Promise<void>;
 }): Promise<void> {

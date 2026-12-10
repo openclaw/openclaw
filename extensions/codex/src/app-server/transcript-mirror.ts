@@ -4,20 +4,18 @@ import {
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { AttemptSettlementWarning, EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import type { CodexAsyncDeliverySettlement } from "./event-projector-options.js";
 import type { CodexThread } from "./protocol.js";
-import {
-  projectBoundedCodexThreadHistory,
-  type CodexThreadHistoryImportResult,
-} from "./transcript-history-projection.js";
+import { projectBoundedCodexThreadHistory } from "./transcript-history-projection.js";
 import {
   fingerprintCodexMirrorSourceMessage,
   isMirroredAgentMessage,
@@ -54,14 +52,13 @@ export async function importCodexThreadHistoryToTranscript(params: {
   cwd?: string;
   modelProvider?: string | null;
   config?: SessionTranscriptWriteLockParams["config"];
-}): Promise<CodexThreadHistoryImportResult> {
-  const { transcriptMessages, importedMessages, omittedMessages } =
-    projectBoundedCodexThreadHistory({
-      thread: params.thread,
-      throughTurnId: params.throughTurnId,
-      importedAt: Date.now(),
-      ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
-    });
+}): Promise<void> {
+  const { transcriptMessages } = projectBoundedCodexThreadHistory({
+    thread: params.thread,
+    throughTurnId: params.throughTurnId,
+    importedAt: Date.now(),
+    ...(params.modelProvider ? { modelProvider: params.modelProvider } : {}),
+  });
   if (transcriptMessages.length > 0) {
     await mirror({
       assertCurrent: params.assertCurrent,
@@ -75,13 +72,12 @@ export async function importCodexThreadHistoryToTranscript(params: {
       idempotencyScope: `codex-app-server:${params.thread.id}:history`,
     });
   }
-  return { importedMessages, omittedMessages };
 }
 
 async function mirrorBestEffort(params: {
   assertWriteCurrent?: () => void;
   settlementWarning?: AttemptSettlementWarning;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   result: EmbeddedRunAttemptResult;
@@ -204,7 +200,7 @@ async function mirrorBestEffort(params: {
 }
 
 export function createCodexAppServerUserMessagePersistenceNotifier(
-  runParams: EmbeddedRunAttemptParams,
+  runParams: CodexRunAttemptParams,
 ): UserMessagePersistenceNotifier {
   let notified = false;
   return (receipt) => {
@@ -217,6 +213,7 @@ export function createCodexAppServerUserMessagePersistenceNotifier(
       receipt.anchor,
       receipt,
     );
+    runParams.userTurnTranscriptRecorder?.markSentToProvider?.();
     try {
       runParams.onUserMessagePersisted?.(receipt.message);
     } catch (error) {
@@ -228,7 +225,7 @@ export function createCodexAppServerUserMessagePersistenceNotifier(
 }
 
 export async function mirrorPromptAtTurnStartBestEffort(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   agentId?: string;
   notifyUserMessagePersisted: UserMessagePersistenceNotifier;
   sessionKey?: string;
@@ -243,7 +240,7 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
   try {
     const mirrorPromise = (async () => {
       const userPromptMessage = projectAgentHarnessTranscriptMessageForDisplay({
-        hidden: params.params.trigger === "memory",
+        hidden: params.params.privateCompletion === true || params.params.trigger === "memory",
         inputProvenance: params.params.inputProvenance,
         message: attachUpstreamUserText(
           attachCodexMirrorIdentity(
@@ -275,7 +272,8 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
         return;
       }
       const mirrorResult = await mirror({
-        assertCurrent: params.params.hostCapabilities.assertActive,
+        assertCurrent: createNativeSessionBindingScope(params.params.hostCapabilities.assertActive)
+          .assertLegacyCurrent,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         sessionId: params.params.sessionId,
@@ -304,7 +302,7 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
 
 async function deliverAsyncMessageBestEffort(params: {
   cwd: string;
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   itemId: string;
   message: AgentMessage;
   text: string;

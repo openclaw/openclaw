@@ -1,3 +1,4 @@
+import { serializeSidebarEntry } from "../app-navigation.ts";
 import type {
   ApplicationNavigationPreferences,
   ApplicationNavigationPreferencesSnapshot,
@@ -9,12 +10,26 @@ export function createApplicationNavigationPreferences(
   preferences: Pick<ApplicationTheme, "settings" | "subscribe">,
 ): ApplicationNavigationPreferences {
   let navCollapsed = false;
-  const snapshot = (): ApplicationNavigationPreferencesSnapshot => ({
-    navCollapsed,
-    navWidth: preferences.settings.navWidth,
-    sidebarEntries: preferences.settings.sidebarEntries,
-    pinnedAgentIds: preferences.settings.pinnedAgentIds ?? [],
-  });
+  let sidebarEntries = preferences.settings.sidebarEntries;
+  let pinnedAgentIds = preferences.settings.pinnedAgentIds ?? [];
+  const snapshot = (): ApplicationNavigationPreferencesSnapshot => {
+    const settings = preferences.settings;
+    const nextEntries = settings.sidebarEntries;
+    const nextAgents = settings.pinnedAgentIds ?? [];
+    if (
+      sidebarEntries.length !== nextEntries.length ||
+      sidebarEntries.some((entry, index) => entry !== nextEntries[index])
+    ) {
+      sidebarEntries = nextEntries;
+    }
+    if (
+      pinnedAgentIds.length !== nextAgents.length ||
+      pinnedAgentIds.some((id, index) => id !== nextAgents[index])
+    ) {
+      pinnedAgentIds = nextAgents;
+    }
+    return { navCollapsed, navWidth: settings.navWidth, sidebarEntries, pinnedAgentIds };
+  };
   const listeners = new Set<(next: ApplicationNavigationPreferencesSnapshot) => void>();
 
   return {
@@ -50,6 +65,7 @@ export function createApplicationNavigationPreferences(
     },
     subscribe(listener) {
       listeners.add(listener);
+      // Forward persisted preferences through the synchronous navigation owner.
       const stopPreferences = preferences.subscribe(() => listener(snapshot()));
       return () => {
         listeners.delete(listener);
@@ -66,4 +82,18 @@ export function togglePinnedAgent(navigation: ApplicationNavigationPreferences, 
     ? pinned.filter((id) => id !== agentId)
     : [...pinned, agentId];
   navigation.update({ pinnedAgentIds: next });
+}
+
+/** Menu surfaces share the personal reference owner instead of patching session metadata. */
+export function togglePinnedSession(
+  navigation: ApplicationNavigationPreferences,
+  sessionKey: string,
+) {
+  const entry = serializeSidebarEntry({ type: "session", key: sessionKey });
+  const entries = navigation.snapshot.sidebarEntries;
+  navigation.update({
+    sidebarEntries: entries.includes(entry)
+      ? entries.filter((candidate) => candidate !== entry)
+      : [...entries, entry],
+  });
 }

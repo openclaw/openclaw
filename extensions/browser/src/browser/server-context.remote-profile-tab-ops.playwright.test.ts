@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import type { PwAiModule } from "./pw-ai-module.js";
 import {
   installRemoteProfileTestLifecycle,
   loadRemoteProfileTestDeps,
@@ -35,6 +36,27 @@ const permissiveRemoteCdpPolicy = {
 };
 
 describe("browser remote profile tab ops via Playwright", () => {
+  it("resolves explicit tabs over the open session when the CDP health probe times out", async () => {
+    vi.spyOn(deps.chromeModule, "isChromeCdpReady").mockResolvedValue(false);
+    const listPagesViaPlaywright = vi.fn(async () => [page("T1")]);
+    vi.spyOn(deps.pwAiModule, "getPwAiModule").mockResolvedValue({
+      listPagesViaPlaywright,
+    } as unknown as Awaited<ReturnType<typeof deps.pwAiModule.getPwAiModule>>);
+    let sessionOpen = true;
+    vi.spyOn(deps.pwAiModule, "getLoadedPwAiModule").mockReturnValue({
+      hasCachedPlaywrightBrowserConnection: () => sessionOpen,
+    } as unknown as PwAiModule);
+    const { state } = deps.createRemoteRouteHarness();
+    const remote = deps.createBrowserRouteContext({ getState: () => state }).forProfile("remote");
+
+    await expect(remote.ensureTabAvailable("T1")).resolves.toMatchObject({ targetId: "T1" });
+    await expect(remote.ensureTabAvailable("STALE_TARGET")).rejects.toThrow(/tab not found/i);
+    sessionOpen = false;
+    listPagesViaPlaywright.mockClear();
+    await expect(remote.ensureTabAvailable("T1")).rejects.toThrow(/is not running/);
+    expect(listPagesViaPlaywright).not.toHaveBeenCalled();
+  });
+
   it("uses Playwright tab operations when available", async () => {
     const listPagesViaPlaywright = vi.fn(async () => [
       { targetId: "T1", title: "Tab 1", url: "https://example.com", type: "page" },
@@ -71,11 +93,11 @@ describe("browser remote profile tab ops via Playwright", () => {
     // CDP handshake, so a tab-heavy session is not mistaken for a dead relay.
     expect(listPagesViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
       timeoutMs: 60_000,
     });
 
-    const opened = await remote.openTab("http://127.0.0.1:3000");
+    const opened = await remote.openTab("http://127.0.0.1:3000", { timeoutMs: 60_000 });
     expect(opened.targetId).toBe("T2");
     expect((opened as { ownership?: unknown }).ownership).toMatchObject({
       status: "durable",
@@ -87,15 +109,17 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(createPageViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       url: "http://127.0.0.1:3000",
+      timeoutMs: 60_000,
       cdpPolicy: permissiveRemoteCdpPolicy,
       ssrfPolicy: { allowPrivateNetwork: true },
+      standingSsrfPolicy: { allowPrivateNetwork: true },
     });
 
     await remote.closeTab("T1");
     expect(closePageByTargetIdViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       targetId: "T1",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
     });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -124,33 +148,6 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(listPagesViaPlaywright).toHaveBeenCalledWith(
       expect.objectContaining({ timeoutMs: 45_000 }),
     );
-  });
-
-  it("uses the remote HTTP timeout for the ownership version probe", async () => {
-    vi.spyOn(deps.pwAiModule, "getPwAiModule").mockResolvedValue({
-      createPageViaPlaywright: vi.fn(async () => page("T2")),
-    } as unknown as Awaited<ReturnType<typeof deps.pwAiModule.getPwAiModule>>);
-    const fetchMock = vi.fn(
-      async (_url: unknown, init?: RequestInit) =>
-        await new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            "abort",
-            () => reject(new Error("ownership version probe timed out")),
-            { once: true },
-          );
-        }),
-    );
-    const { state, remote } = deps.createRemoteRouteHarness(fetchMock);
-    state.resolved.remoteCdpTimeoutMs = 25;
-
-    const startedAt = Date.now();
-    const opened = await remote.openTab("https://t2.example");
-
-    expect(Date.now() - startedAt).toBeLessThan(700);
-    expect((opened as { ownership?: unknown }).ownership).toEqual({
-      status: "non-durable",
-      reason: "browser-identity-lookup-failed",
-    });
   });
 
   it("preserves ownership cancellation when closing the exact created page fails", async () => {
@@ -230,7 +227,7 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(focusPageByTargetIdViaPlaywright).toHaveBeenNthCalledWith(1, {
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       targetId: "B",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(state.profiles.get("remote")?.lastTargetId).toBe("B");
@@ -242,41 +239,6 @@ describe("browser remote profile tab ops via Playwright", () => {
       2,
       expect.objectContaining({ targetId: "B" }),
     );
-  });
-
-  it("transfers stable aliases across a high-confidence target replacement", async () => {
-    let currentPages = [page("A", "https://app.example/form")];
-    const listPagesViaPlaywright = vi.fn(async () => currentPages);
-
-    vi.spyOn(deps.pwAiModule, "getPwAiModule").mockResolvedValue({
-      listPagesViaPlaywright,
-    } as unknown as Awaited<ReturnType<typeof deps.pwAiModule.getPwAiModule>>);
-
-    const { state, remote } = deps.createRemoteRouteHarness();
-
-    const first = await remote.listTabs();
-    expect(first).toEqual([
-      expect.objectContaining({ targetId: "A", tabId: "t1", suggestedTargetId: "t1" }),
-    ]);
-    const labeled = await remote.labelTab("t1", "form");
-    expect(labeled).toMatchObject({ targetId: "A", tabId: "t1", label: "form" });
-    state.profiles.get("remote")!.lastTargetId = "A";
-
-    currentPages = [page("B", "https://app.example/submitted")];
-
-    const afterSwap = await remote.listTabs();
-    expect(afterSwap).toEqual([
-      expect.objectContaining({
-        targetId: "B",
-        tabId: "t1",
-        suggestedTargetId: "form",
-        label: "form",
-      }),
-    ]);
-    expect(state.profiles.get("remote")?.lastTargetId).toBe("B");
-    await expect(remote.ensureTabAvailable("A")).rejects.toThrow(/tab not found/i);
-    const formTab = await remote.ensureTabAvailable("form");
-    expect(formTab).toMatchObject({ targetId: "B", tabId: "t1", label: "form" });
   });
 
   it("migrates only unique URL groups alongside ambiguous duplicate groups", async () => {
@@ -353,6 +315,7 @@ describe("browser remote profile tab ops via Playwright", () => {
       url: "about:blank",
       cdpPolicy: permissiveRemoteCdpPolicy,
       ssrfPolicy: { allowPrivateNetwork: true },
+      standingSsrfPolicy: { allowPrivateNetwork: true },
     });
   });
 

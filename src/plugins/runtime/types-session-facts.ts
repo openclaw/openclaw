@@ -34,6 +34,8 @@ export type RuntimeSessionFacts = {
 export type RuntimeSessionFactsResult = {
   sessions: RuntimeSessionFacts[];
   warnings?: string[];
+  /** Opt-in, authoritative misses; never reported to callers with restricted row visibility. */
+  confirmedAbsentSessionKeys?: readonly string[];
 };
 
 export type RuntimeSessionFactsSelection = Pick<
@@ -42,24 +44,25 @@ export type RuntimeSessionFactsSelection = Pick<
   | "includeGlobal"
   | "includeUnknown"
   | "excludeDock"
+  | "excludeSubagents"
   | "excludeCron"
   | "excludeSystem"
   | "archived"
   | "sortBy"
   | "activeMinutes"
   | "agentId"
+  | "group"
+  | "projectId"
   | "involvingMe"
   | "involvingProfileId"
   | "includePeople"
->;
+> & { sessionKeys?: readonly string[]; titleContains?: string };
 
 export type RuntimeSessionFactsSelectionResult = {
   /** Stable viewer and query identity; only reusable inside the current callback. */
   scope: string | undefined;
   /** Changes when the selected immutable facts, people, or activity deadline change. */
   revision: string;
-  /** Retained text is reusable only under the same redaction policy. */
-  redactionRevision: string;
   sessions: Array<
     RuntimeSessionFacts & {
       isMain?: boolean;

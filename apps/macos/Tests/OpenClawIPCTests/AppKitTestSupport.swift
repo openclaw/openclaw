@@ -7,20 +7,22 @@ import Testing
 @MainActor
 enum AppKitTestSupport {
     /// Rendered suites share one process and must initialize AppKit only once.
-    private static let initializedApplication: (application: NSApplication, didSetActivationPolicy: Bool) = {
+    private static let initializedApplication: NSApplication = {
         let application = NSApplication.shared
         let didSetActivationPolicy = application.setActivationPolicy(.accessory)
-        #expect(didSetActivationPolicy)
+        let policy = application.activationPolicy()
+        print("AppKit activation: setter=\(didSetActivationPolicy) policy=\(policy.rawValue)")
+        #expect(policy == .accessory)
         application.finishLaunching()
-        return (application, didSetActivationPolicy)
+        return application
     }()
 
     static var application: NSApplication {
-        self.initializedApplication.application
+        self.initializedApplication
     }
 
-    static var didSetActivationPolicy: Bool {
-        self.initializedApplication.didSetActivationPolicy
+    static var hasAccessoryActivationPolicy: Bool {
+        self.application.activationPolicy() == .accessory
     }
 
     static func startApplication() async throws {
@@ -53,21 +55,25 @@ enum AppKitTestSupport {
         try #require(CGWarpMouseCursorPosition(position) == .success)
     }
 
+    static func primeAccessibility(in root: AnyObject, diagnosticContext: String? = nil) throws {
+        let before = diagnosticContext.map { _ in self.accessibilityDiagnosticState(in: root) }
+        // Prime SwiftUI's virtual children with a real same-process AXRole request. Keep it on
+        // the main actor so AppKit's main-thread queries can't overwrite its AX error mid-read.
+        let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
+        var role: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(application, kAXRoleAttribute as CFString, &role)
+        let after = diagnosticContext.map { _ in self.accessibilityDiagnosticState(in: root) }
+        try #require(error == .success, diagnosticContext.map {
+            Comment(rawValue: "\($0) before=[\(before ?? "")] after=[\(after ?? "")]")
+        })
+        try #require(role as? String == kAXApplicationRole as String)
+    }
+
     static func accessibilityElements(
         in root: AnyObject,
         diagnosticContext: String? = nil) async throws -> [AnyObject]
     {
-        let before = diagnosticContext.map { _ in self.accessibilityDiagnosticState(in: root) }
-        // SwiftUI materializes its virtual accessibility children after a real client request.
-        let result = await Task.detached {
-            let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-            var windows: CFTypeRef?
-            return AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
-        }.value
-        let after = diagnosticContext.map { _ in self.accessibilityDiagnosticState(in: root) }
-        try #require(result == .success, diagnosticContext.map {
-            Comment(rawValue: "\($0) before=[\(before ?? "")] after=[\(after ?? "")]")
-        })
+        try self.primeAccessibility(in: root, diagnosticContext: diagnosticContext)
         var elements: [AnyObject] = []
         var visited = Set<ObjectIdentifier>()
         func visit(_ element: AnyObject) {
@@ -222,7 +228,9 @@ enum AppKitTestSupport {
             }
             return (action, ownerType, actionResult)
         }
-        // AX actions enter NSMenu's nested loop synchronously. Suspend this task first so
+        // Include the toolbar in layout so SwiftUI publishes the previous menu's dismissal.
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        // Some menu actions enter NSMenu's nested loop synchronously. Suspend this task first so
         // Gateway delivery and model-owned dismissal can use the main actor during tracking.
         let outcome: (action: String, ownerType: String?, result: Bool?) = try await withTaskCancellationHandler {
             do {

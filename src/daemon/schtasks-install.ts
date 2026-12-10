@@ -3,7 +3,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { DOMParser } from "linkedom";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { resolveGatewayServiceDescription } from "./constants.js";
@@ -27,7 +27,7 @@ import {
   buildStartupLauncherScript,
   buildTaskScript,
   encodeWindowsLauncherScript,
-  quoteSchtasksArg,
+  findExistingGatewayStartupEntry,
   readScheduledTaskCommand,
   resolveStartupEntryPath,
   resolveTaskLauncherScriptPath,
@@ -52,6 +52,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -60,7 +61,6 @@ import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
-import { publishServiceFile } from "./service-stage.js";
 import type {
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
@@ -94,20 +94,6 @@ function resolveScheduledTaskRenderEnv(
     }
   }
   return merged;
-}
-
-function resolveScheduledTaskScriptEnvironment(
-  taskEnv: GatewayServiceEnv,
-  environment: GatewayServiceEnv | undefined,
-): GatewayServiceEnv | undefined {
-  const scriptEnv = environment ? { ...environment } : {};
-  for (const key of CALLER_OWNED_SERVICE_IDENTITY_KEYS) {
-    const value = taskEnv[key]?.trim();
-    if (value) {
-      scriptEnv[key] = value;
-    }
-  }
-  return Object.keys(scriptEnv).length > 0 ? scriptEnv : undefined;
 }
 
 const SCHEDULED_TASK_ACTIVATION_KEYS = [
@@ -147,11 +133,7 @@ async function writeScheduledTaskScript(
     definitionTransaction,
   }: Omit<GatewayServiceInstallArgs, "stdout">,
   beforePublish?: (recovery?: ScheduledTaskFileRecovery) => Promise<void>,
-): Promise<{
-  scriptPath: string;
-  taskLaunchPath: string;
-  taskDescription: string;
-}> {
+) {
   const taskEnv = resolveScheduledTaskRenderEnv(env, environment);
   const scriptPath = resolveTaskScriptPath(taskEnv);
   const taskLaunchPath =
@@ -162,11 +144,18 @@ async function writeScheduledTaskScript(
     env: taskEnv,
     description,
   });
+  const scriptEnv = environment ? { ...environment } : {};
+  for (const key of CALLER_OWNED_SERVICE_IDENTITY_KEYS) {
+    const value = taskEnv[key]?.trim();
+    if (value) {
+      scriptEnv[key] = value;
+    }
+  }
   const script = buildTaskScript({
     description: taskDescription,
     programArguments,
     workingDirectory,
-    environment: resolveScheduledTaskScriptEnvironment(taskEnv, environment),
+    environment: Object.keys(scriptEnv).length > 0 ? scriptEnv : undefined,
   });
   const files = [
     { path: scriptPath, contents: encodeWindowsLauncherScript({ format: "cmd", content: script }) },
@@ -193,178 +182,6 @@ export async function stageScheduledTask({
   const { scriptPath } = await writeScheduledTaskScript(args);
   writeFormattedLines(stdout, [{ label: "Staged task script", value: scriptPath }]);
   return { scriptPath };
-}
-
-type ScheduledTaskInstallRecovery = {
-  registration?: Awaited<ReturnType<typeof backupScheduledTaskDefinition>>;
-  onActivation?: () => void;
-};
-
-async function activateScheduledTask(
-  params: {
-    env: GatewayServiceEnv;
-    stdout: NodeJS.WritableStream;
-    warn?: GatewayServiceInstallArgs["warn"];
-    scriptPath: string;
-    taskLaunchPath: string;
-    description?: string;
-    definitionTransaction?: GatewayServiceInstallArgs["definitionTransaction"];
-  } & ScheduledTaskInstallRecovery,
-): Promise<ScheduledTaskActivation | "startup-fallback"> {
-  const taskDescription = params.description ?? "OpenClaw Gateway";
-  const taskName = resolveTaskName(params.env);
-  const original = params.registration?.xml;
-  // Password credentials are absent from exported XML. Re-registering would discard
-  // an operator's working unattended account; refresh its launcher files in place.
-  if (
-    original &&
-    new DOMParser()
-      .parseFromString(original, "text/xml")
-      .querySelector("Principals > Principal > LogonType")?.textContent === "Password"
-  ) {
-    assertGatewayServiceUpdateCurrent();
-    params.onActivation?.();
-    const activation = await runScheduledTaskOrThrow({
-      taskName,
-      env: params.env,
-      scriptPath: params.scriptPath,
-      allowFallback: false,
-    });
-    writeFormattedLines(params.stdout, [
-      { label: "Updated task script", value: params.scriptPath },
-      {
-        label: "Startup mode",
-        value: "Preserved Password task (operator-managed account and triggers)",
-      },
-    ]);
-    return activation;
-  }
-  const quotedLaunchPath = quoteSchtasksArg(params.taskLaunchPath);
-  let expectedXml = buildScheduledTaskXml({
-    taskDescription,
-    taskUser: resolveTaskUser(params.env),
-    launchPath: params.taskLaunchPath,
-    interactive: params.env.OPENCLAW_SERVICE_KIND === "node",
-  });
-  if (params.definitionTransaction?.preservePolicy?.length) {
-    expectedXml = preserveServicePolicyXml(
-      expectedXml,
-      await readScheduledTaskDefinition(params.env),
-      params.definitionTransaction.preservePolicy,
-      "Task",
-    );
-  }
-  let updating = params.registration?.registered ?? (await isRegisteredScheduledTask(params.env));
-  if (updating && !params.definitionTransaction) {
-    // Ordinary installs retain their existing /Change failure and Startup fallback contract.
-    assertGatewayServiceUpdateCurrent();
-    const change = await execSchtasks(["/Change", "/TN", taskName, "/TR", quotedLaunchPath]);
-    if (change.code === 124) {
-      params.registration?.retainRecovery();
-      throw new Error("Scheduled Task registration change did not confirm completion.");
-    }
-    updating = change.code === 0;
-  }
-
-  // Re-apply the full XML so existing tasks inherit both false battery flags (#59299).
-  // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs (#59299).
-  const xmlPath = await writeTaskXmlTempFile(expectedXml);
-  let create: Awaited<ReturnType<typeof execSchtasks>>;
-  try {
-    const xmlArgs = ["/Create", "/F", "/TN", taskName, "/XML", xmlPath];
-    // The XML owns the account and logon type; CLI credential flags must not override it.
-    await params.definitionTransaction?.taskPrepared(expectedXml);
-    params.definitionTransaction?.assertCurrent();
-    assertGatewayServiceUpdateCurrent();
-    create = await execSchtasks(xmlArgs);
-    if (create.code === 124) {
-      params.registration?.retainRecovery();
-      throw new Error("Scheduled Task registration did not confirm completion.");
-    }
-    if (create.code !== 0 && updating) {
-      const detail = (create.stderr || create.stdout).trim() || "unknown error";
-      // Transactional repair must compensate; ordinary installs keep best-effort activation.
-      if (params.definitionTransaction) {
-        throw new Error(`Scheduled Task definition upgrade failed: ${detail}`);
-      }
-      params.warn?.(
-        `Scheduled Task ${taskName} launch command was refreshed, but XML settings (including battery settings) were not: ${detail}. Inspect Task Scheduler and retry the service installation to refresh those settings.`,
-      );
-    } else if (create.code === 0) {
-      await params.definitionTransaction?.taskWritten(expectedXml);
-    }
-  } finally {
-    await fs.rm(path.dirname(xmlPath), { recursive: true, force: true }).catch(() => {});
-  }
-  if (create.code !== 0 && !updating) {
-    const detail = create.stderr || create.stdout;
-    if (shouldFallbackToStartupEntry({ code: create.code, detail })) {
-      if (isUpdateOwnedGatewayServiceCommand() || params.definitionTransaction) {
-        throw new Error(
-          "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
-        );
-      }
-      const startupEntryPath = resolveStartupEntryPath(params.env);
-      assertGatewayServiceUpdateCurrent();
-      await fs.mkdir(path.dirname(startupEntryPath), { recursive: true });
-      const useHiddenLauncher = shouldUseHiddenWindowsTaskLauncher(params.env);
-      const launcher = useHiddenLauncher
-        ? buildHiddenLauncherScript({
-            description: taskDescription,
-            scriptPath: params.scriptPath,
-            taskSupervisor: params.env.OPENCLAW_SERVICE_KIND === "gateway",
-          })
-        : buildStartupLauncherScript({
-            description: taskDescription,
-            scriptPath: params.scriptPath,
-          });
-      assertGatewayServiceUpdateCurrent();
-      await publishServiceFile({
-        filePath: startupEntryPath,
-        contents: encodeWindowsLauncherScript({
-          format: useHiddenLauncher ? "vbs" : "cmd",
-          content: launcher,
-        }),
-        mode: 0o600,
-      });
-      params.registration?.retainRecovery();
-      await launchFallbackTaskScript(params.env);
-      writeFormattedLines(params.stdout, [
-        { label: "Installed Windows login item", value: startupEntryPath },
-        { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
-        { label: "Task script", value: params.scriptPath },
-      ]);
-      return "startup-fallback";
-    }
-    throw new Error(`schtasks create failed: ${detail}`.trim());
-  }
-
-  await params.registration?.recordRegistration();
-  await params.definitionTransaction?.beforeWrite();
-  assertGatewayServiceUpdateCurrent();
-  params.onActivation?.();
-  const activation = await runScheduledTaskOrThrow({
-    taskName,
-    env: params.env,
-    scriptPath: params.scriptPath,
-    assertCurrent: params.definitionTransaction?.assertCurrent,
-    allowFallback: params.definitionTransaction ? false : undefined,
-  });
-  // Ensure we don't end up writing to a clack spinner line (wizards show progress without a newline).
-  writeFormattedLines(params.stdout, [
-    { label: updating ? "Updated Scheduled Task" : "Installed Scheduled Task", value: taskName },
-    {
-      label: "Startup mode",
-      value:
-        create.code !== 0
-          ? "Existing task policy retained (inspect Task Scheduler)"
-          : params.env.OPENCLAW_SERVICE_KIND !== "node" && resolveTaskUser(params.env)
-            ? "Unattended (S4U; boot and logon; no stored password)"
-            : "Per-user desktop (requires interactive logon)",
-    },
-    { label: "Task script", value: params.scriptPath },
-  ]);
-  return activation;
 }
 
 export async function installScheduledTask(
@@ -408,18 +225,32 @@ export async function installScheduledTask(
       if (startupRuntime.status === "running" && !fallbackPid) {
         throw new Error("Could not verify the existing Windows login item process.");
       }
-      await assertReplacementPortAvailableForTakeover({
+      await assertReplacementPortAvailable({
+        ...args,
         env: activationEnv,
-        programArguments: args.programArguments,
-        ...(args.environment ? { environment: args.environment } : {}),
         ...(fallbackPid ? { fallbackPid } : {}),
       });
     }
     if (!args.definitionTransaction) {
-      restoreTask = await backupScheduledTaskDefinition(
-        activationEnv,
-        resolveTaskScriptPath(resolveScheduledTaskRenderEnv(args.env, args.environment)),
+      const scriptPath = resolveTaskScriptPath(
+        resolveScheduledTaskRenderEnv(args.env, args.environment),
       );
+      restoreTask = await backupScheduledTaskDefinition(activationEnv, scriptPath);
+      if (restoreTask.registered) {
+        if (!startupRuntime) {
+          await assertReplacementPortAvailable({
+            ...args,
+            env: activationEnv,
+            registeredPort: resolveScheduledTaskCommandPort(fallbackEnv, installedCommand),
+          });
+        }
+        writeFormattedLines(args.stdout, [
+          {
+            label: "Recovery backups",
+            value: `${scriptPath}.task.xml.bak and launcher .bak files beside it are retained for recovery`,
+          },
+        ]);
+      }
     }
     staged = await writeScheduledTaskScript(args, async (files) => {
       recovery = files;
@@ -476,19 +307,194 @@ export async function installScheduledTask(
       }
       await assertOriginal();
     });
-    const activation = await activateScheduledTask({
-      env: activationEnv,
-      stdout: args.stdout,
-      warn,
-      scriptPath: staged.scriptPath,
-      taskLaunchPath: staged.taskLaunchPath,
-      description: staged.taskDescription,
-      definitionTransaction: args.definitionTransaction,
-      registration: restoreTask,
-      onActivation: () => {
+    const { stdout, definitionTransaction } = args;
+    const { scriptPath, taskLaunchPath, taskDescription: description } = staged;
+    const registration = restoreTask;
+    const activation = await (async (): Promise<ScheduledTaskActivation | "startup-fallback"> => {
+      const taskDescription = description ?? "OpenClaw Gateway";
+      const taskName = resolveTaskName(activationEnv);
+      const original = registration?.xml;
+      // Password credentials are absent from exported XML. Re-registering would discard
+      // an operator's working unattended account; refresh its launcher files in place.
+      if (
+        original &&
+        new DOMParser()
+          .parseFromString(original, "text/xml")
+          .querySelector("Principals > Principal > LogonType")?.textContent === "Password"
+      ) {
+        assertGatewayServiceUpdateCurrent();
         activationAttempted = true;
-      },
-    });
+        const passwordTaskActivation = await runScheduledTaskOrThrow({
+          taskName,
+          beforeMutation: args.beforeMutation,
+          env: activationEnv,
+          scriptPath,
+          allowFallback: false,
+        });
+        writeFormattedLines(stdout, [
+          { label: "Updated task script", value: scriptPath },
+          {
+            label: "Startup mode",
+            value: "Preserved Password task (operator-managed account and triggers)",
+          },
+        ]);
+        return passwordTaskActivation;
+      }
+      let expectedXml = buildScheduledTaskXml({
+        taskDescription,
+        taskUser: resolveTaskUser(activationEnv),
+        launchPath: taskLaunchPath,
+        interactive: activationEnv.OPENCLAW_SERVICE_KIND === "node",
+      });
+      if (definitionTransaction?.preservePolicy?.length) {
+        expectedXml = preserveServicePolicyXml(
+          expectedXml,
+          await readScheduledTaskDefinition(activationEnv),
+          definitionTransaction.preservePolicy,
+          "Task",
+        );
+      }
+      // A denied XML must leave an existing task whole: its launcher already starts the new script.
+      const updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
+      // Re-apply the full XML so existing tasks inherit both false battery flags.
+      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
+      const xmlPath = await writeTaskXmlTempFile(expectedXml);
+      let create: Awaited<ReturnType<typeof execSchtasks>>;
+      try {
+        const xmlArgs = ["/Create", "/F", "/TN", taskName, "/XML", xmlPath];
+        // The XML owns the account and logon type; CLI credential flags must not override it.
+        await definitionTransaction?.taskPrepared(expectedXml);
+        definitionTransaction?.assertCurrent();
+        assertGatewayServiceUpdateCurrent();
+        create = await execSchtasks(xmlArgs);
+        if (create.code === 124) {
+          registration?.retainRecovery();
+          throw new Error("Scheduled Task registration did not confirm completion.");
+        }
+        if (create.code !== 0 && updating) {
+          const detail =
+            (create.stderr || create.stdout).trim().replace(/\.$/u, "") || "unknown error";
+          // Windows lets only an elevated token register a boot trigger or an S4U principal.
+          const next = expectedXml.includes("<BootTrigger>")
+            ? "Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator."
+            : "Inspect Task Scheduler and retry the service installation.";
+          // Transactional repair must compensate; ordinary installs keep best-effort activation.
+          if (definitionTransaction) {
+            throw new Error(`Scheduled Task definition upgrade failed: ${detail}. ${next}`);
+          }
+          warn?.(
+            `Scheduled Task ${taskName} was left unchanged and still starts the refreshed task script, but its settings (including battery settings) were not updated: ${detail}. ${next}`,
+          );
+        } else if (create.code === 0) {
+          await definitionTransaction?.taskWritten(expectedXml);
+        }
+      } finally {
+        await fs.rm(path.dirname(xmlPath), { recursive: true, force: true }).catch(() => {});
+      }
+      if (create.code !== 0 && !updating) {
+        const detail = create.stderr || create.stdout;
+        if (shouldFallbackToStartupEntry({ code: create.code, detail })) {
+          if (isUpdateOwnedGatewayServiceCommand() || definitionTransaction || !recovery) {
+            throw new Error(
+              "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
+            );
+          }
+          if (startupEntryInstalled && shouldUseHiddenWindowsTaskLauncher(activationEnv)) {
+            const existing = await findExistingGatewayStartupEntry(activationEnv, scriptPath);
+            if (existing) {
+              // Direct Gateway activation cannot verify a VBS at the next sign-in.
+              return activateLoginItem(existing);
+            }
+          }
+          const startupEntryPath = resolveStartupEntryPath(activationEnv);
+          assertGatewayServiceUpdateCurrent();
+          await fs.mkdir(path.dirname(startupEntryPath), { recursive: true });
+          const useHiddenLauncher = shouldUseHiddenWindowsTaskLauncher(activationEnv);
+          const launcher = useHiddenLauncher
+            ? buildHiddenLauncherScript({
+                description: taskDescription,
+                scriptPath,
+                taskSupervisor: activationEnv.OPENCLAW_SERVICE_KIND === "gateway",
+              })
+            : buildStartupLauncherScript({
+                description: taskDescription,
+                scriptPath,
+              });
+          assertGatewayServiceUpdateCurrent();
+          await recovery.publishStartupEntry({
+            path: startupEntryPath,
+            contents: encodeWindowsLauncherScript({
+              format: useHiddenLauncher ? "vbs" : "cmd",
+              content: launcher,
+            }),
+          });
+          return activateLoginItem(startupEntryPath);
+        }
+
+        async function activateLoginItem(startupEntryPath: string): Promise<"startup-fallback"> {
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (!previous) {
+              // A newly published login item still needs its staged launcher.
+              registration?.retainRecovery();
+            } else if (previous.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
+          registration?.retainRecovery();
+          writeFormattedLines(stdout, [
+            { label: "Installed Windows login item", value: startupEntryPath },
+            { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
+            { label: "Task script", value: scriptPath },
+          ]);
+          return "startup-fallback";
+        }
+        throw new Error(`schtasks create failed: ${detail}`.trim());
+      }
+
+      await registration?.recordRegistration();
+      await definitionTransaction?.beforeWrite();
+      assertGatewayServiceUpdateCurrent();
+      activationAttempted = true;
+      const taskActivation = await runScheduledTaskOrThrow({
+        taskName,
+        beforeMutation: args.beforeMutation,
+        env: activationEnv,
+        scriptPath,
+        assertCurrent: definitionTransaction?.assertCurrent,
+        allowFallback: definitionTransaction ? false : undefined,
+      });
+      // Ensure we don't end up writing to a clack spinner line (wizards show progress without a newline).
+      writeFormattedLines(stdout, [
+        {
+          label: updating ? "Updated Scheduled Task" : "Installed Scheduled Task",
+          value: taskName,
+        },
+        {
+          label: "Startup mode",
+          value:
+            create.code !== 0
+              ? "Existing task policy retained (inspect Task Scheduler)"
+              : activationEnv.OPENCLAW_SERVICE_KIND !== "node" && resolveTaskUser(activationEnv)
+                ? "Unattended (S4U; boot and logon; no stored password)"
+                : "Per-user desktop (requires interactive logon)",
+        },
+        { label: "Task script", value: scriptPath },
+      ]);
+      return taskActivation;
+    })();
     assertGatewayServiceUpdateCurrent();
     if (activation !== "scheduled-task") {
       return { scriptPath: staged.scriptPath };
@@ -508,6 +514,7 @@ export async function installScheduledTask(
         // Re-reading ownership now would inspect the replacement command, not the captured fallback.
         await restartRegisteredScheduledTask({
           env: activationEnv,
+          beforeMutation: args.beforeMutation,
           stdout: args.stdout,
           mode: { kind: "fallback-takeover" },
           onRunMutation: () => {
@@ -535,11 +542,22 @@ export async function installScheduledTask(
     // The caller's definition transaction owns rollback and native lifecycle recovery.
     return install();
   }
+  // The caller's recovery hook waits for task recovery to stop the replacement and settle
+  // its processes; as with the shared wrapper, a failing hook never skips native recovery.
   return withGatewayServiceInstallationRecovery(install, async () => {
     if (!recovery || !restoreTask) {
       return false;
     }
-    return restoreTask.restore(recovery, activationAttempted);
+    let hookFailure: { error: unknown } | undefined;
+    const restored = await restoreTask.restore(recovery, activationAttempted, async () => {
+      await args.beforeRecovery?.().catch((error: unknown) => {
+        hookFailure = { error };
+      });
+    });
+    if (hookFailure) {
+      throw hookFailure.error;
+    }
+    return restored;
   }).catch((error: unknown) => {
     if (
       (error instanceof GatewayServiceAuthorityError && error.outcome === "recovery-pending") ||
@@ -570,6 +588,12 @@ export async function uninstallScheduledTask({
   if (exists === null) {
     throw new Error(`Could not verify whether Scheduled Task ${taskName} exists.`);
   }
+  if (!exists && shouldManageGatewayListenerPort(env) && (await isStartupEntryInstalled(env))) {
+    const runtime = await resolveControllableFallbackRuntime(env);
+    if (runtime.status !== "stopped") {
+      throw new Error("Windows login item is still running; stop it before uninstalling.");
+    }
+  }
   if (exists) {
     const deletion = await execSchtasks(["/Delete", "/F", "/TN", taskName]);
     if (deletion.code !== 0) {
@@ -597,11 +621,7 @@ export async function uninstallScheduledTask({
     `${scriptPath}.task.xml.bak`,
     `${launcherPath}.bak`,
   ])) {
-    await fs.unlink(backupPath).catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-    });
+    await fs.unlink(backupPath).catch(ignoreMissingPath);
   }
   try {
     await fs.unlink(scriptPath);
@@ -614,7 +634,8 @@ export async function uninstallScheduledTask({
   }
 }
 
-async function assertReplacementPortAvailableForTakeover(params: {
+async function assertReplacementPortAvailable(params: {
+  registeredPort?: number | null;
   env: GatewayServiceEnv;
   programArguments: string[];
   environment?: GatewayServiceEnv;
@@ -632,6 +653,10 @@ async function assertReplacementPortAvailableForTakeover(params: {
     ),
   };
   const port = resolveScheduledTaskCommandPort(params.env, command);
+  // A registered task can keep its own port; only a move needs a free destination.
+  if (params.registeredPort !== undefined && (!port || port === params.registeredPort)) {
+    return;
+  }
   if (!port) {
     throw new Error("Could not verify the replacement Windows Scheduled Task port.");
   }
@@ -647,6 +672,9 @@ async function assertReplacementPortAvailableForTakeover(params: {
     throw new Error(`Could not verify replacement gateway port ${port}.`);
   }
 
+  if (params.registeredPort !== undefined) {
+    throw new Error(`Port ${port} is already in use. Choose an unused port and retry with --port.`);
+  }
   const allowedPids = new Set<number>();
   if (params.fallbackPid) {
     allowedPids.add(params.fallbackPid);

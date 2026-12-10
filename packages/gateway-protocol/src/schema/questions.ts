@@ -1,9 +1,10 @@
-// Gateway Protocol schema module defines transient operator questions.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
+// Gateway Protocol schema module defines transient operator questions.
+import { stringLiteralUnion } from "./string-literal-union.js";
 
 const QuestionIdSchema = Type.String({ pattern: "^[a-z][a-z0-9_]*$" });
 const QuestionResolutionIdSchema = withSince(
@@ -12,6 +13,9 @@ const QuestionResolutionIdSchema = withSince(
 );
 // UI chip/tag display cap shared by every question input and output shape.
 const QuestionHeaderSchema = Type.String({ maxLength: 12 });
+const QuestionMessageSchema = Type.Optional(
+  withSince("2026.11", Type.String({ minLength: 1, maxLength: 65536 })),
+);
 const QuestionSecretStoreAllowedHostsSchema = Type.Array(
   Type.String({ minLength: 1, maxLength: 253 }),
   { maxItems: 128, uniqueItems: true },
@@ -35,10 +39,10 @@ const QuestionResourcePreviewSchema = Type.Union([
 
 const QuestionResourceInputSchema = closedObject({
   viewId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  selection: Type.Union([Type.Literal("explicit"), Type.Literal("implicit")]),
+  selection: stringLiteralUnion(["explicit", "implicit"]),
   userOptions: Type.Optional(
     closedObject({
-      kind: Type.Union([Type.Literal("file"), Type.Literal("directory")]),
+      kind: stringLiteralUnion(["file", "directory"]),
       accept: Type.Optional(Type.Array(Type.String({ maxLength: 128 }), { maxItems: 32 })),
     }),
   ),
@@ -55,7 +59,7 @@ export const QuestionOptionSchema = closedObject({
 
 export const QuestionSecretStoreBindingSchema = closedObject({
   name: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Z][A-Z0-9_]{0,127}$" }),
-  kind: Type.Union([Type.Literal("secret"), Type.Literal("env")]),
+  kind: stringLiteralUnion(["secret", "env"]),
   allowedHosts: Type.Optional(QuestionSecretStoreAllowedHostsSchema),
   reason: Type.Optional(Type.String({ maxLength: 200 })),
 });
@@ -98,11 +102,11 @@ export const QuestionAnswersSchema = closedObject({
   answers: Type.Record(QuestionIdSchema, Type.Array(Type.String())),
 });
 
-export const QuestionStatusSchema = Type.Union([
-  Type.Literal("pending"),
-  Type.Literal("answered"),
-  Type.Literal("cancelled"),
-  Type.Literal("expired"),
+export const QuestionStatusSchema = stringLiteralUnion([
+  "pending",
+  "answered",
+  "cancelled",
+  "expired",
 ]);
 
 /**
@@ -113,9 +117,14 @@ export const QuestionStatusSchema = Type.Union([
  */
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
+  /** Null hides an assignment from this viewer without treating it as a child question. */
+  requesterSessionKey: Type.Optional(
+    withSince("2026.12", Type.Union([NonEmptyString, Type.Null()])),
+  ),
   runId: Type.Optional(NonEmptyString),
   createdAtMs: Type.Integer({ minimum: 0 }),
   expiresAtMs: Type.Integer({ minimum: 0 }),
@@ -126,6 +135,7 @@ export const QuestionRecordSchema = closedObject({
 
 export const QuestionRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -194,9 +204,18 @@ export const QuestionResolvedEventSchema = withSince(
       id: NonEmptyString,
       status: Type.Literal("answered"),
       answers: QuestionAnswersSchema,
+      resolvedBy: Type.Optional(NonEmptyString),
     }),
-    closedObject({ id: NonEmptyString, status: Type.Literal("cancelled") }),
-    closedObject({ id: NonEmptyString, status: Type.Literal("expired") }),
+    closedObject({
+      id: NonEmptyString,
+      status: Type.Literal("cancelled"),
+      resolvedBy: Type.Optional(NonEmptyString),
+    }),
+    closedObject({
+      id: NonEmptyString,
+      status: Type.Literal("expired"),
+      resolvedBy: Type.Optional(NonEmptyString),
+    }),
   ]),
 );
 

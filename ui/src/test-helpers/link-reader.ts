@@ -18,7 +18,10 @@ export const TEST_LINK_READER: ControlUiLinkReaderDescriptor = {
 export function installTestLinkReader<T extends HTMLElement>(provider: T): T {
   Object.assign(provider, {
     readers: [TEST_LINK_READER],
-    client: { request: () => new Promise(() => {}) } as unknown as GatewayBrowserClient,
+    client: {
+      request: () => new Promise(() => {}),
+      connected: true,
+    } as unknown as GatewayBrowserClient,
   });
   return provider;
 }
@@ -34,5 +37,15 @@ export function testLinkPreview(
     badge: { label: "Open", tone: "positive" },
     metadata: [{ label: "Comments", value: "2" }],
     ...overrides,
+  };
+}
+
+export function createLinkHover(timers: {
+  advanceTimersByTimeAsync(ms: number): Promise<unknown>;
+}): (anchor: HTMLElement) => Promise<void> {
+  return async (anchor) => {
+    await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
+    anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+    await timers.advanceTimersByTimeAsync(250);
   };
 }

@@ -1,5 +1,6 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
+import type { CodexAppServerClient } from "../client.js";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonObject, JsonValue } from "../protocol.js";
 import type { SandboxChild, SandboxChildOwner } from "./sandbox-child.js";
@@ -47,7 +48,7 @@ export type ResolvedFsSandboxEntry =
   | {
       kind: "glob";
       pattern: string;
-      matcher: RegExp;
+      matcher: (target: string) => boolean;
       literalPrefix: string;
       access: FsAccessMode;
     };
@@ -76,6 +77,7 @@ export type ManagedProcess = {
   terminationRequested: boolean;
   child: SandboxChild | null;
   startPromise?: Promise<void>;
+  inputTail?: Promise<void>;
   evictionTimer?: ReturnType<typeof setTimeout>;
   waiters: Array<() => void>;
   emitNotification: (method: string, params: JsonObject) => void;
@@ -100,6 +102,7 @@ type OpenClawExecServerLease = {
 
 /** Locally interpreted exec-server protocol backed by an OpenClaw sandbox. */
 export type OpenClawExecServer = OpenClawExecServerLease & {
+  clients: Map<CodexAppServerClient, { unsubscribe: () => void; authorityPath?: string }>;
   processAuthorities?: Map<string, CodexNativeProcessClient>;
   backend: NonNullable<SandboxContext["backend"]>;
   fsBridge: NonNullable<SandboxContext["fsBridge"]>;

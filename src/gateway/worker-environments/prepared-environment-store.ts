@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
@@ -8,6 +7,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB, WorkerEnvironments } from "../../state/openclaw-state-db.generated.js";
 import type {
   PreparedEnvironmentPlacementBinding,
@@ -19,8 +19,13 @@ import type {
 } from "./environment-record.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { find as findPlacement } from "./placement-row-codec.js";
+import {
+  readWorkerPreparation,
+  workerPreparationSourceKey,
+} from "./preparation-identity.schema.js";
 import { parseWorkerEnvironmentState } from "./state.js";
-import { publishWorkerEnvironmentNativeMutation } from "./store-native-publication.js";
+import type { WorkerEnvironmentNativePatch } from "./store-projection.js";
+import { executeWorkerEnvironmentWrite } from "./store-write.js";
 import type { WorkerEnvironmentMutationInput } from "./store.types.js";
 
 type PreparationRow = Pick<
@@ -31,7 +36,7 @@ type PreparationRow = Pick<
   | "preparation_expires_at_ms"
   | "preparation_consumed_at_ms"
 >;
-const query = (db: DatabaseSync) =>
+const query = (db: EngineConnection) =>
   getNodeSqliteKysely<Pick<DB, "worker_environments" | "worker_session_placements">>(db);
 
 export function readWorkerEnvironmentPreparation(
@@ -87,7 +92,7 @@ export function workerEnvironmentPreparationColumns(
   return columns;
 }
 
-function hasPlacementReference(db: DatabaseSync, environmentId: string): boolean {
+function hasPlacementReference(db: EngineConnection, environmentId: string): boolean {
   return Boolean(
     executeSqliteQueryTakeFirstSync(
       db,
@@ -100,16 +105,35 @@ function hasPlacementReference(db: DatabaseSync, environmentId: string): boolean
   );
 }
 
-function snapshotProjectKey(snapshot: unknown): string {
-  if (
-    !isRecord(snapshot) ||
-    !isRecord(snapshot.project) ||
-    typeof snapshot.project.key !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(snapshot.project.key)
-  ) {
-    throw new Error("Prepared worker has an invalid project identity");
+function snapshotSourceKey(snapshot: unknown): string {
+  const key = isRecord(snapshot) ? workerPreparationSourceKey(snapshot) : undefined;
+  if (!key) {
+    throw new Error("Prepared worker has an invalid preparation source");
   }
-  return snapshot.project.key;
+  return key;
+}
+
+function assertProjectRefreshIdentity(
+  current: WorkerEnvironmentRecord,
+  profile: WorkerEnvironmentMutationInput<"refreshPreparedProject">["profileSnapshot"],
+  key: string,
+) {
+  const previous = readWorkerPreparation(current.profileSnapshot);
+  const refreshed = readWorkerPreparation(profile);
+  const withoutCommit = (snapshot: typeof profile) => {
+    if (!isRecord(snapshot.project)) {
+      throw new Error("Prepared project refresh requires a project");
+    }
+    const { baseCommit: _baseCommit, ...project } = snapshot.project;
+    return { ...snapshot, project };
+  };
+  if (
+    previous?.key !== key ||
+    refreshed?.key !== key ||
+    !isDeepStrictEqual(withoutCommit(current.profileSnapshot), withoutCommit(profile))
+  ) {
+    throw new Error("Prepared worker project refresh identity changed");
+  }
 }
 
 type PreparedReservationCandidate = Pick<
@@ -143,7 +167,7 @@ export function selectPreparedEnvironmentReservations(
       cleanupOrder: record.destroyRequestedAtMs !== null || record.state === "orphaned" ? 0 : 1,
       state: record.state,
       purpose: record.preparation!.purpose,
-      projectKey: snapshotProjectKey(record.profileSnapshot),
+      projectKey: snapshotSourceKey(record.profileSnapshot),
       createdAtMs: record.createdAtMs,
     }))
     .toSorted(
@@ -155,7 +179,7 @@ export function selectPreparedEnvironmentReservations(
 }
 
 type Reservations = ReturnType<typeof selectPreparedEnvironmentReservations>;
-function readPreparedReservations(db: DatabaseSync): Reservations {
+function readPreparedReservations(db: EngineConnection): Reservations {
   return selectPreparedEnvironmentReservations(
     executeSqliteQuerySync(
       db,
@@ -199,10 +223,10 @@ export function isPreparedReservationWithinCapacity(
   if (!owned) {
     return false;
   }
-  // Cleanup retains capacity for new allocations without retiring an already leased reserve.
-  const reserved = owned.leaseId
-    ? reservations.filter((row) => row.cleanupOrder === 1)
-    : reservations;
+  const reserved =
+    owned.leaseId || owned.state === "provisioning"
+      ? reservations.filter((row) => row.cleanupOrder === 1)
+      : reservations;
   const index = reserved.findIndex((row) => row.environmentId === input.environmentId);
   if (index < 0 || index >= input.maxTotal) {
     return false;
@@ -219,13 +243,96 @@ export function isPreparedReservationWithinCapacity(
 }
 
 export function createPreparedEnvironmentStoreOps(options: {
-  db: DatabaseSync;
+  db: EngineConnection;
   now: () => number;
   createIntent: (input: WorkerEnvironmentIntentInput) => WorkerEnvironmentRecord;
-  get: (db: DatabaseSync, environmentId: string) => WorkerEnvironmentRecord | undefined;
+  get: (db: EngineConnection, environmentId: string) => WorkerEnvironmentRecord | undefined;
 }) {
   const { db } = options;
   return {
+    refreshIdlePreparedProject(
+      this: void,
+      input: WorkerEnvironmentMutationInput<"refreshIdlePreparedProject">,
+    ): WorkerEnvironmentRecord | undefined {
+      const current = options.get(db, input.environmentId);
+      const beginning = input.phase === "begin";
+      if (
+        !current ||
+        current.state !== (beginning ? "ready" : "idle") ||
+        current.ownerEpoch !== input.ownerEpoch ||
+        !current.leaseId ||
+        !current.nodeDeviceId ||
+        current.sharedHost !== false ||
+        current.retention !== null ||
+        current.destroyRequestedAtMs !== null ||
+        current.attachedSessionIds.length !== 0 ||
+        current.preparation?.purpose !== "reserve" ||
+        current.preparation.key !== input.preparationKey ||
+        current.preparation.consumedAtMs !== null ||
+        current.preparation.expiresAtMs <= options.now() ||
+        hasPlacementReference(db, current.environmentId)
+      ) {
+        return undefined;
+      }
+      assertProjectRefreshIdentity(current, input.profileSnapshot, input.preparationKey);
+      if (!beginning && !isDeepStrictEqual(current.profileSnapshot, input.profileSnapshot)) {
+        throw new Error("Prepared worker refresh completion changed its target");
+      }
+      const nowMs = options.now();
+      // An idle, unconsumed reserve is unavailable to claims. Recovery retires it
+      // if this owner never commits readiness after registering the new baseline.
+      executeWorkerEnvironmentWrite(
+        db,
+        query(db)
+          .updateTable("worker_environments")
+          .set({
+            state: beginning ? "idle" : "ready",
+            profile_snapshot_json: JSON.stringify(input.profileSnapshot),
+            idle_since_at_ms: beginning ? nowMs : null,
+            state_changed_at_ms: nowMs,
+            updated_at_ms: nowMs,
+          })
+          .where("environment_id", "=", current.environmentId),
+      );
+      return options.get(db, current.environmentId);
+    },
+    refreshPreparedProject(
+      this: void,
+      input: WorkerEnvironmentMutationInput<"refreshPreparedProject">,
+    ): WorkerEnvironmentRecord {
+      const current = options.get(db, input.environmentId);
+      const preparation = current?.preparation;
+      const placement = findPlacement(db, input.sessionId);
+      if (
+        !current ||
+        current.state !== "ready" ||
+        current.ownerEpoch !== input.ownerEpoch ||
+        !current.leaseId ||
+        !current.nodeDeviceId ||
+        current.sharedHost !== false ||
+        current.destroyRequestedAtMs !== null ||
+        current.attachedSessionIds.length !== 0 ||
+        !preparation ||
+        preparation.key !== input.preparationKey ||
+        preparation.consumedAtMs === null ||
+        placement?.state !== "provisioning" ||
+        placement.environmentId !== current.environmentId ||
+        placement.generation !== input.expectedGeneration ||
+        placement.turnClaim !== null
+      ) {
+        throw new Error("Prepared worker changed during project refresh");
+      }
+      assertProjectRefreshIdentity(current, input.profileSnapshot, input.preparationKey);
+      executeWorkerEnvironmentWrite(
+        db,
+        query(db)
+          .updateTable("worker_environments")
+          .set({ profile_snapshot_json: JSON.stringify(input.profileSnapshot) })
+          .where("environment_id", "=", current.environmentId),
+      );
+      return options.get(db, current.environmentId)!;
+    },
+
     ensurePreparedIntent(
       this: void,
       input: WorkerEnvironmentMutationInput<"ensurePreparedIntent">,
@@ -246,6 +353,7 @@ export function createPreparedEnvironmentStoreOps(options: {
           existing.profileId !== input.intent.profileId ||
           existing.provisionOperationId !== input.intent.provisionOperationId ||
           !isDeepStrictEqual(existing.profileSnapshot, input.intent.profileSnapshot) ||
+          !isDeepStrictEqual(existing.retention?.policy, input.intent.retention) ||
           existing.preparation?.key !== input.intent.preparation.key ||
           existing.preparation.purpose !== input.intent.preparation.purpose ||
           existing.preparation.demandAtMs !== input.intent.preparation.demandAtMs ||
@@ -261,11 +369,15 @@ export function createPreparedEnvironmentStoreOps(options: {
         return undefined;
       }
       if (build) {
-        const reusable = executeSqliteQueryTakeFirstSync(
+        const requestedProject = input.intent.profileSnapshot.project;
+        const requestedCommit = isRecord(requestedProject)
+          ? requestedProject.baseCommit
+          : undefined;
+        const reusable = executeSqliteQuerySync(
           db,
           query(db)
             .selectFrom("worker_environments")
-            .select("environment_id")
+            .select(["environment_id", "profile_snapshot_json"])
             .where("profile_id", "=", input.intent.profileId)
             .where("provider_id", "=", input.intent.providerId)
             .where("preparation_key", "=", input.intent.preparation.key)
@@ -274,13 +386,18 @@ export function createPreparedEnvironmentStoreOps(options: {
             .where("state", "not in", ["failed", "destroyed", "orphaned"])
             .where("preparation_expires_at_ms", ">", nowMs)
             .orderBy("created_at_ms")
-            .orderBy("environment_id")
-            .limit(1),
-        );
+            .orderBy("environment_id"),
+        ).rows.find((row) => {
+          const profile: unknown = JSON.parse(row.profile_snapshot_json);
+          return (
+            isRecord(profile) &&
+            (isRecord(profile.project) ? profile.project.baseCommit : undefined) === requestedCommit
+          );
+        });
         if (reusable) {
           // Explicit build demand must survive a disabled reserve target while
           // this allocation finishes. Reuse never renews its expiry window.
-          executeSqliteQuerySync(
+          executeWorkerEnvironmentWrite(
             db,
             query(db)
               .updateTable("worker_environments")
@@ -315,8 +432,8 @@ export function createPreparedEnvironmentStoreOps(options: {
       ) {
         return undefined;
       }
-      if (snapshotProjectKey(input.intent.profileSnapshot) !== input.projectKey) {
-        throw new Error("Prepared worker capacity does not match the admitted project");
+      if (snapshotSourceKey(input.intent.profileSnapshot) !== input.projectKey) {
+        throw new Error("Prepared worker capacity does not match the admitted source");
       }
       return options.createIntent(input.intent);
     },
@@ -345,7 +462,7 @@ export function createPreparedEnvironmentStoreOps(options: {
       if (current.destroyRequestedAtMs !== null) {
         return current;
       }
-      executeSqliteQuerySync(
+      executeWorkerEnvironmentWrite(
         db,
         query(db)
           .updateTable("worker_environments")
@@ -363,11 +480,12 @@ export function createPreparedEnvironmentStoreOps(options: {
 
 /** Placement and consumption commit together; dropping a placement never recreates a spare. */
 export function consumePreparedEnvironment(
-  db: DatabaseSync,
-  input: PreparedEnvironmentSelection,
+  db: EngineConnection,
+  input: Omit<PreparedEnvironmentSelection, "assertCurrent">,
   nowMs: number,
-): WorkerSessionPlacementRecord | undefined {
-  input.assertCurrent();
+):
+  | { placement: WorkerSessionPlacementRecord; environmentPatch: WorkerEnvironmentNativePatch }
+  | undefined {
   const placement = findPlacement(db, input.sessionId);
   if (
     !placement ||
@@ -416,7 +534,6 @@ export function consumePreparedEnvironment(
   ) {
     return undefined;
   }
-  input.assertCurrent();
   executeSqliteQuerySync(
     db,
     query(db)
@@ -424,15 +541,17 @@ export function consumePreparedEnvironment(
       .set({ preparation_consumed_at_ms: nowMs, updated_at_ms: nowMs })
       .where("environment_id", "=", input.environmentId),
   );
-  publishWorkerEnvironmentNativeMutation(db, input.environmentId, {
-    preparation: { ...preparation, consumedAtMs: nowMs },
-    updatedAtMs: nowMs,
-  });
-  return placement;
+  return {
+    placement,
+    environmentPatch: {
+      preparation: { ...preparation, consumedAtMs: nowMs },
+      updatedAtMs: nowMs,
+    },
+  };
 }
 
 export function assertPreparedEnvironmentAttachment(
-  db: DatabaseSync,
+  db: EngineConnection,
   environment: WorkerEnvironmentRecord,
   sessionId: string,
   binding: Omit<PreparedEnvironmentPlacementBinding, "assertCurrent"> | undefined,

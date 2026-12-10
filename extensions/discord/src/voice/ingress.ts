@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import * as realtimeBootstrapSdk from "openclaw/plugin-sdk/realtime-bootstrap-context";
-import { resolveRealtimeBootstrapContextInstructions } from "openclaw/plugin-sdk/realtime-bootstrap-context";
+import { resolveRealtimeVoiceAgentContextInstructions } from "openclaw/plugin-sdk/realtime-bootstrap-context";
 import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-voice";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { getDiscordRuntime } from "../runtime.js";
+import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
 import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
@@ -18,11 +18,6 @@ import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
 const DISCORD_VOICE_MESSAGE_PROVIDER = "discord-voice";
 
 const logger = createSubsystemLogger("discord/voice");
-
-// Retire the 2026.9.6 profile path when the supported host floor supplies the shared composer.
-const contextSdk: Partial<
-  Pick<typeof realtimeBootstrapSdk, "resolveRealtimeVoiceAgentContextInstructions">
-> = realtimeBootstrapSdk;
 
 export type DiscordVoiceIngressContext = VoiceRealtimeSpeakerContext & {
   isCurrent?: () => boolean;
@@ -35,27 +30,18 @@ type DiscordVoiceAgentTurnResult = Awaited<
 function summarizeAgentTurnPayloads(
   payloads: NonNullable<DiscordVoiceAgentTurnResult["payloads"]>,
 ): string {
-  let nonEmptyTextPayloads = 0;
-  let errorPayloads = 0;
-  let mediaPayloads = 0;
-
-  for (const payload of payloads) {
-    if (payload.text.trim()) {
-      nonEmptyTextPayloads += 1;
-    }
-    if (payload.isError === true) {
-      errorPayloads += 1;
-    }
-    if (payload.mediaUrl != null || payload.mediaUrls?.length) {
-      mediaPayloads += 1;
-    }
-  }
+  const nonEmptyTextPayloads = payloads.filter((payload) => payload.text.trim()).length;
+  const errorPayloads = payloads.filter((payload) => payload.isError === true).length;
+  const mediaPayloads = payloads.filter(
+    (payload) => payload.mediaUrl != null || payload.mediaUrls?.length,
+  ).length;
 
   return `payloadCount=${payloads.length} textPayloads=${payloads.length} nonEmptyTextPayloads=${nonEmptyTextPayloads} reasoningPayloads=0 errorPayloads=${errorPayloads} mediaPayloads=${mediaPayloads}`;
 }
 
 export async function resolveDiscordVoiceIngressContext(params: {
   readPolicy?: DiscordLivePolicyReader;
+  accountId: string;
   entry: VoiceSessionEntry;
   userId: string;
   cfg: OpenClawConfig;
@@ -67,11 +53,9 @@ export async function resolveDiscordVoiceIngressContext(params: {
   const { entry, userId } = params;
   if (!entry.guildName) {
     const guild = await params.client.fetchGuild(entry.guildId).catch(() => null);
-    entry.guildName =
-      guild && typeof guild.name === "string" && guild.name.trim() ? guild.name : undefined;
+    entry.guildName = guild?.name.trim() ? guild.name : undefined;
   }
   const speaker = await params.speakerContext.resolveContext(entry.guildId, userId);
-  const speakerIdentity = await params.speakerContext.resolveIdentity(entry.guildId, userId);
   const access = await authorizeDiscordVoiceIngress({
     readPolicy: params.readPolicy,
     cfg: params.cfg,
@@ -82,21 +66,49 @@ export async function resolveDiscordVoiceIngressContext(params: {
     channelName: entry.channelName,
     channelSlug: entry.channelName ? normalizeDiscordSlug(entry.channelName) : "",
     channelLabel: formatMention({ channelId: entry.channelId }),
-    memberRoleIds: speakerIdentity.memberRoleIds,
+    memberRoleIds: speaker.memberRoleIds,
     admissionAllowFrom: params.admissionAllowFrom,
     sender: {
-      id: speakerIdentity.id,
-      name: speakerIdentity.name,
-      tag: speakerIdentity.tag,
+      id: speaker.id,
+      name: speaker.name,
+      tag: speaker.tag,
     },
   });
   if (!access.ok) {
+    return null;
+  }
+  const policySpeaker = await params.speakerContext
+    .resolvePolicyIdentity(entry.agentSessionContext.groupSpace, userId)
+    .catch(async (error: unknown) => {
+      logger.warn(`discord voice: policy identity lookup failed: ${formatErrorMessage(error)}`);
+      try {
+        const { sendMessageDiscord } = await import("../send.outbound.js");
+        await sendMessageDiscord(
+          `channel:${entry.channelId}`,
+          `${formatMention({ userId })}, I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.`,
+          {
+            cfg: params.cfg,
+            accountId: params.accountId,
+            assertPlatformSendAuthorized: () => {
+              if (entry.sessionLifecycle.status !== "active") {
+                throw new Error("Discord voice session ended before identity notice");
+              }
+            },
+          },
+        );
+      } catch (noticeError) {
+        logger.warn(`discord voice: identity notice failed: ${formatErrorMessage(noticeError)}`);
+      }
+      return null;
+    });
+  if (!policySpeaker) {
     return null;
   }
   return {
     extraSystemPrompt: buildDiscordGroupSystemPrompt(access.channelConfig),
     isCurrent: access.isCurrent,
     senderIsOwner: speaker.senderIsOwner,
+    ...policySpeaker,
     speakerLabel: speaker.label,
   };
 }
@@ -149,7 +161,13 @@ export async function runDiscordVoiceAgentTurn(params: {
         messageProvider: DISCORD_VOICE_MESSAGE_PROVIDER,
         accountId: params.accountId,
         extraSystemPrompt: context.extraSystemPrompt,
-        senderIsOwner: context.senderIsOwner,
+        runContext: {
+          ...params.entry.agentSessionContext,
+          channelContext: { chat: { voiceChannelId: params.entry.channelId } },
+          senderId: params.userId,
+          senderName: context.senderName,
+          senderUsername: context.senderUsername,
+        },
         allowModelOverride: Boolean(voiceModel),
         model: voiceModel,
         toolsAllow: params.toolsAllow,
@@ -188,21 +206,5 @@ export async function resolveDiscordVoiceRealtimeAgentContext(params: {
     files: params.discordConfig.voice?.realtime?.bootstrapContextFiles,
     warn: (message: string) => logger.warn(`discord voice: realtime agent context: ${message}`),
   };
-  if (contextSdk.resolveRealtimeVoiceAgentContextInstructions) {
-    return await contextSdk.resolveRealtimeVoiceAgentContextInstructions(contextParams);
-  }
-  if (contextParams.files?.length === 0) {
-    return undefined;
-  }
-  try {
-    return await resolveRealtimeBootstrapContextInstructions({
-      ...contextParams,
-      warn: (message) => logger.warn(`discord voice: realtime bootstrap context: ${message}`),
-    });
-  } catch (error) {
-    logger.warn(
-      `discord voice: realtime bootstrap context unavailable: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return undefined;
-  }
+  return await resolveRealtimeVoiceAgentContextInstructions(contextParams);
 }

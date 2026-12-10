@@ -23,6 +23,9 @@
       "name": "Jev 1.13.0 (Vercel AI Gateway)"
     }
   ],
+  "providerNames": {
+    "vercel-ai-gateway": "Vercel AI Gateway"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "vercel-ai-gateway",
@@ -30,6 +33,16 @@
     }
   ],
   "modelCatalog": {
+    "modelsDev": {
+      "vercel-ai-gateway": "vercel"
+    },
+    "providers": {
+      "vercel-ai-gateway": {
+        "baseUrl": "https://ai-gateway.vercel.sh",
+        "api": "anthropic-messages",
+        "models": []
+      }
+    },
     "discovery": {
       "vercel-ai-gateway": "refreshable"
     }

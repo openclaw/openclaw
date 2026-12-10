@@ -37,19 +37,14 @@ export function resolveDiscordVoiceAccess(params: {
   discordConfig: DiscordAccountConfig;
   accountId: string;
 }) {
-  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(params.cfg);
-  if (commandOwnerAllowFrom) {
-    return {
-      admissionAllowFrom: commandOwnerAllowFrom,
-      ownerAllowFrom: commandOwnerAllowFrom,
-    };
-  }
+  const commandOwnerAllowFrom = resolveDiscordCommandOwnerAllowFrom(params.cfg, params.accountId);
   const admissionAllowFrom =
+    commandOwnerAllowFrom ??
     resolveDiscordAccountAllowFrom({ cfg: params.cfg, accountId: params.accountId }) ??
     params.discordConfig.allowFrom ??
     [];
   return {
     admissionAllowFrom,
-    ownerAllowFrom: [],
+    ownerAllowFrom: commandOwnerAllowFrom ?? [],
   };
 }

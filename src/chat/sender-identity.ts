@@ -1,24 +1,12 @@
-import { Check } from "typebox/schema";
+import { isSessionParticipantIdentity } from "../../packages/gateway-protocol/src/schema/session-participant.js";
 import {
-  SessionParticipantIdentitySchema,
-  type SessionParticipantIdentity,
-} from "../../packages/gateway-protocol/src/schema/session-participant.js";
+  normalizeTranscriptSenderIdentity,
+  type TranscriptSenderIdentity,
+} from "./sender-identity-normalization.js";
 
-export type TranscriptSenderIdentity = Extract<
-  SessionParticipantIdentity,
-  { type: "profile" | "remote" | "observation" }
->;
+export type { TranscriptSenderIdentity };
 
 /** Transcript attribution uses the closed product vocabulary, never raw-id inference. */
 export function readTranscriptSenderIdentity(value: unknown): TranscriptSenderIdentity | undefined {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !Check(SessionParticipantIdentitySchema, value) ||
-    (value.type !== "profile" && value.type !== "remote" && value.type !== "observation") ||
-    Object.values(value).some((part) => part !== null && (!part.trim() || part.length > 512))
-  ) {
-    return undefined;
-  }
-  return { ...value };
+  return isSessionParticipantIdentity(value) ? normalizeTranscriptSenderIdentity(value) : undefined;
 }

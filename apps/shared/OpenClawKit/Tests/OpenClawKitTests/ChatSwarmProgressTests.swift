@@ -78,7 +78,7 @@ struct ChatSwarmProgressTests {
         #expect(groups.single?.phases.single?.dots.map(\.status) == [.queued, .running, .done, .failed])
     }
 
-    @Test func `child pager repeats from zero when rows move across offsets`() async throws {
+    @Test func `child pager deduplicates pages and reports a moving list incomplete`() async throws {
         let groupID = "swarm:agent:main:parent:paged"
         let pages = [
             [
@@ -87,14 +87,6 @@ struct ChatSwarmProgressTests {
             ],
             [
                 session(key: "one", status: "running", groupID: groupID),
-                session(key: "two", status: "running", groupID: groupID),
-            ],
-            [
-                session(key: "zero", status: "running", groupID: groupID),
-                session(key: "one", status: "done", groupID: groupID),
-            ],
-            [
-                session(key: "three", status: "running", groupID: groupID),
                 session(key: "two", status: "running", groupID: groupID),
             ],
         ]
@@ -114,10 +106,9 @@ struct ChatSwarmProgressTests {
                 sessions: page)
         }
 
-        #expect(Set(result.rows.map(\.key)) == ["zero", "one", "two", "three"])
-        #expect(result.rows.first { $0.key == "one" }?.status == "done")
-        #expect(result.isComplete)
-        #expect(call == 4)
+        #expect(Set(result.rows.map(\.key)) == ["zero", "one", "two"])
+        #expect(!result.isComplete)
+        #expect(call == 2)
     }
 
     @Test(arguments: [Int.max, nil] as [Int?])
@@ -150,7 +141,6 @@ struct ChatSwarmProgressTests {
         let pages = [
             #"{"totalCount":3,"hasMore":true,"nextOffset":2,"sessions":[{"key":"zero"},{"key":"one"}]}"#,
             "{\"hasMore\":false\(laterTotal),\"sessions\":[{\"key\":\"one\"}]}",
-            #"{"totalCount":3,"hasMore":false,"sessions":[{"key":"zero"},{"key":"one"},{"key":"two"}]}"#,
         ]
         var call = 0
         let result = try await OpenClawChatChildSessionPager.collect { _ in
@@ -159,23 +149,22 @@ struct ChatSwarmProgressTests {
             return try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
         }
 
-        #expect(Set(result.rows.map(\.key)) == ["zero", "one", "two"])
-        #expect(result.isComplete)
-        #expect(call == 3)
+        #expect(Set(result.rows.map(\.key)) == ["zero", "one"])
+        #expect(!result.isComplete)
+        #expect(call == 2)
     }
 
-    @Test(arguments: [false, true])
-    func `child pager reports incomplete after no progress or four moving passes`(moving: Bool) async throws {
+    @Test func `child pager reports a complete stable multipage list`() async throws {
         var call = 0
         let result = try await OpenClawChatChildSessionPager.collect { _ in
             call += 1
             return try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(
-                #"{"totalCount":5,"hasMore":false,"sessions":[{"key":"child-\#(moving ? call : 1)"}]}"#.utf8))
+                #"{"totalCount":2,"hasMore":\#(call == 1),"sessions":[{"key":"child-\#(call)"}]}"#.utf8))
         }
 
-        #expect(!result.isComplete)
-        #expect(result.rows.count == (moving ? 4 : 1))
-        #expect(call == (moving ? 4 : 2))
+        #expect(result.isComplete)
+        #expect(Set(result.rows.map(\.key)) == ["child-1", "child-2"])
+        #expect(call == 2)
     }
 
     @Test(arguments: [false, true])
@@ -233,19 +222,53 @@ struct ChatSwarmProgressTests {
         #expect(group?.phases.single?.dots.single?.label == "Research worker")
     }
 
-    @Test func `projection caps historical dots while retaining active workers`() {
+    @Test(arguments: [4, 256, 257, 1024])
+    func `projection caps historical dots while retaining active workers`(count: Int) {
         let groupID = "swarm:agent:main:parent:large"
-        let completed = (0..<300).map { index in
+        let completed = (0..<(count - 3)).map { index in
             self.session(key: "done-\(index)", status: "done", groupID: groupID)
         }
-        let running = self.session(key: "running", status: "running", groupID: groupID)
+        let failed = self.session(key: "failed", status: "failed", groupID: groupID)
+        var queued = self.session(key: "queued", status: "queued", groupID: groupID)
+        queued.displayName = " "
+        queued.derivedTitle = " Pending worker "
+        var running = self.session(key: "running", status: "running", groupID: groupID)
+        running.label = " Active worker "
+        let work = (completed + [failed, queued, running]).map { row in
+            var row = row
+            row.swarmPhase = " Work "
+            row.swarmPhaseRank = row.key == "running" ? 1 : 3
+            return row
+        }
+        var earlier = self.session(key: "earlier", status: "done", groupID: groupID)
+        earlier.swarmPhase = "Earlier"
+        earlier.swarmPhaseRank = 2
+        earlier.swarmLog = " Progress summary "
+        let terminal = (0..<600).map { index in
+            self.session(key: "terminal-\(index)", status: "done", groupID: "finished")
+        }
+        let unrelated = (0..<100).map { index in
+            self.session(key: "unrelated-\(index)", status: "running", groupID: " ")
+        }
 
         let group = buildOpenClawChatSwarmGroups(
-            sessions: completed + [running],
+            sessions: work + [earlier] + terminal + unrelated,
             matchesParent: { $0 == "agent:main:parent" }).single
-        #expect(group?.phases.single?.dots.count == 256)
-        #expect(group?.phases.single?.dots.contains { $0.status == .running } == true)
-        #expect(group?.phases.single?.hidden == 45)
+        let expectedIDs = count > 256
+            ? ["running", "queued", "failed"] + completed.prefix(253).map(\.key)
+            : work.map(\.key)
+        #expect(group?.id == groupID)
+        #expect(group?.running == 1)
+        #expect(group?.done == count - 2)
+        #expect(group?.failed == 1)
+        #expect(group?.narrator == "Progress summary")
+        #expect(group?.phases.map(\.title) == ["Work", "Earlier"])
+        #expect(group?.phases.first?.dots.map(\.id) == expectedIDs)
+        #expect(group?.phases.first?.dots.first { $0.id == "running" }?.label == "Active worker")
+        #expect(group?.phases.first?.dots.first { $0.id == "queued" }?.label == "Pending worker")
+        #expect(group?.phases.first?.hidden == max(0, count - 256))
+        #expect(group?.phases.last?.dots.map(\.id) == ["earlier"])
+        #expect(group?.phases.last?.hidden == 0)
     }
 
     private func session(

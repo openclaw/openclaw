@@ -307,13 +307,9 @@ function stripCompactionInstructionConfig(
       stripped = deleteRetiredPath(owner, [key]) || stripped;
     }
   }
-  if (compaction.identifierPolicy === "custom") {
-    compaction.identifierPolicy = "strict";
-    stripped = true;
-  }
   if (stripped) {
     changes.push(
-      `Removed ${path}.compaction custom prompt instructions; use a compaction provider summarize() implementation and before_prompt_build hooks.`,
+      `Removed ${path}.compaction custom prompt instructions; use before_prompt_build hooks.`,
     );
   }
 }
@@ -364,7 +360,7 @@ export function migrateTierEvalTranche(raw: Record<string, unknown>, changes: st
   }
   if (stripped || changes.length > initialChangeCount) {
     changes.push(
-      "Applied tier-eval tranche retirements; canonical settings and built-in defaults now apply.",
+      "Applied tier-eval tranche retirements; current settings and built-in defaults now apply.",
     );
   }
 }

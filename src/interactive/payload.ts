@@ -5,6 +5,23 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isWellFormedApprovalId } from "../../packages/gateway-protocol/src/schema/approval-id.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+  type MessagePresentationChartBlock,
+  type MessagePresentationChartSegment,
+  type MessagePresentationChartSeries,
+  type MessagePresentationTableBlock,
+  type MessagePresentationTableCell,
+} from "./presentation-data-fallback.js";
+
+export type {
+  MessagePresentationChartBlock,
+  MessagePresentationChartSegment,
+  MessagePresentationChartSeries,
+  MessagePresentationTableBlock,
+  MessagePresentationTableCell,
+};
 
 const PRESENTATION_FALLBACK_CONTINUATION = Symbol.for(
   "openclaw.presentation.fallback-continuation",
@@ -224,15 +241,8 @@ export function resolveMessagePresentationOptionAction(
   | Extract<MessagePresentationAction, { type: "command" | "callback" | "model-picker" }>
   | undefined {
   if (option.action !== undefined) {
-    const action = normalizePresentationAction(option.action);
-    if (action?.type === "model-picker" && options?.modelPicker !== true) {
-      return undefined;
-    }
-    return action?.type === "command" ||
-      action?.type === "callback" ||
-      action?.type === "model-picker"
-      ? action
-      : undefined;
+    const action = normalizePresentationOptionAction(option.action);
+    return action?.type === "model-picker" && options?.modelPicker !== true ? undefined : action;
   }
   return option.value ? { type: "callback", value: option.value } : undefined;
 }
@@ -315,56 +325,6 @@ export type MessagePresentationSelectBlock = {
   options: MessagePresentationOption[];
 };
 
-export type MessagePresentationChartSegment = {
-  /** Category label shown in the chart legend. */
-  label: string;
-  /** Positive segment magnitude. */
-  value: number;
-};
-
-export type MessagePresentationChartSeries = {
-  /** Unique series name shown in the chart legend. */
-  name: string;
-  /** One finite value for each chart category, in category order. */
-  values: number[];
-};
-
-export type MessagePresentationChartBlock =
-  | {
-      type: "chart";
-      chartType: "pie";
-      /** Short chart heading. */
-      title: string;
-      segments: MessagePresentationChartSegment[];
-    }
-  | {
-      type: "chart";
-      chartType: "bar" | "area" | "line";
-      /** Short chart heading. */
-      title: string;
-      /** Ordered categories shared by every series. */
-      categories: string[];
-      series: MessagePresentationChartSeries[];
-      xLabel?: string;
-      yLabel?: string;
-    };
-
-/** Scalar cell value supported by portable table presentations. */
-export type MessagePresentationTableCell = string | number;
-
-/** Portable table rendered natively where supported and linearly elsewhere. */
-export type MessagePresentationTableBlock = {
-  type: "table";
-  /** Short table heading used by native renderers and fallback text. */
-  caption: string;
-  /** Unique ordered column labels shared by every row. */
-  headers: string[];
-  /** Rows whose width exactly matches the header count. */
-  rows: MessagePresentationTableCell[][];
-  /** Optional column whose cells should be rendered as row headers. */
-  rowHeaderColumnIndex?: number;
-};
-
 export type MessagePresentationInteractiveBlock =
   | MessagePresentationButtonsBlock
   | MessagePresentationSelectBlock;
@@ -381,6 +341,11 @@ export type MessagePresentationBlock =
 export type MessagePresentation = {
   /** Optional short heading rendered before blocks when the channel supports it. */
   title?: string;
+  /**
+   * Link the title opens. Channels that link titles render it in place; others show the URL
+   * after the blocks, so the link is never lost.
+   */
+  titleUrl?: string;
   /** Optional severity/status tone for renderers that support toned presentations. */
   tone?: MessagePresentationTone;
   /** Ordered portable blocks rendered or downgraded by the target channel adapter. */
@@ -585,18 +550,20 @@ function normalizeOption(raw: unknown): InteractiveReplyOption | undefined {
   }
   const label = normalizeOptionalString(record.label) ?? normalizeOptionalString(record.text);
   const value = normalizeOptionalString(record.value);
-  const normalizedAction =
-    record.action !== undefined ? normalizePresentationAction(record.action) : undefined;
-  const action =
-    normalizedAction?.type === "command" ||
-    normalizedAction?.type === "callback" ||
-    normalizedAction?.type === "model-picker"
-      ? normalizedAction
-      : undefined;
+  const action = normalizePresentationOptionAction(record.action);
   if (!label || (record.action !== undefined && !action) || (!action && !value)) {
     return undefined;
   }
   return { label, ...(action ? { action } : {}), ...(value ? { value } : {}) };
+}
+
+function normalizePresentationOptionAction(raw: unknown): MessagePresentationOption["action"] {
+  const action = normalizePresentationAction(raw);
+  return action?.type === "command" ||
+    action?.type === "callback" ||
+    action?.type === "model-picker"
+    ? action
+    : undefined;
 }
 
 function normalizeList<T>(value: unknown, normalizeEntry: (entry: unknown) => T | undefined): T[] {
@@ -854,8 +821,10 @@ export function normalizeMessagePresentation(raw: unknown): MessagePresentation 
   if (!title && blocks.length === 0) {
     return undefined;
   }
+  const titleUrl = title ? normalizeOptionalString(record.titleUrl) : undefined;
   return {
     ...(title ? { title } : {}),
+    ...(titleUrl ? { titleUrl } : {}),
     tone: normalizePresentationTone(record.tone),
     blocks,
   };
@@ -949,6 +918,9 @@ export function presentationToInteractiveReply(
       });
     }
   }
+  if (presentation.titleUrl) {
+    blocks.push({ type: "text", text: presentation.titleUrl });
+  }
   return blocks.length > 0 ? { blocks } : undefined;
 }
 
@@ -992,66 +964,6 @@ export function legacyInteractiveReplyToPresentation(
  * @deprecated Legacy bridge for old InteractiveReply payloads. New producers should send MessagePresentation.
  */
 export const interactiveReplyToPresentation = legacyInteractiveReplyToPresentation;
-
-/**
- * Render presentation blocks as plain-text fallback for channels that do not
- * support native interactive controls.
- *
- * Text and context blocks are rendered as-is. Buttons with a `command`-typed
- * action render as `label: \`command\`` so the value is copyable. URL and web
- * app actions include their user-facing URL. Approval, question, callback,
- * legacy value, and select actions render label-only to keep transport data
- * private. Disabled buttons render label-only regardless of action type.
- *
- * Downstream consumers should not claim a manual command is available unless
- * they verify one was actually rendered.
- *
- * Exported through the plugin SDK for channel adapters.
- */
-export function renderMessagePresentationChartFallbackText(
-  block: MessagePresentationChartBlock,
-): string {
-  const lines = [`${block.title} (${block.chartType} chart)`];
-  if (block.chartType === "pie") {
-    lines.push(...block.segments.map((segment) => `- ${segment.label}: ${String(segment.value)}`));
-    return lines.join("\n");
-  }
-  if (block.xLabel) {
-    lines.push(`X axis: ${block.xLabel}`);
-  }
-  if (block.yLabel) {
-    lines.push(`Y axis: ${block.yLabel}`);
-  }
-  lines.push(
-    ...block.series.map(
-      (series) =>
-        `- ${series.name}: ${block.categories
-          .map((category, index) => `${category}: ${String(series.values[index])}`)
-          .join("; ")}`,
-    ),
-  );
-  return lines.join("\n");
-}
-
-function renderTableFallbackValue(value: MessagePresentationTableCell): string {
-  return String(value).replace(/\s+/g, " ").trim();
-}
-
-export function renderMessagePresentationTableFallbackText(
-  block: MessagePresentationTableBlock,
-): string {
-  const headers = block.headers.map(renderTableFallbackValue);
-  const lines = [`${renderTableFallbackValue(block.caption)} (table)`];
-  lines.push(
-    ...block.rows.map(
-      (row) =>
-        `- ${row
-          .map((cell, index) => `${headers[index]}: ${renderTableFallbackValue(cell)}`)
-          .join("; ")}`,
-    ),
-  );
-  return lines.join("\n");
-}
 
 /** Keep only operator-visible navigation and public command text in control fallbacks. */
 export function renderMessagePresentationControlFallbackLabel(
@@ -1126,6 +1038,9 @@ export function renderMessagePresentationFallbackText(params: {
         lines.push(`${heading}\n${labels.map((label) => `- ${label}`).join("\n")}`);
       }
     }
+  }
+  if (presentation.titleUrl) {
+    lines.push(presentation.titleUrl);
   }
   const rendered = lines.join("\n\n");
   return rendered || normalizeOptionalString(params.emptyFallback) || "";
@@ -1203,4 +1118,3 @@ export function resolveLegacyInteractiveTextFallback(params: {
 }
 /** @deprecated Use renderMessagePresentationFallbackText with MessagePresentation. */
 export const resolveInteractiveTextFallback = resolveLegacyInteractiveTextFallback;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

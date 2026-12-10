@@ -1,16 +1,73 @@
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { withAgentDatabasePreparationContext } from "../../state/agent-database-preparation-context.js";
+import { createAgentDatabaseStartupObservation } from "../../state/agent-database-startup-observation.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import {
   inspectOpenClawAgentDatabaseOwner,
   isOpenClawAgentDatabaseOpen,
   resolveIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { resolveSession, resolveSessionKeyForRequestCore } from "./session.js";
+import {
+  resolveSession,
+  resolveSessionKeyForRequestCore,
+  resolveStoredSessionKeyForSessionId,
+} from "./session.js";
+
+it("resolves session IDs without loading unrelated saved snapshots", async () => {
+  await withOpenClawTestState({ label: "command-bounded-session-id" }, async (state) => {
+    const storePath = state.statePath("sessions.sqlite");
+    const sessionKey = "agent:main:selected";
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: { store: storePath },
+    };
+    await sessionAccessor.replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      {
+        sessionId: "selected-id",
+        updatedAt: 1,
+        skillsSnapshot: { prompt: "selected prompt", skills: [] },
+      },
+    );
+    await sessionAccessor.replaceSessionEntry(
+      { agentId: "main", sessionKey: "agent:main:unrelated", storePath },
+      {
+        sessionId: "unrelated-id",
+        updatedAt: 1,
+        skillsSnapshot: { prompt: "unrelated prompt", skills: [] },
+      },
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+    const database = openNodeSqliteDatabase(storePath);
+    try {
+      // A cold payload that cannot be parsed proves the lookup never materializes that row.
+      database
+        .prepare("UPDATE session_entry_snapshots SET value_json = ? WHERE session_key = ?")
+        .run("{", "agent:main:unrelated");
+    } finally {
+      database.close();
+    }
+    for (const resolve of [resolveStoredSessionKeyForSessionId, resolveSessionKeyForRequestCore]) {
+      expect(await resolve({ cfg, agentId: "main", sessionId: "selected-id" })).toMatchObject({
+        agentId: "main",
+        sessionKey,
+        sessionEntry: { skillsSnapshot: { prompt: "selected prompt", skills: [] } },
+      });
+    }
+    await expect(
+      resolveStoredSessionKeyForSessionId({ cfg, agentId: "main", sessionId: "unrelated-id" }),
+    ).rejects.toThrow();
+  });
+});
 
 it("resolves a partitioned global session id with legacy ownership", async () => {
   const sessionKey = "global";
@@ -31,7 +88,7 @@ it("resolves a partitioned global session id with legacy ownership", async () =>
       );
     }
 
-    expect(resolveSessionKeyForRequestCore({ cfg, sessionId: "ops-session" })).toMatchObject({
+    expect(await resolveSessionKeyForRequestCore({ cfg, sessionId: "ops-session" })).toMatchObject({
       agentId: "ops",
       sessionKey,
       storePath,
@@ -56,10 +113,12 @@ it("keeps exact shared SQLite ownership separate from the scan agent and physica
       session: { store: storePath },
     };
 
-    expect(() =>
+    await expect(
       resolveSessionKeyForRequestCore({ cfg, sessionId: "unscoped-session" }),
-    ).toThrowError(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
-    expect(resolveSessionKeyForRequestCore({ cfg, sessionId: "scoped-session" })).toMatchObject({
+    ).rejects.toThrowError(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
+    expect(
+      await resolveSessionKeyForRequestCore({ cfg, sessionId: "scoped-session" }),
+    ).toMatchObject({
       agentId: "ops",
       sessionKey: "agent:ops:work",
       storePath,
@@ -70,12 +129,12 @@ it("keeps exact shared SQLite ownership separate from the scan agent and physica
         agents: { ...cfg.agents, defaults: { sessionStore: { agentId: owner } } },
       };
       if (owner === "retired") {
-        expect(() =>
+        await expect(
           resolveSessionKeyForRequestCore({ cfg: ownedCfg, sessionId: "unscoped-session" }),
-        ).toThrowError(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
+        ).rejects.toThrowError(expect.objectContaining({ code: "AGENT_SELECTION_REQUIRED" }));
       } else {
         expect(
-          resolveSessionKeyForRequestCore({ cfg: ownedCfg, sessionId: "unscoped-session" }),
+          await resolveSessionKeyForRequestCore({ cfg: ownedCfg, sessionId: "unscoped-session" }),
         ).toMatchObject({ agentId: "ops", sessionKey: "global", storePath });
       }
     }
@@ -93,6 +152,7 @@ it.each(["work", "dashboard:incognito-work"])(
       const storePath = state.statePath("sessions.sqlite");
       const sessionKey = `agent:main:${key}`;
       const incognito = key.startsWith("dashboard:incognito-");
+      const memoryPath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" });
       const cfg = {
         agents: { defaults: {} },
         session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
@@ -110,16 +170,6 @@ it.each(["work", "dashboard:incognito-work"])(
         ...(incognito ? { incognito: true as const } : {}),
       };
       await sessionAccessor.replaceSessionEntry({ sessionKey, storePath }, entry);
-      const persisted = sessionAccessor.loadExactSessionEntryReadOnly({
-        sessionKey,
-        storePath,
-      })?.entry;
-      expect(persisted).toMatchObject({
-        thinkingLevel: "high",
-        modelOverride: "gpt-5.6-luna",
-        providerOverride: "openai",
-        lifecycleRevision: expect.any(String),
-      });
       if (!incognito) {
         await sessionAccessor.replaceSessionEntry(
           { sessionKey: "agent:main:unrelated", storePath },
@@ -132,21 +182,15 @@ it.each(["work", "dashboard:incognito-work"])(
         expect(resolved).toMatchObject({
           sessionId: entry.sessionId,
           sessionKey,
+          storePath: incognito ? memoryPath : storePath,
           isNewSession: false,
           persistedThinking: "high",
-          sessionEntry: persisted,
+          sessionEntry: { ...entry, lifecycleRevision: expect.any(String) },
         });
-        if (!resolved.sessionEntry?.skillsSnapshot) {
-          throw new Error("expected the selected session's skills");
-        }
-        resolved.sessionEntry.skillsSnapshot.prompt = "caller-owned edit";
-        expect(
-          sessionAccessor.loadExactSessionEntryReadOnly({ sessionKey, storePath })?.entry
-            .skillsSnapshot?.prompt,
-        ).toBe("selected prompt");
         expect(list).not.toHaveBeenCalled();
         if (incognito) {
           expect(fs.existsSync(storePath)).toBe(false);
+          expect(fs.existsSync(resolved.storePath)).toBe(false);
         }
       } finally {
         list.mockRestore();
@@ -155,29 +199,84 @@ it.each(["work", "dashboard:incognito-work"])(
   },
 );
 
-it.each(["agent:main:assist:01M21F31SCNCCQQ3N4X43AY420", "agent:main:signal:group:AbCdEf123"])(
-  "reuses the persisted session for explicit key %s",
-  async (sessionKey) => {
-    await withOpenClawTestState({ label: "command-uppercase-tail-session" }, async (state) => {
-      const storePath = state.statePath("sessions.sqlite");
-      const cfg = {
-        agents: { defaults: {} },
-        session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
-      } satisfies OpenClawConfig;
+it.each([
+  ["agent:main:assist:01M21F31SCNCCQQ3N4X43AY420", "agent:main:assist:01m21f31scnccqq3n4x43ay420"],
+  ["agent:main:slack:channel:C0123ABCDEF", "agent:main:slack:channel:c0123abcdef"],
+  ["agent:main:dm:Dana-Okafor", "agent:main:dm:dana-okafor"],
+  ["agent:main:signal:group:AbCdEf123", "agent:main:signal:group:AbCdEf123"],
+  ["agent:Main:Signal:group:AbCdEf123", "agent:main:signal:group:AbCdEf123"],
+  ["agent:main:matrix:channel:!Room:Example.org", "agent:main:matrix:channel:!Room:Example.org"],
+])("resolves explicit key %s to its persisted locator %s", async (sessionKey, canonicalKey) => {
+  await withOpenClawTestState({ label: "command-uppercase-tail-session" }, async (state) => {
+    const storePath = state.statePath("sessions.sqlite");
+    const cfg = {
+      agents: { defaults: {} },
+      session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
+    } satisfies OpenClawConfig;
 
-      const first = await resolveSession({ cfg, sessionKey });
-      expect(first.sessionEntry).toBeUndefined();
-      expect(first.isNewSession).toBe(true);
+    const first = await resolveSession({ cfg, sessionKey });
+    // The nested embedded run claims the session under the persisted locator.
+    // Returning the request spelling would give the controller a second alias
+    // and leave the run waiting on its own turn.
+    expect(first.sessionKey).toBe(canonicalKey);
+    expect(first.sessionEntry).toBeUndefined();
+    expect(first.isNewSession).toBe(true);
+    await sessionAccessor.replaceSessionEntry(
+      { sessionKey, storePath },
+      { sessionId: first.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
+    );
+
+    for (const spelling of [sessionKey, canonicalKey]) {
+      const next = await resolveSession({ cfg, sessionKey: spelling });
+      expect(next.sessionKey).toBe(canonicalKey);
+      expect(next.sessionId).toBe(first.sessionId);
+      expect(next.isNewSession).toBe(false);
+      expect(next.sessionEntry?.sessionId).toBe(first.sessionId);
+    }
+  });
+});
+
+it.each([
+  ["agent:main:signal:group:AbC123", "agent:main:signal:group:abc123"],
+  [
+    "agent:main:matrix:channel:!AbC123:example.org",
+    "agent:main:matrix:channel:!abc123:example.org",
+  ],
+])("keeps case-sensitive peers %s and %s in separate sessions", async (upper, lower) => {
+  await withOpenClawTestState({ label: "command-case-sensitive-peers" }, async (state) => {
+    const storePath = state.statePath("sessions.sqlite");
+    const cfg = {
+      agents: { defaults: {} },
+      session: { store: storePath, reset: { mode: "idle", idleMinutes: 60 } },
+    } satisfies OpenClawConfig;
+
+    for (const sessionKey of [upper, lower]) {
+      const created = await resolveSession({ cfg, sessionKey });
       await sessionAccessor.replaceSessionEntry(
         { sessionKey, storePath },
-        { sessionId: first.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
+        { sessionId: created.sessionId, updatedAt: Date.now(), sessionStartedAt: Date.now() },
       );
+    }
+    const a = await resolveSession({ cfg, sessionKey: upper });
+    const b = await resolveSession({ cfg, sessionKey: lower });
 
-      const second = await resolveSession({ cfg, sessionKey });
-      expect(second.sessionKey).toBe(sessionKey);
-      expect(second.sessionId).toBe(first.sessionId);
-      expect(second.isNewSession).toBe(false);
-      expect(second.sessionEntry?.sessionId).toBe(first.sessionId);
+    expect([a.sessionKey, b.sessionKey]).toEqual([upper, lower]);
+    expect(a.sessionEntry?.sessionId).toBe(a.sessionId);
+    expect(b.sessionEntry?.sessionId).toBe(b.sessionId);
+    expect(a.sessionId).not.toBe(b.sessionId);
+  });
+});
+
+it.each(["agent:main:MAIN", "agent:main:Main"])(
+  "routes the mixed-case main alias %s to the configured main session",
+  async (sessionKey) => {
+    await withOpenClawTestState({ label: "command-main-alias-case" }, async (state) => {
+      const cfg = {
+        agents: { defaults: {} },
+        session: { store: state.statePath("sessions.sqlite"), mainKey: "work" },
+      } satisfies OpenClawConfig;
+
+      expect((await resolveSession({ cfg, sessionKey })).sessionKey).toBe("agent:main:work");
     });
   },
 );
@@ -188,8 +287,12 @@ it("does not provision a missing incognito lookup or select a hidden run-owned e
     const cfg = { agents: { defaults: {} }, session: { store: storePath } };
     const incognitoPath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main" });
     expect(
-      resolveSessionKeyForRequestCore({ cfg, sessionKey: "agent:main:dashboard:incognito-missing" })
-        .sessionEntry,
+      (
+        await resolveSessionKeyForRequestCore({
+          cfg,
+          sessionKey: "agent:main:dashboard:incognito-missing",
+        })
+      ).sessionEntry,
     ).toBeUndefined();
     expect(isOpenClawAgentDatabaseOpen(incognitoPath)).toBe(false);
     expect(fs.existsSync(storePath)).toBe(false);
@@ -200,11 +303,91 @@ it("does not provision a missing incognito lookup or select a hidden run-owned e
       { sessionId: hidden.sessionId, updatedAt: Date.now() },
     );
     expect(
-      resolveSessionKeyForRequestCore({ cfg, sessionKey: hidden.sessionKey }).sessionEntry,
+      (await resolveSessionKeyForRequestCore({ cfg, sessionKey: hidden.sessionKey })).sessionEntry,
     ).toBeUndefined();
     expect(
-      resolveSessionKeyForRequestCore({ cfg, sessionKey: hidden.sessionKey.toUpperCase() })
+      (await resolveSessionKeyForRequestCore({ cfg, sessionKey: hidden.sessionKey.toUpperCase() }))
         .sessionEntry,
     ).toBeUndefined();
   });
 });
+
+it.for(["key", "id"] as const)(
+  "waits for only the selected session's recovery before capturing its entry (%s)",
+  async (target, { signal }) => {
+    await withOpenClawTestState({ label: "command-session-recovery" }, async (state) => {
+      const storePath = state.statePath("sessions.sqlite");
+      const cfg = { agents: { entries: { main: {} } }, session: { store: storePath } };
+      const sessionKey = "agent:main:resuming";
+      const scope = { agentId: "main", storePath, sessionKey };
+      for (const key of ["resuming", "healthy"]) {
+        await sessionAccessor.replaceSessionEntry(
+          { ...scope, sessionKey: `agent:main:${key}` },
+          { sessionId: `${key}-id`, updatedAt: Date.now(), thinkingLevel: "low" },
+        );
+      }
+      const recovery = createDeferredCore();
+      const completion = createDeferredCore();
+      const entered = createDeferredCore();
+      const owner = createAgentDatabaseStartupObservation(new Map(), signal);
+      owner.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, recovery.promise]]),
+        completion: completion.promise,
+      });
+      const wait = owner.waitForAgentPreparation;
+      vi.spyOn(owner, "waitForAgentPreparation").mockImplementation((agentId, options) => {
+        const pending = wait(agentId, options);
+        if (options?.forInput && options.sessionKey === sessionKey) {
+          entered.resolve();
+        }
+        return pending;
+      });
+      await withAgentDatabasePreparationContext(
+        () => owner,
+        async () => {
+          const pending = resolveSession({
+            cfg,
+            agentId: "main",
+            signal,
+            ...(target === "key" ? { sessionKey } : { sessionId: "resuming-id" }),
+          });
+          try {
+            await withinTest(
+              awaitGateBeforeSettlement(
+                entered.promise,
+                pending,
+                "session entry resolved before retained input admission",
+              ),
+              signal,
+            );
+            const healthy = await withinTest(
+              resolveSession({
+                cfg,
+                agentId: "main",
+                sessionId: "healthy-id",
+                signal,
+              }),
+              signal,
+            );
+            expect(healthy.sessionKey).toBe("agent:main:healthy");
+            await sessionAccessor.replaceSessionEntry(scope, {
+              sessionId: "resuming-id",
+              updatedAt: Date.now(),
+              thinkingLevel: "high",
+            });
+            recovery.resolve();
+            expect(await withinTest(pending, signal)).toMatchObject({
+              sessionKey,
+              persistedThinking: "high",
+              sessionEntry: { thinkingLevel: "high" },
+            });
+          } finally {
+            recovery.resolve();
+            completion.resolve();
+            await pending.catch(() => undefined);
+          }
+        },
+      );
+    });
+  },
+);

@@ -1,5 +1,5 @@
 import { clearAccountFieldsFromConfigSection } from "openclaw/plugin-sdk/channel-config-helpers";
-import type { ChannelPlugin, PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveLineAccount } from "./accounts.js";
 import { getLineRuntime } from "./runtime.js";
@@ -29,7 +29,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     let lineBotLabel = "";
     try {
-      const probe = await (await import("./probe.runtime.js")).probeLineBot(token, 2500);
+      const probe = await (await import("./probe.js")).probeLineBot(token, 2500);
       const displayName = probe.ok ? probe.bot?.displayName?.trim() : null;
       if (displayName) {
         lineBotLabel = ` (${displayName})`;
@@ -45,13 +45,13 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       }
     } catch (err) {
       if (getLineRuntime().logging.shouldLogVerbose()) {
-        ctx.log?.debug?.(`[${account.accountId}] bot probe failed: ${String(err)}`);
+        ctx.log?.debug?.(`[${account.accountId}] bot check failed: ${String(err)}`);
       }
     }
 
     ctx.log?.info(`[${account.accountId}] starting LINE provider${lineBotLabel}`);
 
-    const { monitorLineProvider } = await import("./monitor.runtime.js");
+    const { monitorLineProvider } = await import("./monitor.js");
 
     return await monitorLineProvider({
       channelAccessToken: token,
@@ -59,8 +59,6 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       accountId: account.accountId,
       config: ctx.cfg,
       runtime: ctx.runtime,
-      buildContext: (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-        .buildContext,
       abortSignal: ctx.abortSignal,
       webhookPath: account.config.webhookPath,
       statusSink,

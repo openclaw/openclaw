@@ -2,7 +2,6 @@ import Foundation
 import Network
 import Observation
 import OpenClawKit
-import OSLog
 
 @MainActor
 @Observable
@@ -81,23 +80,25 @@ public final class GatewayDiscoveryModel {
     private var resultsByDomain: [String: Set<NWBrowser.Result>] = [:]
     private var gatewaysByDomain: [String: [DiscoveredGateway]] = [:]
     private var localIdentity: LocalIdentity
+    private let localDisplayName: @Sendable () -> String?
     @ObservationIgnored private var localIdentityTask: Task<Void, Never>?
-    private let filterLocalGateways: Bool
+    let filterLocalGateways: Bool
     private var resolvedServiceByID: [String: ResolvedGatewayService] = [:]
     private var pendingServiceResolvers: [String: BonjourServiceResolver<ResolvedGatewayService>] = [:]
     private var wideAreaFallbackTask: Task<Void, Never>?
     private var wideAreaFallback: (domain: String, beacons: [WideAreaGatewayBeacon])?
     private var tailscaleServeFallbackTask: Task<Void, Never>?
     private var tailscaleServeFallbackBeacons: [TailscaleServeGatewayBeacon] = []
-    private let logger = Logger(subsystem: "ai.openclaw", category: "gateway-discovery")
 
     public init(
-        localDisplayName: String? = nil,
+        localDisplayName: @autoclosure @escaping @Sendable () -> String? = nil,
         filterLocalGateways: Bool = true)
     {
         self.filterLocalGateways = filterLocalGateways
-        self.localIdentity = Self.localIdentity(
-            hostName: ProcessInfo.processInfo.hostName, displayName: localDisplayName)
+        self.localDisplayName = localDisplayName
+        // ProcessInfo.hostName can perform DNS and prompt for Local Network access.
+        // Defer it and the caller's display-name expression until discovery is requested.
+        self.localIdentity = LocalIdentity(hostTokens: [], displayTokens: [])
     }
 
     deinit {
@@ -128,6 +129,7 @@ public final class GatewayDiscoveryModel {
 
     public func refreshWideAreaFallbackNow(timeoutSeconds: TimeInterval = 5.0) {
         guard let domain = OpenClawBonjour.wideAreaGatewayServiceDomain else { return }
+        self.refreshLocalIdentity()
         self.wideAreaFallbackTask?.cancel()
         let generation = self.generation
         self.wideAreaFallbackTask = Task.detached(priority: .utility) { [weak self] in
@@ -142,6 +144,7 @@ public final class GatewayDiscoveryModel {
     }
 
     public func refreshTailscaleServeFallbackNow(timeoutSeconds: TimeInterval = 5.0) {
+        self.refreshLocalIdentity()
         self.tailscaleServeFallbackTask?.cancel()
         let generation = self.generation
         self.tailscaleServeFallbackTask = Task.detached(priority: .utility) { [weak self] in
@@ -305,67 +308,56 @@ public final class GatewayDiscoveryModel {
 
     private func scheduleWideAreaFallback() {
         guard let domain = OpenClawBonjour.wideAreaGatewayServiceDomain else { return }
-        if Self.isRunningTests { return }
+        if OpenClawProcessInfo.isRunningTests { return }
         guard self.wideAreaFallbackTask == nil else { return }
-        let generation = self.generation
-        self.wideAreaFallbackTask = Task.detached(priority: .utility) { [weak self] in
-            guard let self else { return }
-            var attempt = 0
-            let startedAt = Date()
-            while !Task.isCancelled, Date().timeIntervalSince(startedAt) < 35.0 {
-                let hasResults = await MainActor.run {
-                    self.hasUsableWideAreaResults
-                }
-                if hasResults { return }
-
-                // Wide-area discovery can be racy (Tailscale not yet up, DNS zone not
-                // published yet). Retry with a short backoff while onboarding is open.
-                let beacons = await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0)
-                if !beacons.isEmpty {
-                    await MainActor.run { [weak self] in
-                        guard let self, self.generation == generation, !Task.isCancelled else { return }
-                        self.wideAreaFallback = (domain, beacons)
-                        self.recomputeGateways()
-                    }
-                    return
-                }
-
-                attempt += 1
-                let backoff = min(8.0, 0.6 + (Double(attempt) * 0.7))
-                try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
-            }
-        }
+        self.wideAreaFallbackTask = self.scheduleFallback(
+            discover: { await WideAreaGatewayDiscovery.discover(timeoutSeconds: 2.0) },
+            shouldContinue: { !$0.hasUsableWideAreaResults },
+            backoff: { min(8.0, 0.6 + (Double($0) * 0.7)) },
+            publish: { $0.wideAreaFallback = (domain, $1) })
     }
 
     private func scheduleTailscaleServeFallback() {
-        if Self.isRunningTests { return }
+        if OpenClawProcessInfo.isRunningTests { return }
         guard self.tailscaleServeFallbackTask == nil else { return }
+        self.tailscaleServeFallbackTask = self.scheduleFallback(
+            discover: { await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.4) },
+            shouldContinue: {
+                Self.shouldContinueTailscaleServeDiscovery(
+                    currentGateways: $0.gateways,
+                    tailscaleServeGateways: $0.tailscaleServeFallbackGateways)
+            },
+            backoff: { min(8.0, 0.8 + (Double($0) * 0.8)) },
+            publish: { $0.tailscaleServeFallbackBeacons = $1 })
+    }
+
+    private func scheduleFallback<Beacon: Sendable>(
+        discover: @escaping @Sendable () async -> [Beacon],
+        shouldContinue: @escaping @MainActor @Sendable (GatewayDiscoveryModel) -> Bool,
+        backoff: @escaping @Sendable (Int) -> TimeInterval,
+        publish: @escaping @MainActor @Sendable (GatewayDiscoveryModel, [Beacon]) -> Void) -> Task<Void, Never>
+    {
         let generation = self.generation
-        self.tailscaleServeFallbackTask = Task.detached(priority: .utility) { [weak self] in
+        return Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             var attempt = 0
             let startedAt = Date()
             while !Task.isCancelled, Date().timeIntervalSince(startedAt) < 35.0 {
-                let shouldContinue = await MainActor.run {
-                    Self.shouldContinueTailscaleServeDiscovery(
-                        currentGateways: self.gateways,
-                        tailscaleServeGateways: self.tailscaleServeFallbackGateways)
-                }
-                if !shouldContinue { return }
+                guard await shouldContinue(self) else { return }
 
-                let beacons = await TailscaleServeGatewayDiscovery.discover(timeoutSeconds: 2.4)
+                // Remote discovery can race Tailscale startup or DNS publication.
+                let beacons = await discover()
                 if !beacons.isEmpty {
                     await MainActor.run { [weak self] in
                         guard let self, self.generation == generation, !Task.isCancelled else { return }
-                        self.tailscaleServeFallbackBeacons = beacons
+                        publish(self, beacons)
                         self.recomputeGateways()
                     }
                     return
                 }
 
                 attempt += 1
-                let backoff = min(8.0, 0.8 + (Double(attempt) * 0.8))
-                try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(backoff(attempt) * 1_000_000_000))
             }
         }
     }
@@ -408,16 +400,6 @@ public final class GatewayDiscoveryModel {
         return deduped.sorted {
             $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
         }
-    }
-
-    private nonisolated static var isRunningTests: Bool {
-        // Keep discovery background work from running forever during SwiftPM test runs.
-        if Bundle.allBundles.contains(where: { $0.bundleURL.pathExtension == "xctest" }) { return true }
-
-        let env = ProcessInfo.processInfo.environment
-        return env["XCTestConfigurationFilePath"] != nil
-            || env["XCTestBundlePath"] != nil
-            || env["XCTestSessionIdentifier"] != nil
     }
 
     private func updateGatewaysForAllDomains() {
@@ -488,19 +470,12 @@ public final class GatewayDiscoveryModel {
             name: serviceName,
             type: type,
             domain: domain,
-            resolve: { [logger] service in
+            resolve: { service in
                 let txt = service.txtRecordData().map {
                     NetService.dictionary(fromTXTRecord: $0).compactMapValues { String(data: $0, encoding: .utf8) }
                 } ?? [:]
                 let host = BonjourServiceResolverSupport.normalizeHost(service.hostName)
                 let port = service.port > 0 ? service.port : nil
-                if !txt.isEmpty {
-                    let payload = txt.sorted(by: { $0.key < $1.key })
-                        .map { "\($0.key)=\($0.value)" }
-                        .joined(separator: " ")
-                    logger.debug(
-                        "discovery: resolved TXT for \(service.name, privacy: .public): \(payload, privacy: .public)")
-                }
                 return ResolvedGatewayService(txt: txt, host: host, port: port)
             },
             completion: { [weak self] resolved in
@@ -551,15 +526,21 @@ public final class GatewayDiscoveryModel {
     }
 
     private func refreshLocalIdentity() {
-        let fastIdentity = self.localIdentity
+        guard self.localIdentityTask == nil else { return }
+        let knownIdentity = self.localIdentity
+        let localDisplayName = self.localDisplayName
         self.localIdentityTask = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
-            let slowIdentity = Self.localIdentity(
+            let processIdentity = Self.localIdentity(
+                hostName: ProcessInfo.processInfo.hostName, displayName: localDisplayName())
+            let resolvedIdentity = Self.localIdentity(
                 hostName: Host.current().name,
                 displayName: Host.current().localizedName)
             let merged = LocalIdentity(
-                hostTokens: fastIdentity.hostTokens.union(slowIdentity.hostTokens),
-                displayTokens: fastIdentity.displayTokens.union(slowIdentity.displayTokens))
+                hostTokens: knownIdentity.hostTokens.union(processIdentity.hostTokens)
+                    .union(resolvedIdentity.hostTokens),
+                displayTokens: knownIdentity.displayTokens.union(processIdentity.displayTokens)
+                    .union(resolvedIdentity.displayTokens))
             await MainActor.run { [weak self] in
                 guard !Task.isCancelled, let self else { return }
                 guard self.localIdentity != merged else { return }

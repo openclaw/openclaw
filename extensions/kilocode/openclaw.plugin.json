@@ -5,7 +5,11 @@
     "onStartup": false
   },
   "enabledByDefault": true,
+  "managesOwnAvailability": true,
   "providers": ["kilocode"],
+  "providerNames": {
+    "kilocode": "Kilo Gateway"
+  },
   "modelPricing": {
     "providers": {
       "kilocode": {
@@ -52,6 +56,12 @@
     "properties": {}
   },
   "modelCatalog": {
+    "aliases": {
+      "kilo": {
+        "provider": "kilocode",
+        "api": "openai-completions"
+      }
+    },
     "modelsDev": {
       "kilocode": "kilo"
     },

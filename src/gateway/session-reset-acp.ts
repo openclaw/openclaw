@@ -1,4 +1,3 @@
-// ACP cleanup deadlines and fresh metadata preparation for Gateway reset/delete.
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { getAcpSessionManager } from "../acp/control-plane/manager.js";
@@ -41,6 +40,13 @@ export async function closeAcpRuntimeForSession(params: {
   assertCurrent?: () => void;
 }) {
   params.assertCurrent?.();
+  const readMeta = (sessionKey: string) =>
+    readAcpSessionMetaAsync({
+      sessionKey,
+      agentId: params.agentId,
+      cfg: params.cfg,
+      assertCurrent: params.assertCurrent,
+    });
   const sessionKeys = Array.from(
     new Set(
       [params.sessionKey, ...(params.fallbackSessionKeys ?? [])]
@@ -51,12 +57,7 @@ export async function closeAcpRuntimeForSession(params: {
   let acpMeta: SessionAcpMeta | undefined;
   let acpSessionKey = params.sessionKey;
   for (const sessionKey of sessionKeys) {
-    acpMeta = await readAcpSessionMetaAsync({
-      sessionKey,
-      agentId: params.agentId,
-      cfg: params.cfg,
-      assertCurrent: params.assertCurrent,
-    });
+    acpMeta = await readMeta(sessionKey);
     params.assertCurrent?.();
     if (acpMeta) {
       acpSessionKey = sessionKey;
@@ -80,8 +81,15 @@ export async function closeAcpRuntimeForSession(params: {
       sessionKey: acpSessionKey,
       agentId: params.agentId,
       reason: params.reason,
+      assertActive: params.assertCurrent,
     };
-    for (const step of ["cancel", "runtime close"] as const) {
+    // A finished one-shot session closed its runtime when its turn ended; a reset only needs the
+    // fresh-session preparation below. Cancelling or closing it would start an agent process.
+    const runtimeClosed =
+      params.reason === "session-reset" &&
+      acpMeta.mode === "oneshot" &&
+      acpMeta.state !== "running";
+    for (const step of runtimeClosed ? [] : (["cancel", "runtime close"] as const)) {
       params.assertCurrent?.();
       const outcome = await runAcpCleanupStep(async () => {
         if (step === "cancel") {
@@ -130,13 +138,7 @@ export async function closeAcpRuntimeForSession(params: {
         meta: acpMeta,
       });
     } else {
-      const latestMeta =
-        (await readAcpSessionMetaAsync({
-          sessionKey: acpSessionKey,
-          agentId: params.agentId,
-          cfg: params.cfg,
-          assertCurrent: params.assertCurrent,
-        })) ?? acpMeta;
+      const latestMeta = (await readMeta(acpSessionKey)) ?? acpMeta;
       params.assertCurrent?.();
       if (
         !latestMeta.identity ||

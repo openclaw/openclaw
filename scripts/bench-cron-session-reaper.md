@@ -1,7 +1,6 @@
 # Cron reaper runtime proof
 
-This standalone harness supplies runtime evidence for
-[openclaw/openclaw#142591](https://github.com/openclaw/openclaw/pull/142591), without
+This standalone harness measures cron session discovery and pruning without
 changing the reaper or using production state.
 
 ## Run
@@ -19,7 +18,7 @@ imports, and removes its fixture tree afterward. It accepts 1–1000 agents.
 
 ## What it measures
 
-Each agent gets a real canonical SQLite database with four persisted sessions
+Each agent gets a real SQLite database with four persisted sessions
 and 512 KiB of synthetic padding in the existing cache table. The harness calls
 the production `sweepCronRunSessions` sequentially, matching the scheduler's
 per-agent await ordering without adding yields, accessor spies, or mocks.

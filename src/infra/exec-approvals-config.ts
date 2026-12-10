@@ -1,5 +1,4 @@
 // Parses and normalizes the persisted exec approval policy.
-import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
@@ -8,6 +7,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { resolveStateDir } from "../config/state-dir.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import type {
   ExecApprovalsAgent,
@@ -17,7 +17,7 @@ import type {
   ExecSecurity,
 } from "./exec-approvals-core.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
-import { expandHomePrefix, resolveHomeRelativePath } from "./home-dir.js";
+import { resolveHomeRelativePath } from "./home-dir.js";
 
 const execSecuritySchema = z.enum(["allowlist", "full", "deny"]);
 const execAskSchema = z.enum(["always", "off", "on-miss"]);
@@ -96,7 +96,6 @@ export const DEFAULT_SECURITY: ExecSecurity = "full";
 export const DEFAULT_ASK: ExecAsk = "off";
 export const DEFAULT_EXEC_APPROVAL_ASK_FALLBACK: ExecSecurity = "deny";
 export const DEFAULT_AUTO_ALLOW_SKILLS = false;
-const DEFAULT_EXEC_APPROVALS_STATE_DIR = "~/.openclaw";
 const EXEC_APPROVALS_FILE = "exec-approvals.json";
 const EXEC_APPROVALS_SOCKET = "exec-approvals.sock";
 function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
@@ -111,9 +110,10 @@ function resolveExecApprovalsStateDir(env: NodeJS.ProcessEnv = process.env): {
       displayPath: resolved,
     };
   }
+  const stateDir = resolveStateDir(env);
   return {
-    path: expandHomePrefix(DEFAULT_EXEC_APPROVALS_STATE_DIR, { env }),
-    displayPath: DEFAULT_EXEC_APPROVALS_STATE_DIR,
+    path: stateDir,
+    displayPath: env.OPENCLAW_HOME?.trim() ? stateDir : `~/${path.basename(stateDir)}`,
   };
 }
 
@@ -121,16 +121,14 @@ export function resolveExecApprovalsPath(env: NodeJS.ProcessEnv = process.env): 
   return path.join(resolveExecApprovalsStateDir(env).path, EXEC_APPROVALS_FILE);
 }
 
-export function resolveExecApprovalsSocketPath(): string {
-  return path.join(resolveExecApprovalsStateDir().path, EXEC_APPROVALS_SOCKET);
+export function resolveExecApprovalsSocketPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(resolveExecApprovalsStateDir(env).path, EXEC_APPROVALS_SOCKET);
 }
 
 export function resolveExecApprovalsDisplayPath(env: NodeJS.ProcessEnv = process.env): string {
   const stateDir = resolveExecApprovalsStateDir(env).displayPath;
   const locator = path.join("state", "openclaw.sqlite#exec_approvals_config");
-  return stateDir === DEFAULT_EXEC_APPROVALS_STATE_DIR
-    ? `${stateDir}/${locator}`
-    : path.join(stateDir, locator);
+  return stateDir.startsWith("~/") ? `${stateDir}/${locator}` : path.join(stateDir, locator);
 }
 
 export function createFailClosedExecApprovalsFallback(): ExecApprovalsFile {
@@ -389,22 +387,21 @@ function normalizeAllowlistMetadata(
   return changed ? next : allowlist;
 }
 
+function sanitizePolicyEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): T | undefined {
+  const normalized = readStringValue(value)?.trim();
+  return allowed.find((entry) => entry === normalized);
+}
+
 function sanitizeExecApprovalPolicy(
   policy: ExecApprovalsDefaults | ExecApprovalsAgent | undefined,
 ): ExecApprovalsDefaults {
-  const security = readStringValue(policy?.security)?.trim();
-  const ask = readStringValue(policy?.ask)?.trim();
-  const askFallback = readStringValue(policy?.askFallback)?.trim();
-  return {
-    security:
-      security === "deny" || security === "allowlist" || security === "full" ? security : undefined,
-    ask: ask === "off" || ask === "on-miss" || ask === "always" ? ask : undefined,
-    askFallback:
-      askFallback === "deny" || askFallback === "allowlist" || askFallback === "full"
-        ? askFallback
-        : undefined,
-    autoAllowSkills: policy?.autoAllowSkills,
-  };
+  const security = sanitizePolicyEnum(policy?.security, execSecuritySchema.options);
+  const ask = sanitizePolicyEnum(policy?.ask, execAskSchema.options);
+  const askFallback = sanitizePolicyEnum(policy?.askFallback, execSecuritySchema.options);
+  return { security, ask, askFallback, autoAllowSkills: policy?.autoAllowSkills };
 }
 
 export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApprovalsFile {
@@ -447,26 +444,4 @@ export function normalizeExecApprovalsInternal(file: ExecApprovalsFile): ExecApp
     defaults: sanitizedDefaults,
     agents,
   };
-}
-
-export function mergeExecApprovalsSocketDefaults(params: {
-  normalized: ExecApprovalsFile;
-  current?: ExecApprovalsFile;
-}): ExecApprovalsFile {
-  const currentSocketPath = params.current?.socket?.path?.trim();
-  const currentToken = params.current?.socket?.token?.trim();
-  const socketPath =
-    params.normalized.socket?.path?.trim() ?? currentSocketPath ?? resolveExecApprovalsSocketPath();
-  const token = params.normalized.socket?.token?.trim() ?? currentToken ?? generateToken();
-  return {
-    ...params.normalized,
-    socket: {
-      path: socketPath,
-      token,
-    },
-  };
-}
-
-export function generateToken(): string {
-  return randomBytes(24).toString("base64url");
 }

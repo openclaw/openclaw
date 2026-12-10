@@ -8,6 +8,12 @@
   },
   "enabledByDefault": true,
   "providers": ["amazon-bedrock"],
+  "providerNames": {
+    "amazon-bedrock": "Amazon Bedrock"
+  },
+  "providerAuthAliases": {
+    "bedrock-converse-stream": "amazon-bedrock"
+  },
   "modelCatalog": {
     "discovery": {
       "amazon-bedrock": "refreshable"

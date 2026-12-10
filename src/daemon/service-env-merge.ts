@@ -59,13 +59,22 @@ export function mergeGatewayServiceEnv(
   command: GatewayServiceCommandConfig | null,
 ): GatewayServiceEnv {
   const windows = process.platform === "win32";
-  if (!command || (!command.environment && !windows)) {
+  // Another account's unit owns its environment and credentials; the caller keeps its own.
+  if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;
   }
   const callerEnv = windows ? projectWindowsServiceEnv(baseEnv) : baseEnv;
+  // Installed payloads do not inherit the inspecting CLI's state selectors.
+  const payloadEnv = {
+    ...callerEnv,
+    OPENCLAW_HOME: undefined,
+    OPENCLAW_STATE_DIR: undefined,
+    OPENCLAW_PROFILE: undefined,
+    OPENCLAW_CONFIG_PATH: undefined,
+  };
   const merged = windows
-    ? projectWindowsServiceEnv(baseEnv, command.environment)
-    : { ...baseEnv, ...command.environment };
+    ? projectWindowsServiceEnv(payloadEnv, command.environment)
+    : { ...payloadEnv, ...command.environment };
   if (windows) {
     const profile = resolveWindowsServiceCommandProfile(command);
     if (profile.kind === "resolved" && profile.source === "argv") {

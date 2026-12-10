@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, afterEach, expect } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
@@ -9,7 +9,11 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import { resetCompactHooksHarnessMocks } from "./compact.hooks.harness.js";
+import {
+  acquireAgentRunPreparedModelRuntimeMock,
+  loadCompactHooksHarness,
+  resetCompactHooksHarnessMocks,
+} from "./compact.hooks.harness.js";
 
 export function useCompactHooksSessionFixture(sessionKey: string) {
   let state: OpenClawTestState;
@@ -57,12 +61,57 @@ export function useCompactHooksSessionFixture(sessionKey: string) {
   };
 }
 
+export function useDirectCompactionSessionFixture(sessionKey: string) {
+  const fixture = useCompactHooksSessionFixture(sessionKey);
+  let compact: Awaited<
+    ReturnType<typeof loadCompactHooksHarness>
+  >["compactEmbeddedAgentSessionDirect"];
+  let configRuntime: typeof import("../../config/runtime-snapshot.js");
+  let storePath: string;
+  let prepared: Awaited<ReturnType<typeof fixture.prepareSession>>;
+
+  beforeAll(async () => {
+    compact = (await loadCompactHooksHarness()).compactEmbeddedAgentSessionDirect;
+    configRuntime = await import("../../config/runtime-snapshot.js");
+    storePath = await fixture.prepare();
+  });
+  beforeEach(async () => {
+    configRuntime.setRuntimeConfigSnapshot({});
+    prepared = await fixture.prepareSession();
+  });
+  afterEach(() => configRuntime.clearRuntimeConfigSnapshot());
+
+  return {
+    get compact() {
+      return compact;
+    },
+    get storePath() {
+      return storePath;
+    },
+    get prepared() {
+      return prepared;
+    },
+  };
+}
+
+export async function acquiredPreparedModelRuntime() {
+  const pendingLease = acquireAgentRunPreparedModelRuntimeMock.mock.results[0]?.value;
+  if (!pendingLease) {
+    throw new Error("expected prepared model runtime acquisition");
+  }
+  return (await pendingLease).snapshot;
+}
+
 export function expectedNativeCompactionOptions(
   nativeCompactionRequest: "after_context_engine" | "required_preflight",
 ) {
   return {
     nativeCompactionRequest,
     preparedModelRuntime: expect.any(Object),
-    sourceAuthority: { assertActive: expect.any(Function), operatorAuthority: undefined },
+    sourceAuthority: {
+      assertActive: expect.any(Function),
+      prepareDispatch: expect.any(Function),
+      operatorAuthority: undefined,
+    },
   };
 }

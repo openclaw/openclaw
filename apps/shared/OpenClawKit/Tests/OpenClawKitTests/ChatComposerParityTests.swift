@@ -1,4 +1,7 @@
 import Foundation
+import Observation
+import SwiftUI
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import OpenClawChatUI
@@ -90,6 +93,100 @@ struct ChatComposerStateTests {
         case detached
     }
 
+    @Test(arguments: [false, true])
+    func `closed model pickers defer catalog projection`(clean: Bool) {
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
+        defer { vm.detachTransport() }
+        vm.modelChoices = (0..<2000).map { index in
+            OpenClawChatModelChoice(
+                modelID: "model-\(index)",
+                name: "Model \(index)",
+                provider: "provider-\(index % 20)",
+                contextWindow: 200_000)
+        }
+        vm.input = "A draft being typed"
+        let composer = OpenClawChatComposer(
+            viewModel: vm,
+            style: .standard,
+            showsSessionSwitcher: false,
+            userAccent: nil,
+            composerChrome: clean ? .clean : .full,
+            isComposerEnabled: true,
+            isAttachmentInputEnabled: true,
+            messagePlaceholder: nil,
+            talkControl: nil,
+            dictationControl: nil,
+            voiceNoteControl: nil)
+        let changes = Mutex(0)
+        // Exercise the production builders, including both ViewThatFits candidates.
+        // Favorites/recents are projection-only inputs, unlike catalog reads needed
+        // by the visible selected-model label and send availability.
+        let duration = ContinuousClock().measure {
+            withObservationTracking {
+                for _ in 0..<40 {
+                    if clean {
+                        withExtendedLifetime(composer.cleanTrailingControls) {}
+                    } else {
+                        withExtendedLifetime(composer.modelPicker) {}
+                    }
+                }
+            } onChange: {
+                changes.withLock { $0 += 1 }
+            }
+        }
+        print("composer-menu-construction chrome=\(clean ? "clean" : "full") rows=2000 builds=40 elapsed=\(duration)")
+
+        vm.modelPickerFavorites = ["provider-0/model-0"]
+        vm.modelPickerRecents = ["provider-1/model-1"]
+
+        #expect(
+            changes.withLock { $0 } == 0,
+            "Constructing the closed picker must not group or observe the full catalog")
+    }
+
+    @Test func `slash panel owns draft observation rather than its construction caller`() throws {
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
+        defer { vm.detachTransport() }
+        vm.input = "/"
+        let composer = OpenClawChatComposer(
+            viewModel: vm,
+            style: .standard,
+            showsSessionSwitcher: false,
+            userAccent: nil,
+            composerChrome: .clean,
+            isComposerEnabled: true,
+            isAttachmentInputEnabled: true,
+            messagePlaceholder: nil,
+            talkControl: nil,
+            dictationControl: nil,
+            voiceNoteControl: nil)
+        // Exercise the production boundary without pretending to measure mounted SwiftUI body work.
+        let constructionChanges = Mutex(0)
+        let panel = withObservationTracking {
+            composer.slashCommandPanel
+        } onChange: {
+            constructionChanges.withLock { $0 += 1 }
+        }
+
+        vm.input = "/skill"
+
+        try #require(
+            constructionChanges.withLock { $0 } == 0,
+            "Constructing the production slash panel must not subscribe its caller to the draft")
+
+        let bodyChanges = Mutex(0)
+        withObservationTracking {
+            withExtendedLifetime(panel.body) {}
+        } onChange: {
+            bodyChanges.withLock { $0 += 1 }
+        }
+
+        vm.input = "/skill calendar"
+
+        #expect(bodyChanges.withLock { $0 } == 1, "The panel body must still observe query edits")
+        #expect(constructionChanges.withLock { $0 } == 0)
+    }
+
     @Test(arguments: ComposerRouteTransition.allCases)
     func `captured composer input follows only its admitted route`(_ transition: ComposerRouteTransition) {
         let vm = OpenClawChatViewModel(
@@ -138,7 +235,8 @@ struct ChatComposerStateTests {
     @Test func `model selection target describes only gateway owned values`() {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
         let expectations: [(String?, String?)] = [
-            ("session", "Changes this session only"),
+            // A session-scoped pick needs no note.
+            ("session", nil),
             ("agent", "Changes this agent's default"),
             ("global", "Changes the global default"),
             ("future-target", nil),
@@ -155,22 +253,15 @@ struct ChatComposerStateTests {
     }
 
     @Test func `model selection matches qualified choices after gateway readback`() {
-        let choices = [
-            OpenClawChatModelChoice(
-                modelID: "claude-opus-4-1",
-                name: "Claude Opus 4.1",
-                provider: "anthropic",
-                contextWindow: 200_000),
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
+        var session = OpenClawChatSessionEntry(key: "main")
+        session.model = "claude-opus-4-1"
+        model.sessions = [session]
+        model.syncSelectedModel()
+        model.modelChoices = [
+            .init(modelID: "claude-opus-4-1", name: "Claude Opus 4.1", provider: "anthropic", contextWindow: nil),
         ]
-
-        #expect(OpenClawChatViewModel.modelSelectionMatches(
-            selectionID: "anthropic/claude-opus-4-1",
-            currentSelectionID: "claude-opus-4-1",
-            choices: choices))
-        #expect(!OpenClawChatViewModel.modelSelectionMatches(
-            selectionID: OpenClawChatViewModel.defaultModelSelectionID,
-            currentSelectionID: "claude-opus-4-1",
-            choices: choices))
+        #expect(model.canonicalModelSelectionID == "anthropic/claude-opus-4-1")
     }
 
     @Test func `tagless movie metadata stages as video`() async throws {
@@ -195,7 +286,7 @@ struct ChatComposerStateTests {
         #expect(attachment.mimeType.hasPrefix("video/"))
     }
 
-    @Test func `late send does not consume newer reply selection for same message`() {
+    @Test func `late send consumes only its captured reply selection`() {
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
         let messageID = UUID()
         vm.setReplyTarget(messageID: messageID, text: "first", senderLabel: "Assistant")
@@ -203,10 +294,14 @@ struct ChatComposerStateTests {
         vm.setReplyTarget(messageID: messageID, text: "second", senderLabel: "Assistant")
         let secondSelection = vm.replyTarget
 
-        vm.consumeReplyTarget(firstSelection)
+        vm.consumeReplyTarget(firstSelection, sessionKey: "main")
 
         #expect(vm.replyTarget == secondSelection)
         #expect(firstSelection?.selectionID != secondSelection?.selectionID)
+        vm.switchSession(to: "other")
+        vm.consumeReplyTarget(secondSelection, sessionKey: "main")
+        vm.switchSession(to: "main")
+        #expect(vm.replyTarget == nil)
     }
 
     @Test func `session switch stashes and restores drafts`() {
@@ -214,7 +309,7 @@ struct ChatComposerStateTests {
         vm.input = "main draft"
 
         vm.switchSession(to: "other")
-        #expect(vm.input == "")
+        #expect(vm.input.isEmpty)
         vm.input = "other draft"
 
         vm.switchSession(to: "main")
@@ -259,16 +354,19 @@ struct ChatComposerStateTests {
         #expect(vm.composerRevision(for: "main") != revision)
     }
 
-    @Test func `session switch clears reply target and history navigation is session scoped`() {
+    @Test func `reply drafts and input history stay with their session`() {
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
         vm.recordSuccessfulInput("main history", sessionKey: "main")
-        vm.setReplyTarget(messageID: UUID(), text: "reply", senderLabel: "Assistant")
+        vm.setReplyTarget(messageID: UUID(), text: "reply", senderLabel: "Assistant", sourceMessageID: "original")
+        vm.input = "my reply"
 
         vm.switchSession(to: "other")
 
         #expect(vm.replyTarget == nil)
         #expect(!vm.recallPreviousInput(caretOnFirstLine: true))
         vm.switchSession(to: "main")
+        #expect(vm.input == "my reply")
+        #expect(vm.replyTarget?.sourceMessageID == "original")
         #expect(vm.recallPreviousInput(caretOnFirstLine: true))
         #expect(vm.input == "main history")
     }
@@ -280,11 +378,10 @@ struct ChatComposerStateTests {
         vm.input = "continue"
         vm.setReplyTarget(messageID: UUID(), text: "quoted body", senderLabel: "Assistant")
 
-        vm.send()
-        try await waitUntil("quoted send accepted") { transport.sentMessages.count == 1 }
-        try await waitUntil("reply consumed") { await MainActor.run { vm.replyTarget == nil && vm.input.isEmpty } }
+        try await #require(vm.send()).value
 
         #expect(transport.sentMessages == ["> **Assistant:** quoted body\n\ncontinue"])
+        #expect(vm.replyTarget == nil && vm.input.isEmpty)
         vm.switchSession(to: "other")
         vm.switchSession(to: "main")
         #expect(vm.input.isEmpty)
@@ -298,14 +395,13 @@ struct ChatComposerStateTests {
         vm.beginAttachmentStaging()
 
         #expect(!vm.canSend)
-        vm.send()
-        await Task.yield()
+        await vm.send()?.value
         #expect(transport.sentMessages.isEmpty)
 
         vm.endAttachmentStaging()
         #expect(vm.canSend)
-        vm.send()
-        try await waitUntil("post-staging send accepted") { transport.sentMessages.count == 1 }
+        try await #require(vm.send()).value
+        #expect(transport.sentMessages.count == 1)
     }
 
     @Test func `slash send ignores and preserves reply target`() async throws {
@@ -316,8 +412,7 @@ struct ChatComposerStateTests {
         vm.input = "/remote-command"
         vm.setReplyTarget(messageID: targetID, text: "quoted body", senderLabel: "Assistant")
 
-        vm.send()
-        try await waitUntil("slash send accepted") { transport.sentMessages.count == 1 }
+        try await #require(vm.send()).value
 
         #expect(transport.sentMessages == ["/remote-command"])
         #expect(vm.replyTarget?.messageID == targetID)
@@ -335,10 +430,47 @@ struct ChatComposerStateTests {
             preview: nil)]
         vm.setReplyTarget(messageID: UUID(), text: "quoted body", senderLabel: "User")
 
-        vm.send()
-        try await waitUntil("attachment reply accepted") { transport.sentMessages.count == 1 }
-        try await waitUntil("attachment reply consumed") { await MainActor.run { vm.replyTarget == nil } }
+        try await #require(vm.send()).value
 
         #expect(transport.sentMessages == ["> **User:** quoted body\n\n"])
+        #expect(vm.replyTarget == nil)
+    }
+}
+
+@MainActor
+struct ChatInputResponsivenessTests {
+    @Test
+    func `draft observation stays in the deferred composer sections`() throws {
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: ComposerParityTransport())
+        let composer = OpenClawChatComposer(
+            viewModel: viewModel,
+            style: .standard,
+            showsSessionSwitcher: false,
+            userAccent: nil,
+            composerChrome: .clean,
+            isComposerEnabled: true,
+            isAttachmentInputEnabled: true,
+            messagePlaceholder: nil,
+            talkControl: nil,
+            dictationControl: nil,
+            voiceNoteControl: nil)
+        let probe = Mutex(0)
+        withObservationTracking {
+            _ = composer.editorOverlay
+            _ = composer.cleanCaptureAndPrimaryControls
+        } onChange: {
+            probe.withLock { $0 += 1 }
+        }
+        viewModel.input = "typing while an answer arrives"
+        try #require(probe.withLock { $0 } == 0)
+
+        let childProbe = Mutex(0)
+        withObservationTracking {
+            _ = composer.cleanCaptureAndPrimaryControls.body
+        } onChange: {
+            childProbe.withLock { $0 += 1 }
+        }
+        viewModel.input = ""
+        #expect(childProbe.withLock { $0 } == 1)
     }
 }

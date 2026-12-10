@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -8,21 +10,35 @@ const mocks = vi.hoisted(() => ({
   resolveNodeCommandAllowlist: vi.fn(() => new Set<string>()),
 }));
 
-vi.mock("../plugins/runtime/gateway-request-scope.js", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    context: {
-      getRuntimeConfig: mocks.getRuntimeConfig,
-      nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
-    },
-  }),
-}));
-
-vi.mock("./node-command-policy.js", () => ({
+vi.mock("./node-command-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./node-command-policy.js")>()),
   isNodeCommandAllowed: mocks.isNodeCommandAllowed,
   resolveNodeCommandAllowlist: mocks.resolveNodeCommandAllowlist,
 }));
 
 import { invokeNodeClaudeCliRun } from "./node-agent-cli-runtime.js";
+
+const gateway = {
+  getRuntimeConfig: mocks.getRuntimeConfig,
+  nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
+} as unknown as GatewayRequestContext;
+
+// Turns run under the Gateway's resolver after the originating request ends, without a direct context.
+function invoke(overrides: Partial<Parameters<typeof invokeNodeClaudeCliRun>[0]> = {}) {
+  return withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () =>
+      invokeNodeClaudeCliRun({
+        nodeId: "node-1",
+        argv: ["-p"],
+        stdin: "hello",
+        timeoutMs: 10_000,
+        idleTimeoutMs: 1_000,
+        onProgress: () => {},
+        ...overrides,
+      }),
+  );
+}
 
 describe("invokeNodeClaudeCliRun", () => {
   beforeEach(() => {
@@ -36,22 +52,14 @@ describe("invokeNodeClaudeCliRun", () => {
       nodeId: "node-1",
       pairingGeneration: "generation-1",
       commands: ["agent.cli.claude.run.v1"],
+      caps: [],
     });
   });
 
   it("fails closed when Gateway node command policy denies the agent run", async () => {
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: false, reason: "denyCommands" });
 
-    await expect(
-      invokeNodeClaudeCliRun({
-        nodeId: "node-1",
-        argv: ["-p"],
-        stdin: "hello",
-        timeoutMs: 10_000,
-        idleTimeoutMs: 1_000,
-        onProgress: () => {},
-      }),
-    ).resolves.toEqual({
+    await expect(invoke()).resolves.toEqual({
       ok: false,
       error: {
         code: "PERMISSION_DENIED",
@@ -66,29 +74,15 @@ describe("invokeNodeClaudeCliRun", () => {
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
     mocks.invoke.mockResolvedValue({ ok: true });
 
-    await expect(
-      invokeNodeClaudeCliRun({
-        nodeId: "node-1",
-        argv: ["-p"],
-        stdin: "hello",
-        env: { CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token" },
-        clearEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-        timeoutMs: 10_000,
-        idleTimeoutMs: 1_000,
-        onProgress: () => {},
-      }),
-    ).resolves.toEqual({ ok: true });
-    expect(mocks.resolveNodeCommandAllowlist).toHaveBeenCalledOnce();
-    expect(mocks.invoke).toHaveBeenCalledOnce();
-    expect(mocks.invoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        expectedConnId: "conn-1",
-        expectedPairingGeneration: "generation-1",
-        params: expect.objectContaining({
-          env: { CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token" },
-          clearEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-        }),
-      }),
-    );
+    const credentials = {
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token" },
+      clearEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+    };
+    await expect(invoke(credentials)).resolves.toEqual({ ok: true });
+    expect(mocks.invoke.mock.calls[0]?.[0]).toMatchObject({
+      expectedConnId: "conn-1",
+      expectedPairingGeneration: "generation-1",
+      params: credentials,
+    });
   });
 });

@@ -1,0 +1,1 @@
+export const SESSIONS_HISTORY_MAX_BYTES = 80 * 1024;

@@ -30,29 +30,30 @@ export function resolveWorkboardRouteLocation(
   const pathBoardId = workboardBoardIdFromPath(location.pathname, basePath);
   const params = new URLSearchParams(location.search);
   const hadLegacyBoard = params.has("board");
-  if (!pathBoardId && !hadLegacyBoard) {
+  const emptyCard = params.has("p.cardId", "");
+  if (!pathBoardId && !hadLegacyBoard && !emptyCard) {
     return { boardFilter: WORKBOARD_ALL_BOARDS_FILTER, search: location.search };
   }
   const legacyBoardValue = params.get("board")?.trim() ?? "";
   params.delete("board");
+  params.delete("p.cardId", "");
   const search = params.toString();
   const boardFilter =
     pathBoardId ??
     (isValidWorkboardBoardId(legacyBoardValue) ? legacyBoardValue : WORKBOARD_ALL_BOARDS_FILTER);
-  return {
+  const route: WorkboardRouteData = {
     boardFilter,
     search: search ? `?${search}` : "",
-    ...(hadLegacyBoard
-      ? {
-          canonicalLocation: {
-            pathname:
-              boardFilter === WORKBOARD_ALL_BOARDS_FILTER
-                ? pathForRoute("workboard", basePath)
-                : pathForWorkboardBoard(boardFilter, basePath),
-            search: search ? `?${search}` : "",
-            hash: location.hash,
-          },
-        }
-      : {}),
   };
+  if (hadLegacyBoard || emptyCard) {
+    route.canonicalLocation = {
+      pathname:
+        boardFilter === WORKBOARD_ALL_BOARDS_FILTER
+          ? pathForRoute("workboard", basePath)
+          : pathForWorkboardBoard(boardFilter, basePath),
+      search: route.search,
+      hash: location.hash,
+    };
+  }
+  return route;
 }

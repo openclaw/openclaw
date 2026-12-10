@@ -12,7 +12,11 @@ import {
   validateChannelsPairingDismissParams,
   validateChannelsPairingListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveChannelAccount } from "../../channels/account-resolution.js";
+import {
+  describeChannelAccount,
+  resolveChannelAccount,
+  resolvePluginDmPolicy,
+} from "../../channels/account-resolution.js";
 import { resolveChannelDmPolicy } from "../../channels/plugins/dm-access.js";
 import { listChannelPlugins } from "../../channels/plugins/index.js";
 import { notifyPairingApproved } from "../../channels/plugins/pairing.js";
@@ -29,14 +33,18 @@ import {
   listChannelPairingRequests,
   resolveChannelPairingRequestId,
 } from "../../pairing/pairing-store.js";
+import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
+import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import { formatForLog } from "../ws-log.js";
 import { captureLocalStateMutationGuard } from "./local-state-owner.js";
-import { respondUnavailable, respondUnavailableOnThrow } from "./response.js";
+import { respondError, respondUnavailable, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
+import { prepareUserProfileAdministration } from "./users-profile-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 type PairingAccount = {
   plugin: ChannelPlugin;
+  pairing: NonNullable<ChannelPlugin["pairing"]>;
   accountId: string;
   accountLabel?: string;
 };
@@ -50,13 +58,15 @@ async function listPairingAccounts(params: {
 }): Promise<PairingAccount[]> {
   const requestedChannel = normalizeOptionalLowercaseString(params.channel);
   const requestedAccount = normalizeOptionalLowercaseString(params.accountId);
-  const pairingPlugins = listChannelPlugins().filter((plugin) => plugin.pairing);
-  if (requestedChannel && !pairingPlugins.some((plugin) => plugin.id === requestedChannel)) {
+  const pairingPlugins = listChannelPlugins().flatMap((plugin) =>
+    plugin.pairing ? [{ plugin, pairing: plugin.pairing }] : [],
+  );
+  if (requestedChannel && !pairingPlugins.some(({ plugin }) => plugin.id === requestedChannel)) {
     throw new InvalidPairingTargetError(`unknown pairing channel: ${params.channel}`);
   }
 
   const accounts: PairingAccount[] = [];
-  for (const plugin of pairingPlugins) {
+  for (const { plugin, pairing } of pairingPlugins) {
     if (requestedChannel && plugin.id !== requestedChannel) {
       continue;
     }
@@ -73,7 +83,7 @@ async function listPairingAccounts(params: {
       }
       const record = asRecord(account);
       const policy =
-        plugin.security?.resolveDmPolicy?.({ cfg: params.cfg, accountId, account })?.policy ||
+        (await resolvePluginDmPolicy({ plugin, cfg: params.cfg, accountId, account }))?.policy ||
         resolveChannelDmPolicy({
           account: record,
           parent: asRecord(record?.config),
@@ -82,12 +92,13 @@ async function listPairingAccounts(params: {
       if (policy !== "pairing") {
         continue;
       }
-      const described = plugin.config.describeAccount?.(account, params.cfg);
+      const described = await describeChannelAccount({ plugin, account, cfg: params.cfg });
       const accountLabel =
         normalizeOptionalString(described?.name) ??
         normalizeOptionalString(asRecord(account)?.name);
       accounts.push({
         plugin,
+        pairing,
         accountId,
         ...(accountLabel ? { accountLabel } : {}),
       });
@@ -100,22 +111,30 @@ async function resolvePairingAccount(params: {
   cfg: OpenClawConfig;
   channel: string;
   accountId: string;
+  respond: RespondFn;
 }): Promise<PairingAccount | null> {
-  const accounts = await listPairingAccounts(params);
-  return accounts.length === 1 ? (accounts[0] ?? null) : null;
+  try {
+    const accounts = await listPairingAccounts(params);
+    if (accounts.length === 1) {
+      return accounts[0] ?? null;
+    }
+    invalidPairingRequest(
+      params.respond,
+      `channel account does not use DM pairing: ${params.channel}:${params.accountId}`,
+    );
+  } catch (error) {
+    respondPairingFailure(params.respond, error);
+  }
+  return null;
 }
 
 function publicAccount(account: PairingAccount) {
-  const adapter = account.plugin.pairing;
-  if (!adapter) {
-    throw new Error(`Channel ${account.plugin.id} does not support pairing`);
-  }
   return {
     channel: account.plugin.id,
     channelLabel: account.plugin.meta.label,
     accountId: account.accountId,
     ...(account.accountLabel ? { accountLabel: account.accountLabel } : {}),
-    notifySupported: Boolean(adapter.notifyApproval),
+    notifySupported: Boolean(account.pairing.notifyApproval || account.plugin.outbound?.sendText),
   };
 }
 
@@ -123,10 +142,6 @@ function publicRequest(params: {
   account: PairingAccount;
   request: Awaited<ReturnType<typeof listChannelPairingRequests>>[number];
 }): ChannelsPairingRequest {
-  const adapter = params.account.plugin.pairing;
-  if (!adapter) {
-    throw new Error(`Channel ${params.account.plugin.id} does not support pairing`);
-  }
   const metadata = params.request.meta
     ? Object.fromEntries(
         Object.entries(params.request.meta).filter(
@@ -138,41 +153,27 @@ function publicRequest(params: {
   const senderId = params.request.meta?.senderId ?? params.request.id;
   return {
     requestId: resolveChannelPairingRequestId(params.account.plugin.id, params.request),
-    channel: params.account.plugin.id,
-    channelLabel: params.account.plugin.meta.label,
-    accountId: params.account.accountId,
-    ...(params.account.accountLabel ? { accountLabel: params.account.accountLabel } : {}),
+    ...publicAccount(params.account),
     senderId,
-    senderLabel: adapter.idLabel,
+    senderLabel: params.account.pairing.idLabel,
     ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
     createdAt: params.request.createdAt,
     lastSeenAt: params.request.lastSeenAt,
     expiresAt: new Date(createdAtMs + CHANNEL_PAIRING_PENDING_TTL_MS).toISOString(),
-    notifySupported: Boolean(adapter.notifyApproval),
   };
 }
 
-function invalidPairingAccount(respond: RespondFn, channel: string, accountId: string): void {
-  respond(
-    false,
-    undefined,
-    errorShape(
-      ErrorCodes.INVALID_REQUEST,
-      `channel account does not use DM pairing: ${channel}:${accountId}`,
-    ),
-  );
+function invalidPairingRequest(respond: RespondFn, message: string): void {
+  respondError(respond, ErrorCodes.INVALID_REQUEST, message);
 }
 
 function respondPairingFailure(respond: RespondFn, error: unknown): void {
-  respond(
-    false,
-    undefined,
-    errorShape(
-      error instanceof InvalidPairingTargetError
-        ? ErrorCodes.INVALID_REQUEST
-        : ErrorCodes.UNAVAILABLE,
-      formatForLog(error),
-    ),
+  respondError(
+    respond,
+    error instanceof InvalidPairingTargetError
+      ? ErrorCodes.INVALID_REQUEST
+      : ErrorCodes.UNAVAILABLE,
+    formatForLog(error),
   );
 }
 
@@ -280,36 +281,29 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      let cfg: OpenClawConfig;
-      let account: PairingAccount | null;
-      try {
-        cfg = context.getRuntimeConfig();
-        account = await resolvePairingAccount({
-          cfg,
-          channel: params.channel,
-          accountId: params.accountId,
-        });
-      } catch (error) {
-        respondPairingFailure(respond, error);
+      const cfg = context.getRuntimeConfig();
+      const account = await resolvePairingAccount({ ...params, cfg, respond });
+      if (!account) {
         return;
       }
-      if (!account?.plugin.pairing) {
-        invalidPairingAccount(respond, params.channel, params.accountId);
-        return;
+      if (params.linkProfileId !== undefined) {
+        try {
+          // Linking is the approving administrator's attestation of who this sender is.
+          await prepareUserProfileAdministration(opts);
+        } catch (error) {
+          respondError(respond, ErrorCodes.FORBIDDEN, formatForLog(error));
+          return;
+        }
       }
       try {
         const approved = await approveChannelPairingRequest({
           channel: account.plugin.id,
           accountId: account.accountId,
           requestId: params.requestId,
-          pairingAdapter: account.plugin.pairing,
+          pairingAdapter: account.pairing,
         });
         if (!approved) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "pending DM access request no longer exists"),
-          );
+          invalidPairingRequest(respond, "pending DM access request no longer exists");
           return;
         }
 
@@ -320,6 +314,7 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
             commandOwnerBootstrap = (
               await bootstrapCommandOwnerFromPairing({
                 channel: account.plugin.id,
+                accountId: account.accountId,
                 id: approved.id,
               })
             ).status;
@@ -331,27 +326,46 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
           }
         }
 
-        let notification: "not-requested" | "sent" | "unsupported" | "failed" = "not-requested";
-        if (params.notify === true) {
-          if (!account.plugin.pairing.notifyApproval) {
-            notification = "unsupported";
-          } else {
-            try {
-              await notifyPairingApproved({
-                channelId: account.plugin.id,
-                accountId: account.accountId,
-                id: approved.id,
-                cfg,
-                pairingAdapter: account.plugin.pairing,
-                ...(approved.entry.meta ? { meta: approved.entry.meta } : {}),
-              });
-              notification = "sent";
-            } catch (error) {
+        const senderId = approved.entry.meta?.senderId ?? approved.id;
+        let identityLink: ChannelsPairingApproveResult["identityLink"] = "not-requested";
+        if (params.linkProfileId !== undefined) {
+          try {
+            // The sender proved control of this account by sending the DM that created the request.
+            await changeCanonicalUserChannelIdentity("link", params.linkProfileId, {
+              channelId: account.plugin.id,
+              accountId: account.accountId,
+              senderId,
+            });
+            identityLink = "linked";
+          } catch (error) {
+            if (error instanceof UserChannelIdentityConflictError) {
+              identityLink = "linked-elsewhere";
+            } else {
               context.logGateway.warn(
-                `DM pairing approval notification failed channel=${account.plugin.id} account=${account.accountId}: ${formatForLog(error)}`,
+                `DM pairing identity link failed channel=${account.plugin.id} account=${account.accountId}: ${formatForLog(error)}`,
               );
-              notification = "failed";
+              identityLink = "unavailable";
             }
+          }
+        }
+
+        let notification: ChannelsPairingApproveResult["notification"] = "not-requested";
+        if (params.notify === true) {
+          try {
+            notification = await notifyPairingApproved({
+              channelId: account.plugin.id,
+              accountId: account.accountId,
+              id: approved.id,
+              cfg,
+              pairingAdapter: account.pairing,
+              gatewayOwnedDelivery: true,
+              ...(approved.entry.meta ? { meta: approved.entry.meta } : {}),
+            });
+          } catch (error) {
+            context.logGateway.warn(
+              `DM pairing approval notification failed channel=${account.plugin.id} account=${account.accountId}: ${formatForLog(error)}`,
+            );
+            notification = "failed";
           }
         }
 
@@ -359,9 +373,10 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
           true,
           {
             requestId: params.requestId,
-            senderId: approved.entry.meta?.senderId ?? approved.id,
+            senderId,
             notification,
             commandOwnerBootstrap,
+            identityLink,
           },
           undefined,
         );
@@ -375,20 +390,12 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
     "channels.pairing.dismiss",
     validateChannelsPairingDismissParams,
     async ({ params, respond, context }) => {
-      let account: PairingAccount | null;
-      try {
-        const cfg = context.getRuntimeConfig();
-        account = await resolvePairingAccount({
-          cfg,
-          channel: params.channel,
-          accountId: params.accountId,
-        });
-      } catch (error) {
-        respondPairingFailure(respond, error);
-        return;
-      }
+      const account = await resolvePairingAccount({
+        ...params,
+        cfg: context.getRuntimeConfig(),
+        respond,
+      });
       if (!account) {
-        invalidPairingAccount(respond, params.channel, params.accountId);
         return;
       }
       await respondUnavailableOnThrow(respond, async () => {
@@ -398,11 +405,7 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
           requestId: params.requestId,
         });
         if (!dismissed) {
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.INVALID_REQUEST, "pending DM access request no longer exists"),
-          );
+          invalidPairingRequest(respond, "pending DM access request no longer exists");
           return;
         }
         respond(

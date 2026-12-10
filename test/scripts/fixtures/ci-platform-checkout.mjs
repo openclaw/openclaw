@@ -34,6 +34,7 @@ let leaseChannel;
 let actorChannel;
 const optionsFile = path.join(root, "fixture-options.json");
 const options = fs.existsSync(optionsFile) ? JSON.parse(fs.readFileSync(optionsFile, "utf8")) : {};
+const hostEnv = { ...process.env, PATH: options.hostPath };
 const localGit = options.localGit ?? options.performance;
 const refsFile = path.join(root, "refs.json");
 
@@ -73,7 +74,9 @@ function prepareDocsPublisher() {
     "check-docs-mdx.mjs",
     "check-docs-mdx.mts",
     "lib/arg-utils.runtime.mjs",
+    "lib/numeric-options.mjs",
     "lib/tsx-cli-shim.mjs",
+    "lib/managed-cleanup-handoff.mts",
     "lib/local-check-runtime.mts",
     "tsx.mjs",
     "docs-mdx-repair.md",
@@ -105,7 +108,8 @@ function saveRef(cwd, ref, revision) {
   publish("refs.json", refs);
 }
 
-function recordCommand(tool, cwd, commandArgs, configuration) {
+function recordCommand(tool, cwd, rawCommandArgs, configuration) {
+  let commandArgs = rawCommandArgs;
   const envProbe = options.performance
     ? JSON.stringify({
         token: Boolean(process.env.CLAWGRIT_REPORTS_APP_TOKEN),
@@ -272,7 +276,9 @@ async function liveRecords(deadline = operationDeadline) {
       }
     }
     for (const identity of windowsCensus.values()) {
-      if (identity.alive) alive.add(identity.pid);
+      if (identity.alive) {
+        alive.add(identity.pid);
+      }
     }
   } else {
     // Linux can census the owned PID set in one ps call. Apple ps scans the
@@ -328,10 +334,13 @@ async function liveRecords(deadline = operationDeadline) {
   });
 }
 
-function isWorkflowDescendant(pid, shellPid, deadline = operationDeadline) {
+function isWorkflowDescendant(startPid, shellPid, deadline = operationDeadline) {
+  let pid = startPid;
   const visited = new Set();
   while (pid > 1 && !visited.has(pid)) {
-    if (pid === shellPid) return true;
+    if (pid === shellPid) {
+      return true;
+    }
     visited.add(pid);
     const result = spawnSync("/bin/ps", ["-o", "ppid=", "-p", String(pid)], {
       encoding: "utf8",
@@ -374,7 +383,9 @@ async function until(predicate, label, deadline) {
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for ${label}`);
     }
-    if (satisfied) return;
+    if (satisfied) {
+      return;
+    }
     await delay(Math.max(0, Math.min(10, deadline - Date.now())));
   }
 }
@@ -385,20 +396,30 @@ async function waitForReady(predicate, child, stopped = () => !fs.existsSync(lea
   return new Promise((resolve, reject) => {
     let finished = false;
     const finish = (ready, error) => {
-      if (finished) return;
+      if (finished) {
+        return;
+      }
       finished = true;
       child.off("exit", check);
       child.off("error", fail);
       child.off("message", published);
-      if (error) reject(error);
-      else resolve(ready);
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve(ready);
+      }
     };
     const fail = (error) => finish(false, error);
     const check = () => {
-      if (finished) return;
+      if (finished) {
+        return;
+      }
       try {
-        if (stopped() || child.exitCode !== null || child.signalCode !== null) finish(false);
-        else if (predicate()) finish(true);
+        if (stopped() || child.exitCode !== null || child.signalCode !== null) {
+          finish(false);
+        } else if (predicate()) {
+          finish(true);
+        }
       } catch (error) {
         fail(error);
       }
@@ -445,7 +466,9 @@ async function holdLease() {
     try {
       return fs.readFileSync(lease, "utf8") === actorLease;
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "EPERM") return false;
+      if (error.code === "ENOENT" || error.code === "EPERM") {
+        return false;
+      }
       throw error;
     }
   };
@@ -590,7 +613,9 @@ async function command() {
         const result = spawnSync(process.execPath, args, { stdio: "inherit" });
         process.exit(result.status ?? 1);
       }
-      if (args[0] === "-") process.exit(0); // OCM dependency check, no install in this fixture.
+      if (args[0] === "-") {
+        process.exit(0);
+      } // OCM dependency check, no install in this fixture.
       throw new Error("Unexpected performance Node command");
     }
     if (mode === "node" && args[0] === "-e") {
@@ -635,7 +660,10 @@ async function command() {
       process.exit(result.status ?? 1);
     }
     if (mode === "gh" && options.publisher) {
-      const result = spawnSync("bash", [options.publisher.gh, ...args], { stdio: "inherit" });
+      const result = spawnSync("bash", [options.publisher.gh, ...args], {
+        stdio: "inherit",
+        env: hostEnv,
+      });
       process.exit(result.status ?? 1);
     }
     if (mode === "gh" && options.docsAgent) {
@@ -664,6 +692,30 @@ async function command() {
         }
         fs.writeSync(1, JSON.stringify([{ jobs: selected.jobs }]));
       }
+      process.exit(0);
+    }
+    if (mode === "gh" && options.pluginRelease) {
+      const endpoint = args[5] ?? "";
+      const prefix = "repos/" + process.env.GITHUB_REPOSITORY + "/compare/";
+      const query = "?per_page=1&page=2";
+      if (
+        args.length !== 6 ||
+        args.slice(0, 5).join(" ") !== "api -H Cache-Control: no-cache --jq .status" ||
+        !endpoint.startsWith(prefix) ||
+        !endpoint.endsWith(query)
+      ) {
+        throw new Error("Unexpected plugin release GitHub request: " + JSON.stringify(args));
+      }
+      const comparison = endpoint.slice(prefix.length, -query.length);
+      const response = options.pluginComparisons?.[comparison];
+      if (!response) {
+        throw new Error("Unconfigured plugin release comparison: " + comparison);
+      }
+      if ("error" in response) {
+        fs.writeSync(2, response.error + "\n");
+        process.exit(1);
+      }
+      fs.writeSync(1, response.status + "\n");
       process.exit(0);
     }
     if (mode === "gh") {
@@ -699,11 +751,15 @@ async function command() {
   recordCommand("git", cwd, args, configuration);
   let commandResult = options.commandResults?.[args.join(" ")];
   for (const [index, fault] of [options.gitFault, ...(options.gitFaults ?? [])].entries()) {
-    if (!fault || !new RegExp(fault.match).test(args.join(" "))) continue;
+    if (!fault || !new RegExp(fault.match).test(args.join(" "))) {
+      continue;
+    }
     const countFile = path.join(root, `fault-count-${index}.json`);
     const count = fs.existsSync(countFile) ? JSON.parse(fs.readFileSync(countFile, "utf8")) + 1 : 1;
     publish(`fault-count-${index}.json`, count);
-    if (count === (fault.occurrence ?? 1)) commandResult = fault;
+    if (count === (fault.occurrence ?? 1)) {
+      commandResult = fault;
+    }
   }
   const operation = args.shift();
   if (operation === "rev-parse" && args.join(" ") === "--git-path info/exclude" && !localGit) {
@@ -827,13 +883,42 @@ async function command() {
         publish(`cleanup-target-${process.pid}.json`, attempt);
       }
     }
-    const child = launch("child", attempt);
+    const remoteResult =
+      operation === "ls-remote" ? options.lsRemoteResults?.[resultAttempt - 1] : undefined;
+    const operationResults =
+      operation === "clone"
+        ? options.cloneResults
+        : operation === "worktree"
+          ? options.worktreeResults
+          : operation === "rebase"
+            ? options.rebaseResults
+            : operation === "push"
+              ? options.pushResults
+              : operation === "rev-parse" && options.revParseResult !== undefined
+                ? [options.revParseResult]
+                : (localGit || options.pluginRelease || options.releaseAdmission) &&
+                    operation !== "fetch"
+                  ? undefined
+                  : options.fetchResults;
+    const injectedResult =
+      commandResult?.code ?? remoteResult?.code ?? operationResults?.[resultAttempt - 1] ?? 0;
+    // Policy cases keep real Git but need synthetic descendants only at faults.
+    // Explicit lifecycle cases still exercise successful process-tree cleanup.
     if (
-      !(await waitForReady(() => fs.existsSync(path.join(root, `ready-${attempt}.json`)), child))
+      (!options.publisher && (!options.performance || options.performance.successfulGitTrees)) ||
+      commandResult ||
+      injectedResult !== 0 ||
+      options.cancelDuringCleanup ||
+      scenario !== "configured"
     ) {
-      throw new Error(
-        `Git fixture child exited before readiness (${child.exitCode ?? child.signalCode})`,
-      );
+      const child = launch("child", attempt);
+      if (
+        !(await waitForReady(() => fs.existsSync(path.join(root, `ready-${attempt}.json`)), child))
+      ) {
+        throw new Error(
+          `Git fixture child exited before readiness (${child.exitCode ?? child.signalCode})`,
+        );
+      }
     }
     if (scenario.startsWith("cancel-") || commandResult?.code === "cancel") {
       const owned = await liveRecords();
@@ -887,60 +972,36 @@ async function command() {
       options.cloneResults ||
       options.worktreeResults
     ) {
-      const remoteResult =
-        operation === "ls-remote" ? options.lsRemoteResults?.[resultAttempt - 1] : undefined;
-      const operationResults =
-        operation === "clone"
-          ? options.cloneResults
-          : operation === "worktree"
-            ? options.worktreeResults
-            : operation === "rebase"
-              ? options.rebaseResults
-              : operation === "push"
-                ? options.pushResults
-                : operation === "rev-parse" && options.revParseResult !== undefined
-                  ? [options.revParseResult]
-                  : (localGit || options.pluginRelease || options.releaseAdmission) &&
-                      operation !== "fetch"
-                    ? undefined
-                    : options.fetchResults;
-      const result =
-        commandResult?.code ?? remoteResult?.code ?? operationResults?.[resultAttempt - 1] ?? 0;
       if (commandResult?.output !== undefined) {
         fs.writeSync(1, commandResult.output);
       }
       if (remoteResult) {
         fs.writeSync(1, remoteResult.output);
       }
-      if (localGit && ["fetch", "push"].includes(operation) && result !== 0) {
+      if (localGit && ["fetch", "push"].includes(operation) && injectedResult !== 0) {
         const lock = path.join(cwd, ".git/shallow.lock");
         fs.writeFileSync(lock, "owned fixture lock\n", { flag: "wx" });
         process.on("SIGTERM", () => {});
         process.once("exit", () => fs.unlinkSync(lock));
       }
-      if (options.performance?.remoteDuplicateAttempt === resultAttempt && operation === "push") {
-        const pushed = spawnSync(
-          options.performance.git,
-          ["-C", cwd, "push", options.performance.remote, "HEAD:main"],
-          { stdio: "inherit" },
-        );
-        if (pushed.status !== 0)
-          throw new Error("Fixture ambiguous push did not reach local remote");
-      }
-      if (result === "cleanup-failure") {
+      if (injectedResult === "cleanup-failure") {
         fs.writeFileSync(path.join(root, "bin/ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
         process.exit(0);
       }
-      if (result === "cancel") return;
-      if (result === "hang") {
+      if (injectedResult === "cancel") {
+        return;
+      }
+      if (injectedResult === "hang") {
         stall(attempt);
         return;
       }
-      if (result === 0 && localGit && commandResult?.output === undefined) {
+      if (injectedResult === 0 && localGit && commandResult?.output === undefined) {
         const commandArgs = [...args];
         if (["fetch", "push"].includes(operation)) {
           const index = commandArgs.indexOf("origin");
-          if (index < 0) throw new Error("Unexpected local Git transport remote");
+          if (index < 0) {
+            throw new Error("Unexpected local Git transport remote");
+          }
           commandArgs[index] = localGit.remote;
         }
         // Only local file transport is allowed; never fall through to a live URL.
@@ -957,7 +1018,7 @@ async function command() {
             operation,
             ...commandArgs,
           ],
-          { stdio: "inherit" },
+          { stdio: "inherit", env: hostEnv },
         );
         if (operation === "init" && result.status === 0) {
           const directory = args.at(-1) === "main" ? cwd : insideOwnedPath(args.at(-1));
@@ -974,11 +1035,11 @@ async function command() {
         }
         process.exit(result.status ?? 1);
       }
-      if (result === 0 && options.publisher) {
+      if (injectedResult === 0 && options.publisher) {
         const result = spawnSync(
           options.publisher.git,
           ["-C", cwd, ...configuration.flatMap((value) => ["-c", value]), operation, ...args],
-          { stdio: "inherit" },
+          { stdio: "inherit", env: hostEnv },
         );
         if (
           result.status === 0 &&
@@ -995,16 +1056,22 @@ async function command() {
               "refs/heads/automation/locale",
               options.env.FAKE_INITIAL_MAIN,
             ],
-            { stdio: "inherit" },
+            { stdio: "inherit", env: hostEnv },
           );
-          if (update.status !== 0) process.exit(update.status ?? 1);
+          if (update.status !== 0) {
+            process.exit(update.status ?? 1);
+          }
         }
         process.exit(result.status ?? 1);
       }
-      if (result === 0 && operation === "rev-parse" && commandResult?.output === undefined) {
+      if (
+        injectedResult === 0 &&
+        operation === "rev-parse" &&
+        commandResult?.output === undefined
+      ) {
         fs.writeSync(1, `${resolveRef(cwd, args[0])}\n`);
       }
-      if (result === 0 && operation === "fetch") {
+      if (injectedResult === 0 && operation === "fetch") {
         for (const refspec of args.slice(args.indexOf("origin") + 1)) {
           const [source, target] = refspec.replace(/^\+/u, "").split(":");
           const revision =
@@ -1012,7 +1079,7 @@ async function command() {
           saveRef(cwd, target ?? "FETCH_HEAD", revision);
         }
       }
-      process.exit(result);
+      process.exit(injectedResult);
     }
     if (scenario === "early-leader-exit") {
       process.exit(0);
@@ -1032,6 +1099,16 @@ async function command() {
     if (scenario === "git-failure") {
       process.exit(23);
     }
+    if (scenario === "receive-reset") {
+      if (attempt === 1) {
+        fs.writeSync(
+          2,
+          "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: protocol error: bad pack header\n",
+        );
+        process.exit(128);
+      }
+      process.exit(0);
+    }
     if (scenario === "git-exit-124") {
       process.exit(124);
     }
@@ -1050,6 +1127,11 @@ async function command() {
       }
     }
     saveRef(cwd, "HEAD", resolveRef(cwd, args.at(-1)));
+    if (cwd === path.join(workspace, ".ci-harness")) {
+      const collector = path.join(cwd, "scripts/ci-collect-checks.sh");
+      fs.mkdirSync(path.dirname(collector), { recursive: true });
+      fs.copyFileSync(new URL("../../../scripts/ci-collect-checks.sh", import.meta.url), collector);
+    }
     if (linux || cwd !== workspace) {
       const action = path.join(cwd, ".github/actions/setup-node-env");
       fs.mkdirSync(action, { recursive: true });
@@ -1137,6 +1219,9 @@ async function command() {
 }
 
 async function supervise() {
+  // Configured Git wrappers can resolve Git through PATH again. Host delegates
+  // must retain this path rather than re-enter the fixture's instrumented Git.
+  publish("fixture-options.json", { ...options, hostPath: process.env.PATH });
   if (options.docsPublish && options.workingDirectory === "publish") {
     prepareDocsPublisher();
   }
@@ -1198,7 +1283,10 @@ async function supervise() {
   const output = fs.openSync(path.join(root, "workflow.log"), "w");
   let sentinel;
   let shell;
+  /** @type {Promise<void> | undefined} */
   let stopping;
+  // Callbacks assign `stopping`; read it through a function so control-flow narrowing stays current.
+  const pendingStop = () => stopping;
   let censusFailed = false;
   const pendingChildren = new Map();
   const track = (child) => {
@@ -1307,7 +1395,9 @@ async function supervise() {
           } catch (err) {
             cleanupError ??= err;
           }
-          if (censusFailed) report.error = census.diagnostics();
+          if (censusFailed) {
+            report.error = census.diagnostics();
+          }
         }
       }
       if (!cleanupError) {
@@ -1342,7 +1432,9 @@ async function supervise() {
             options.env.GH_TOKEN,
             options.env.CLAWGRIT_REPORTS_APP_TOKEN,
           ]) {
-            if (value) report.output = report.output.replaceAll(value, "[redacted]");
+            if (value) {
+              report.output = report.output.replaceAll(value, "[redacted]");
+            }
           }
         }
       }
@@ -1352,9 +1444,12 @@ async function supervise() {
       }
       if (cleanupError) {
         // Only the completed report releases the namespace; exit alone does not.
-        const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        const detail =
+          cleanupError instanceof Error ? cleanupError.message : JSON.stringify(cleanupError);
         console.error(`Fixture cleanup unverified; retaining ${root}: ${detail}`);
-        if (censusFailed) console.error(census.diagnostics());
+        if (censusFailed) {
+          console.error(census.diagnostics());
+        }
         fs.closeSync(output);
         process.exit(1);
       }
@@ -1371,7 +1466,9 @@ async function supervise() {
   // The owning test's signal bounds the run: a slow host must not lose a race
   // against a fixture deadline. Cancellation still runs this owned cleanup.
   process.on("message", (message) => {
-    if (message?.type === "ci-checkout:cancel") void stop("test cancelled");
+    if (message?.type === "ci-checkout:cancel") {
+      void stop("test cancelled");
+    }
   });
   operationDeadline = Date.now() + lifetimeCeilingMs;
   try {
@@ -1391,8 +1488,9 @@ async function supervise() {
       });
       // Interpreter startup belongs to the owning test's cancellation, not a query deadline.
       await census.ready;
-      if (stopping) {
-        await stopping;
+      const stopAfterCensus = pendingStop();
+      if (stopAfterCensus) {
+        await stopAfterCensus;
         return;
       }
     }
@@ -1509,10 +1607,11 @@ source "$2"`,
       await record(shell.pid, "shell");
     }
     const code = await closed;
-    if (stopping) {
+    const stopAfterShell = pendingStop();
+    if (stopAfterShell) {
       // A signal can start cleanup while the supervised shell is closing. Keep
       // the top-level module alive until that cleanup publishes report.json.
-      await stopping;
+      await stopAfterShell;
       return;
     }
     report.code = code;
@@ -1532,8 +1631,9 @@ source "$2"`,
           ["summary", "github-summary"],
         ]
       : []) {
-      if (fs.existsSync(path.join(root, file)) && fs.readFileSync(path.join(root, file), "utf8"))
+      if (fs.existsSync(path.join(root, file)) && fs.readFileSync(path.join(root, file), "utf8")) {
         await boundary(name);
+      }
     }
     await boundary("exit");
     await stop();

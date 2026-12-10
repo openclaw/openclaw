@@ -18,6 +18,7 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type { DurableChatComposerSnapshot } from "./durable-composer-persistence.ts";
+import type { ChatDraftWithRecall } from "./input-history.ts";
 
 export type ChatComposerPersistStatus = "persisted" | "conflict" | "storage-failed";
 
@@ -26,15 +27,11 @@ export type ChatComposerPersistResult =
   | { status: "conflict" }
   | ({ status: "storage-failed" } & ChatComposerDraftRetry);
 
-export type StoredChatQueueReplacement = {
-  id: string;
-  expected: ChatQueueItem;
-};
-
 export type ChatComposerDraftRevisionState = ReturnType<typeof readDraftRevisionState>;
 
 export type StoredChatComposerSnapshot = {
   draft: string;
+  attachmentVersion?: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
@@ -54,20 +51,18 @@ export type ChatComposerPersistOptions = {
   replyTarget?: ChatReplyTarget | null;
   draftRevision?: number;
   expectedDraftRevision?: number;
+  attachmentVersion?: string;
 };
 
-export type ChatComposerPersistenceState = ChatComposerScope & {
-  sessionKey: string;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
-  chatGoalDraftMode?: ChatGoalDraftMode | null;
-  chatReplyTarget?: ChatReplyTarget | null;
-  chatAttachments?: ChatAttachment[];
-  chatQueue: ChatQueueItem[];
-  lastError?: string | null;
-  chatError?: string | null;
-  requestUpdate?: () => void;
-};
+export type ChatComposerPersistenceState = ChatComposerScope &
+  ChatDraftWithRecall & {
+    chatGoalDraftMode?: ChatGoalDraftMode | null;
+    chatReplyTarget?: ChatReplyTarget | null;
+    chatAttachments?: ChatAttachment[];
+    chatQueue: ChatQueueItem[];
+    lastError?: string | null;
+    chatError?: string | null;
+  };
 
 export type DurableChatComposerPersistenceState = ChatComposerPersistenceState & {
   selectedChatSessionIncognito: boolean;
@@ -108,14 +103,37 @@ export function isChatComposerOwnerCurrent(
   );
 }
 
+// A canonical create key can arrive before its Incognito roster metadata.
+// The captured privacy fact belongs to this account and conversation only.
+const createdPrivateScopes = new WeakMap<
+  ChatComposerScope,
+  {
+    isCurrent: () => boolean;
+    key: string;
+  }
+>();
+
+export function retainCreatedIncognitoComposerScope(
+  state: ChatComposerScope & { sessionKey: string },
+  isCurrent?: () => boolean,
+): void {
+  const owner = captureChatComposerOwner(state);
+  createdPrivateScopes.set(state, {
+    isCurrent: isCurrent ?? (() => isChatComposerOwnerCurrent(state, owner)),
+    key: storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+  });
+}
+
 export function isIncognitoComposerScope(
   state: ChatComposerScope & { sessionKey?: string },
   scope: StoredChatOutboxScope,
 ): boolean {
+  const created = createdPrivateScopes.get(state);
   // Keys classify private sessions before roster metadata arrives. A selected
   // session's metadata must never classify a delayed write to another scope.
   return (
     isIncognitoSessionKey(scope.sessionKey) ||
+    Boolean(created && created.key === storedChatOutboxScopeKey(scope) && created.isCurrent()) ||
     Boolean(
       state.selectedChatSessionIncognito &&
       state.sessionKey &&

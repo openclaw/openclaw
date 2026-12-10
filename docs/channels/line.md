@@ -55,7 +55,7 @@ Delivery is at least once across the queue-to-agent boundary: a Gateway shutdown
 crash during an active delivery can replay the turn. Message events deduplicate by
 LINE message ID. Other event types use `webhookEventId`. Retained completion records
 suppress ordinary duplicate webhooks, but handlers that perform external side effects
-should still be idempotent.
+should still avoid duplicating their effects when retried.
 If you need a custom path, set `channels.line.webhookPath` or
 `channels.line.accounts.<id>.webhookPath` and update the URL accordingly.
 
@@ -120,7 +120,7 @@ LINE-specific settings:
   event is acknowledged without a second dispatch. Once it is gone — by age or by
   cap — a redelivery is admitted and dispatched again, so handlers with external
   side effects should not treat this window as a substitute for their own
-  idempotency.
+  duplicate prevention.
 
 The `500`-on-persistence-failure contract only helps if LINE re-sends the event.
 LINE redelivers a webhook when **Webhook redelivery** is enabled for the channel in
@@ -404,7 +404,11 @@ Each select keeps its prompt and any overflow options together in that text.
 Prompts and overflow option names remain complete. Only native quick-reply button
 labels are shortened to LINE's 20-character limit.
 
-In direct chats, the options an `ask_user` question offers become tappable controls
+LINE does not expose OpenClaw's built-in [`ask_user`](/tools/ask-user) tool.
+The agent asks in ordinary messages instead. Native agent runtimes can have
+their own question tools, whose behavior is separate from this availability rule.
+
+In direct chats, the options in a runtime-authored question become tappable controls
 on the same Flex card, and a tap answers the question directly. LINE carries the option
 index the Gateway assigned rather than the label, so a reply whose choices the Gateway no longer
 lists falls back to readable text instead of drawing a tap that answers the wrong
@@ -511,6 +515,13 @@ falls back to that content, and an unusable alternative image becomes a text box
 Invalid template thumbnails are removed. Carousel thumbnails are removed together
 so every column keeps the same image layout. Text and action buttons stay intact.
 
+Quick replies discard malformed items before applying LINE’s 13-button limit and
+omit an empty button row. Message actions follow LINE’s surface rules: camera,
+photo-library, and location controls belong to quick replies; rich-menu switching
+does not belong to messages. Unsupported visible controls become an unavailable
+action, while invalid optional actions or desktop links are removed without
+disabling the rest of the card. Callback data is never truncated or rewritten.
+
 ## ACP support
 
 LINE supports ACP (Agent Communication Protocol) conversation bindings:
@@ -537,9 +548,23 @@ Outbound media URLs must be public HTTPS URLs of at most 2000 characters. OpenCl
 validates the target hostname before handing the URL to LINE and rejects loopback,
 link-local, and private-network targets.
 
+To send local images, video, or audio, set `gateway.publicOrigin` to the public HTTPS
+origin that reaches your Gateway. LINE publishes only the attachment selected for
+the send, using the same authorized file access as other channels. Its temporary,
+secret-bearing URL expires after 10 minutes; anyone with that URL can fetch it
+until then. The reverse proxy must forward `/line/media/` to the Gateway.
+CLI local-media sends run through the configured Gateway so it publishes and serves
+the same attachment. The Gateway must be running. Text and existing public HTTPS
+media URLs can still be sent directly without it.
+Local video previews can also be supplied in `channelData.line.previewImageUrl`.
+`channels.line.mediaMaxMb` limits each local attachment (default 10 MB). The LINE
+plugin retains at most 64 attachments and 64 MiB of live attachment bytes; when
+full, a new send fails rather than invalidating an earlier attachment's URL.
+Without a public HTTPS origin, local sends fail with configuration guidance.
+
 ## Troubleshooting
 
-- **Webhook verification fails:** ensure the webhook URL is HTTPS and the
+- **Webhook verification fails:** check that the webhook URL is HTTPS and the
   `channelSecret` matches the LINE console.
 - **No inbound events:** run `openclaw channels status --probe`. LINE only delivers
   events while the channel's webhook URL is registered and **Use webhook** is on in

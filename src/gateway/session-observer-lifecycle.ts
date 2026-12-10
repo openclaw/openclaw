@@ -1,12 +1,20 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
+import { resolveSessionObserverDigestForLifecycle } from "../config/sessions/observer-digest.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
+import {
+  sessionChanges,
+  sessionChangeScopeAffectsStoredRows,
+} from "../sessions/session-row-changes.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
+import { createSessionObserverModelSlots } from "./session-observer-model-slots.js";
 import {
   isSameSessionObserverLifecycle,
   markSessionObserverRunSuperseded,
   rememberSessionObserverRevisionFloor,
-  resolveSessionObserverDigestForLifecycle,
   snapshotSessionObserverRevisionFloor,
 } from "./session-observer-model.js";
 import type {
@@ -17,18 +25,19 @@ import type {
 } from "./session-observer-model.js";
 import { onGatewaySessionReset } from "./session-reset-notifications.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
-
-type ReadSession = NonNullable<SessionObserverDeps["readSession"]>;
+import {
+  prepareSessionUtilityRoute,
+  projectSessionUtilitySelection,
+  resolveSessionUtilityPrimary,
+} from "./session-utility-route.js";
 
 export function createSessionObserverLifecycle(params: {
   getConfig: SessionObserverDeps["getConfig"];
-  readSession: ReadSession;
   refreshAfterReset: (
     sessionKey: string,
     agentId: string,
-    consume: (session: ReturnType<ReadSession>) => void,
+    consume: (session: SessionEntry | undefined) => void,
   ) => void;
-  now: () => number;
   isTerminal: (runId: string) => boolean;
   clearPendingTerminalError: (runId: string) => void;
   releaseState: (state: SessionObserverState) => void;
@@ -38,6 +47,92 @@ export function createSessionObserverLifecycle(params: {
   const revisionFloors = new Map<string, SessionObserverRevisionFloor>();
   const supersededRuns = new Map<string, number>();
   const disabledRuns = new Set<string>();
+  const demoteModel = (state: SessionObserverState) => {
+    clearTimeout(state.timer);
+    state.timer = undefined;
+    state.activeController?.abort();
+    state.preparedPromise = undefined;
+    state.utilityModelRef = undefined;
+    state.consecutiveFailures = 0;
+  };
+  const modelSlots = createSessionObserverModelSlots({ states, demote: demoteModel });
+  const resolveModel = (state: SessionObserverState) =>
+    prepareSessionUtilityRoute(params.getConfig(), state.agentId, state.sessionSelection, state)
+      .ref;
+  const claimModel = (modelRef: string | undefined, current?: SessionObserverState) =>
+    modelRef && modelSlots.claim(current) ? modelRef : undefined;
+  // No observer state or notes for a provider with no utility route. Keep only the
+  // session's routing inputs so config and catalog changes can make it eligible.
+  const unoffered = new Map<
+    string,
+    {
+      agentId: string;
+      store?: string;
+      selection: ReturnType<typeof projectSessionUtilitySelection>;
+    }
+  >();
+  const unsubscribeRows = sessionChanges.subscribeFacts((change) => {
+    if (
+      !unoffered.size ||
+      !sessionChangeScopeAffectsStoredRows(change) ||
+      change.scope === "transcript"
+    ) {
+      return;
+    }
+    if ("all" in change || (!change.agentId && change.sessionKey === "global")) {
+      unoffered.clear();
+    } else {
+      unoffered.delete(
+        change.agentId
+          ? resolveSessionSubscriptionKey(change.sessionKey, change.agentId)
+          : change.sessionKey,
+      );
+    }
+  });
+  const mayUseModel = (scopeKey: string, agentId: string, event: SessionObserverEvent) => {
+    const cfg = params.getConfig();
+    if (readUtilityModelSetting(cfg, agentId).kind === "disabled") {
+      return false;
+    }
+    const miss = unoffered.get(scopeKey);
+    if (
+      !miss ||
+      miss.agentId !== agentId ||
+      miss.store !== cfg.session?.store ||
+      event.stream === "lifecycle"
+    ) {
+      return true;
+    }
+    return Boolean(prepareSessionUtilityRoute(cfg, agentId, miss.selection).ref);
+  };
+  const admissionRoute = (
+    scopeKey: string,
+    agentId: string,
+    session: SessionEntry,
+    watchesModel: boolean,
+    isPreamble: boolean,
+  ) => {
+    const cfg = params.getConfig();
+    const route = watchesModel ? prepareSessionUtilityRoute(cfg, agentId, session) : undefined;
+    const modelRef = route?.ref;
+    const utilityModelRef = claimModel(modelRef, states.get(scopeKey));
+    const sessionSelection = projectSessionUtilitySelection(session);
+    if (utilityModelRef || isPreamble) {
+      const sessionPrimary = route
+        ? route.primary
+        : resolveSessionUtilityPrimary(cfg, agentId, session);
+      return { sessionPrimary, sessionSelection, utilityModelRef };
+    }
+    if (!modelRef && watchesModel) {
+      unoffered.set(scopeKey, {
+        agentId,
+        store: cfg.session?.store,
+        selection: sessionSelection,
+      });
+      pruneMapToMaxSize(unoffered, 256);
+    }
+    return undefined;
+  };
 
   const isTracked = (state: SessionObserverState): boolean =>
     states.get(resolveSessionSubscriptionKey(state.sessionKey, state.agentId)) === state;
@@ -63,13 +158,14 @@ export function createSessionObserverLifecycle(params: {
   };
 
   const retireRun = (runId: string) => {
-    markSessionObserverRunSuperseded(supersededRuns, runId, params.now());
+    markSessionObserverRunSuperseded(supersededRuns, runId, Date.now());
     params.clearPendingTerminalError(runId);
     dormantRuns.delete(runId);
     disabledRuns.delete(runId);
   };
 
-  const retireObsolete = (scopeKey: string, session: ReturnType<ReadSession>): void => {
+  const retireObsolete = (scopeKey: string, session: SessionEntry | undefined): void => {
+    unoffered.delete(scopeKey);
     const matches = (owner: SessionObserverRevisionFloor) => {
       try {
         owner.reader?.assertCurrent();
@@ -102,7 +198,7 @@ export function createSessionObserverLifecycle(params: {
 
   const acceptPublication = (
     state: SessionObserverState,
-    session: ReturnType<ReadSession>,
+    session: SessionEntry | undefined,
   ): boolean => {
     if (!isTracked(state)) {
       return false;
@@ -118,23 +214,20 @@ export function createSessionObserverLifecycle(params: {
     event: SessionObserverEvent,
     sessionKey: string,
     agentId: string,
-    session: ReturnType<ReadSession>,
-    utilityModelRef: string | undefined,
+    session: SessionEntry,
   ): SessionObserverState => {
     const scopeKey = resolveSessionSubscriptionKey(sessionKey, agentId);
     const dormant = dormantRuns.get(event.runId);
     if (dormant && isSameSessionObserverLifecycle(dormant, session)) {
       dormantRuns.delete(event.runId);
-      const { utilityModelRef: _dormantModelRef, ...dormantState } = dormant;
       const state: SessionObserverState = {
         ...createSessionActivityNoteState(),
-        ...dormantState,
-        ...(dormantState.lastPreambleHeadline
-          ? { lastPublishedPreambleHeadline: dormantState.lastPreambleHeadline }
+        ...dormant,
+        ...(dormant.lastPreambleHeadline
+          ? { lastPublishedPreambleHeadline: dormant.lastPreambleHeadline }
           : {}),
-        ...(utilityModelRef ? { utilityModelRef } : {}),
         lastActivityAt: event.ts,
-        lastRunAt: params.now(),
+        lastRunAt: Date.now(),
         lastDigestNoteSequence: 0,
         inFlight: false,
         finalPending: false,
@@ -143,19 +236,18 @@ export function createSessionObserverLifecycle(params: {
       return state;
     }
     const previousDigest = resolveSessionObserverDigestForLifecycle(
-      session?.observerDigest,
+      session.observerDigest,
       session,
     );
     const startedAt =
-      asFiniteNumber(event.data.startedAt) ?? session?.startedAt ?? event.ts ?? params.now();
+      asFiniteNumber(event.data.startedAt) ?? session.startedAt ?? event.ts ?? Date.now();
     const state: SessionObserverState = {
       ...createSessionActivityNoteState(),
       sessionKey,
-      sessionId: session?.sessionId,
-      lifecycleRevision: session?.lifecycleRevision,
+      sessionId: session.sessionId,
+      lifecycleRevision: session.lifecycleRevision,
       runId: event.runId,
       agentId,
-      ...(utilityModelRef ? { utilityModelRef } : {}),
       startedAt,
       lastActivityAt: event.ts,
       lastRunAt: startedAt,
@@ -183,6 +275,12 @@ export function createSessionObserverLifecycle(params: {
 
   return {
     states,
+    modelSlots,
+    demoteModel,
+    resolveModel,
+    claimModel: (state: SessionObserverState) => claimModel(resolveModel(state), state),
+    mayUseModel,
+    admissionRoute,
     dormantRuns,
     revisionFloors,
     supersededRuns,
@@ -193,6 +291,7 @@ export function createSessionObserverLifecycle(params: {
     acceptPublication,
     admit,
     dispose() {
+      unsubscribeRows();
       unsubscribeReset();
       for (const state of states.values()) {
         dropState(state);
@@ -201,6 +300,7 @@ export function createSessionObserverLifecycle(params: {
       revisionFloors.clear();
       supersededRuns.clear();
       disabledRuns.clear();
+      unoffered.clear();
     },
   };
 }

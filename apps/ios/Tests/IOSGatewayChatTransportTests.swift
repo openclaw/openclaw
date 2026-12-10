@@ -6,6 +6,138 @@ import Testing
 @testable import OpenClawChatUI
 
 struct IOSGatewayChatTransportTests {
+    private actor ComposerResponseGate {
+        private var response: (GatewayTestWebSocketTask, Data)?
+        private var entered: CheckedContinuation<Void, Never>?
+
+        func hold(socket: GatewayTestWebSocketTask, data: Data) {
+            self.response = (socket, data)
+            self.entered?.resume()
+            self.entered = nil
+        }
+
+        func waitUntilHeld() async {
+            if self.response != nil { return }
+            await withCheckedContinuation { self.entered = $0 }
+        }
+
+        func release() {
+            guard let (socket, data) = self.response else { return }
+            self.response = nil
+            socket.emitReceiveSuccess(.data(data))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `reconnect reuses Add catalog loaded after invalidation`(inFlight: Bool) async throws {
+        let recorder = RequestRecorder()
+        let historyGate = ComposerResponseGate()
+        let catalogGate = ComposerResponseGate()
+        let catalogMethods = ["config.get", "skills.status", "tools.effective", "mcp.authStatus"]
+        let payloads = [
+            "chat.history": #"""
+            {"sessionKey":"agent:main:main","sessionId":"catalog-session","messages":[],
+             "sessionInfo":{"key":"agent:main:main","agentId":"main","hasActiveRun":false}}
+            """#,
+            "config.get": #"{"runtimeConfig":{"mcp":{"servers":{"fixture":{"auth":"oauth","enabled":true}}}}}"#,
+            "skills.status": #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
+            "tools.effective": #"{"agentId":"main","profile":"full","groups":[]}"#,
+            "mcp.authStatus": #"{"servers":[]}"#,
+            "health": #"{"ok":true}"#,
+            "models.list": #"{"models":[]}"#,
+            "chat.metadata": #"{"swarmEnabled":false,"commands":[]}"#,
+            "question.list": #"{"questions":[]}"#,
+            "sessions.list": #"{"sessions":[]}"#,
+        ]
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try await recorder.record(data)
+                let count = await recorder.all().filter { $0.method == request.method }.count
+                let payload = payloads[request.method] ?? "{}"
+                let response = Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)
+                if request.method == "chat.history", count == 2 {
+                    await historyGate.hold(socket: socket, data: response)
+                } else if inFlight, request.method == "config.get", count == 2 {
+                    await catalogGate.hold(socket: socket, data: response)
+                } else {
+                    socket.emitReceiveSuccess(.data(response))
+                }
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect",
+                    methods: catalogMethods + ["chat.history", "sessions.patch"],
+                    scopes: ["operator.admin"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://composer-recovery-test.invalid")),
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:main:main",
+                transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main"))
+            defer { model.detachTransport() }
+            #expect(await model.refreshHistoryAfterRun().applied)
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+
+            let recovery = try #require(model.handleTransportEvent(.reconnected))
+            #expect(!model.composerCapabilityCatalog.skillsAvailable)
+            await historyGate.waitUntilHeld()
+            let warmup = Task { await model.loadComposerCapabilities() }
+            if inFlight {
+                await catalogGate.waitUntilHeld()
+                #expect(model.composerCapabilitiesLoading)
+            } else {
+                await warmup.value
+                #expect(model.composerCapabilityCatalog.skillsAvailable)
+            }
+            await historyGate.release()
+            await recovery.value
+            await catalogGate.release()
+            await warmup.value
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(model.composerCapabilityCatalog.connectors.map(\.name) == ["fixture"])
+            #expect(model.composerCapabilityCatalog.toolAccessAvailable)
+            #expect(model.composerCapabilityErrorMessage == nil)
+            let requests = await recorder.all()
+            for method in catalogMethods {
+                let calls = requests.filter { $0.method == method }.count
+                print("composer-recovery inFlight=\(inFlight) method=\(method) postInvalidation=\(calls - 1)")
+                #expect(calls == 2)
+            }
+
+            await model.loadComposerCapabilities(force: true)
+            await model.handleTransportEvent(.reconnected)?.value
+            let refreshed = await recorder.all()
+            for method in catalogMethods {
+                #expect(refreshed.filter { $0.method == method }.count == 4)
+            }
+            await gateway.disconnect()
+        } catch {
+            await historyGate.release()
+            await catalogGate.release()
+            await gateway.disconnect()
+            throw error
+        }
+    }
+
     private actor ProgressRequestRecorder {
         var params: [Data] = []
 
@@ -102,6 +234,58 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `swarm capability omits model catalog`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            let enabled = try await lease.isEnabled("agent:research:global")
+            let disabled = try await lease.isEnabled("agent:quiet:main")
+            #expect(enabled && !disabled)
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            let catalogs = requests.filter { $0.params["includeModels"]?.value as? Bool != false }.count
+            #expect(catalogs == 0)
+            #expect(requests.map { $0.params["agentId"]?.value as? String } == ["research", "quiet"])
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability falls back for legacy metadata schema`() async throws {
+        let error = GatewayResponseError(
+            method: "chat.metadata",
+            code: "INVALID_REQUEST",
+            message: "invalid chat.metadata params: at root: unexpected property 'includeModels'",
+            details: nil)
+        try await self.withSessionTransport(swarmError: error) { transport, recorder in
+            let lease = try #require(await transport.acquireSwarmRouteLease())
+            #expect(try await lease.isEnabled("agent:research:global"))
+            let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+            #expect(requests.count == 2)
+            #expect(requests.map { $0.params["includeModels"]?.value as? Bool } == [false, nil])
+            #expect(requests.allSatisfy { $0.params["agentId"]?.value as? String == "research" })
+            #expect(requests.allSatisfy { $0.params["sessionKey"] == nil })
+        }
+    }
+
+    @Test func `swarm capability does not retry other errors`() async throws {
+        for (code, message) in [
+            ("FORBIDDEN", "Access denied"),
+            ("INVALID_REQUEST", "invalid chat.metadata params: at root: unexpected property 'agentId'"),
+        ] {
+            let expected = GatewayResponseError(method: "chat.metadata", code: code, message: message, details: nil)
+            try await self.withSessionTransport(swarmError: expected) { transport, recorder in
+                let lease = try #require(await transport.acquireSwarmRouteLease())
+                do {
+                    _ = try await lease.isEnabled("agent:research:global")
+                    Issue.record("Metadata errors must propagate without retrying")
+                } catch let error as GatewayResponseError {
+                    #expect(error.code == code)
+                    #expect(error.message == message)
+                }
+                let requests = await recorder.all().filter { $0.method == "chat.metadata" }
+                #expect(requests.count == 1)
+            }
+        }
+    }
+
     private struct RecordedRequest: Decodable, Sendable {
         let id: String
         let method: String
@@ -123,7 +307,11 @@ struct IOSGatewayChatTransportTests {
     }
 
     private func withSessionTransport(
+        gateway: GatewayNodeSession = GatewayNodeSession(),
         unreadAckAdvertisement: Bool? = true,
+        streamDeltas: Bool = false,
+        swarmError: GatewayResponseError? = nil,
+        modelCatalog: (@Sendable () async -> String)? = nil,
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -136,18 +324,59 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                if request.method == "chat.send" {
+                    // A run can end before its chat.send acknowledgement reaches the client.
+                    let runId = try #require(request.params["idempotencyKey"]?.value as? String)
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "event", "event": "chat", "payload": ["runId": runId, "state": "aborted"],
+                    ])))
+                }
+                if request.method == "chat.metadata", let swarmError,
+                   request.params["includeModels"] != nil
+                {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": swarmError.code, "message": swarmError.message],
+                    ])))
+                    return
+                }
                 let payload = switch request.method {
+                case "chat.metadata":
+                    request.params["agentId"]?.value as? String == "research"
+                        ? #"{"swarmEnabled":true}"# : #"{"swarmEnabled":false}"#
+                case "github.detail", "github.preview":
+                    try String(decoding: JSONEncoder().encode([
+                        "url": #require(request.params["url"]?.value as? String),
+                        "author": "paperbird",
+                        "createdAt": request.params["refresh"]?.value as? Bool == true
+                            ? "2026-03-19T12:00:00Z" : "2026-03-18T12:00:00Z",
+                    ]), as: UTF8.self)
+                case "models.list": await modelCatalog?() ?? #"{"models":[]}"#
                 case "agents.list": GatewayWebSocketTestSupport.agentCatalogPayload
                 case "agent.identity.get":
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
+                case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
+                case "chat.send":
+                    try String(decoding: JSONEncoder().encode([
+                        "runId": #require(request.params["idempotencyKey"]?.value as? String),
+                        "status": "started",
+                    ]), as: UTF8.self)
                 case "users.self": #"{"profile":{"id":"profile-viewer"}}"#
                 case "session.reactions.list":
                     #"{"sessionId":"transcript-1","reactions":{"saved-1":[{"emoji":"👍","count":1,"identities":[{"id":"profile-viewer","label":"Alex"}]}]}}"#
                 case "session.reactions.set": #"{"messageId":"saved-1","reactions":[]}"#
-                default: #"{"entry":{}}"#
+                default:
+                    [
+                        "health": #"{"ok":false}"#,
+                        "sessions.list": #"{"sessions":[]}"#,
+                        "chat.history": #"""
+                        {"sessionKey":"agent:reviewer:sample","sessionId":"catalog-session",
+                         "messages":[{"role":"assistant","content":[{"type":"text","text":"Stored reply"}]}]}
+                        """#,
+                    ][request.method] ?? #"{"entry":{}}"#
                 }
                 socket.emitReceiveSuccess(.data(Data(
                     #"{"type":"res","id":"\#(request.id)","ok":true,"payload":\#(payload)}"#.utf8)))
@@ -161,11 +390,15 @@ struct IOSGatewayChatTransportTests {
                         "sessions.patch",
                         "sessions.delete",
                         "sessions.create",
+                        "github.detail",
+                        "github.preview",
                         "users.self",
                         "session.reactions.list",
                         "session.reactions.set",
                     ],
-                    capabilities: unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : [],
+                    capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
+                        (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
+                        (modelCatalog != nil ? ["published-model-catalog"] : []),
                     scopes: ["operator.write"])
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
@@ -181,7 +414,6 @@ struct IOSGatewayChatTransportTests {
                 return try .data(JSONSerialization.data(withJSONObject: frame))
             })
         })
-        let gateway = GatewayNodeSession()
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
         do {
@@ -198,6 +430,203 @@ struct IOSGatewayChatTransportTests {
         } catch {
             await gateway.disconnect()
             throw error
+        }
+    }
+
+    @Test @MainActor func overlappingPresentationCatalogReadsShareOnlyThePendingRequest() async throws {
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        try await self.withSessionTransport(modelCatalog: {
+            entered.open()
+            await release.wait()
+            return #"""
+            {"models":[{"id":"allowed","name":"Allowed","provider":"fixture"}],
+             "modelSelectionPolicy":{"restricted":true,"defaultModel":"fixture/allowed"}}
+            """#
+        }, { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            defer { model.detachTransport() }
+            model.load()
+            await entered.wait()
+            let first = try #require(model.bootstrapTask)
+            #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["Stored reply"])
+            let joined = model.presentationModelCatalogRead(session: model.currentSessionSnapshot())
+            release.open()
+            await first.value
+            await joined.value
+            let overlapping = await recorder.all().filter { $0.method == "models.list" }
+            #expect(overlapping.count == 1)
+            #expect(model.modelChoices.map(\.selectionID) == ["fixture/allowed"])
+            #expect(model.modelSelectionPolicy?.restricted == true)
+            await model.presentationModelCatalogRead(session: model.currentSessionSnapshot()).value
+            let total = await recorder.all().filter { $0.method == "models.list" }
+            #expect(total.count == 2)
+            #expect(total.allSatisfy { $0.params["sessionKey"]?.value as? String == "agent:reviewer:sample" })
+        })
+    }
+
+    @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
+        for changesSession in [false, true] {
+            let entered = AsyncTestGate()
+            let release = AsyncTestGate()
+            try await self.withSessionTransport(modelCatalog: {
+                entered.open()
+                await release.wait()
+                return #"{"models":[]}"#
+            }, { transport, recorder in
+                let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+                defer { model.detachTransport() }
+                let first = model.presentationModelCatalogRead(session: model.currentSessionSnapshot())
+                await entered.wait()
+                var session = model.currentSessionSnapshot()
+                if changesSession {
+                    session.key = "agent:reviewer:other"
+                } else {
+                    model.invalidateModelChoices()
+                }
+                let replacement = model.presentationModelCatalogRead(session: session)
+                release.open()
+                await first.value
+                await replacement.value
+                let requests = await recorder.all().filter { $0.method == "models.list" }
+                #expect(requests.map { $0.params["sessionKey"]?.value as? String } == [
+                    "agent:reviewer:sample", changesSession ? "agent:reviewer:other" : "agent:reviewer:sample",
+                ])
+            })
+        }
+    }
+
+    @Test @MainActor func pullRequestRevisitsReuseReadsUntilSummaryOrOwnerChanges() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:sample", transport: transport)
+            func pull(_ number: Int, state: String = "open") -> ChatActivityPullRequest {
+                let summary = OpenClawSessionPullRequestSnapshot.PullRequest(
+                    number: number, owner: "paper-trail", repo: "review-notes", branch: "sample", title: "Preview",
+                    url: "https://github.com/paper-trail/review-notes/pull/\(number)", state: state)
+                return ChatActivityPullRequest.list(.init(pullRequests: [summary]))[0]
+            }
+            let reader = model.pullRequestWatch.reader
+            for number in [148, 32, 32, 7, 148] {
+                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)?.value
+            }
+            let requests = await recorder.all()
+            #expect(requests.map(\.method) == Array(repeating: ["github.detail", "github.preview"], count: 3)
+                .flatMap(\.self))
+            #expect(requests.allSatisfy { $0.params["refresh"] == nil })
+            let merged = pull(148, state: "merged")
+            let changed = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
+            #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-18T12:00:00Z")
+            let joined = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
+            await changed?.value
+            await joined?.value
+            #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-19T12:00:00Z")
+            let refreshed = await recorder.all().dropFirst(requests.count)
+            #expect(refreshed.map(\.method) == ["github.detail", "github.preview"])
+            #expect(refreshed.allSatisfy { $0.params["refresh"]?.value as? Bool == true })
+
+            let stale = reader.load(
+                merged,
+                sessionKey: model.sessionKey,
+                transport: transport,
+                now: .now + .seconds(301))
+            #expect(stale != nil)
+            await stale?.value
+            let outstanding = reader.load(pull(9), sessionKey: model.sessionKey, transport: transport)
+            model.clearSessionOwnedState()
+            await outstanding?.value
+            #expect(reader.entries.isEmpty)
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)?.value
+            model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
+            model.resetSessionPullRequests()
+            #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)
+        }
+    }
+
+    @Test(.testWaitLimit, arguments: [true, false])
+    @MainActor func `incremental talk retains its own offscreen stream`(negotiated: Bool) async throws {
+        try await self.withSessionTransport(streamDeltas: negotiated) { transport, recorder in
+            let focus = "agent:main:visible"
+            let voice = "agent:main:watch"
+            try await transport.setActiveSessionKey(focus)
+            let talk = TalkModeManager(allowSimulatorCapture: true)
+            defer { talk.stop() }
+            talk.attachGateway(transport.gateway)
+            talk.updateMainSessionKey(voice)
+            talk.updateGatewayConnected(true)
+            await talk._debug_sendSpokenTurn("fixture")
+            await transport.releaseActiveSessionSubscription()
+            let requests = await recorder.all()
+                .filter { $0.method == "chat.send" || $0.method.hasPrefix("sessions.messages.") }
+            #expect(requests.map(\.method) == (negotiated
+                    ? [
+                        "sessions.messages.subscribe",
+                        "sessions.messages.subscribe",
+                        "chat.send",
+                        "sessions.messages.unsubscribe",
+                        "sessions.messages.unsubscribe",
+                    ]
+                    : ["sessions.messages.subscribe", "chat.send", "sessions.messages.unsubscribe"]))
+            #expect(requests.first?.params["key"]?.value as? String == focus)
+            #expect(requests.last?.params["key"]?.value as? String == focus)
+            let turn = try #require(requests.first { $0.method == "chat.send" })
+            #expect(turn.params["sessionKey"]?.value as? String == voice)
+            let observers = requests.filter { $0.params["key"]?.value as? String == voice }
+            let run = try #require(turn.params["idempotencyKey"]?.value as? String)
+            #expect(observers
+                .compactMap { $0.params["subscriptionId"]?.value as? String } == (negotiated ? [run, run] : []))
+        }
+    }
+
+    @Test func `active chat subscription moves and releases on the same socket`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:first")
+            try await transport.setActiveSessionKey("agent:reviewer:next")
+            await transport.releaseActiveSessionSubscription()
+            // The profile lookup for approval access is not a subscription request.
+            let requests = await recorder.all().filter { $0.method != "users.self" }
+            #expect(requests.map(\.method) == [
+                "sessions.messages.subscribe", "sessions.messages.subscribe",
+                "sessions.messages.unsubscribe", "sessions.messages.unsubscribe",
+            ])
+            #expect(requests.map { $0.params["key"]?.value as? String } == [
+                "agent:reviewer:first", "agent:reviewer:next", "agent:reviewer:first", "agent:reviewer:next",
+            ])
+        }
+    }
+
+    @Test @MainActor func `reconnecting subscribes only the active chat on the replacement socket`() async throws {
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        let active = "agent:reviewer:active"
+        try await self.withSessionTransport(gateway: gateway) { _, _ in
+            try await transport.setActiveSessionKey("agent:reviewer:retired")
+            try await transport.setActiveSessionKey(active)
+        }
+        try await self.withSessionTransport(gateway: gateway) { _, recorder in
+            try await transport.setActiveSessionKey(active)
+            try await transport.setActiveSessionKey(active)
+            let replay = await recorder.all().filter { $0.method != "users.self" }
+            #expect(replay.map(\.method) == ["sessions.messages.subscribe"])
+            #expect(replay.first?.params["key"]?.value as? String == active)
+        }
+    }
+
+    @Test func `shared chat stays subscribed until the last presentation releases it`() async throws {
+        try await self.withSessionTransport { original, recorder in
+            let shared = IOSChatMessageSubscriptions()
+            let first = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let other = IOSGatewayChatTransport(gateway: original.gateway, subscriptions: shared)
+            let key = "agent:reviewer:next"
+            try await first.setActiveSessionKey(key)
+            try await other.setActiveSessionKey(key)
+            await first.releaseActiveSessionSubscription()
+            let retained = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
+            #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
+            await other.releaseActiveSessionSubscription()
+            let released = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
+            #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
+            #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }
     }
 
@@ -431,6 +860,34 @@ struct IOSGatewayChatTransportTests {
         #expect(tools.first?.sessionDenied == true)
     }
 
+    @Test func connectorLabelsDistinguishPolicyFromDiscovery() {
+        func label(
+            _ id: String? = nil, server: String = "docs", listed: Bool = false,
+            auth: String? = nil, allowed: Bool = true, loaded: Bool = true) -> String
+        {
+            let notice = id.map { ToolsEffectiveNotice(
+                id: $0, severity: AnyCodable("info"), message: "fixture", servers: [server]) }
+            let catalog = ToolsEffectiveResult(
+                agentid: "main", profile: "default", groups: [], notices: notice.map { [$0] })
+            let status = IOSGatewayChatTransport.composerConnectorStatus(
+                server: "docs", catalog: loaded ? catalog : nil, hasTools: listed, auth: auth)
+            return OpenClawChatComposerConnector(name: "docs", baseEnabled: true, tools: [], status: status)
+                .listLabel(allowed: allowed)
+        }
+        #expect(label("mcp-not-yet-connected") == "Not connected yet")
+        #expect(label("mcp-not-yet-listed") == "Tools pending")
+        #expect(label("mcp-stale-catalog") == "Tools pending")
+        #expect(label(listed: true) == "Tools listed")
+        #expect(label("mcp-server-diagnostic:docs", listed: true) == "Failing")
+        #expect(label("mcp-server-diagnostic:other", server: "other", listed: true) == "Tools listed")
+        #expect(label(auth: "unauthenticated") == "Sign-in required")
+        #expect(label(listed: true, auth: "requires-authorization") == "Sign-in required")
+        #expect(label(auth: "pending-authorization") == "Sign-in pending")
+        #expect(label(auth: "authorized") == "No tools")
+        #expect(label(loaded: false) == "Allowed")
+        #expect(label(listed: true, allowed: false) == "Blocked")
+    }
+
     @Test func `model patch result decodes authoritative Luna thinking state`() throws {
         let data = Data(
             #"""
@@ -604,6 +1061,17 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `write-scoped operators can change thinking and fast mode but not tool details`() async throws {
+        try await self.withSessionTransport { transport, _ in
+            let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: nil)
+            // sessions.patch accepts thinkingLevel and fastMode with operator.write, as it does model;
+            // verboseLevel still needs operator.admin.
+            #expect(catalog.modelMutationAvailable)
+            #expect(catalog.effortMutationAvailable)
+            #expect(!catalog.verboseMutationAvailable)
+        }
+    }
+
     @Test func `advanced session creation forwards agent worktree and base ref`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let created = try await transport.createSession(
@@ -715,6 +1183,70 @@ struct IOSGatewayChatTransportTests {
                 #expect(requests.allSatisfy { $0.params["expectedMarkedUnreadAt"] == nil })
             }
             #expect(requests.dropFirst(2).allSatisfy { $0.params["unread"]?.value as? Bool == false })
+        }
+    }
+
+    @Test @MainActor func `source context refreshes after invalidation and retires with its physical route`() async throws {
+        let recorder = RequestRecorder()
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try await recorder.record(data)
+                let path = sendIndex == 1 ? "/first" : "/second"
+                socket.emitReceiveSuccess(.data(Data(
+                    #"{"type":"res","id":"\#(request.id)","ok":true,"payload":{"runtimeConfig":{"gateway":{"controlUi":{"basePath":"\#(path)","automaticallyFetchFavicons":false}}}}}"#
+                        .utf8)))
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect", methods: ["config.get"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = "source-resource-test"
+        let url = try #require(URL(string: "ws://source-resource-test.invalid"))
+        let config = GatewayConnectConfig(
+            url: url,
+            stableID: "source-resource-test",
+            token: nil,
+            bootstrapToken: nil,
+            password: nil,
+            nodeOptions: options)
+        let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: {
+            IOSMediaArtifactLoader.Connection(config: config, gatewayID: "source-resource-test", customHeaders: [:])
+        })
+        do {
+            try await gateway.connect(
+                url: url,
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            let route = try #require(await gateway.currentRoute())
+            let context = await loader.loadContext(ifCurrentRoute: route)
+            #expect(context?.basePath == "/first")
+            #expect(context?.automaticallyFetchFavicons == false)
+            #expect(await loader.loadContext(ifCurrentRoute: route) == context)
+            #expect(await recorder.all().count == 1)
+
+            await loader.invalidate()
+            #expect(await loader.loadContext(ifCurrentRoute: route)?.basePath == "/second")
+            await gateway.disconnect()
+            #expect(await loader.loadContext(ifCurrentRoute: route) == nil)
+            #expect(await loader.loadFavicon(host: "docs.example.com", ifCurrentRoute: route) == nil)
+            #expect(await recorder.all().map(\.method) == ["config.get", "config.get"])
+        } catch {
+            await gateway.disconnect()
+            throw error
         }
     }
 
@@ -1049,5 +1581,82 @@ struct LocalFixtureChatTransportTests {
             try await transport.listSessions(limit: nil, search: nil, archived: false).sessions.first)
         #expect(session.permissionMode == .workspace)
         #expect(session.toolOverrides == overrides)
+    }
+}
+
+extension IOSGatewayChatTransportTests {
+    @Test func `incremental history uses cursor and decodes delta envelope`() async throws {
+        let recorder = ProgressRequestRecorder()
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(
+                sendHook: { socket, message, sendIndex in
+                    guard sendIndex > 0 else { return }
+                    let data: Data = switch message {
+                    case let .data(value): value
+                    case let .string(value): Data(value.utf8)
+                    @unknown default: throw URLError(.cannotParseResponse)
+                    }
+                    let frame = try #require(JSONSerialization
+                        .jsonObject(with: data) as? [String: Any])
+                    let id = try #require(frame["id"] as? String)
+                    let params = try #require(frame["params"] as? [String: Any])
+                    #expect(frame["method"] as? String == "chat.history")
+                    try await recorder.append(JSONSerialization.data(withJSONObject: params))
+                    let payload = #"""
+                    {
+                      "kind":"delta","deltaCursor":"tip-2",
+                      "messages":[{"sessionKey":"agent:main:main","messageId":"m2",
+                        "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}],
+                      "sessionInfo":{"hasActiveRun":false}
+                    }
+                    """#
+                    socket
+                        .emitReceiveSuccess(
+                            .data(
+                                Data(
+                                    #"{"type":"res","id":"\#(id)","ok":true,"payload":\#(payload)}"#
+                                        .utf8)))
+                },
+                receiveHook: { socket, receiveIndex in
+                    if receiveIndex ==
+                        0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                    return .data(GatewayWebSocketTestSupport.connectOkData(
+                        id: socket.snapshotConnectRequestID() ?? "connect",
+                        methods: ["chat.history"]))
+                })
+        })
+        let gateway = GatewayNodeSession()
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://history-test.invalid")),
+                credentials: .init(),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socketSession),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(
+                    id: $0.id,
+                    ok: true) })
+            let transport = IOSGatewayChatTransport(
+                gateway: gateway,
+                globalAgentId: "main")
+            let payload = try await transport.requestHistory(
+                sessionKey: "main",
+                cursor: "tip-1")
+            #expect(payload.kind == "delta")
+            #expect(payload.deltaCursor == "tip-2")
+            #expect(payload.messages?.count == 1)
+            let data = try #require(await recorder.snapshot().first)
+            let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(params["cursor"] as? String == "tip-1")
+            #expect(params["maxBytes"] as? Int == 256 * 1024)
+            #expect(params["limit"] == nil)
+            await gateway.disconnect()
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
     }
 }

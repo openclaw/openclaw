@@ -4,6 +4,10 @@ run-name: "plugin-clawhub-release.yml [${{ inputs.release_tag || inputs.ref }}] 
 on:
   workflow_dispatch:
     inputs:
+      fast_track_request:
+        description: Fast-track exception request JSON; approval uses the npm-release environment
+        required: false
+        type: string
       publish_scope:
         description: Publish the selected plugins or all ClawHub-publishable plugins from the workflow ref
         required: true
@@ -76,10 +80,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.21.0"
+  NODE_VERSION: "24.22.1"
   CLAWHUB_REGISTRY: "https://clawhub.ai"
-  CLAWHUB_CLI_PACKAGE: "clawhub@0.23.3"
+  CLAWHUB_CLI_PACKAGE: "clawhub@0.27.0"
 
 jobs:
   preview_plugins_clawhub:
@@ -103,65 +108,37 @@ jobs:
       missing_trusted_publisher_matrix: ${{ steps.plan.outputs.missing_trusted_publisher_matrix }}
     steps:
       - name: Prepare Git owner
-        uses: openclaw/openclaw/.github/actions/git-owner@dd4528b6393e7d00063067a080ca7241b48ce475
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.ref }}
-          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
           filter: blob:none
 
       - name: Resolve checked-out ref
         id: ref
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          TARGET_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || '' }}
+          TARGET_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
           import os
           import re
-          import subprocess
           import sys
 
-          from ci_git_owner import GitFailure, git_output, run_git
+          from ci_git_owner import fetch, git_output
 
           workspace = os.environ["GITHUB_WORKSPACE"]
           release_tag = os.environ["RELEASE_TAG"]
-          target_ref = os.environ["TARGET_REF"]
           if any("-alpha." in value or "tideclaw/alpha/" in value for value in (
-              release_tag, target_ref, os.environ.get("GITHUB_REF", ""),
+              release_tag, os.environ["TARGET_REF"], os.environ["GITHUB_REF"],
           )):
               print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
               raise SystemExit(1)
-
-          def resolve(ref):
-              try:
-                  run_git(
-                      workspace,
-                      "rev-parse",
-                      "--verify",
-                      "--quiet",
-                      ref,
-                      stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL,
-                  )
-              except GitFailure:
-                  return None
-              return git_output(workspace, "rev-parse", ref).rstrip("\n")
-
-          run_git(
-              workspace,
-              "fetch",
-              "--no-tags",
-              "origin",
-              "+refs/heads/main:refs/remotes/origin/main",
-              "+refs/heads/release/*:refs/remotes/origin/release/*",
-              timeout=120,
-              reclaim_locks=True,
-          )
           if release_tag:
               if not re.fullmatch(
                   r"v[0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*((-beta\.[1-9][0-9]*)|(-[1-9][0-9]*))?",
@@ -169,23 +146,8 @@ jobs:
               ):
                   print(f"Invalid ClawHub release tag: {release_tag}", file=sys.stderr)
                   raise SystemExit(1)
-              run_git(
-                  workspace,
-                  "fetch",
-                  "--no-tags",
-                  "origin",
-                  f"+refs/tags/{release_tag}:refs/tags/{release_tag}",
-                  timeout=120,
-                  reclaim_locks=True,
-              )
-          if target_ref:
-              target_sha = resolve(f"{target_ref}^{{commit}}")
-              if target_sha is None:
-                  target_sha = resolve(f"origin/{target_ref}^{{commit}}")
-              if target_sha is None:
-                  print(f"Unable to resolve requested publish ref: {target_ref}", file=sys.stderr)
-                  raise SystemExit(1)
-              run_git(workspace, "checkout", "--detach", target_sha)
+              tag_ref = f"refs/tags/{release_tag}"
+              fetch(workspace, f"+{tag_ref}:{tag_ref}", blobless=True)
           head_sha = git_output(workspace, "rev-parse", "HEAD").rstrip("\n")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"sha={head_sha}\n")
@@ -229,7 +191,7 @@ jobs:
                   tag_sha = git_output(
                       os.environ["GITHUB_WORKSPACE"],
                       "rev-parse",
-                      f"{release_tag}^{{commit}}",
+                      f"refs/tags/{release_tag}^{{commit}}",
                   ).rstrip("\n")
               except GitFailure:
                   tag_sha = None
@@ -244,50 +206,6 @@ jobs:
           raise SystemExit(1)
           PYTHON
 
-      - name: Validate ref is on a trusted publish branch
-        env:
-          TRUSTED_PUBLISH_BRANCH: ${{ inputs.release_publish_branch || github.ref_name }}
-        run: |
-          set -euo pipefail
-          exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
-          import os
-          import re
-          import sys
-
-          from ci_git_owner import GitFailure, git_output, run_git
-
-          workspace = os.environ["GITHUB_WORKSPACE"]
-
-          def is_ancestor(ref):
-              try:
-                  run_git(workspace, "merge-base", "--is-ancestor", "HEAD", ref)
-                  return True
-              except GitFailure as error:
-                  if error.code == 1:
-                      return False
-                  raise
-
-          if "tideclaw/alpha/" in os.environ["TRUSTED_PUBLISH_BRANCH"]:
-              print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
-              raise SystemExit(1)
-
-          if is_ancestor("origin/main"):
-              raise SystemExit(0)
-          release_refs = git_output(
-              workspace,
-              "for-each-ref",
-              "--format=%(refname)",
-              "refs/remotes/origin/release",
-          ).splitlines()
-          if any(is_ancestor(ref) for ref in release_refs):
-              raise SystemExit(0)
-          print(
-              "Plugin ClawHub publishes must target a commit reachable from main or release/*.",
-              file=sys.stderr,
-          )
-          raise SystemExit(1)
-          PYTHON
-
       - name: Checkout trusted planning tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -295,6 +213,31 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .release-tooling
           fetch-depth: 1
+
+      - name: Validate ref is on a trusted publish branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.ref.outputs.sha }}
+          TRUSTED_PUBLISH_BRANCH: ${{ inputs.release_publish_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          exec python3 -I -S "$CI_GIT_OWNER" --policy - <<'PYTHON'
+          import os
+          import runpy
+          import sys
+
+          if "tideclaw/alpha/" in os.environ["TRUSTED_PUBLISH_BRANCH"]:
+              print("Alpha releases are retired; use a beta prerelease.", file=sys.stderr)
+              raise SystemExit(1)
+
+          branch_admission = runpy.run_path(".release-tooling/scripts/plugin-release-branch-admission.py")
+          if not branch_admission["is_on_release_branch"](os.environ["TARGET_SHA"]):
+              print(
+                  "Plugin ClawHub publishes must target a commit reachable from main or release/*.",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          PYTHON
 
       - name: Setup Node environment
         if: inputs.prepared_artifact == ''
@@ -306,7 +249,7 @@ jobs:
 
       - name: Setup Node for prepared planning
         if: inputs.prepared_artifact != ''
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -519,7 +462,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup supported Node runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -657,6 +600,14 @@ jobs:
           path: .release-tooling
           fetch-depth: 1
 
+      - name: Install trusted plugin tooling dependencies
+        if: inputs.prepared_artifact == ''
+        working-directory: .release-tooling
+        env:
+          CI: "true"
+        # Corepack reads this checkout's packageManager before pnpm processes arguments.
+        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
       - name: Pack ClawHub package artifact
         if: inputs.prepared_artifact == ''
         env:
@@ -667,12 +618,11 @@ jobs:
           PACKAGE_TAG: ${{ matrix.plugin.publishTag }}
           PACKAGE_DIR: ${{ matrix.plugin.packageDir }}
           OPENCLAW_CLAWHUB_PACK_OUTPUT_DIR: ${{ runner.temp }}/clawhub-package-artifact
-          PNPM_CONFIG_MODULES_DIR: ${{ github.workspace }}/node_modules
         run: bash .release-tooling/scripts/plugin-clawhub-publish.sh --pack "${PACKAGE_DIR}" --metadata-root .release-tooling
 
       - name: Setup Node for prepared promotion
         if: inputs.prepared_artifact != ''
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -682,6 +632,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREPARED_ARTIFACT: ${{ inputs.prepared_artifact }}
           PACKAGE_ENTRY: ${{ toJson(matrix.plugin) }}
+          TARGET_SHA: ${{ needs.preview_plugins_clawhub.outputs.ref_revision }}
+          PUBLISH_SCOPE: ${{ inputs.publish_scope }}
+          RELEASE_PLUGINS: ${{ inputs.plugins }}
         run: |
           set -euo pipefail
           printf '%s' "${PREPARED_ARTIFACT}" > "$RUNNER_TEMP/clawhub-prepared-descriptor.json"
@@ -707,7 +660,7 @@ jobs:
 
       - name: Retain verified ClawHub adoption
         if: matrix.plugin.alreadyPublished && (inputs.dry_run || inputs.prepared_artifact != '')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.plugin.artifactName }}-adoption
           path: ${{ runner.temp }}/clawhub-adoption.json
@@ -715,8 +668,9 @@ jobs:
           retention-days: 30
 
       - name: Upload ClawHub package artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          compression-level: 0
           name: ${{ matrix.plugin.artifactName }}
           path: ${{ runner.temp }}/clawhub-package-artifact/*.tgz
           if-no-files-found: error
@@ -739,12 +693,12 @@ jobs:
           sparse-checkout: scripts
           fetch-depth: 1
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Download prepared ClawHub packages
         if: needs.preview_plugins_clawhub.outputs.has_candidates == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: clawhub-package-*
           path: ${{ runner.temp }}/clawhub-prepared-packages
@@ -764,7 +718,7 @@ jobs:
             --directory "$RUNNER_TEMP/clawhub-prepared-packages" \
             --output "$RUNNER_TEMP/clawhub-prepared/prepared-clawhub.json"
       - name: Upload prepared ClawHub manifest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.seal.outputs.artifact_name }}
           path: ${{ runner.temp }}/clawhub-prepared/prepared-clawhub.json
@@ -788,11 +742,11 @@ jobs:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}
       - name: Setup Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Download exact packed transactions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: clawhub-package-*
           path: ${{ runner.temp }}/clawhub-transactions/packages
@@ -814,7 +768,7 @@ jobs:
             --directory "$RUNNER_TEMP/clawhub-transactions/packages" \
             --output "$RUNNER_TEMP/clawhub-transactions/transactions.json"
       - name: Upload exact transaction identity
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.seal.outputs.artifact_name }}
           path: ${{ runner.temp }}/clawhub-transactions/transactions.json
@@ -854,7 +808,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
       - name: Setup Node
         if: needs.validate_release_publish_approval.outputs.direct_recovery == 'true' || needs.validate_release_publish_approval.outputs.parent_approval == 'receipt'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Wait for the release parent's ClawHub authorization
@@ -865,6 +819,21 @@ jobs:
           RELEASE_PUBLISH_RUN_ATTEMPT: ${{ inputs.release_publish_run_attempt }}
           EXPECTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: node scripts/release-approval-receipt.mjs wait-clawhub-authorization
+      - name: Recheck original packed publication absence
+        if: inputs.prepared_artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_ARTIFACT: ${{ inputs.prepared_artifact }}
+          TARGET_SHA: ${{ needs.preview_plugins_clawhub.outputs.ref_revision }}
+          PUBLISH_SCOPE: ${{ inputs.publish_scope }}
+          RELEASE_PLUGINS: ${{ inputs.plugins }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PREPARED_ARTIFACT" > "$RUNNER_TEMP/clawhub-prepared-descriptor.json"
+          if jq -e '.kind == "openclaw-clawhub-original-packed"' "$RUNNER_TEMP/clawhub-prepared-descriptor.json" >/dev/null; then
+            node scripts/clawhub-prepared-artifact.mjs check-absent \
+              --descriptor "$RUNNER_TEMP/clawhub-prepared-descriptor.json"
+          fi
       - name: Write recovery environment approval receipt
         if: needs.validate_release_publish_approval.outputs.direct_recovery == 'true'
         env:
@@ -877,7 +846,7 @@ jobs:
           node scripts/clawhub-parent-authorization.mjs recovery-approval --output "$RUNNER_TEMP/openclaw-clawhub-recovery-approval/approval.json"
       - name: Upload recovery environment approval receipt
         if: needs.validate_release_publish_approval.outputs.direct_recovery == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openclaw-clawhub-recovery-approval-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openclaw-clawhub-recovery-approval/approval.json
@@ -893,7 +862,7 @@ jobs:
         approve_plugins_clawhub_release,
       ]
     if: always() && github.event_name == 'workflow_dispatch' && needs.preview_plugins_clawhub.outputs.has_publish_candidates == 'true' && needs.pack_plugins_clawhub_artifacts.result == 'success' && (inputs.dry_run == true || needs.approve_plugins_clawhub_release.result == 'success')
-    uses: openclaw/clawhub/.github/workflows/package-publish.yml@ef56b2cb287f0db5462b92dea8e4b63325d0341c # reviewed sealed receipt and final-effect proof contract
+    uses: openclaw/clawhub/.github/workflows/package-publish.yml@11f935929080ad9ff2fc539154b6521c1b85c123 # trusted publishing errors, sealed receipts, final-effect proof
     permissions:
       actions: read
       contents: read
@@ -937,14 +906,14 @@ jobs:
           persist-credentials: false
 
       - name: Download exact transaction roster
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: openclaw-clawhub-transactions-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/clawhub-recovery/transactions
 
       - name: Download package publication receipts
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "*-publish-json"
           path: ${{ runner.temp }}/clawhub-recovery/publications
@@ -962,7 +931,7 @@ jobs:
             "${publications[@]}"
 
       - name: Upload sealed recovery manifest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openclaw-clawhub-recovery-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/clawhub-recovery/manifest/recovery-manifest.json
@@ -970,4 +939,4 @@ jobs:
           retention-days: 30
 
   # Exact public artifact verification runs in plugin-clawhub-postpublish.yml
-  # after the authorizing parent succeeds. Waiting here would deadlock staging.
+  # after the authorizing parent becomes terminal. Waiting here deadlocks staging.

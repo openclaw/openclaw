@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import type { MediaKind } from "@openclaw/media-core/constants";
 import {
   asPositiveSafeInteger as parsePositiveInteger,
@@ -6,6 +5,12 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { openLocalFileSafely } from "../infra/fs-safe.js";
+import {
+  bindCommandStdinFile,
+  openCommandStdinFile,
+  type CommandStdinFile,
+} from "../process/command-stdin-file.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
 
 export type MediaProbeKind = Extract<MediaKind, "audio" | "video">;
@@ -28,23 +33,6 @@ export type PlaybackMediaProbeResult = MediaProbeResult & {
   videoSampleAspectRatio?: number;
   videoStreamIndex?: number;
 };
-
-type MediaProbeOptions = {
-  timeoutMs?: number;
-};
-
-type MediaFileProbeInput = {
-  filePath: string;
-  kind: MediaProbeKind;
-};
-
-type MediaProbeBatchOptions = {
-  budgetMs: number;
-  concurrency: number;
-  maxProbes: number;
-};
-
-type FfprobeSource = { stdinFileDescriptor: number } | { input: Buffer };
 
 function parseDurationMs(value: unknown): number | undefined {
   if (typeof value !== "number" && typeof value !== "string") {
@@ -144,11 +132,11 @@ function isMissingFdProtocolError(error: unknown): boolean {
 }
 
 async function probeMediaSource(
-  source: FfprobeSource,
+  source: { stdinFile: CommandStdinFile } | { input: Buffer },
   kind: MediaProbeKind,
-  options: MediaProbeOptions = {},
+  { timeoutMs, inputFormat }: { timeoutMs?: number; inputFormat?: "matroska" | "mov" } = {},
 ): Promise<PlaybackMediaProbeResult | null> {
-  const isFileDescriptor = "stdinFileDescriptor" in source;
+  const isFileDescriptor = "stdinFile" in source;
   const runProbe = async (protocol: "fd" | "pipe") =>
     await runFfprobe(
       [
@@ -160,10 +148,11 @@ async function probeMediaSource(
         "format=duration:stream=index,codec_type,codec_name,profile,pix_fmt,duration,width,height,sample_aspect_ratio:stream_disposition=default,attached_pic:stream_side_data=rotation",
         "-of",
         "json",
+        ...(inputFormat ? ["-f", inputFormat] : []),
         ...(protocol === "fd" ? ["-fd", "0"] : []),
         protocol === "fd" ? "fd:" : "pipe:0",
       ],
-      { ...source, ...options },
+      { ...source, timeoutMs },
     );
   try {
     const stdout = await runProbe(isFileDescriptor ? "fd" : "pipe");
@@ -202,30 +191,17 @@ export function toMediaProbeResult(result: PlaybackMediaProbeResult | null): Med
   };
 }
 
-/** Probes a local audio or video file; every failure degrades to absent fields. */
-async function probeMediaFile(
-  filePath: string,
-  kind: MediaProbeKind,
-  options: MediaProbeOptions = {},
-): Promise<MediaProbeResult> {
-  try {
-    const handle = await fs.open(filePath, "r");
-    try {
-      return toMediaProbeResult(
-        await probeMediaSource({ stdinFileDescriptor: handle.fd }, kind, options),
-      );
-    } finally {
-      await handle.close().catch(() => {});
-    }
-  } catch {
-    return {};
-  }
-}
-
 /** Probes a bounded batch under one elapsed-time budget, unaffected by wall-clock steps. */
 export async function probeMediaFilesWithinBudget(
-  inputs: readonly MediaFileProbeInput[],
-  options: MediaProbeBatchOptions,
+  inputs: readonly {
+    filePath: string;
+    kind: MediaProbeKind;
+  }[],
+  options: {
+    budgetMs: number;
+    concurrency: number;
+    maxProbes: number;
+  },
 ): Promise<MediaProbeResult[]> {
   const results: MediaProbeResult[] = inputs.map(() => ({}));
   const deadlineMs = performance.now() + options.budgetMs;
@@ -238,7 +214,16 @@ export async function probeMediaFilesWithinBudget(
     const batchEnd = Math.min(offset + options.concurrency, probeCount);
     const batch = inputs.slice(offset, batchEnd);
     const batchResults = await Promise.all(
-      batch.map((input) => probeMediaFile(input.filePath, input.kind, { timeoutMs })),
+      batch.map(async ({ filePath, kind }) => {
+        try {
+          await using input = await openCommandStdinFile(filePath);
+          return toMediaProbeResult(
+            await probeMediaSource({ stdinFile: input.stdinFile }, kind, { timeoutMs }),
+          );
+        } catch {
+          return {};
+        }
+      }),
     );
     for (const [batchIndex, metadata] of batchResults.entries()) {
       results[offset + batchIndex] = metadata;
@@ -248,11 +233,29 @@ export async function probeMediaFilesWithinBudget(
 }
 
 /** Probes duration and first-stream codecs from an already validated local descriptor. */
-export async function probePlaybackMediaFileDescriptor(
-  fd: number,
+export async function probePlaybackMediaFile(
+  stdinFile: CommandStdinFile,
   kind: MediaProbeKind,
 ): Promise<PlaybackMediaProbeResult | null> {
-  return await probeMediaSource({ stdinFileDescriptor: fd }, kind);
+  return await probeMediaSource({ stdinFile }, kind);
+}
+
+export async function probeAudioContainerMime(
+  filePath: string,
+  containerMime: "video/webm" | "video/mp4",
+): Promise<"audio/webm" | "audio/mp4" | undefined> {
+  await using opened = await openLocalFileSafely({ filePath }).catch(() => null);
+  if (!opened) {
+    return undefined;
+  }
+  const streams = await probeMediaSource({ stdinFile: bindCommandStdinFile(opened) }, "audio", {
+    inputFormat: containerMime === "video/webm" ? "matroska" : "mov",
+  });
+  return streams?.audioStreamIndex !== undefined && streams.videoStreamIndex === undefined
+    ? containerMime === "video/webm"
+      ? "audio/webm"
+      : "audio/mp4"
+    : undefined;
 }
 
 type VideoDimensions = {

@@ -1,0 +1,173 @@
+import { Show, onSettled, createMemo, createSignal, lazy } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
+import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
+import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
+import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
+import {
+  animateDetailsDesktopEntrance,
+  ChatDetailsDesktopSection,
+} from "./chat-details-desktop-section.tsx";
+import "./chat-details-environment-desktop.css";
+import {
+  detailsEnvironmentChanges,
+  detailsEnvironmentLive,
+  detailsEnvironmentWork,
+  hasEnvironmentTextChanges,
+} from "./chat-details-environment-data.ts";
+import type { ChatDetailsEnvironmentDesktopProps } from "./chat-details-types.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { createChatEnvironmentPlacement } from "./chat-pane-placement.tsx";
+
+registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatDetailsEnglish);
+
+const ChatDetailsEnvironmentBody = lazy(loadChatDetailsEnvironmentBody, {
+  export: "ChatDetailsEnvironmentBody",
+});
+// Prepare the lazy binding before Desktop measures its expanded sections.
+void ChatDetailsEnvironmentBody.preload().catch(() => undefined);
+
+export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps) {
+  const workspace = () => props.details.detailsWorkspace;
+  const [localExpanded, setLocalExpanded] = createSignal(true);
+  const expanded = () => props.expanded ?? localExpanded();
+  const visible = createDocumentVisibility();
+  const { placement, machine, host } = createChatEnvironmentPlacement(
+    () => props.details.selectedSession,
+    () => props.placement,
+  );
+  const summaryHost = () => (machine()?.placementState === "active" ? host() : undefined);
+  const connection = () => {
+    const current = machine();
+    // Cloud placements do not carry the device-only runner status. Match the native machine view.
+    return current?.placementState === "active"
+      ? current.deviceOffline
+        ? "offline"
+        : "available"
+      : undefined;
+  };
+  function MachineIcon() {
+    return (
+      <span class="chat-environment-desktop__machine-icon" data-connection={connection()}>
+        <Icon name={machine()?.machineIcon === "cloud" ? "server" : "monitor"} />
+        <Show when={connection()}>
+          <i aria-hidden="true" />
+        </Show>
+      </span>
+    );
+  }
+  const changes = () => detailsEnvironmentChanges(props.uncommitted);
+  const work = () => detailsEnvironmentWork(props.work);
+  const live = createMemo(() => detailsEnvironmentLive(props.details, work()?.branch?.branch));
+  const facts = () =>
+    (!props.details.sessionFactsReady && props.details.cachedDetails?.environment) || live();
+  const branchName = () => facts().branch;
+  const receipt = createMemo(() =>
+    props.details.sessionFactsReady && props.details.onDetailsSnapshot
+      ? { environment: live(), write: props.details.onDetailsSnapshot }
+      : undefined,
+  );
+  const diff = () => {
+    const result = work()?.branch ?? changes();
+    return result && hasEnvironmentTextChanges(result) ? result : undefined;
+  };
+  const hasContent = createMemo(() =>
+    Boolean(props.placement || host() || branchName() || work() || facts().worktree || changes()),
+  );
+  // Capture cache availability before the first asynchronous arrival.
+  const [initiallyEmpty] = createSignal<boolean>((previous) => previous ?? !hasContent());
+  // Empty sections must keep reading even when the saved disclosure choice is closed.
+  const requestUncommitted = createMemo(() =>
+    (props.observing ?? props.presented) && visible() && (expanded() || !hasContent())
+      ? props.onRequestUncommitted
+      : undefined,
+  );
+  return [
+    <Show when={receipt()} keyed>
+      {(value) => {
+        onSettled(() => value.write({ environment: value.environment }));
+        return null;
+      }}
+    </Show>,
+    <Show when={requestUncommitted()} keyed>
+      {(request) => {
+        onSettled(request);
+        return null;
+      }}
+    </Show>,
+    <Show when={hasContent()}>
+      {(_available) => {
+        let shell!: HTMLDivElement;
+        const content = (
+          <div ref={(element) => (shell = element)} class="chat-details-desktop-environment">
+            <ChatDetailsDesktopSection
+              section="environment"
+              title={t("chat.sessionDetails.environment")}
+              expanded={expanded()}
+              presented={props.presented}
+              animateContentResize
+              onExpandedChange={(next) => {
+                if (props.expanded === undefined) {
+                  setLocalExpanded(next);
+                }
+                props.onExpandedChange?.(next);
+              }}
+              metadata={
+                <Show when={!expanded()}>
+                  <span class="chat-environment-desktop__summary">
+                    <Show
+                      when={summaryHost()}
+                      fallback={
+                        <Show when={workspace()?.branch}>
+                          {(branch) => {
+                            const overflow = useScrollState(true, false);
+                            return (
+                              <span ref={overflow} class="chat-environment-desktop__branch">
+                                {branch()}
+                              </span>
+                            );
+                          }}
+                        </Show>
+                      }
+                    >
+                      <MachineIcon />
+                      <span ref={createTextOverflow(summaryHost)} title={summaryHost()}>
+                        {summaryHost()}
+                      </span>
+                    </Show>
+                  </span>
+                </Show>
+              }
+            >
+              <ChatLazyBoundary>
+                <ChatDetailsEnvironmentBody
+                  {...props}
+                  placement={placement}
+                  expanded={expanded()}
+                  machineMenu={Boolean(props.placement)}
+                  host={host()}
+                  branchName={branchName()}
+                  worktree={facts().worktree}
+                  work={work()}
+                  fallbackWork={props.work}
+                  diff={diff()}
+                  changes={changes()}
+                  renderMachineIcon={() => <MachineIcon />}
+                />
+              </ChatLazyBoundary>
+            </ChatDetailsDesktopSection>
+          </div>
+        );
+        // The disclosure must restore its initial body before measuring the whole entrance.
+        onSettled(() =>
+          initiallyEmpty() && props.presented ? animateDetailsDesktopEntrance(shell) : undefined,
+        );
+        return content;
+      }}
+    </Show>,
+  ];
+}

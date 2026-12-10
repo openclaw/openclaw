@@ -1,21 +1,18 @@
+import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../infra/errors.js";
-import type {
-  CliBackendParseJsonlEvent,
-  CliBackendParsedJsonlEvent,
-} from "../plugins/cli-backend.types.js";
+import type { CliBackendParseJsonlEvent } from "../plugins/cli-backend.types.js";
+import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
+  CliPreToolText,
   CliUsage,
 } from "./cli-output-contracts.js";
-import { normalizeClaudeCliStreamJsonRecord } from "./cli-output-echoed-binary.js";
-import type { CliEventProjectionState } from "./cli-output-events.js";
+import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
   createLeadingTaggedReasoningRouter,
-  createThinkingTracker,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
   dispatchClaudeCliThinking,
@@ -25,7 +22,9 @@ import {
   projectCliTaggedReasoning,
 } from "./cli-output-events.js";
 import * as cliOutputLifecycle from "./cli-output-lifecycle.js";
+import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
+  claudeSnapshotEndsAtTool,
   decodeCliRecords,
   isClaudeStreamJsonDialect,
   isClaudeSyntheticNoResponse,
@@ -40,18 +39,19 @@ import {
   preferGeminiCliStreamJsonError,
   readClaudeAttributedSubagentProgressId,
   preferStreamedClaudeTextOverResult,
-  readCliUsage,
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
-import { appendCliResultText } from "./cli-output-results.js";
+import { appendCliResultText, recordItemText, withCliRawFinalText } from "./cli-output-results.js";
 import {
+  chargeClaudeStreamJsonLine,
   CLI_STREAM_JSON_OUTPUT_LIMITS,
   frameBoundedCliJsonlChunk,
   streamJsonOutputLimitErrorText,
 } from "./cli-output-stream-limits.js";
-export const CLI_STREAM_JSON_MISSING_RESULT_ERROR =
-  "CLI stream-json output ended without a result event.";
+import { resolveCliStreamOutput } from "./cli-output-stream-output.js";
+import { createCliUsageObserver } from "./cli-output-usage.js";
+export { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
 const CLAUDE_SYNTHETIC_NO_RESPONSE_ERROR = "Claude CLI returned a synthetic no-response result.";
 
 export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOptions) {
@@ -61,12 +61,23 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
+  // Raw Claude text after the last completed native text record; an interruption can cut it off.
+  let pendingNativeText: string | undefined;
+  const nativeReplies = createClaudeNativeReplies(
+    params,
+    () => assistantText.length + pendingClaudeText.length,
+  );
   let pendingMessageSeparator = false;
   let currentMessageStart = 0;
+  let coveredThrough = 0;
+  let preToolText: CliPreToolText[] | undefined;
   let segmentStart = 0;
   // Streamed text from this offset on is still a candidate to outrank the
   // result envelope; every non-tool boundary or interim result restarts it.
   let preserveFrom = 0;
+  // Commentary-buffered text skips emitClaudeVisibleText's boundary handling;
+  // this diagnostics-only offset marks where its current message starts.
+  let flushedMessageStart = 0;
   let sawToolUseSinceText = false;
   let currentMessageHadToolUse = false;
   let previousMessageHadToolUse = false;
@@ -74,11 +85,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let resumeCheckpointId: string | undefined;
   let usage: CliUsage | undefined;
   let diagnosticUsage: CliUsage | undefined;
+  const observeUsage = createCliUsageObserver(params);
   let output: CliOutput | null = null;
   let parseErrorText = "";
   let rawChars = 0;
   let rawLines = 0;
+  let countedClaudeFrames = 0;
   const texts: string[] = [];
+  // The last item text is the final message only until a later message or tool
+  // call begins; boundary flags set before that text must not blank it.
+  let finalItemText: string | undefined;
   let sawCustomJsonlEvent = false;
   let sawGeminiStructuredOutput = false;
   let sawTerminalResult = false;
@@ -86,11 +102,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const toolTracker = createToolUseTracker();
   const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
   // Classification is keyed on consumer presence so reclassified pre-tool text
-  // always has a destination; a separate enable flag let it be dropped (#92092).
+  // always has a destination; a separate enable flag let it be dropped.
   const classifyClaudeCommentary =
     Boolean(params.onCommentaryText) && supportsCliJsonlToolEvents(params);
-  const thinkingTracker = createThinkingTracker();
+  const thinkingTracker: ThinkingTracker = {
+    streamedByIndex: new Map(),
+    highestStreamedIndex: Number.NEGATIVE_INFINITY,
+    emittedText: "",
+    nextSyntheticBlockIndex: 0,
+    progressTokens: 0,
+  };
   const claudeStreamJson = isClaudeStreamJsonDialect(params);
+  const trackMissingText = claudeStreamJson && params.onNativeReply && !classifyClaudeCommentary;
   let taggedReasoningRouter = createLeadingTaggedReasoningRouter();
   let currentTaggedReasoningText = "";
 
@@ -99,24 +122,34 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     params.onAssistantDelta({ text: assistantText, delta, sessionId, usage });
   };
 
-  const flushPendingClaudeAssistantText = () => {
+  const flushPendingClaudeText = (kind: "assistant" | "commentary") => {
     if (!pendingClaudeText) {
       return;
     }
-    const delta = pendingClaudeText;
+    const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     pendingClaudeText = "";
-    appendAssistantText(delta);
+    if (kind === "assistant") {
+      // A flushed assistant segment after a boundary starts a fresh
+      // final-message segment; commentary routing never touches it.
+      if (pendingMessageSeparator || sawToolUseSinceText) {
+        flushedMessageStart = assistantText.length;
+      }
+      pendingMessageSeparator = false;
+      sawToolUseSinceText = false;
+      appendAssistantText(text);
+    } else {
+      nativeReplies.flushCommentary(assistantText.length);
+      if (text) {
+        params.onCommentaryText?.(text);
+      }
+    }
   };
 
-  const flushPendingClaudeCommentaryText = () => {
-    if (!pendingClaudeText) {
-      return;
-    }
-    const text = pendingClaudeText.trim();
-    pendingClaudeText = "";
-    if (text) {
-      params.onCommentaryText?.(text);
-    }
+  const beginToolSegment = () => {
+    sawToolUseSinceText = true;
+    finalItemText = undefined;
+    currentMessageHadToolUse = true;
+    flushPendingClaudeText("commentary");
   };
 
   const emitClaudeVisibleText = (delta: string) => {
@@ -174,32 +207,28 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
+    finalItemText = undefined;
     previousMessageHadToolUse = currentMessageHadToolUse;
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
   };
 
-  const handleCustomJsonlEvent = (event: CliBackendParsedJsonlEvent) => {
-    const state: CliEventProjectionState = {
-      assistantText,
-      customThinkingText,
-      sessionId,
-      usage,
-      output,
-      sawCustomJsonlEvent,
-    };
-    projectCliBackendEvent({
-      ...params,
-      event,
-      state,
-      texts,
-      toolTracker,
-    });
-    ({ assistantText, customThinkingText, sessionId, usage, output, sawCustomJsonlEvent } = state);
-  };
+  // Diagnostics need the model's final message alone; `text` stays the
+  // cumulative delivery reply. The final message is the last streamed segment,
+  // empty when a new message began or a tool call followed its last text.
+  const finalStreamedMessageText = () =>
+    finalItemText?.trim() ??
+    (pendingMessageSeparator || sawToolUseSinceText
+      ? ""
+      : assistantText.slice(Math.max(currentMessageStart, flushedMessageStart)).trim());
 
-  const accountClaudeJsonlLine = (lineChars: number): boolean => {
+  const accountClaudeJsonlLine = (lineChars: number, countsFrame = false): boolean => {
+    if (countsFrame && ++countedClaudeFrames > outputLimits.maxTurnLines) {
+      parseErrorText = streamJsonOutputLimitErrorText("lines", outputLimits.maxTurnLines);
+      lineBuffer.pending = "";
+      return false;
+    }
     rawChars += lineChars + 1;
     if (rawChars <= outputLimits.maxTurnRawChars) {
       return true;
@@ -213,7 +242,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     const parsedSessionId = pickCliSessionId(parsed, params.backend);
     if (parsedSessionId && parsedSessionId !== sessionId) {
       sessionId = parsedSessionId;
-      params.onSessionId?.(parsedSessionId);
+      // A rejected Claude launch reports an ID for diagnostics without creating a transcript.
+      const rejectedBeforeFirstTurn =
+        claudeStreamJson &&
+        parsed.type === "result" &&
+        parsed.is_error === true &&
+        parsed.num_turns === 0;
+      if (!rejectedBeforeFirstTurn) {
+        params.onSessionId?.(parsedSessionId);
+      }
     }
   };
 
@@ -223,6 +260,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       backendId: params.providerId,
       backend: params.backend,
       parse: params.parseJsonlLifecycleEvent,
+      observe: params.onJsonlLine,
     });
     if (lifecycle) {
       if ("errorText" in lifecycle) {
@@ -266,9 +304,48 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (event.kind === "result") {
         sawTerminalResult = true;
       }
-      handleCustomJsonlEvent(event);
+      const previousOutput = output;
+      const state: CliEventProjectionState = {
+        assistantText,
+        customThinkingText,
+        sessionId,
+        usage,
+        output,
+        sawCustomJsonlEvent,
+      };
+      projectCliBackendEvent({
+        ...params,
+        event,
+        state,
+        texts,
+        toolTracker,
+      });
+      ({ assistantText, customThinkingText, sessionId, usage, output, sawCustomJsonlEvent } =
+        state);
+      // Custom events carry no message boundaries: a tool start begins the next
+      // final-message segment, so pre-tool narration is never the final message.
+      if (event.kind === "toolStart") {
+        currentMessageStart = assistantText.length;
+      } else if (event.kind === "result" && output && !output.errorText) {
+        // A metadata-only result keeps the earlier result's final message.
+        const prior = previousOutput?.rawFinalText ?? previousOutput?.text.trim();
+        const finalText = event.text?.trim() || (prior ?? finalStreamedMessageText());
+        output = withCliRawFinalText(output, finalText);
+      }
     }
     return true;
+  };
+
+  // Committed or rejected text cannot join the next reply through a tool split.
+  const resetReplySegment = () => {
+    nativeReplies.start(undefined);
+    segmentStart = assistantText.length;
+    currentMessageStart = segmentStart;
+    preserveFrom = segmentStart;
+    pendingMessageSeparator = false;
+    sawToolUseSinceText = false;
+    currentMessageHadToolUse = false;
+    previousMessageHadToolUse = false;
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
@@ -286,7 +363,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       !isClaudeSubagentRecord(parsed)
     ) {
       try {
-        params.onNativeTools?.(parsed.tools);
+        params.onNativeTools?.(parsed.tools, pickCliSessionId(parsed, params.backend));
       } catch (error) {
         parseErrorText = truncateUtf16Safe(formatErrorMessage(error), 500);
         return;
@@ -299,37 +376,38 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     ) {
       sawTerminalResult = true;
     }
+    let nativeSource: string | false = false;
     observeSessionId(parsed);
-    const nextUsage = readCliUsage(parsed);
-    const isClaudeTerminalResult = claudeStreamJson && parsed.type === "result";
-    if (isClaudeTerminalResult && nextUsage && usage) {
-      diagnosticUsage = nextUsage;
-    }
-    if (nextUsage) {
-      params.onUsage?.(nextUsage, isClaudeTerminalResult);
-    }
-    const shouldUseUsage =
-      !supportsCliJsonlToolEvents(params) || parsed.type !== "result" || !usage;
-    if (shouldUseUsage) {
-      usage = nextUsage ?? usage;
-    }
+    ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     if (
       parsed.type === "assistant" &&
       isRecord(parsed.message) &&
       !isClaudeSubagentRecord(parsed)
     ) {
       if (claudeStreamJson) {
-        const messageId = typeof parsed.message.id === "string" ? parsed.message.id : undefined;
-        if (messageId && messageId !== currentClaudeMessageId) {
-          // A stream delta can precede the first identified snapshot for the same message.
-          if (currentClaudeMessageId === undefined) {
-            currentClaudeMessageId = messageId;
-          } else {
-            beginClaudeMessage(messageId);
-          }
+        // The failed result repeats this diagnostic. Keep it out of live and mirrored replies.
+        if (parsed.error === "authentication_failed") {
+          params.onAssistantMessage?.(parsed.message);
+          return;
         }
+        const messageId = typeof parsed.message.id === "string" ? parsed.message.id : undefined;
+        if (messageId && currentClaudeMessageId && messageId !== currentClaudeMessageId) {
+          beginClaudeMessage(messageId);
+        }
+        // A first snapshot can name the message whose deltas have already arrived.
+        currentClaudeMessageId ??= messageId;
       }
-      resumeCheckpointId = pickCliResumeCheckpointId({ ...params, parsed }) ?? resumeCheckpointId;
+      const nativeId = pickCliResumeCheckpointId({ ...params, parsed });
+      resumeCheckpointId = nativeId ?? resumeCheckpointId;
+      nativeSource = nativeReplies.record(
+        parsed,
+        sessionId,
+        nativeId,
+        preToolText || output?.preToolText ? rawLines : undefined,
+      );
+      if (nativeSource) {
+        pendingNativeText = "";
+      }
       params.onAssistantMessage?.(parsed.message);
       if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {
         sawClaudeSyntheticNoResponse = true;
@@ -343,6 +421,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       (parsed.type === "tool_use" || parsed.type === "tool_result" || parsed.type === "result")
     ) {
       sawGeminiStructuredOutput = true;
+      // A Gemini tool call ends the message before it, like a tool_use block.
+      sawToolUseSinceText ||= parsed.type === "tool_use";
     }
     if (geminiErrorText) {
       output = {
@@ -354,14 +434,28 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
 
-    if (parsed.type === "result") {
+    const stopHook = claudeStreamJson ? nativeReplies.observe(parsed) : undefined;
+    if (parsed.type === "result" || stopHook) {
       finishTaggedReasoningMessage();
       if (classifyClaudeCommentary) {
-        flushPendingClaudeAssistantText();
+        flushPendingClaudeText("assistant");
       }
     }
 
-    let result = parseClaudeCliJsonlResult({
+    if (stopHook === "refused") {
+      assistantText = nativeReplies.reject(assistantText);
+      coveredThrough = Math.min(coveredThrough, assistantText.length);
+      const retained = preToolText?.filter((part) => part.offset < assistantText.length);
+      preToolText = retained?.length ? retained : undefined;
+      params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
+      resumeCheckpointId = undefined;
+      pendingNativeText = "";
+    }
+    if (stopHook) {
+      resetReplySegment();
+    }
+
+    const result = parseClaudeCliJsonlResult({
       backend: params.backend,
       providerId: params.providerId,
       parsed,
@@ -369,6 +463,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       usage,
     });
     if (result) {
+      // A result settles its streamed text; only a turn cut off before one leaves a tail.
+      pendingNativeText &&= "";
       // A stopped turn is only a failure when nothing was delivered; text
       // streamed before the stop is still the reply, so this one defers until
       // the resolved text below is known.
@@ -376,10 +472,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         result.terminalFailure?.reason === "turn_stopped" ? result.terminalFailure : undefined;
       const stoppedTurnErrorText = stoppedTurn ? (result.errorText ?? "") : "";
       if (stoppedTurn) {
-        const delivered = { ...result };
-        delete delivered.errorText;
-        delete delivered.terminalFailure;
-        result = delivered;
+        delete result.errorText;
+        delete result.terminalFailure;
       } else if (result.errorText) {
         output = result;
         return;
@@ -399,7 +493,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               onVisibleText: emitClaudeVisibleText,
             });
           }
-          result = { ...result, text: taggedResult.visibleText.trim() };
+          result.text = taggedResult.visibleText.trim();
         }
       }
       // Empty terminal result can follow already-streamed text; keep that text.
@@ -408,27 +502,60 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const keepStreamed = preferStreamedClaudeTextOverResult({
         streamedText: preservedCandidate,
         finalMessageText: assistantText.slice(currentMessageStart).trim(),
-        resultText: result.text,
+        resultText: result.text.trim(),
       });
       const nextText = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
       const { text, textParts, completedText } = appendCliResultText(output, nextText);
+      const accepted =
+        completedText && preToolText?.length
+          ? [...(output?.preToolText ?? [])]
+          : output?.preToolText;
+      if (completedText && preToolText && accepted) {
+        const streamEnd = assistantText.trimEnd().length;
+        const start = streamEnd - completedText.length;
+        if (start >= segmentStart && assistantText.startsWith(completedText, start)) {
+          const partStart = text.length + textParts.length - 1 - completedText.length;
+          for (const part of preToolText) {
+            const relative = Math.max(0, part.offset - start);
+            const visible = part.text.slice(Math.max(0, start - part.offset));
+            if (visible && completedText.startsWith(visible, relative)) {
+              accepted.push({ ...part, offset: partStart + relative, text: visible });
+            }
+          }
+        }
+      }
+      preToolText = undefined;
       const syntheticNoResponse =
         sawClaudeSyntheticNoResponse &&
         parsed.subtype === "success" &&
         !text &&
         toolTracker.pendingByIndex.size === 0 &&
-        toolTracker.startedIds.size === 0 &&
+        toolTracker.startedTools.size === 0 &&
         toolTracker.resultDeliveredIds.size === 0;
+      // The result envelope carries the final message when present.
+      const finalMessageText = result.text || finalStreamedMessageText();
+      // A held part is an answer only when its own final message is visible;
+      // otherwise it holds narration before a tool call or a silent reply.
+      const answerTextParts = [
+        ...(output?.answerTextParts ?? []),
+        ...(parsed.openclaw_interim_result === true &&
+        completedText &&
+        prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply.disposition ===
+          "visible"
+          ? [textParts.length - 1]
+          : []),
+      ];
       output = {
         ...result,
         text,
+        ...(accepted?.length && { preToolText: accepted }),
         ...((textParts.length > 1 ||
           output?.textParts ||
           parsed.openclaw_interim_result === true) &&
         !(stoppedTurn && !nextText)
-          ? { textParts }
+          ? { textParts, ...(answerTextParts.length ? { answerTextParts } : {}) }
           : {}),
         ...(syntheticNoResponse
           ? {
@@ -446,6 +573,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
+      output = withCliRawFinalText(output, finalMessageText);
       if (
         parsed.openclaw_interim_result === true &&
         completedText &&
@@ -456,23 +584,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       // An interim result commits its segment. Rebase boundary state so later
       // text is judged on its own, while delta snapshots stay cumulative.
-      segmentStart = assistantText.length;
-      currentMessageStart = segmentStart;
-      preserveFrom = segmentStart;
-      pendingMessageSeparator = false;
-      sawToolUseSinceText = false;
-      currentMessageHadToolUse = false;
-      previousMessageHadToolUse = false;
+      resetReplySegment();
       return;
     }
 
-    const item = isRecord(parsed.item) ? parsed.item : null;
-    if (item && typeof item.text === "string") {
-      const type = normalizeLowercaseStringOrEmpty(item.type);
-      if (!type || type.includes("message")) {
-        texts.push(item.text);
-      }
-    }
+    finalItemText = recordItemText(parsed, texts, finalItemText);
 
     if (parsed.type === "stream_event" && isRecord(parsed.event)) {
       const evt = parsed.event;
@@ -490,15 +606,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         isRecord(evt.content_block) &&
         isClaudeToolUseBlockType(evt.content_block.type);
       if (isToolUseBlockStart) {
-        sawToolUseSinceText = true;
-        currentMessageHadToolUse = true;
-      }
-      if (classifyClaudeCommentary) {
-        if (isToolUseBlockStart) {
-          flushPendingClaudeCommentaryText();
-        } else if (evt.type === "content_block_start" || evt.type === "message_stop") {
-          flushPendingClaudeAssistantText();
-        }
+        beginToolSegment();
+      } else if (
+        classifyClaudeCommentary &&
+        (evt.type === "content_block_start" || evt.type === "message_stop")
+      ) {
+        flushPendingClaudeText("assistant");
       }
     }
 
@@ -522,9 +635,27 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (delta) {
       currentClaudeMessageText = `${currentClaudeMessageText}${delta}`;
       if (claudeStreamJson) {
+        // A snapshot's own text belongs to its native record; only stream deltas can be cut off.
+        if (parsed.type === "stream_event") {
+          pendingNativeText = pendingNativeText?.concat(delta);
+        }
         routeTaggedReasoningDeltas(taggedReasoningRouter.push(delta));
+        if (parsed.type === "stream_event") {
+          return;
+        }
       } else {
         emitClaudeVisibleText(delta);
+      }
+    }
+
+    if (trackMissingText && nativeSource && currentClaudeMessageText) {
+      if (nativeSource === currentClaudeMessageText) {
+        coveredThrough = assistantText.length;
+      } else {
+        const start = Math.max(currentMessageStart, coveredThrough);
+        if (assistantText.startsWith(nativeSource, start)) {
+          coveredThrough = start + nativeSource.length;
+        }
       }
     }
 
@@ -538,48 +669,79 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         onToolResult: params.onToolResult,
       });
     }
-    if (claudeStreamJson || params.onToolUseStart || params.onToolResult) {
-      const onToolUseStart =
-        claudeStreamJson && parsed.type === "assistant"
-          ? (tool: Parameters<NonNullable<typeof params.onToolUseStart>>[0]) => {
-              sawToolUseSinceText = true;
-              currentMessageHadToolUse = true;
-              if (classifyClaudeCommentary) {
-                flushPendingClaudeCommentaryText();
-              }
-              params.onToolUseStart?.(tool);
-            }
-          : params.onToolUseStart;
+    if (
+      claudeStreamJson ||
+      params.onToolUseStart ||
+      params.onToolInputDelta ||
+      params.onToolResult
+    ) {
+      const onToolUseStart = (tool: Parameters<NonNullable<typeof params.onToolUseStart>>[0]) => {
+        const snapshot =
+          claudeStreamJson && parsed.type === "assistant" && isRecord(parsed.message)
+            ? parsed.message
+            : undefined;
+        if (snapshot) {
+          beginToolSegment();
+        }
+        // A snapshot can introduce a call and later text together. In that case the
+        // current wire offset is not the call's boundary; don't claim it.
+        const atToolBoundary =
+          claudeStreamJson &&
+          (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
+        if (atToolBoundary) {
+          const offset = Math.max(coveredThrough, currentMessageStart);
+          if (trackMissingText && offset < assistantText.length) {
+            (preToolText ??= []).push({
+              text: assistantText.slice(offset),
+              offset,
+              line: rawLines,
+              timestamp: parseDateStringTimestampMs(parsed.timestamp) ?? Date.now(),
+              messageId: currentClaudeMessageText ? currentClaudeMessageId : undefined,
+            });
+          }
+          coveredThrough = assistantText.length;
+          nativeReplies.startSegment();
+        }
+        const followsText =
+          atToolBoundary &&
+          !classifyClaudeCommentary &&
+          !pendingMessageSeparator &&
+          currentClaudeMessageText;
+        params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
+      };
       dispatchClaudeCliStreamingToolEvent({
         backend: params.backend,
         providerId: params.providerId,
         parsed,
         tracker: toolTracker,
         onToolUseStart,
+        onToolInputDelta: params.onToolInputDelta,
         onToolResult: params.onToolResult,
       });
     }
-    if (!delta) {
+    if (!delta && isGeminiStreamJsonDialect(params)) {
       if (
-        isGeminiStreamJsonDialect(params) &&
         parsed.type === "message" &&
         parsed.role === "assistant" &&
-        typeof parsed.content === "string"
+        typeof parsed.content === "string" &&
+        parsed.content
       ) {
-        const deltaText = parsed.content;
-        if (deltaText) {
-          appendAssistantText(deltaText);
+        // Tool output before this text starts a new final-message segment so
+        // pre-tool narration is never the final message.
+        if (sawToolUseSinceText) {
+          currentMessageStart = assistantText.length;
+          sawToolUseSinceText = false;
         }
-      } else if (
-        isGeminiStreamJsonDialect(params) &&
-        parsed.type === "result" &&
-        parsed.status === "success"
-      ) {
-        output = {
-          text: assistantText.trim(),
-          sessionId,
-          usage,
-        };
+        appendAssistantText(parsed.content);
+      } else if (parsed.type === "result" && parsed.status === "success") {
+        output = withCliRawFinalText(
+          {
+            text: assistantText.trim(),
+            sessionId,
+            usage,
+          },
+          finalStreamedMessageText(),
+        );
       }
     }
   };
@@ -593,7 +755,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
     rawLines += 1;
-    if (rawLines > outputLimits.maxTurnLines) {
+    if (!claudeStreamJson && rawLines > outputLimits.maxTurnLines) {
       parseErrorText = streamJsonOutputLimitErrorText("lines", outputLimits.maxTurnLines);
       lineBuffer.pending = "";
       return;
@@ -607,15 +769,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const parsedRecords = decodeCliRecords(line);
     if (claudeStreamJson) {
-      const normalized =
-        parsedRecords.length === 1
-          ? normalizeClaudeCliStreamJsonRecord(parsedRecords[0]!)
-          : undefined;
-      // Exempt actual media bytes only; JSON serialization must not erase wire whitespace.
-      const retainedChars = normalized
-        ? Math.max(normalized.line.length, rawLine.length - normalized.omittedRawChars)
-        : rawLine.length;
-      if (!accountClaudeJsonlLine(retainedChars)) {
+      const record = parsedRecords.length === 1 ? parsedRecords[0] : undefined;
+      const charge = chargeClaudeStreamJsonLine(record, rawLine);
+      if (!accountClaudeJsonlLine(charge.chars, charge.countsFrame)) {
         return;
       }
     }
@@ -638,7 +794,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       if (
-        !frameBoundedCliJsonlChunk(lineBuffer, chunk, outputLimits.maxPendingLineChars, (line) => {
+        !frameBoundedCliJsonlChunk(lineBuffer, chunk, (line) => {
           handleJsonlLine(line);
           return !parseErrorText;
         })
@@ -647,17 +803,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     },
     finish() {
-      if (parseErrorText) {
-        return;
-      }
-      const tail = lineBuffer.pending;
-      lineBuffer.pending = "";
-      if (tail) {
-        handleJsonlLine(tail);
-      }
-      finishTaggedReasoningMessage();
-      if (classifyClaudeCommentary) {
-        flushPendingClaudeAssistantText();
+      try {
+        if (parseErrorText) {
+          return;
+        }
+        const tail = lineBuffer.pending;
+        lineBuffer.pending = "";
+        if (tail) {
+          handleJsonlLine(tail);
+        }
+        finishTaggedReasoningMessage();
+        if (classifyClaudeCommentary) {
+          flushPendingClaudeText("assistant");
+        }
+      } finally {
+        toolTracker.inputProgressById.clear();
       }
     },
     getErrorText() {
@@ -666,48 +826,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return sawTerminalResult;
     },
-    getOutput() {
-      if (parseErrorText) {
-        return {
-          text: "",
-          sessionId,
-          usage,
-          ...(diagnosticUsage ? { diagnosticUsage } : {}),
-          errorText: parseErrorText,
-        };
-      }
-      if (output) {
-        return output;
-      }
-      if (rawLines === 0) {
-        return null;
-      }
-      if (sawCustomJsonlEvent) {
-        return { text: texts.join("\n").trim() || assistantText.trim(), sessionId, usage };
-      }
-      if (supportsCliJsonlToolEvents(params) && assistantText.trim()) {
-        return {
-          text: assistantText.trim(),
-          sessionId,
-          usage,
-          ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
-        };
-      }
-      if (isGeminiStreamJsonDialect(params) && sawGeminiStructuredOutput) {
-        return { text: "", sessionId, usage };
-      }
-      if (supportsCliJsonlToolEvents(params)) {
-        return {
-          text: "",
-          sessionId,
-          usage,
-          errorText: CLI_STREAM_JSON_MISSING_RESULT_ERROR,
-        };
-      }
-      const text = texts.join("\n").trim();
-      return text
-        ? { text, sessionId, usage, ...(resumeCheckpointId ? { resumeCheckpointId } : {}) }
-        : null;
-    },
+    getOutput: () =>
+      resolveCliStreamOutput({
+        params,
+        output,
+        parseErrorText,
+        diagnosticUsage,
+        pendingNativeText,
+        texts,
+        assistantText: assistantText.slice(nativeReplies.rejectedAt),
+        afterRejection: nativeReplies.rejectedAt !== undefined,
+        sessionId,
+        usage,
+        resumeCheckpointId,
+        rawLines,
+        sawCustomJsonlEvent,
+        sawGeminiStructuredOutput,
+        claudeStreamJson,
+        finalStreamedMessageText,
+      }),
   };
 }

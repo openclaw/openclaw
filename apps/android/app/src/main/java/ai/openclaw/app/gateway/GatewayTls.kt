@@ -1,6 +1,8 @@
 package ai.openclaw.app.gateway
 
 import android.annotation.SuppressLint
+import android.net.http.X509TrustManagerExtensions
+import androidx.annotation.Keep
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -37,24 +39,19 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
-/** TLS pinning inputs for a discovered or manually configured gateway endpoint. */
+/** A non-null value enables TLS; required platform trust remains mandatory even with a pin. */
 data class GatewayTlsParams(
-  val required: Boolean,
   val expectedFingerprint: String?,
-  val allowTOFU: Boolean,
-  val stableId: String,
+  val requireSystemTrust: Boolean = false,
 )
 
-/** SSL primitives and accepted route trust installed into OkHttp. */
+/** SSL primitives and configured route trust installed into OkHttp. */
 class GatewayTlsConfig internal constructor(
   val sslSocketFactory: SSLSocketFactory,
   val trustManager: X509TrustManager,
   val hostnameVerifier: HostnameVerifier,
-  private val effectiveFingerprint: AtomicReference<String?>,
-) {
-  val effectiveFingerprintSha256: String?
-    get() = effectiveFingerprint.get()
-}
+  val params: GatewayTlsParams,
+)
 
 /** Distinguishes non-TLS endpoints from unreachable endpoints during probing. */
 enum class GatewayTlsProbeFailure {
@@ -83,6 +80,7 @@ sealed interface GatewayTlsTrustDecision {
     val previousFingerprintSha256: String?,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   ) : GatewayTlsTrustDecision
 
   data class Failed(
@@ -175,6 +173,7 @@ internal fun decideGatewayTlsTrust(
   storedFingerprint: String?,
   systemTrustCandidate: Boolean,
   probeResult: GatewayTlsProbeResult,
+  previouslyConnected: Boolean,
 ): GatewayTlsTrustDecision {
   val stored =
     storedFingerprint
@@ -203,12 +202,17 @@ internal fun decideGatewayTlsTrust(
         fingerprintSha256 = observed,
         previousFingerprintSha256 = stored,
         systemTrustAvailable = stored != null && systemTrustCandidate && probeResult.systemTrusted,
+        systemTrustLost = stored == null && systemTrustCandidate && previouslyConnected && !probeResult.systemTrusted,
       )
     }
   }
   if (stored != null) return GatewayTlsTrustDecision.PinnedTrust(stored)
   if (probeResult.failure == GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE) {
     return GatewayTlsTrustDecision.Failed(GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
+  }
+  // Recovery comes first; manual pin entry stays reachable from the recovery screen's advanced action.
+  if (probeResult.failure == GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT) {
+    return GatewayTlsTrustDecision.Failed(GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)
   }
   return GatewayTlsTrustDecision.PromptRequired(
     fingerprintSha256 = null,
@@ -217,32 +221,22 @@ internal fun decideGatewayTlsTrust(
   )
 }
 
-/** Builds a TLS config that supports pinned fingerprints and trust-on-first-use. */
-fun buildGatewayTlsConfig(
-  params: GatewayTlsParams?,
-  onStore: ((String) -> Unit)? = null,
-): GatewayTlsConfig? {
-  if (params == null) return null
-  return buildGatewayTlsConfig(
-    params = params,
-    defaultTrust = defaultTrustManager(),
-    onStore = onStore,
-  )
-}
+/** Builds a TLS config using a stored fingerprint or platform trust. */
+fun buildGatewayTlsConfig(params: GatewayTlsParams?): GatewayTlsConfig? = params?.let { buildGatewayTlsConfig(it, defaultTrustManager()) }
 
 internal fun buildGatewayTlsConfig(
   params: GatewayTlsParams,
   defaultTrust: X509TrustManager,
-  onStore: ((String) -> Unit)? = null,
 ): GatewayTlsConfig {
   val expectedInput = params.expectedFingerprint?.takeIf { it.isNotBlank() }
   val expected = expectedInput?.let(::normalizeGatewayTlsFingerprintInput)
-  val effectiveFingerprint = AtomicReference(expected)
-  val usesPlatformTrust = expectedInput == null && !params.allowTOFU
+  val usesPlatformTrust = expectedInput == null || params.requireSystemTrust
 
-  fun recordAcceptedFingerprint(chain: Array<X509Certificate>) {
-    val certificate = chain.firstOrNull() ?: return
-    effectiveFingerprint.set(certificate.sha256Fingerprint())
+  fun verifyPinnedFingerprint(chain: Array<X509Certificate>) {
+    if (expectedInput == null) return
+    if (chain.isEmpty()) throw CertificateException("empty certificate chain")
+    if (expected == null) throw CertificateException("invalid gateway TLS fingerprint")
+    if (chain[0].sha256Fingerprint() != expected) throw CertificateException("gateway TLS fingerprint mismatch")
   }
 
   @SuppressLint("CustomX509TrustManager")
@@ -284,27 +278,8 @@ internal fun buildGatewayTlsConfig(
         authType: String,
       ) {
         if (chain.isEmpty()) throw CertificateException("empty certificate chain")
-        val fingerprint = chain[0].sha256Fingerprint()
-        if (expectedInput != null) {
-          if (expected == null) {
-            throw CertificateException("invalid gateway TLS fingerprint")
-          }
-          if (fingerprint != expected) {
-            throw CertificateException("gateway TLS fingerprint mismatch")
-          }
-          effectiveFingerprint.set(fingerprint)
-          return
-        }
-        if (params.allowTOFU) {
-          // Store only after the TLS stack presents a concrete server cert; the
-          // caller persists the fingerprint against the endpoint's stable id,
-          // and later connects must come back through the pinned branch above.
-          onStore?.invoke(fingerprint)
-          effectiveFingerprint.set(fingerprint)
-          return
-        }
-        defaultTrust.checkServerTrusted(chain, authType)
-        effectiveFingerprint.set(fingerprint)
+        if (usesPlatformTrust) defaultTrust.checkServerTrusted(chain, authType)
+        verifyPinnedFingerprint(chain)
       }
 
       override fun checkServerTrusted(
@@ -315,7 +290,7 @@ internal fun buildGatewayTlsConfig(
         if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           // Preserve the connected hostname for Android's domain-aware platform trust manager.
           defaultTrust.checkServerTrusted(chain, authType, socket)
-          recordAcceptedFingerprint(chain)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -328,9 +303,26 @@ internal fun buildGatewayTlsConfig(
       ) {
         if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           defaultTrust.checkServerTrusted(chain, authType, engine)
-          recordAcceptedFingerprint(chain)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
+        }
+      }
+
+      // Android looks this overload up by name. Without it OkHttp indexes every system CA
+      // when constructing the client, even when the leaf pin is the only trust anchor.
+      @Keep
+      fun checkServerTrusted(
+        chain: Array<X509Certificate>,
+        authType: String,
+        host: String,
+      ): List<X509Certificate> {
+        if (!usesPlatformTrust) {
+          checkServerTrusted(chain, authType)
+          return listOf(chain.first())
+        }
+        return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host).also {
+          verifyPinnedFingerprint(chain)
         }
       }
 
@@ -340,8 +332,8 @@ internal fun buildGatewayTlsConfig(
   val context = SSLContext.getInstance("TLS")
   context.init(null, arrayOf(trustManager), SecureRandom())
   val verifier =
-    if (expectedInput != null || params.allowTOFU) {
-      // When pinning, we intentionally ignore hostname mismatch (service discovery often yields IPs).
+    if (!usesPlatformTrust) {
+      // Pin-only trust supports discovery IPs; required platform trust still verifies the hostname.
       HostnameVerifier { _, _ -> true }
     } else {
       HttpsURLConnection.getDefaultHostnameVerifier()
@@ -350,7 +342,7 @@ internal fun buildGatewayTlsConfig(
     sslSocketFactory = context.socketFactory,
     trustManager = trustManager,
     hostnameVerifier = verifier,
-    effectiveFingerprint = effectiveFingerprint,
+    params = params.copy(expectedFingerprint = expected ?: expectedInput),
   )
 }
 
@@ -491,46 +483,16 @@ internal suspend fun probeGatewayTlsFingerprint(
     } catch (err: Throwable) {
       fingerprintRef.get()?.let { return@withContext GatewayTlsProbeResult(fingerprintSha256 = it) }
       val failure =
-        when (err) {
-          is SSLException,
-          is EOFException,
-          -> {
-            GatewayTlsProbeFailure.TLS_UNAVAILABLE
-          }
-
-          is SocketTimeoutException -> {
-            if (connected) {
-              GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT
-            } else {
-              GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
-            }
-          }
-
-          is ConnectException,
-          is UnknownHostException,
-          -> {
-            GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
-          }
-
-          is SocketException -> {
-            if (connected) {
-              GatewayTlsProbeFailure.TLS_UNAVAILABLE
-            } else {
-              GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
-            }
-          }
-
-          else -> {
-            GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
-          }
+        when {
+          err is SSLException || err is EOFException -> GatewayTlsProbeFailure.TLS_UNAVAILABLE
+          !connected || err is ConnectException || err is UnknownHostException -> GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
+          err is SocketTimeoutException -> GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT
+          err is SocketException -> GatewayTlsProbeFailure.TLS_UNAVAILABLE
+          else -> GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE
         }
       GatewayTlsProbeResult(failure = failure)
     } finally {
-      try {
-        socket.close()
-      } catch (_: Throwable) {
-        // ignore
-      }
+      runCatching { socket.close() }
     }
   }
 }

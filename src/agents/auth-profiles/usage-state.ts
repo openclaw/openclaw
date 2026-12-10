@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isStringOption } from "../../utils/string-readers.js";
 import type { AuthProfileFailureReason, AuthProfileStore, ProfileUsageStats } from "./types.js";
 
@@ -22,49 +23,89 @@ export const AUTH_PROFILE_FAILURE_REASONS: ReadonlySet<AuthProfileFailureReason>
   FAILURE_REASON_PRIORITY,
 );
 
+const [blockedFields, cooldownFields, disabledFields] = [
+  ["blockedUntil", "blockedReason", "blockedSource", "blockedModel", "blockedScope"],
+  ["cooldownUntil", "cooldownReason", "cooldownClassification", "cooldownModel", "rateLimitReset"],
+  ["disabledUntil", "disabledReason"],
+] as const;
+const expiryWindows = [cooldownFields, blockedFields, disabledFields];
+const clearedCooldown = Object.fromEntries(cooldownFields.map((field) => [field, undefined]));
+const clearedWindows = Object.fromEntries(
+  [...blockedFields, ...cooldownFields, ...disabledFields].map((field) => [field, undefined]),
+);
+
 /** Clears failure windows while preserving unrelated usage history. */
 export function resetAuthProfileFailureState(
   existing: ProfileUsageStats,
   overrides?: Partial<ProfileUsageStats>,
+  successfulModel?: string,
 ): ProfileUsageStats {
   return {
     ...existing,
     errorCount: 0,
-    blockedUntil: undefined,
-    blockedReason: undefined,
-    blockedSource: undefined,
-    blockedModel: undefined,
-    blockedScope: undefined,
-    cooldownUntil: undefined,
-    cooldownReason: undefined,
-    cooldownClassification: undefined,
-    cooldownModel: undefined,
-    disabledUntil: undefined,
-    disabledReason: undefined,
+    ...clearedWindows,
     failureCounts: undefined,
+    lastRateLimitAt: undefined,
+    // A sibling model succeeding does not replenish this model's quota.
+    ...(successfulModel && existing.cooldownModel && existing.cooldownModel !== successfulModel
+      ? {
+          cooldownUntil: existing.cooldownUntil,
+          cooldownReason: existing.cooldownReason,
+          cooldownClassification: existing.cooldownClassification,
+          cooldownModel: existing.cooldownModel,
+          rateLimitReset: existing.rateLimitReset,
+          errorCount: existing.errorCount,
+          failureCounts: existing.failureCounts,
+          lastRateLimitAt: existing.lastRateLimitAt,
+        }
+      : {}),
     ...overrides,
   };
 }
 
-/** Returns true for providers whose auth-profile cooldowns are provider-managed. */
-export function isAuthCooldownBypassedForProvider(provider: string | undefined): boolean {
-  const normalized = normalizeProviderId(provider ?? "");
-  return normalized === "openrouter" || normalized === "kilocode";
+/** Reasons a provider that manages its own availability recovers without a local cooldown. */
+export function isProviderManagedCooldownReason(
+  reason: AuthProfileFailureReason | undefined,
+): boolean {
+  return reason === "rate_limit" || reason === "overloaded";
+}
+
+/** Only provider-managed transient capacity failures bypass the local cooldown. */
+export function isAuthCooldownBypassedForProvider(
+  provider: string | undefined,
+  reason: AuthProfileFailureReason | undefined,
+): boolean {
+  return (
+    isProviderManagedCooldownReason(reason) && resolveProviderManagesOwnAvailability(provider ?? "")
+  );
+}
+
+/** Projects enforced health while preserving stored evidence and permanent failures. */
+export function readAuthProfileUsageStats(
+  store: AuthProfileStore,
+  profileId: string,
+): ProfileUsageStats | undefined {
+  const stats = store.usageStats?.[profileId];
+  if (
+    !stats ||
+    !isAuthCooldownBypassedForProvider(store.profiles[profileId]?.provider, stats.cooldownReason)
+  ) {
+    return stats;
+  }
+  return { ...stats, ...clearedCooldown };
 }
 
 export function resolveInlineProviderApiKeyUsageId(provider: string): string {
   return `inline-api-key:${normalizeProviderId(provider)}`;
 }
 
-/** Reads inline-key health using the same identity and bypass policy as its writer. */
+/** Reads health recorded for the canonical inline API-key identity. */
 export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider: string) {
-  const stats = isAuthCooldownBypassedForProvider(provider)
-    ? undefined
-    : store.usageStats?.[resolveInlineProviderApiKeyUsageId(provider)];
+  const stats = store.usageStats?.[resolveInlineProviderApiKeyUsageId(provider)];
   return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats) : null };
 }
 
-// Per-attempt transient failures (#87462, #116464): block only the failing
+// Per-attempt transient failures: block only the failing
 // model so fallback models on the same auth profile can still try. A model that
 // the provider does not serve (model_not_found) says nothing about sibling
 // models, so it stays model-scoped too. Other reasons (auth, billing, format,
@@ -91,10 +132,9 @@ export function resolveProfileUnusableUntil(
   const blockedUntil = isBlockScopedToDifferentModel(stats, forModel)
     ? undefined
     : stats.blockedUntil;
-  const cooldownUntil =
-    forModel === null && isModelScopedCooldownReason(stats.cooldownReason) && stats.cooldownModel
-      ? undefined
-      : stats.cooldownUntil;
+  const cooldownUntil = isCooldownScopedToDifferentModel(stats, forModel)
+    ? undefined
+    : stats.cooldownUntil;
   const values = [blockedUntil, cooldownUntil, stats.disabledUntil]
     .map((value) => asDateTimestampMs(value))
     .filter((value): value is number => value !== undefined && value > 0);
@@ -116,6 +156,27 @@ export function isBlockedWindowActiveForModel(
     !isBlockScopedToDifferentModel(stats, forModel) &&
     isActiveUnusableWindow(stats.blockedUntil, now)
   );
+}
+
+/** One model reply can disprove only its own transient window, never a shared or disabled floor. */
+export function projectVerifiedModelCooldownRecovery(
+  stats: ProfileUsageStats | undefined,
+  modelId: string,
+  now = Date.now(),
+): ProfileUsageStats | undefined {
+  if (
+    stats?.cooldownReason !== "rate_limit" ||
+    stats.cooldownModel !== modelId ||
+    stats.cooldownClassification ||
+    (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
+    !isActiveUnusableWindow(stats.cooldownUntil, now) ||
+    isBlockedWindowActiveForModel(stats, now, modelId) ||
+    isActiveUnusableWindow(stats.disabledUntil, now)
+  ) {
+    return undefined;
+  }
+  // A session pinned to a fallback uses lastRateLimitAt to return to a recovered primary.
+  return { ...stats, ...clearedCooldown };
 }
 
 function isBlockScopedToDifferentModel(
@@ -165,21 +226,11 @@ export function isProfileInCooldown(
   now?: number,
   forModel?: string | null,
 ): boolean {
-  if (isAuthCooldownBypassedForProvider(store.profiles[profileId]?.provider)) {
-    return false;
-  }
-  const stats = store.usageStats?.[profileId];
+  const stats = readAuthProfileUsageStats(store, profileId);
   if (!stats) {
     return false;
   }
   const ts = now ?? Date.now();
-  // Model-aware bypass: if the cooldown was caused by a model-scoped reason on a
-  // specific model and the caller is requesting a *different* model, allow it.
-  // We still honour profile-wide blocked/disabled windows; they must not be
-  // short-circuited by model scoping.
-  if (shouldBypassModelScopedCooldown(stats, ts, forModel)) {
-    return false;
-  }
   const unusableUntil = resolveProfileUnusableUntil(stats, forModel);
   return unusableUntil ? ts < unusableUntil : false;
 }
@@ -198,7 +249,7 @@ export function getSoonestCooldownExpiry(
   let soonest: number | null = null;
   let latestMatchingModelCooldown: number | null = null;
   for (const id of profileIds) {
-    const stats = store.usageStats?.[id];
+    const stats = readAuthProfileUsageStats(store, id);
     if (!stats) {
       continue;
     }
@@ -233,6 +284,103 @@ export function getSoonestCooldownExpiry(
   return Math.min(soonest, latestMatchingModelCooldown);
 }
 
+/** Returns the next usable deadline only when its account recorded a rate limit for this model. */
+function getStoredRateLimitResetAt(
+  store: AuthProfileStore,
+  profileIds: string[],
+  model: string,
+): number | undefined {
+  const now = Date.now();
+  const resetAt = getSoonestCooldownExpiry(store, profileIds, { now, forModel: model });
+  if (resetAt === null || resetAt <= now) {
+    return undefined;
+  }
+  for (const id of profileIds) {
+    const stats = readAuthProfileUsageStats(store, id);
+    if (!stats || resolveProfileUnusableUntil(stats, model) !== resetAt) {
+      continue;
+    }
+    if (
+      (stats.blockedUntil === resetAt &&
+        stats.blockedReason === "subscription_limit" &&
+        isBlockedWindowActiveForModel(stats, now, model)) ||
+      (stats.cooldownUntil === resetAt &&
+        stats.cooldownReason === "rate_limit" &&
+        stats.rateLimitReset?.at === resetAt &&
+        (!stats.rateLimitReset.model || stats.rateLimitReset.model === model) &&
+        !isCooldownScopedToDifferentModel(stats, model))
+    ) {
+      return resetAt;
+    }
+  }
+  return undefined;
+}
+
+/** The enforced provider reset for a model, plus which account resets first when known. */
+export function getStoredRateLimitReset(
+  store: AuthProfileStore,
+  profileIds: string[],
+  model: string,
+): { rateLimitResetAt?: number; rateLimitAccounts?: RateLimitAccountResets } {
+  const rateLimitResetAt = getStoredRateLimitResetAt(store, profileIds, model);
+  return rateLimitResetAt === undefined
+    ? {}
+    : {
+        rateLimitResetAt,
+        rateLimitAccounts: resolveRateLimitAccountResets(store, profileIds, model),
+      };
+}
+
+/** One account's provider-stated reset; accounts are numbered in auth profile ID order. */
+type RateLimitAccountReset = { account: number; at: number };
+
+/** Per-account resets when every admitted account is rate-limited for one model. */
+export type RateLimitAccountResets = {
+  earliest: RateLimitAccountReset;
+  latest: RateLimitAccountReset;
+};
+
+/**
+ * Names the account that resets first without changing the enforced model-wide expiry.
+ * Returns facts only when each admitted account has its own provider reset for this model.
+ */
+function resolveRateLimitAccountResets(
+  store: AuthProfileStore,
+  profileIds: readonly string[],
+  model: string,
+): RateLimitAccountResets | undefined {
+  const now = Date.now();
+  const ids = [...new Set(profileIds)];
+  // An unnamed entry is a direct credential, which records no reset.
+  if (ids.length < 2 || ids.some((id) => !id)) {
+    return undefined;
+  }
+  let earliest: RateLimitAccountReset | undefined;
+  let latest: RateLimitAccountReset | undefined;
+  for (const [index, id] of ids.toSorted((a, b) => a.localeCompare(b)).entries()) {
+    const stats = readAuthProfileUsageStats(store, id);
+    const at = stats?.cooldownUntil;
+    if (
+      !stats ||
+      !at ||
+      at <= now ||
+      stats.cooldownReason !== "rate_limit" ||
+      stats.rateLimitReset?.at !== at ||
+      (stats.rateLimitReset.model !== undefined && stats.rateLimitReset.model !== model) ||
+      isCooldownScopedToDifferentModel(stats, model) ||
+      isBlockedWindowActiveForModel(stats, now, model) ||
+      isActiveUnusableWindow(stats.disabledUntil, now)
+    ) {
+      return undefined;
+    }
+    const reset = { account: index + 1, at };
+    earliest = !earliest || at < earliest.at ? reset : earliest;
+    latest = !latest || at > latest.at ? reset : latest;
+  }
+  // Within a minute the model-wide reset already describes every account.
+  return earliest && latest && latest.at - earliest.at >= 60_000 ? { earliest, latest } : undefined;
+}
+
 /** Clear each expired window in memory; the next store write persists it. */
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
   const usageStats = store.usageStats;
@@ -251,37 +399,21 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
     }
 
     let profileMutated = false;
-    if (expired(stats.cooldownUntil)) {
-      stats.cooldownUntil = undefined;
-      stats.cooldownReason = undefined;
-      stats.cooldownClassification = undefined;
-      stats.cooldownModel = undefined;
-      profileMutated = true;
-    }
-    if (expired(stats.blockedUntil)) {
-      stats.blockedUntil = undefined;
-      stats.blockedReason = undefined;
-      stats.blockedSource = undefined;
-      stats.blockedModel = undefined;
-      stats.blockedScope = undefined;
-      profileMutated = true;
-    }
-    if (expired(stats.disabledUntil)) {
-      stats.disabledUntil = undefined;
-      stats.disabledReason = undefined;
-      profileMutated = true;
+    for (const fields of expiryWindows) {
+      if (expired(stats[fields[0]])) {
+        for (const field of fields) {
+          stats[field] = undefined;
+        }
+        profileMutated = true;
+      }
     }
 
-    // Reset the aggregate counter when ALL cooldowns have expired so unrelated
-    // failures get a fair retry window. Only the rate-limit-specific counter
-    // survives a half-open probe; success still clears it. Preserves
-    // lastFailureAt for other failures' decay check in computeNextProfileUsageStats.
+    // Reset error counters when ALL cooldowns have expired so the profile gets
+    // a fair retry window. Preserves lastFailureAt for the failure-window decay
+    // check and lastRateLimitAt until a request succeeds.
     if (profileMutated && !resolveProfileUnusableUntil(stats)) {
       stats.errorCount = 0;
-      const rateLimitFailureCount = stats.failureCounts?.rate_limit;
-      stats.failureCounts = rateLimitFailureCount
-        ? { rate_limit: rateLimitFailureCount }
-        : undefined;
+      stats.failureCounts = undefined;
     }
 
     if (profileMutated) {
@@ -314,7 +446,7 @@ export function resolveProfilesUnavailableReason(params: {
   };
 
   for (const profileId of params.profileIds) {
-    const stats = params.store.usageStats?.[profileId];
+    const stats = readAuthProfileUsageStats(params.store, profileId);
     if (!stats) {
       continue;
     }
@@ -380,10 +512,7 @@ export function resolveProfileUnusableUntilForDisplay(
   store: AuthProfileStore,
   profileId: string,
 ): number | null {
-  if (isAuthCooldownBypassedForProvider(store.profiles[profileId]?.provider)) {
-    return null;
-  }
-  const stats = store.usageStats?.[profileId];
+  const stats = readAuthProfileUsageStats(store, profileId);
   if (!stats) {
     return null;
   }

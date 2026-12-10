@@ -37,13 +37,11 @@ import {
   resolveDiscordAccountAllowFrom,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
+import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js";
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
 import {
-  buildDiscordCrossContextPresentation,
-  matchDiscordAcpConversation,
-  normalizeDiscordAcpConversationId,
   resolveDiscordAttachedOutboundTarget,
   resolveDiscordCommandConversation,
   resolveDiscordInboundConversation,
@@ -61,7 +59,7 @@ import {
   probeDiscordStatusAccount,
 } from "./channel.loaders.js";
 import { openDiscordCommandDeployHashStore } from "./command-deploy-store.js";
-import { inspectDiscordConversationRouteOwner } from "./conversation-route-owner.js";
+import { prepareDiscordConversationRouteOwnersAsync } from "./conversation-route-owner.js";
 import { shouldSuppressLocalDiscordExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveDiscordGroupRequireMention,
@@ -74,7 +72,7 @@ import {
   matchesDiscordToolContextTarget,
   normalizeDiscordMessagingTarget,
 } from "./normalize.js";
-import { discordOutbound } from "./outbound-adapter.js";
+import { discordOutbound } from "./outbound-payload.js";
 import { resolveDiscordOutboundSessionRoute } from "./outbound-session-route.js";
 import type { DiscordProbe } from "./probe.js";
 import { getDiscordRuntime } from "./runtime.js";
@@ -83,7 +81,11 @@ import { normalizeExplicitDiscordSessionKey } from "./session-key-normalization.
 import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
-import { parseDiscordTarget } from "./target-parsing.js";
+import {
+  normalizeDiscordSnowflake,
+  parseDiscordTarget,
+  resolveDiscordDirectTarget,
+} from "./target-parsing.js";
 import { discordConversationBindings } from "./thread-bindings-channel.js";
 
 const DISCORD_ACCOUNT_STARTUP_STAGGER_MS = 10_000;
@@ -114,24 +116,25 @@ async function sendDiscordHeartbeatTyping(params: {
   signal?: AbortSignal;
   assertPlatformSendAuthorized?: () => void;
 }) {
-  const resolvedTo = resolveDiscordAttachedOutboundTarget(params);
-  const target = parseDiscordTarget(resolvedTo, { defaultKind: "channel" });
-  if (!target || target.kind !== "channel") {
-    return;
-  }
-  const { sendTypingDiscord } = await loadDiscordSendModule();
+  const { resolveDiscordTargetChannelId, sendTypingDiscord } = await loadDiscordSendModule();
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertPlatformSendAuthorized?.();
   };
+  const opts = {
+    cfg: params.cfg,
+    accountId: params.accountId ?? undefined,
+    signal: params.signal,
+  };
   assertCurrent();
-  await withDiscordRequestAuthority(assertCurrent, () =>
-    sendTypingDiscord(target.id, {
-      cfg: params.cfg,
-      accountId: params.accountId ?? undefined,
-      signal: params.signal,
-    }),
-  );
+  await withDiscordRequestAuthority(assertCurrent, async () => {
+    // DM sessions target `user:<id>`; typing goes to the DM channel, as for every DM send.
+    const { channelId } = await resolveDiscordTargetChannelId(
+      resolveDiscordAttachedOutboundTarget(params),
+      opts,
+    );
+    await sendTypingDiscord(channelId, opts);
+  });
 }
 
 const resolveDiscordAllowlistGroupOverrides = createNestedAllowlistOverrideResolver({
@@ -150,12 +153,16 @@ const resolveDiscordAllowlistNames = createAccountScopedAllowlistNameResolver({
     (await loadDiscordResolveUsersModule()).resolveDiscordUserAllowlist({ token, entries }),
 });
 
+const discordPluginBase = createDiscordPluginBase({ setupContract: discordSetupContract });
+
 export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, unknown, 2> =
   createChatChannelPlugin<ResolvedDiscordAccount, DiscordProbe, unknown, 2>({
     base: {
-      ...createDiscordPluginBase({
-        setupContract: discordSetupContract,
-      }),
+      ...discordPluginBase,
+      identityLink: {
+        prepare: async (cfg, accountId) =>
+          (await import("./identity-link.js")).discordIdentityLink.prepare(cfg, accountId),
+      },
       allowlist: {
         ...buildLegacyDmAccountAllowlistAdapter({
           channelId: "discord",
@@ -177,34 +184,40 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         stripPatterns: () => ["<@!?\\d+>"],
       },
       agentPrompt: {
+        questionInputMode: "buttons",
         messageToolHints: () => [
-          "- Discord mentions: use canonical outbound syntax: users `<@USER_ID>`, channels `<#CHANNEL_ID>`, and roles `<@&ROLE_ID>`. Plain `@name` text only pings when a configured `mentionAliases` entry rewrites it; do not use the legacy `<@!USER_ID>` nickname form.",
+          "- Discord mentions: use supported mention syntax: users `<@USER_ID>`, channels `<#CHANNEL_ID>`, and roles `<@&ROLE_ID>`. Plain `@name` text only pings when a configured `mentionAliases` entry rewrites it; do not use the legacy `<@!USER_ID>` nickname form.",
           "- Discord components: set `components` when sending messages to include buttons, selects, or v2 containers.",
           "- Forms: add `components.modal` (title, fields). OpenClaw adds a trigger button and routes submissions as new messages.",
         ],
       },
       messaging: {
-        resolveConversationRouteOwner: inspectDiscordConversationRouteOwner,
+        directTargetStyle: discordPluginBase.messaging?.directTargetStyle,
+        inferTargetChatType: discordPluginBase.messaging?.inferTargetChatType,
+        prepareConversationRouteOwnersAsync: prepareDiscordConversationRouteOwnersAsync,
         targetPrefixes: ["discord"],
-        directTargetStyle: "user-prefixed",
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
+        resolveDirectTarget: resolveDiscordDirectTarget,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),
         resolveSessionTarget: ({ id }) => normalizeDiscordMessagingTarget(`channel:${id}`),
-        inferTargetChatType: ({ to }) => {
-          try {
-            const parsed = parseDiscordTarget(to, { defaultKind: "channel" });
-            if (!parsed) {
-              return undefined;
-            }
-            return parsed?.kind === "user" ? "direct" : "channel";
-          } catch {
-            return undefined;
-          }
+        buildCrossContextPresentation: ({ originLabel, message }) => {
+          const trimmed = message.trim();
+          return {
+            tone: "neutral" as const,
+            blocks: [
+              ...(trimmed
+                ? ([
+                    { type: "text" as const, text: message },
+                    { type: "divider" as const },
+                  ] as const)
+                : []),
+              { type: "context" as const, text: `From ${originLabel}` },
+            ],
+          };
         },
-        buildCrossContextPresentation: buildDiscordCrossContextPresentation,
         resolveOutboundSessionRoute: resolveDiscordOutboundSessionRoute,
         targetResolver: {
           looksLikeId: looksLikeDiscordTargetId,
@@ -221,12 +234,9 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             const resolved = await (
               await loadDiscordTargetResolverModule()
             ).resolveDiscordTarget(input, { cfg, accountId }, defaultKind ? { defaultKind } : {});
-            if (!resolved) {
-              return null;
-            }
             // Shared directory lookup owns mutable names. Fallback may only return
             // a canonical Discord snowflake, never an unresolved channel/user name.
-            if (!looksLikeDiscordTargetId(resolved.normalized)) {
+            if (!resolved || !looksLikeDiscordTargetId(resolved.normalized)) {
               return null;
             }
             if (
@@ -304,14 +314,27 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       },
       actions: discordMessageActions,
       bindings: {
-        compileConfiguredBinding: ({ conversationId }) =>
-          normalizeDiscordAcpConversationId(conversationId),
-        matchInboundConversation: ({ compiledBinding, conversationId, parentConversationId }) =>
-          matchDiscordAcpConversation({
-            bindingConversationId: compiledBinding.conversationId,
-            conversationId,
-            parentConversationId,
-          }),
+        compileConfiguredBinding: ({ conversationId }) => {
+          const normalized = conversationId.trim();
+          return normalized ? { conversationId: normalized } : null;
+        },
+        matchInboundConversation: ({ compiledBinding, conversationId, parentConversationId }) => {
+          const bindingConversationId = compiledBinding.conversationId;
+          if (bindingConversationId === conversationId) {
+            return { conversationId, matchPriority: 2 };
+          }
+          if (
+            parentConversationId &&
+            parentConversationId !== conversationId &&
+            bindingConversationId === parentConversationId
+          ) {
+            return {
+              conversationId: parentConversationId,
+              matchPriority: 1,
+            };
+          }
+          return null;
+        },
         resolveCommandConversation: resolveDiscordCommandConversation,
       },
       conversationBindings: discordConversationBindings,
@@ -333,7 +356,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         probeAccount: async ({ account, timeoutMs }) =>
           await probeDiscordStatusAccount({ token: account.token, timeoutMs }),
         formatCapabilitiesProbe: ({ probe }) => {
-          const discordProbe = probe as DiscordProbe | undefined;
+          const discordProbe = probe;
           const lines = [];
           if (discordProbe?.bot?.username) {
             const botId = discordProbe.bot.id ? ` (${discordProbe.bot.id})` : "";
@@ -354,7 +377,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           if (!target?.trim()) {
             return undefined;
           }
-          const parsedTarget = parseDiscordTarget(target.trim(), { defaultKind: "channel" });
+          const parsedTarget = parseDiscordTarget(target, { defaultKind: "channel" });
           const details: Record<string, unknown> = {
             target: {
               raw: target,
@@ -363,28 +386,18 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               channelId: parsedTarget?.kind === "channel" ? parsedTarget.id : undefined,
             },
           };
+          const permissionError = (text: string) => ({
+            details,
+            lines: [{ text, tone: "error" as const }],
+          });
           if (!parsedTarget || parsedTarget.kind !== "channel") {
-            return {
-              details,
-              lines: [
-                {
-                  text: "Permissions: Target looks like a DM user; pass channel:<id> to audit channel permissions.",
-                  tone: "error",
-                },
-              ],
-            };
+            return permissionError(
+              "Permissions: Target looks like a DM user; pass channel:<id> to audit channel permissions.",
+            );
           }
           const token = account.token?.trim();
           if (!token) {
-            return {
-              details,
-              lines: [
-                {
-                  text: "Permissions: Discord bot token missing for permission audit.",
-                  tone: "error",
-                },
-              ],
-            };
+            return permissionError("Permissions: Discord bot token missing for permission audit.");
           }
           const statusCfg: OpenClawConfig = {
             channels: {
@@ -440,10 +453,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           } catch (err) {
             const message = formatErrorMessage(err);
             details.permissions = { channelId: parsedTarget.id, error: message };
-            return {
-              details,
-              lines: [{ text: `Permissions: ${message}`, tone: "error" }],
-            };
+            return permissionError(`Permissions: ${message}`);
           }
         },
         auditAccount: async ({ account, timeoutMs, cfg }) => {
@@ -547,11 +557,11 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               if (probe.ok) {
                 const username = probe.bot?.username?.trim();
                 if (username) {
-                  ctx.log?.info?.(`[${account.accountId}] Discord bot probe resolved @${username}`);
+                  ctx.log?.info?.(`[${account.accountId}] Discord bot check resolved @${username}`);
                 }
               } else if (getDiscordRuntime().logging.shouldLogVerbose()) {
                 ctx.log?.debug?.(
-                  `[${account.accountId}] bot probe degraded: ${probe.error ?? `status ${probe.status ?? "unknown"}`}`,
+                  `[${account.accountId}] bot check degraded: ${probe.error ?? `status ${probe.status ?? "unknown"}`}`,
                 );
               }
 
@@ -574,7 +584,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 });
               }
               if (getDiscordRuntime().logging.shouldLogVerbose()) {
-                ctx.log?.debug?.(`[${account.accountId}] bot probe failed: ${String(err)}`);
+                ctx.log?.debug?.(`[${account.accountId}] bot check failed: ${String(err)}`);
               }
             }
           })();
@@ -589,7 +599,9 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               `[${account.accountId}] Discord command deploy cache unavailable; continuing without persistence: ${formatErrorMessage(error)}`,
             );
           }
-          return (await loadDiscordProviderRuntime()).monitorDiscordProvider({
+          await (
+            await loadDiscordProviderRuntime()
+          ).monitorDiscordProvider({
             scheduler: ctx.scheduler,
             token,
             accountId: account.accountId,
@@ -624,6 +636,10 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     security: discordSecurityAdapter,
     threading: {
       matchesToolContextTarget: matchesDiscordToolContextTarget,
+      resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,
+      isThreadAddressedByTarget: ({ to, threadId }) =>
+        /^\d+$/.test(String(threadId)) &&
+        to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
       // A Discord thread is addressed by its own channel id, so only a send to
       // that thread's channel carries the current thread. Parent and sibling
       // channels stay unthreaded; this never redirects a send into the thread.
@@ -654,9 +670,40 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             : currentMessagingTarget,
           currentChatType,
           currentMessagingTarget,
-          currentMessageId: context.CurrentMessageId,
+          currentMessageId: normalizeDiscordSnowflake(context.CurrentMessageId ?? "") ?? undefined,
           hasRepliedRef,
         };
+      },
+      resolveReplyTransport: ({
+        accountId,
+        currentMessageId,
+        replyToId,
+        replyToIsExplicit,
+        sessionKey,
+        threadId,
+        to,
+      }) => {
+        if (
+          replyToIsExplicit &&
+          replyToId &&
+          replyToId !== currentMessageId &&
+          normalizeDiscordSnowflake(replyToId)
+        ) {
+          return null;
+        }
+        if (threadId == null && currentMessageId && sessionKey && to?.startsWith("channel:")) {
+          const adopted = resolveDiscordAdoptedReplyThread({
+            accountId: accountId ?? DEFAULT_ACCOUNT_ID,
+            sessionKey,
+            sourceChannelId: to.slice("channel:".length),
+            sourceMessageId: currentMessageId,
+          });
+          if (adopted) {
+            return { threadId: adopted, replyToId: null };
+          }
+        }
+        // Session-event UUIDs are not valid Discord reply references.
+        return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
       },
     },
     outbound: {

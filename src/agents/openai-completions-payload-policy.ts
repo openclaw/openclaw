@@ -11,17 +11,13 @@ function shouldStripOpenAICompletionsStore(model: Parameters<StreamFn>[0]): bool
   if (model.api !== "openai-completions") {
     return false;
   }
-  const compat =
-    model.compat && typeof model.compat === "object"
-      ? Object.fromEntries(Object.entries(model.compat))
-      : undefined;
   const capabilities =
     getModelProviderRequestRouteFacts(model)?.capabilities ??
     resolveProviderRequestPolicyConfig({
-      provider: typeof model.provider === "string" ? model.provider : undefined,
+      provider: model.provider,
       api: model.api,
       baseUrl: typeof model.baseUrl === "string" ? model.baseUrl : undefined,
-      compat,
+      compat: model.compat,
       capability: "llm",
       transport: "stream",
     }).capabilities;
@@ -90,6 +86,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           );
         }
         Object.assign(payload, extraBody);
+        // Model-wide tool choices cannot select a tool on tool-free requests.
+        if (
+          Object.hasOwn(extraBody, "tool_choice") &&
+          (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
+        ) {
+          delete payload.tool_choice;
+        }
       }
       if (stripStore) {
         delete payload.store;

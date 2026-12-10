@@ -1,11 +1,12 @@
 import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
   toLocationContext,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   readAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
   type ChannelInboundTurnPlan,
   toInboundMediaFactsWithMetadata,
   hasVisibleInboundReplyDispatch,
@@ -16,13 +17,18 @@ import {
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
+import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  requireWhatsAppInboundAdmission,
-  resolveWhatsAppAdmissionChannelIngress,
-} from "../../inbound/admission.js";
+  getMentionIdentities,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  identitiesOverlap,
+} from "../../identity.js";
+import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
   type DeliverableWhatsAppOutboundPayload,
@@ -30,42 +36,38 @@ import {
   normalizeWhatsAppPayloadTextPreservingIndentation,
 } from "../../outbound-media-contract.js";
 import { newConnectionId } from "../../reconnect.js";
-import type {
-  deliverWebReply,
-  WhatsAppReplyDeliveryResult,
-  WhatsAppReplyTransportContext,
+import {
+  createWhatsAppReplyTransportContext,
+  type deliverWebReply,
+  type WhatsAppReplyDeliveryResult,
+  type WhatsAppReplyTransportContext,
 } from "../deliver-reply.js";
-import { createWhatsAppReplyTransportContext } from "../deliver-reply.js";
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
+import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
 import type { GroupHistoryEntry } from "./inbound-context.js";
+import type {
+  ChannelReplyOnModelSelected,
+  WhatsAppDispatchPipeline,
+  WhatsAppReplyPlan,
+} from "./inbound-dispatch.types.js";
 import type { updateLastRouteInBackground } from "./last-route.js";
+import { createWhatsAppReplyQuoting } from "./reply-quoting.js";
 import {
-  createChannelMessageReplyPipeline,
   getAgentScopedMediaLocalRoots,
   jidToE164,
   logVerbose,
   resolveChunkMode,
-  resolveIdentityNamePrefix,
   resolveInboundLastRouteSessionKey,
   resolveMarkdownTableMode,
   resolveSendableOutboundReplyParts,
   resolveTextChunkLimit,
-  shouldLogVerbose,
   type getChildLogger,
   type getReplyFromConfig,
   type LoadConfigFn,
   type ReplyPayload,
   type resolveAgentRoute,
 } from "./runtime-api.js";
-
-type ChannelReplyOnModelSelected = NonNullable<
-  ReturnType<typeof createChannelMessageReplyPipeline>["onModelSelected"]
->;
-
-type WhatsAppDispatchPipeline = {
-  responsePrefix?: string;
-} & Record<string, unknown>;
 
 type VisibleReplyTarget = {
   id?: string;
@@ -95,11 +97,6 @@ type PendingWhatsAppMediaOnlyPayload = {
   rejectFinalization: (error: unknown) => void;
 };
 
-type WhatsAppMediaOnlyFlushResult = {
-  delivered: number;
-  droppedDuplicateMedia: number;
-};
-
 function normalizeErrForLog(err: unknown): unknown {
   if (err instanceof Error) {
     const ownEnumerableProps = Object.fromEntries(Object.entries(err));
@@ -115,86 +112,11 @@ type WhatsAppReplyDeliveryVisibility = {
   content?: string;
 };
 
-function createWhatsAppChannelDeliveryResult(params: {
-  content: string;
-  delivery: WhatsAppReplyDeliveryResult;
-}): WhatsAppReplyDeliveryVisibility {
-  const messageIds = listMessageReceiptPlatformIds(params.delivery.receipt);
-  return {
-    receipt: params.delivery.receipt,
-    ...(messageIds.length > 0 ? { messageIds } : {}),
-    content: params.content,
-    visibleReplySent: params.delivery.providerAccepted,
-  };
-}
-
 function isWhatsAppVisibleDeliveryError(error: unknown): boolean {
   return (
     (isRecord(error) && error.visibleReplySent === true) ||
     (isChannelPartialDeliveryError(error) && error.deliveryResult.visibleReplySent)
   );
-}
-
-function markWhatsAppReplyDeliveryErrorVisibleAfterFlush(
-  error: unknown,
-  flushResult: WhatsAppMediaOnlyFlushResult,
-): unknown {
-  if (flushResult.delivered === 0) {
-    return error;
-  }
-  if (isWhatsAppVisibleDeliveryError(error)) {
-    return error;
-  }
-  return markWhatsAppVisibleDeliveryError(
-    new Error("deferred WhatsApp media delivery failed after an earlier visible send", {
-      cause: error,
-    }),
-  );
-}
-
-function logWhatsAppReplyDeliveryError(params: {
-  err: unknown;
-  info: ReplyDeliveryInfo;
-  connectionId: string;
-  transport: WhatsAppInboundTransportContext;
-  replyLogger: ReturnType<typeof getChildLogger>;
-}) {
-  params.replyLogger.error(
-    {
-      err: normalizeErrForLog(params.err),
-      replyKind: params.info.kind,
-      correlationId: params.transport.correlationId ?? null,
-      connectionId: params.connectionId,
-      conversationId: params.transport.conversationId,
-      chatId: params.transport.chatJid,
-      to: params.transport.conversationId,
-      from: params.transport.recipientJid,
-    },
-    "auto-reply delivery failed",
-  );
-}
-
-function resolveWhatsAppDurableReplyToId(params: {
-  context: FinalizedMsgContext;
-  info: ReplyDeliveryInfo;
-  currentMessageId?: string;
-  payload: DeliverableWhatsAppOutboundPayload<ReplyPayload>;
-}): string | null {
-  if (params.payload.replyToId === null) {
-    return null;
-  }
-  const explicitPayloadReplyToId = normalizeOptionalString(params.payload.replyToId);
-  if (explicitPayloadReplyToId) {
-    return explicitPayloadReplyToId;
-  }
-  const hasVisibleInboundReplyTarget =
-    Boolean(normalizeOptionalString(params.context.ReplyToId)) ||
-    Boolean(normalizeOptionalString(params.context.ReplyToIdFull));
-  const currentInboundMessageId = normalizeOptionalString(params.currentMessageId);
-  if (params.info.kind === "final" && hasVisibleInboundReplyTarget && currentInboundMessageId) {
-    return currentInboundMessageId;
-  }
-  return null;
 }
 
 function resolveWhatsAppDeliverablePayload(
@@ -219,15 +141,6 @@ function resolveWhatsAppDeliverablePayload(
   return payload;
 }
 
-function hasWhatsAppMediaUrlOverlap(left: Set<string>, right: Set<string>): boolean {
-  for (const url of left) {
-    if (right.has(url)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function shouldDeferWhatsAppMediaOnlyPayload(params: {
   info: ReplyDeliveryInfo;
   mediaUrls: Set<string>;
@@ -241,120 +154,6 @@ function shouldDeferWhatsAppMediaOnlyPayload(params: {
   );
 }
 
-function createWhatsAppMediaOnlyReplyCoalescer(params: {
-  deliver: (pending: PendingWhatsAppMediaOnlyPayload) => Promise<WhatsAppReplyDeliveryVisibility>;
-}) {
-  const pendingMediaOnlyPayloads: PendingWhatsAppMediaOnlyPayload[] = [];
-  const flushWhere = async (
-    shouldFlush: (pending: PendingWhatsAppMediaOnlyPayload) => boolean,
-  ): Promise<WhatsAppMediaOnlyFlushResult> => {
-    const flushResult: WhatsAppMediaOnlyFlushResult = {
-      delivered: 0,
-      droppedDuplicateMedia: 0,
-    };
-    const candidates: PendingWhatsAppMediaOnlyPayload[] = [];
-    const retained: PendingWhatsAppMediaOnlyPayload[] = [];
-    for (const pending of pendingMediaOnlyPayloads.splice(0)) {
-      if (shouldFlush(pending)) {
-        candidates.push(pending);
-      } else {
-        retained.push(pending);
-      }
-    }
-    pendingMediaOnlyPayloads.push(...retained);
-    for (const [index, candidate] of candidates.entries()) {
-      try {
-        const delivery = await params.deliver(candidate);
-        candidate.resolveFinalization(delivery);
-        if (delivery.visibleReplySent) {
-          flushResult.delivered += 1;
-        }
-      } catch (error: unknown) {
-        const visibleError = markWhatsAppReplyDeliveryErrorVisibleAfterFlush(error, flushResult);
-        candidate.rejectFinalization(error);
-        // Every deferred payload left the queue when this flush began. Reject the unattempted
-        // tail too, or core will wait forever on finalization promises no later flush can own.
-        for (const remaining of candidates.slice(index + 1)) {
-          remaining.rejectFinalization(
-            new Error("deferred WhatsApp media delivery was not attempted", { cause: error }),
-          );
-        }
-        throw visibleError;
-      }
-    }
-    return flushResult;
-  };
-
-  return {
-    defer(
-      pending: Omit<PendingWhatsAppMediaOnlyPayload, "resolveFinalization" | "rejectFinalization">,
-    ) {
-      const finalization = createDeferred<WhatsAppReplyDeliveryVisibility>();
-      pendingMediaOnlyPayloads.push({
-        ...pending,
-        resolveFinalization: finalization.resolve,
-        rejectFinalization: finalization.reject,
-      });
-      return finalization.promise;
-    },
-    flushNonDuplicateMedia: (mediaUrls: Set<string>) =>
-      flushWhere((pending) => !hasWhatsAppMediaUrlOverlap(pending.mediaUrls, mediaUrls)),
-    supersedeMedia(mediaUrl: string): WhatsAppMediaOnlyFlushResult {
-      const flushResult: WhatsAppMediaOnlyFlushResult = {
-        delivered: 0,
-        droppedDuplicateMedia: 0,
-      };
-      const retained: PendingWhatsAppMediaOnlyPayload[] = [];
-      for (const pending of pendingMediaOnlyPayloads.splice(0)) {
-        if (pending.mediaUrls.delete(mediaUrl)) {
-          flushResult.droppedDuplicateMedia += 1;
-          // The original finalization still owns every unmatched attachment, in order.
-          const mediaUrls = [...pending.mediaUrls];
-          pending.payload = { ...pending.payload, mediaUrl: mediaUrls[0], mediaUrls };
-        }
-        if (pending.mediaUrls.size === 0) {
-          pending.resolveFinalization({ visibleReplySent: false });
-          continue;
-        }
-        retained.push(pending);
-      }
-      pendingMediaOnlyPayloads.push(...retained);
-      return flushResult;
-    },
-    flushAll: () => flushWhere(() => true),
-  };
-}
-
-function logWhatsAppMediaOnlyFlushResult(result: WhatsAppMediaOnlyFlushResult) {
-  if (!shouldLogVerbose()) {
-    return;
-  }
-  if (result.droppedDuplicateMedia > 0) {
-    logVerbose(
-      `Superseded ${result.droppedDuplicateMedia} deferred WhatsApp attachment(s) with accepted replacement media`,
-    );
-  }
-  if (result.delivered > 0) {
-    logVerbose(`Flushed ${result.delivered} deferred media-only WhatsApp reply payload(s)`);
-  }
-}
-
-export function resolveWhatsAppResponsePrefix(params: {
-  cfg: ReturnType<LoadConfigFn>;
-  agentId: string;
-  isSelfChat: boolean;
-  pipelineResponsePrefix?: string;
-}): string | undefined {
-  const configuredResponsePrefix = params.cfg.messages?.responsePrefix;
-  return (
-    params.pipelineResponsePrefix ??
-    (configuredResponsePrefix === "auto"
-      ? resolveIdentityNamePrefix(params.cfg, params.agentId)
-      : configuredResponsePrefix) ??
-    (params.isSelfChat ? resolveIdentityNamePrefix(params.cfg, params.agentId) : undefined)
-  );
-}
-
 export function buildWhatsAppInboundTransportContext(
   msg: AdmittedWebInboundMessage,
 ): WhatsAppInboundTransportContext {
@@ -364,7 +163,20 @@ export function buildWhatsAppInboundTransportContext(
   };
 }
 
+function resolveNativeMentionFacts(msg: AdmittedWebInboundMessage, authDir?: string) {
+  const mentions = getMentionIdentities(msg, authDir);
+  if (mentions.length === 0) {
+    return {};
+  }
+  const self = getSelfIdentity(msg, authDir);
+  return {
+    explicitlyMentionedBot: mentions.some((mention) => identitiesOverlap(self, mention)),
+    mentionedUserIds: mentions.flatMap((mention) => getPrimaryIdentityId(mention) ?? []),
+  };
+}
+
 export async function prepareWhatsAppInboundContext(params: {
+  authDir?: string;
   bodyForAgent?: string;
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
@@ -381,9 +193,9 @@ export async function prepareWhatsAppInboundContext(params: {
   replyThreading?: FinalizedMsgContext["ReplyThreading"];
   visibleReplyTo?: VisibleReplyTarget;
   suppressMessageReceivedHooks?: boolean;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
-  const admission = requireWhatsAppInboundAdmission(params.msg);
+  const admission = params.msg.admission;
   const conversationId = admission.conversation.id;
   const conversationKind = admission.conversation.kind;
   const eventId = params.msg.event.id ?? `${conversationId}:${newConnectionId()}`;
@@ -428,6 +240,7 @@ export async function prepareWhatsAppInboundContext(params: {
           canDetectMention: conversationKind === "group",
           wasMentioned,
           requireMention: params.msg.groupMention?.requireMention,
+          ...resolveNativeMentionFacts(params.msg, params.authDir),
         }
       : undefined;
   const commands =
@@ -512,7 +325,7 @@ export async function prepareWhatsAppInboundContext(params: {
       textForCommands: inbound.message.commandBody,
       raw: inbound,
     },
-    ctxPayload: (params.buildContext ?? buildChannelInboundEventContext)(inbound),
+    ctxPayload: params.buildContext(inbound),
   };
 }
 
@@ -521,7 +334,7 @@ export function resolveWhatsAppDmRouteTarget(params: {
   senderE164?: string;
   normalizeE164: (value: string) => string | null;
 }): string | undefined {
-  const admission = requireWhatsAppInboundAdmission(params.msg);
+  const admission = params.msg.admission;
   const conversationId = admission.conversation.id;
   if (admission.conversation.kind === "group") {
     return undefined;
@@ -552,17 +365,15 @@ export function updateWhatsAppMainLastRoute(params: {
     sessionKey: params.route.sessionKey,
   });
 
-  if (
-    params.dmRouteTarget &&
-    inboundLastRouteSessionKey === params.route.mainSessionKey &&
-    shouldUpdateMainLastRoute
-  ) {
+  if (!params.dmRouteTarget || inboundLastRouteSessionKey !== params.route.mainSessionKey) {
+    return;
+  }
+  if (shouldUpdateMainLastRoute) {
     params.updateLastRoute({
       cfg: params.cfg,
       backgroundTasks: params.backgroundTasks,
       storeAgentId: params.route.agentId,
       sessionKey: params.route.mainSessionKey,
-      channel: "whatsapp",
       to: params.dmRouteTarget,
       accountId: params.route.accountId,
       ctx: params.ctx,
@@ -571,11 +382,7 @@ export function updateWhatsAppMainLastRoute(params: {
     return;
   }
 
-  if (
-    params.dmRouteTarget &&
-    inboundLastRouteSessionKey === params.route.mainSessionKey &&
-    params.pinnedMainDmRecipient
-  ) {
+  if (params.pinnedMainDmRecipient) {
     logVerbose(
       `Skipping main-session last route update for ${params.dmRouteTarget} (pinned owner ${params.pinnedMainDmRecipient})`,
     );
@@ -599,10 +406,11 @@ export function createWhatsAppReplyPlan(params: {
   turnAdoptionLifecycle?: NonNullable<
     NonNullable<ChannelInboundTurnPlan["replyOptions"]>["turnAdoptionLifecycle"]
   >;
-}) {
+}): WhatsAppReplyPlan {
   const conversationId = params.conversationId;
+  const quoting = createWhatsAppReplyQuoting(params.context, params.transport);
   const statusReactionController = params.statusReactionController ?? null;
-  const textLimit = resolveTextChunkLimit(params.cfg, "whatsapp");
+  const textLimit = resolveTextChunkLimit(params.cfg, "whatsapp", params.route.accountId);
   const chunkMode = resolveChunkMode(params.cfg, "whatsapp", params.route.accountId);
   const tableMode = resolveMarkdownTableMode({
     cfg: params.cfg,
@@ -610,6 +418,7 @@ export function createWhatsAppReplyPlan(params: {
     accountId: params.route.accountId,
   });
   const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.route.agentId);
+  const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const sourceReplyDeliveryMode =
     params.context.ChatType === "group" || params.context.ChatType === "channel"
       ? resolveChannelMessageSourceReplyDeliveryMode({ cfg: params.cfg, ctx: params.context })
@@ -617,16 +426,30 @@ export function createWhatsAppReplyPlan(params: {
   const sourceRepliesAreToolOnly = sourceReplyDeliveryMode === "message_tool_only";
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(params.cfg.channels?.whatsapp);
   let didSendReply = false;
-  let didLogHeartbeatStrip = false;
-
-  const recordDeliveredPayload = (
-    payload: DeliverableWhatsAppOutboundPayload<ReplyPayload>,
-  ): void => {
-    didSendReply = true;
-    if (shouldLogVerbose()) {
-      const reply = resolveSendableOutboundReplyParts(payload);
-      const preview = payload.text != null ? reply.text : "<media>";
-      logVerbose(`Reply body: ${preview}${reply.hasMedia ? " (media)" : ""} -> ${conversationId}`);
+  let reactionDeferred = false;
+  let agentRunOutcome: AgentRunTerminalOutcome | undefined;
+  let queuedDeliveryOutcome: typeof agentRunOutcome | "neutral";
+  let reactionFinished = false;
+  const finalizeStatusReaction = async (outcome: typeof queuedDeliveryOutcome) => {
+    if (!statusReactionController || reactionFinished) {
+      return;
+    }
+    reactionFinished = outcome !== undefined;
+    if (outcome === "neutral") {
+      await statusReactionController.clear();
+      return;
+    }
+    if (outcome === "failed") {
+      await statusReactionController.setError();
+    } else if (outcome === "completed") {
+      await statusReactionController.setDone();
+    }
+    await statusReactionController.restoreInitial();
+  };
+  const onAgentRunTerminalOutcome = (outcome: AgentRunTerminalOutcome) => {
+    agentRunOutcome = outcome;
+    if (outcome === "failed") {
+      void finalizeStatusReaction(outcome);
     }
   };
 
@@ -646,12 +469,12 @@ export function createWhatsAppReplyPlan(params: {
         normalizedReplyResult: normalizedDeliveryPayload,
         transport: params.transport,
         mediaLocalRoots,
+        mediaAccess,
         maxMediaBytes: params.maxMediaBytes,
         textLimit,
         chunkMode,
         replyLogger: params.replyLogger,
         connectionId: params.connectionId,
-        skipLog: false,
         tableMode,
         onMediaAccepted: options?.onMediaAccepted,
       });
@@ -664,10 +487,13 @@ export function createWhatsAppReplyPlan(params: {
       }
       throw error;
     }
-    const result = createWhatsAppChannelDeliveryResult({
+    const messageIds = listMessageReceiptPlatformIds(delivery.receipt);
+    const result: WhatsAppReplyDeliveryVisibility = {
+      receipt: delivery.receipt,
+      ...(messageIds.length > 0 ? { messageIds } : {}),
       content: reply.text,
-      delivery,
-    });
+      visibleReplySent: delivery.providerAccepted,
+    };
     if (!result.visibleReplySent) {
       params.replyLogger.warn(
         {
@@ -684,29 +510,98 @@ export function createWhatsAppReplyPlan(params: {
       return result;
     }
     if (options?.recordDelivery !== false) {
-      recordDeliveredPayload(normalizedDeliveryPayload);
+      didSendReply = true;
     }
     return result;
   };
 
-  const mediaOnlyCoalescer = createWhatsAppMediaOnlyReplyCoalescer({
-    deliver: async (pending) => {
-      return await deliverNormalizedPayload(pending.payload, pending.info);
+  const pendingMediaOnlyPayloads: PendingWhatsAppMediaOnlyPayload[] = [];
+  const flushWhere = async (
+    shouldFlush: (pending: PendingWhatsAppMediaOnlyPayload) => boolean,
+  ): Promise<number> => {
+    let delivered = 0;
+    const candidates: PendingWhatsAppMediaOnlyPayload[] = [];
+    const retained: PendingWhatsAppMediaOnlyPayload[] = [];
+    for (const pending of pendingMediaOnlyPayloads.splice(0)) {
+      if (shouldFlush(pending)) {
+        candidates.push(pending);
+      } else {
+        retained.push(pending);
+      }
+    }
+    pendingMediaOnlyPayloads.push(...retained);
+    for (const [index, candidate] of candidates.entries()) {
+      try {
+        const delivery = await deliverNormalizedPayload(candidate.payload, candidate.info);
+        candidate.resolveFinalization(delivery);
+        if (delivery.visibleReplySent) {
+          delivered += 1;
+        }
+      } catch (error: unknown) {
+        const visibleError =
+          delivered === 0 || isWhatsAppVisibleDeliveryError(error)
+            ? error
+            : markWhatsAppVisibleDeliveryError(
+                new Error("deferred WhatsApp media delivery failed after an earlier visible send", {
+                  cause: error,
+                }),
+              );
+        candidate.rejectFinalization(error);
+        // Every deferred payload left the queue when this flush began. Reject the unattempted
+        // tail too, or core will wait forever on finalization promises no later flush can own.
+        for (const remaining of candidates.slice(index + 1)) {
+          remaining.rejectFinalization(
+            new Error("deferred WhatsApp media delivery was not attempted", { cause: error }),
+          );
+        }
+        throw visibleError;
+      }
+    }
+    return delivered;
+  };
+
+  const mediaOnlyCoalescer = {
+    defer(
+      pending: Omit<PendingWhatsAppMediaOnlyPayload, "resolveFinalization" | "rejectFinalization">,
+    ) {
+      const finalization = createDeferred<WhatsAppReplyDeliveryVisibility>();
+      pendingMediaOnlyPayloads.push({
+        ...pending,
+        resolveFinalization: finalization.resolve,
+        rejectFinalization: finalization.reject,
+      });
+      return finalization.promise;
     },
-  });
+    flushNonDuplicateMedia: (mediaUrls: Set<string>) =>
+      flushWhere((pending) => !Array.from(mediaUrls).some((url) => pending.mediaUrls.has(url))),
+    supersedeMedia(mediaUrl: string): void {
+      const retained: PendingWhatsAppMediaOnlyPayload[] = [];
+      for (const pending of pendingMediaOnlyPayloads.splice(0)) {
+        if (pending.mediaUrls.delete(mediaUrl)) {
+          // The original finalization still owns every unmatched attachment, in order.
+          const mediaUrls = [...pending.mediaUrls];
+          pending.payload = copyReplyPayloadMetadata(pending.payload, {
+            ...pending.payload,
+            mediaUrl: mediaUrls[0],
+            mediaUrls,
+          });
+        }
+        if (pending.mediaUrls.size === 0) {
+          pending.resolveFinalization({ visibleReplySent: false });
+          continue;
+        }
+        retained.push(pending);
+      }
+      pendingMediaOnlyPayloads.push(...retained);
+    },
+    flushAll: () => flushWhere(() => true),
+  };
 
   const dispatcherOptions: NonNullable<ChannelInboundTurnPlan["dispatcherOptions"]> = {
     ...params.replyPipeline,
-    onHeartbeatStrip: () => {
-      if (!didLogHeartbeatStrip) {
-        didLogHeartbeatStrip = true;
-        logVerbose("Stripped stray HEARTBEAT_OK token from web reply");
-      }
-    },
     onSettled: async () => {
-      const flushResult = await mediaOnlyCoalescer.flushAll();
-      logWhatsAppMediaOnlyFlushResult(flushResult);
-      return { visibleReplySent: didSendReply || flushResult.delivered > 0 };
+      const delivered = await mediaOnlyCoalescer.flushAll();
+      return { visibleReplySent: didSendReply || delivered > 0 };
     },
     onReplyStart: params.transport.sendComposing,
   };
@@ -720,6 +615,11 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
+      if (params.transport.replyToMode === "off") {
+        normalizedOutboundPayload.replyToId = undefined;
+        normalizedOutboundPayload.replyToTag = false;
+        normalizedOutboundPayload.replyToCurrent = false;
+      }
       const normalizedDeliveryPayload =
         deliveryPayload.text === undefined
           ? { ...normalizedOutboundPayload, text: undefined }
@@ -729,12 +629,11 @@ export function createWhatsAppReplyPlan(params: {
         return normalizedDeliveryPayload;
       }
       const mediaUrls = new Set(normalizedDeliveryPayload.mediaUrls);
-      const flushResult = reply.hasMedia
-        ? shouldDeferWhatsAppMediaOnlyPayload({ info, mediaUrls, reply })
-          ? { delivered: 0, droppedDuplicateMedia: 0 }
-          : await mediaOnlyCoalescer.flushNonDuplicateMedia(mediaUrls)
-        : await mediaOnlyCoalescer.flushAll();
-      logWhatsAppMediaOnlyFlushResult(flushResult);
+      if (!reply.hasMedia) {
+        await mediaOnlyCoalescer.flushAll();
+      } else if (!shouldDeferWhatsAppMediaOnlyPayload({ info, mediaUrls, reply })) {
+        await mediaOnlyCoalescer.flushNonDuplicateMedia(mediaUrls);
+      }
       return normalizedDeliveryPayload;
     },
     durable: (payload, info) => {
@@ -743,13 +642,11 @@ export function createWhatsAppReplyPlan(params: {
         return false;
       }
       return {
+        prepareRuntimeHandoff: (cfg) =>
+          resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,
         to: conversationId,
-        replyToId: resolveWhatsAppDurableReplyToId({
-          context: params.context,
-          info,
-          currentMessageId: params.transport.correlationId,
-          payload,
-        }),
+        replyToId: quoting.durableTarget(payload, info.kind),
+        replyToMode: params.transport.replyToMode,
         formatting: {
           textLimit,
           tableMode,
@@ -782,14 +679,14 @@ export function createWhatsAppReplyPlan(params: {
         // transfers attachment ownership, including before later bookkeeping fails.
         onMediaAccepted: (mediaUrl) => {
           didSendReply = true;
-          logWhatsAppMediaOnlyFlushResult(mediaOnlyCoalescer.supersedeMedia(mediaUrl));
+          mediaOnlyCoalescer.supersedeMedia(mediaUrl);
         },
       });
     },
     onDelivered: (payload, _info, result) => {
       const reply = resolveSendableOutboundReplyParts(payload);
       if (!reply.hasMedia && result?.visibleReplySent === true) {
-        recordDeliveredPayload(payload as DeliverableWhatsAppOutboundPayload<ReplyPayload>);
+        didSendReply = true;
       }
     },
     onError: (err, info) => {
@@ -798,16 +695,22 @@ export function createWhatsAppReplyPlan(params: {
       if (didSendReply) {
         markWhatsAppVisibleDeliveryError(err);
       }
-      logWhatsAppReplyDeliveryError({
-        err,
-        info: info as ReplyDeliveryInfo,
-        connectionId: params.connectionId,
-        transport: params.transport,
-        replyLogger: params.replyLogger,
-      });
+      params.replyLogger.error(
+        {
+          err: normalizeErrForLog(err),
+          replyKind: info.kind,
+          correlationId: params.transport.correlationId ?? null,
+          connectionId: params.connectionId,
+          conversationId: params.transport.conversationId,
+          chatId: params.transport.chatJid,
+          to: params.transport.conversationId,
+          from: params.transport.recipientJid,
+        },
+        "auto-reply delivery failed",
+      );
     },
   };
-  const replyOptions = {
+  const replyOptions: NonNullable<ChannelInboundTurnPlan["replyOptions"]> = {
     ...(params.turnAdoptionLifecycle
       ? { turnAdoptionLifecycle: params.turnAdoptionLifecycle }
       : {}),
@@ -821,9 +724,31 @@ export function createWhatsAppReplyPlan(params: {
         ? !blockStreamingEnabled
         : undefined,
     ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
+    queuedOriginReply: quoting.queuedOriginReply,
     onModelSelected: params.onModelSelected,
     ...(statusReactionController
       ? {
+          onAgentRunTerminalOutcome,
+          onFollowupQueueDisposition: () => onAgentRunTerminalOutcome("failed"),
+          queuedDeliveryCorrelations: [
+            {
+              begin: () => (settlement) => {
+                if (!settlement) {
+                  return;
+                }
+                queuedDeliveryOutcome = settlement.failed
+                  ? "failed"
+                  : settlement.visibleReplySent
+                    ? "completed"
+                    : settlement.transportPending
+                      ? "neutral"
+                      : "failed";
+                if (reactionDeferred) {
+                  void finalizeStatusReaction(queuedDeliveryOutcome);
+                }
+              },
+            },
+          ],
           onToolStart: async (payload: { name?: string }) => {
             const toolName = payload.name?.trim();
             if (toolName) {
@@ -860,15 +785,21 @@ export function createWhatsAppReplyPlan(params: {
       const didQueueVisibleReply = hasVisibleInboundReplyDispatch(dispatchResult);
       const didDeliverVisibleReply = didSendReply || dispatchResult.observedReplyDelivery === true;
 
-      if (statusReactionController) {
-        void finalizeWhatsAppStatusReaction({
-          controller: statusReactionController,
-          outcome:
-            readAgentRunTerminalOutcome(dispatchResult) === "failed" || !didDeliverVisibleReply
-              ? "error"
-              : "done",
-        });
-      }
+      // Execution success is not delivery evidence; queued sources settle after transport.
+      reactionDeferred = dispatchResult.deferredToActiveRun !== undefined;
+      void finalizeStatusReaction(
+        reactionDeferred
+          ? agentRunOutcome === "failed"
+            ? "failed"
+            : queuedDeliveryOutcome
+          : agentRunOutcome === "failed" || readAgentRunTerminalOutcome(dispatchResult) === "failed"
+            ? "failed"
+            : readAgentRunTerminalOutcome(dispatchResult) === "aborted"
+              ? "neutral"
+              : didDeliverVisibleReply
+                ? "completed"
+                : "failed",
+      );
       if (!didQueueVisibleReply && !didDeliverVisibleReply) {
         logVerbose("Skipping auto-reply: silent token or no text/media returned from resolver");
       }
@@ -876,16 +807,3 @@ export function createWhatsAppReplyPlan(params: {
     },
   };
 }
-
-async function finalizeWhatsAppStatusReaction(params: {
-  controller: StatusReactionController;
-  outcome: "done" | "error";
-}): Promise<void> {
-  if (params.outcome === "done") {
-    await params.controller.setDone();
-  } else {
-    await params.controller.setError();
-  }
-  await params.controller.restoreInitial();
-}
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

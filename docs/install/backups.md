@@ -10,7 +10,7 @@ title: "Backups"
 
 <a id="backups" />
 
-OpenClaw keeps its authoritative state in SQLite: one global control-plane
+OpenClaw uses SQLite by default: one global control-plane
 database under the state directory (usually `~/.openclaw`), plus one database
 per configured agent at `<agentDir>/openclaw-agent.sqlite`. Agent directories
 default to locations under the state directory but can be configured outside
@@ -18,6 +18,15 @@ it. See [Database schemas](/reference/database-schemas) for the exact layout.
 This guide covers protecting that state: one-off archives, per-database
 snapshots, scheduling, offsite copies, and continuous replication for installs
 that should not re-upload whole databases on every backup.
+
+PostgreSQL stores in the state, agent, Workboard, Logbook and Team Reports
+families use local SQLite anchors plus PostgreSQL rows. Use `openclaw backup create`
+to capture their matched exports and anchors; it runs while the Gateway serves
+requests and exports each PostgreSQL store from its own repeatable-read snapshot.
+Git capture, including scheduled Git backups, uses the same online per-store snapshots.
+Restore and generic local snapshots that select PostgreSQL still
+require the Gateway stopped through its service owner and never stop it automatically.
+See [Database engines](/reference/database-engines#anchors-and-backups).
 
 When [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
 is enabled, older transcript payloads also live in immutable compressed files.
@@ -27,6 +36,18 @@ Never copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a backup.
 The databases are written while the Gateway runs, and raw file copies of a
 live database can be torn or corrupt. Every supported path below captures
 committed state safely.
+
+SQLite snapshots, including Doctor's pre-migration backups and backup reuse on
+retry, preserve vector memory tables without loading the native `sqlite-vec`
+extension. Backup creation therefore works on older Intel CPUs without AVX.
+Table-scoped startup migration archives are a specialized recovery format, not
+full backups. They contain only a migration's declared tables and metadata. Use
+[the scoped restore command](/reference/database-schemas/versioning#declared-migration-backup-scopes)
+for those files; package updater rollback continues to capture full databases.
+
+Vector search still needs a compatible extension; on those hosts, build
+`sqlite-vec` without AVX and set `memory.search.store.vector.extensionPath`
+to that build's loadable extension.
 
 <Warning>
   Backups contain auth profiles, channel and provider credentials, session
@@ -71,18 +92,21 @@ workspaces remain ordinary workspace files. [Backup CLI](/cli/backup)
 documents every flag, owner-declared regenerable resources, volatile files,
 and verification details.
 
-If the configuration is malformed, state archive creation fails because agent
-and plugin ownership cannot be resolved. `--no-include-workspace` only excludes
-workspace files; it does not bypass ownership discovery. Before repairing the
-configuration, save the active config file:
+Archive verification normally decompresses the archive once and keeps database
+artifacts in private temporary storage while checking them. Allow space for the
+uncompressed database snapshots as well as the archive. Under temporary-storage
+pressure, verification may reread the archive for required artifacts; integrity
+checks still run in full.
 
-```bash
-openclaw backup create --only-config --output ~/Backups/openclaw --verify
-```
-
-This saves only the active JSON config file, without parsing it or including
-its `$include` dependencies. Repair the configuration, then rerun the full
-archive command above to protect state, credentials, agents, and workspaces.
+If the main config or an `$include` file contains malformed JSON5, the CLI stops
+before planning or writing an archive, even with `--only-config` or `--dry-run`.
+Before editing, copy the file that failed to parse to a private location outside
+the state directory. If the error names an `$include` file, copy that file, not
+the main config shown after `Invalid config at`. That copy preserves only that
+one file, not the rest of the config. Fix the reported error,
+run `openclaw config validate`, and rerun the full archive command above to
+protect state, credentials, agents, and workspaces. `--no-include-workspace`
+only excludes workspace files; it does not bypass ownership discovery.
 
 Archives are full copies: each run re-uploads everything. They are the right
 tool before an update, reset, uninstall, or machine move, and a reasonable
@@ -91,10 +115,15 @@ prefer snapshots or continuous replication below.
 
 On ephemeral container hosts, keep the archive outside the container and use
 `openclaw backup restore` as the disaster-recovery primitive for rebuilding a
-fresh persistent state tree. Restore stages files only; activation remains an
-explicit offline deployment step.
+fresh persistent state tree. Restore stages files and imports PostgreSQL stores
+into fresh namespaces; activation remains an explicit offline deployment step.
 
 ## Per-database snapshots
+
+`backup sqlite` is SQLite-only and refuses PostgreSQL anchors with guidance to
+use `backup create`. Generic local snapshots that select PostgreSQL require the
+Gateway stopped through its service owner, then save a matched format-2 export,
+anchor, and manifest. Existing format-1 SQLite snapshots remain supported.
 
 ```bash
 openclaw backup sqlite create --global --repository ~/Backups/openclaw-sqlite
@@ -228,7 +257,7 @@ outcome with `openclaw backup record`; see
 [external backup jobs](/cli/backup#record-external-backup-jobs).
 
 `openclaw status` shows the newest backup attempt and offsite result. The
-Control UI's Backups section on the Systems landing and Gateway host views shows each target's last success, size, destination,
+Control UI's **Backups** section in **Settings → Agent Defaults → Session** shows each target's last success, size, destination,
 latest failure, and next scheduled run. Its storage location **Check** action
 checks access without writing a backup. `openclaw doctor` keeps the 14-day
 freshness hint and also flags an offsite schedule after a failed attempt or
@@ -325,11 +354,21 @@ snapshot repositories remain ordinary files that external backup tools can copy.
 
 ## Versioned backups to a Git repository
 
-Git-backed backups dump each selected database into deterministic `schema.sql`,
+`openclaw backup git create --all` includes declared PostgreSQL plugin stores and
+retained roots through their backup-resource declarations. Explicit `--global`
+and `--agent` selections keep their existing scope. PostgreSQL capture works while the Gateway runs, including scheduled Git backups,
+using one read-only snapshot per store. Restore requires the Gateway stopped
+through its service owner and refuses while it is running. The backup contains a
+sanitized SQLite export, its original anchor, and a format-2 manifest without a
+DSN. Restore verifies the matched set and creates a fresh owned PostgreSQL
+namespace before publishing its anchor. Retain the displaced namespace until
+recovery is confirmed.
+
+For SQLite, Git-backed backups dump each selected database into consistently ordered `schema.sql`,
 `manifest.json`, and per-table JSONL files, then create one commit for the
 whole run. Unchanged database content produces no commit, so Git stores and
 pushes only content changes by construction. OpenClaw stages only the
-backup-owned `global` and `agents` paths, not unrelated files elsewhere in the
+backup-owned `global`, `agents`, and `stores` paths, not unrelated files elsewhere in the
 repository.
 
 ```bash
@@ -476,14 +515,18 @@ openclaw backup restore "$ARCHIVE" --target ./restored-openclaw
 The target must not exist or must be empty, and it must not be inside the live
 state directory or any configured live agent directory. OpenClaw verifies
 archive structure, the manifest, hardlinks, symbolic-link entries, and the root
-SQLite snapshot and its durably registered agent snapshots before it writes the
-target. Other payload remains opaque. A non-empty target is refused,
+SQLite snapshot, its durably registered agent snapshots, and declared PostgreSQL
+capsules before it writes the target. PostgreSQL recovery imports those capsules
+into fresh namespaces and publishes their matching anchors and recovered config
+after verification; supply the archived configuration's connection SecretRef.
+See [PostgreSQL restore](/gateway/postgresql#restore-all-postgresql-stores).
+Other payload remains opaque. A non-empty target is refused,
 and a failed extraction cleans its incomplete output. The command never writes
 into live state or agent roots and has no force or in-place mode. Treat the
 restored directory as sensitive: it can contain credentials, auth profiles,
 sessions, and workspace data.
 
-Before restoring, ensure the target filesystem has room for the archive's full
+Before restoring, check that the target filesystem has room for the archive's full
 uncompressed payload, plus extraction overhead, while the live tree remains in
 place. Renaming or moving the live tree to a sibling path on the same filesystem
 does not free its blocks; a full restore therefore needs space for a second tree.

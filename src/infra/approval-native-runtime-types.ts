@@ -1,4 +1,3 @@
-// Defines native approval runtime delivery transport contracts.
 import type { ChannelApprovalNativePlannedTarget } from "./approval-native-delivery.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 
@@ -30,6 +29,8 @@ export type ChannelNativeApprovalTransportSpec<
     request: TRequest;
     approvalKind: ChannelApprovalKind;
     pendingContent: TPendingContent;
+    /** Report a possibly accepted send without manufacturing a pending entry. */
+    onDeliveryUncertain?: () => void;
   }) => TPendingEntry | null | Promise<TPendingEntry | null>;
 };
 

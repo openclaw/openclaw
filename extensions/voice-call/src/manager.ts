@@ -4,7 +4,11 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
 import type { CallEndResult, CallManagerContext, StreamSessionIssuer } from "./manager/context.js";
-import { processEvent as processManagerEvent, type ProcessEventResult } from "./manager/events.js";
+import {
+  isCallAdmitted,
+  processEvent as processManagerEvent,
+  type ProcessEventResult,
+} from "./manager/events.js";
 import { getCallByProviderCallId as getCallByProviderCallIdFromMaps } from "./manager/lookup.js";
 import {
   continueCall as continueCallWithContext,
@@ -39,7 +43,10 @@ import {
 } from "./types.js";
 import { resolveUserPath } from "./utils.js";
 
-function markRestoredCallSkipped(call: CallRecord, endReason: "completed" | "timeout"): void {
+function markRestoredCallSkipped(
+  call: CallRecord,
+  endReason: "completed" | "timeout" | "hangup-bot",
+): void {
   call.endedAt = Date.now();
   call.endReason = endReason;
   call.state = endReason;
@@ -49,7 +56,7 @@ export class CallManager {
   private activeCalls = new Map<CallId, CallRecord>();
   private providerCallIdMap = new Map<string, CallId>();
   private processedEventIds = new Set<string>();
-  private rejectedProviderCallIds = new Map<string, symbol>();
+  private rejectedProviderCallIds = new Set<string>();
   private provider: VoiceCallProvider | null = null;
   private storePath: string;
   private webhookUrl: string | null = null;
@@ -242,7 +249,7 @@ export class CallManager {
       return;
     }
     this.processedEventIds = persisted.processedEventIds;
-    this.rejectedProviderCallIds = new Map();
+    this.rejectedProviderCallIds = new Set();
 
     for (const call of persisted.interruptedDeliveries) {
       const metadata = { ...call.metadata };
@@ -255,6 +262,7 @@ export class CallManager {
           status.status === "pending"
         ) {
           metadata[key] = {
+            ...status,
             status: "failed",
             error: "interrupted by restart",
             at: Date.now(),
@@ -273,26 +281,14 @@ export class CallManager {
       return;
     }
     const timers: Array<{ callId: CallId; deadline: number }> = [];
-    let skippedAlreadyElapsedTimers = 0;
     for (const [callId, call] of verified) {
       const maxDurationAnchor =
         call.answeredAt ??
         (call.state === "speaking" || call.state === "listening" ? call.startedAt : undefined);
       if (maxDurationAnchor !== undefined && !TerminalStates.has(call.state)) {
-        const elapsed = Date.now() - maxDurationAnchor;
         const maxDurationMs = resolveVoiceCallSecondsTimerDelayMs(
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
-        if (elapsed >= maxDurationMs) {
-          markRestoredCallSkipped(call, "timeout");
-          await persistCallRecord(this.storePath, call, this.stateRuntime);
-          if (!this.closing) {
-            this.publishCallUpdate(call);
-          }
-          verified.delete(callId);
-          skippedAlreadyElapsedTimers += 1;
-          continue;
-        }
         if (call.answeredAt === undefined) {
           // Twilio streams can restore directly in speaking/listening without an
           // answered webhook; anchoring at startedAt preserves bounded duration.
@@ -322,11 +318,6 @@ export class CallManager {
       });
       console.log(`[voice-call] Restarted max-duration timer for restored call ${callId}`);
     }
-    if (skippedAlreadyElapsedTimers > 0) {
-      console.log(
-        `[voice-call] Skipped ${skippedAlreadyElapsedTimers} restored call(s) whose max-duration timer already elapsed`,
-      );
-    }
 
     if (verified.size > 0) {
       console.log(`[voice-call] Restored ${verified.size} active call(s) from store`);
@@ -335,7 +326,8 @@ export class CallManager {
 
   /**
    * Verify persisted calls with the provider before restoring.
-   * Calls without providerCallId or older than maxDurationSeconds are skipped.
+   * Calls without providerCallId, older than maxDurationSeconds or no longer
+   * admitted by the current inbound policy are skipped.
    * Transient provider errors keep the call (rely on timer fallback).
    */
   private async verifyRestoredCalls(
@@ -350,6 +342,7 @@ export class CallManager {
     const verifyTasks: Promise<void>[] = [];
     let skippedNoProviderCallId = 0;
     let skippedOlderThanMaxDuration = 0;
+    let skippedNotAdmitted = 0;
     const skippedTerminalStatuses = new Map<string, number>();
     let keptVerifiedActive = 0;
     let keptUnknownProviderStatus = 0;
@@ -374,13 +367,26 @@ export class CallManager {
           continue;
         }
 
-        // Skip calls older than maxDurationSeconds (time-based fallback)
+        // Skip calls older than maxDurationSeconds (time-based fallback) or no longer admitted.
         const maxAgeMs = resolveVoiceCallSecondsTimerDelayMs(
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
-        if (now - call.startedAt > maxAgeMs) {
-          skippedOlderThanMaxDuration += 1;
-          markRestoredCallSkipped(call, "timeout");
+        const expired = now - (call.answeredAt ?? call.startedAt) > maxAgeMs;
+        if (
+          expired ||
+          !isCallAdmitted(this.config, {
+            direction: call.direction,
+            from: call.from,
+            isCallback: typeof call.metadata?.callbackOfCallId === "string",
+          })
+        ) {
+          const reason = expired ? "timeout" : "hangup-bot";
+          if (expired) {
+            skippedOlderThanMaxDuration += 1;
+          } else {
+            skippedNotAdmitted += 1;
+          }
+          markRestoredCallSkipped(call, reason);
           await persistCallRecord(this.storePath, call, this.stateRuntime);
           if (!this.closing) {
             this.publishCallUpdate(call);
@@ -392,11 +398,11 @@ export class CallManager {
             .hangupCall({
               callId,
               providerCallId: call.providerCallId,
-              reason: "timeout",
+              reason,
             })
             .catch((err: unknown) => {
               console.warn(
-                `[voice-call] Failed to hang up expired restored call ${callId}:`,
+                `[voice-call] Failed to hang up skipped restored call ${callId}:`,
                 err instanceof Error ? err.message : String(err),
               );
             });
@@ -446,6 +452,7 @@ export class CallManager {
     const summaries = [
       ["Skipped", skippedNoProviderCallId, "with no providerCallId"],
       ["Skipped", skippedOlderThanMaxDuration, "older than maxDurationSeconds"],
+      ["Skipped", skippedNotAdmitted, "no longer admitted by inbound policy"],
       ...[...skippedTerminalStatuses]
         .toSorted(([a], [b]) => a.localeCompare(b))
         .map(([status, count]) => ["Skipped", count, `with provider status: ${status}`] as const),
@@ -594,6 +601,11 @@ export class CallManager {
 
   getCall(callId: CallId): CallRecord | undefined {
     return this.activeCalls.get(callId);
+  }
+
+  /** True while the call's initial message is being synthesized or played. */
+  isInitialMessageInFlight(callId: CallId): boolean {
+    return this.initialMessageInFlight.has(callId);
   }
 
   /** Await admitted identity updates before resolving a token-bound stream's active call. */

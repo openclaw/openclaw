@@ -1,11 +1,24 @@
+import { isRestartEnabled } from "../../config/commands.flags.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
+import {
+  readDaemonRuntimePin,
+  withDaemonRuntimePinMigration,
+} from "../../daemon/runtime-pin-state.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
-import { resolveManagedGatewayServiceProcessEnv } from "../../daemon/service-types.js";
+import {
+  resolveManagedGatewayServiceProcessEnv,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { formatCliCommand } from "../command-format.js";
+import { gatewayMaintenanceBlock } from "./update-command-handoff.js";
 import { isPackageManagerUpdateMode } from "./update-command-service-command.js";
-import type { UpdateRestartParams } from "./update-command-service-context-types.js";
+import type {
+  UpdateRestartParams,
+  UpdateServiceRestartParams,
+} from "./update-command-service-context-types.js";
 import {
   resolveServiceRefreshEnv,
   stripGatewayServiceMarkerEnv,
@@ -45,7 +58,12 @@ export async function prepareUpdateRestart(
       resolveGatewayServiceManagementBlockMessageForUpdate(process.env) ??
       resolveGatewayServiceManagementBlockMessageForUpdate(serviceStateReadEnv))
     : undefined;
+  let gitReleaseRestartMode: NonNullable<UpdateServiceRestartParams["gitReleaseRestartMode"]> =
+    restartConfigSnapshot.valid && isRestartEnabled(restartConfigSnapshot.config)
+      ? "signal"
+      : "observe";
   let serviceStartRefused = false;
+  let stoppedStartupCommand: GatewayServiceCommandConfig | undefined;
   let gatewayPort = await resolveUpdatedGatewayRestartPort({
     config: restartConfigSnapshot.valid ? restartConfigSnapshot.config : undefined,
     processEnv: process.env,
@@ -65,6 +83,33 @@ export async function prepareUpdateRestart(
         preManagedServiceStop: params.preManagedServiceStop,
         allowInstallRootChange: true,
       });
+      // commands.restart disables the signal, not the terminal's native service command.
+      // Only select that route on a valid config and after checking actual service membership.
+      if (
+        params.result.mode === "git" &&
+        restartConfigSnapshot.valid &&
+        gitReleaseRestartMode === "observe" &&
+        serviceUpdateVerdict.kind === "owned" &&
+        !serviceUpdateVerdict.refreshDefinition &&
+        serviceState.running &&
+        serviceState.runtime?.pid &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+        !gatewayMaintenanceBlock(serviceState, params.result.root ?? params.root)
+      ) {
+        gitReleaseRestartMode = "native";
+      }
+      const original = params.originalManagedServiceRuntime;
+      if (original && !original.definition.runtimePin) {
+        // Doctor may have completed the legacy handoff since pre-update capture.
+        // Capture that intent before the existing native rebind owner verifies it.
+        original.definition.runtimePin = await withDaemonRuntimePinMigration(serviceState.env, () =>
+          readDaemonRuntimePin(
+            { kind: "gateway", env: serviceState.env },
+            original.definition.command,
+          ),
+        );
+        params.assertCurrent();
+      }
       gatewayServiceEnv = serviceState.env;
       serviceManagerUid ??= serviceState.runtime?.systemd?.managerUid;
       const useInstalledState =
@@ -114,6 +159,21 @@ export async function prepareUpdateRestart(
             ? serviceState.command
             : undefined,
       });
+      const command = serviceState.command;
+      // Only the strict native reader can select Startup after a confirmed missing task.
+      if (
+        packageUpdate &&
+        params.preManagedServiceStop?.stopped &&
+        command?.startupEntryPaths?.length &&
+        serviceState.runtime?.status === "stopped" &&
+        serviceUpdateVerdict.kind === "owned" &&
+        !serviceUpdateVerdict.requiresInstallRootRefresh &&
+        !params.serviceRuntimeRefreshRequired &&
+        restartConfigSnapshot.valid &&
+        (parseTcpPortFromArgs(command.programArguments) ?? gatewayPort) === gatewayPort
+      ) {
+        stoppedStartupCommand = command;
+      }
     } catch (err) {
       const refusal =
         err instanceof ServiceStartRefusalError
@@ -128,14 +188,13 @@ export async function prepareUpdateRestart(
         gatewayServiceEnv = serviceStateReadEnv;
         serviceMutationAllowed = false;
         serviceMutationSkipMessage = `SERVICE-DEFINITION: ${refusal.message} The updated installation is kept; after resolving the service hold, run \`${formatCliCommand("openclaw gateway start", serviceStateReadEnv)}\`. Gateway readiness remains unverified.`;
+      } else if (params.preManagedServiceStop?.stopped) {
+        const message =
+          err instanceof GatewayServiceUpdateOwnershipError
+            ? formatErrorMessage(err)
+            : "Stopped gateway service could not be revalidated; inspect it before restarting manually.";
+        throw new GatewayServiceUpdateOwnershipError(message, err);
       } else {
-        if (params.preManagedServiceStop?.stopped) {
-          const message =
-            err instanceof GatewayServiceUpdateOwnershipError
-              ? formatErrorMessage(err)
-              : "Stopped gateway service could not be revalidated; inspect it before restarting manually.";
-          throw new GatewayServiceUpdateOwnershipError(message, err);
-        }
         serviceMutationAllowed = false;
         serviceMutationSkipMessage =
           "Code update completed; gateway service management skipped because its current ownership could not be inspected. " +
@@ -154,6 +213,8 @@ export async function prepareUpdateRestart(
     );
   }
   return {
+    stoppedStartupCommand,
+    gitReleaseRestartMode,
     refreshGatewayServiceEnv,
     gatewayServiceEnv,
     gatewayServiceInstallEnv,

@@ -1,4 +1,10 @@
+import { normalizeModelCostConfig } from "@openclaw/llm-core";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
+import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
+import {
+  buildFamilyForwardCompatModel,
+  buildFirstTemplateModel,
+} from "../plugins/provider-model-construction.js";
 import {
   buildAnthropicReplayPolicyForModel,
   buildGoogleGeminiReplayPolicy,
@@ -11,9 +17,42 @@ import {
   sanitizeGoogleGeminiReplayHistory,
   sanitizeGoogleGeminiReplayHistoryAsync,
 } from "../plugins/provider-replay-helpers.js";
+import type { ProviderRuntimeModel as ConstructedProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { SelfHostedModelListingStatus } from "../plugins/provider-self-hosted-discovery.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
+
+/** Native xAI tool wire policy, shared with explicitly selected proxy routes. */
+export const XAI_TOOL_MODEL_COMPAT = {
+  toolSchemaProfile: "xai",
+  unsupportedToolSchemaKeywords: ["minContains", "maxContains"],
+  toolCallArgumentsEncoding: "html-entities" as const,
+};
+
+export { matchesExactOrPrefix } from "../plugins/provider-model-id-match.js";
+
+// Shared by native Mistral and gateways serving its Chat Completions protocol.
+export const MISTRAL_MODEL_TRANSPORT_PATCH = {
+  supportsStore: false,
+  supportsPromptCacheKey: true,
+  supportsLongCacheRetention: false,
+  maxTokensField: "max_tokens",
+} as const;
+
+// Cold catalog completion consumes these results without runner normalization.
+// Keep its constructed-model contract separate from policy-free metadata construction.
+export function cloneFirstTemplateModel(
+  params: Parameters<typeof buildFirstTemplateModel>[0],
+): ConstructedProviderRuntimeModel | undefined {
+  return buildFirstTemplateModel(params, normalizeModelCompat);
+}
+
+export function resolveFamilyForwardCompatModel(
+  params: Parameters<typeof buildFamilyForwardCompatModel>[0],
+): ConstructedProviderRuntimeModel | undefined {
+  return buildFamilyForwardCompatModel(params, normalizeModelCompat);
+}
 
 export { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 export {
@@ -42,6 +81,8 @@ export function defineSelfHostedOpenAICompatibleProvider(
 ): ReturnType<typeof definePluginEntry> {
   // Provider entries load during plugin discovery; setup/wizard code stays lazy until used.
   const loadProviderSetup = async () => await import("./provider-setup.js");
+  // Catalog discovery runs under a deadline; keep setup and auth-write code out of its import.
+  const loadDiscovery = async () => await import("../plugins/provider-self-hosted-discovery.js");
   return definePluginEntry({
     id: options.id,
     name: `${options.label} Provider`,
@@ -87,20 +128,37 @@ export function defineSelfHostedOpenAICompatibleProvider(
         catalog: {
           order: "late",
           run: async (ctx) => {
-            const setup = await loadProviderSetup();
-            return await setup.discoverOpenAICompatibleSelfHostedProvider({
+            const discovery = await loadDiscovery();
+            // The listing outcome only exists after the probe, so report it lazily.
+            let listing: SelfHostedModelListingStatus | undefined;
+            return await discovery.discoverOpenAICompatibleSelfHostedProvider({
               ctx,
               providerId: options.id,
+              listing: () => listing,
               buildProvider: async (params) => {
                 const baseUrl = (params?.baseUrl?.trim() || options.defaultBaseUrl).replace(
                   /\/+$/,
                   "",
                 );
-                const models = await setup.discoverOpenAICompatibleLocalModels({
+                const models = await discovery.discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params?.apiKey,
+                  configuredProvider: params.configuredEntry
+                    ? {
+                        config: ctx.config,
+                        id: params.configuredEntry.providerKey,
+                        catalogDeclaration: params.configuredEntry.providerConfig,
+                      }
+                    : undefined,
+                  env: ctx.env,
+                  signal: ctx.signal,
                   label: options.label,
                   discoverRuntimeContext: false,
+                  // An unreachable or erroring server also projects to no models; report it so
+                  // the publisher keeps this provider's last good rows instead of emptying them.
+                  onDiscoveryResult: (result) => {
+                    listing = result.kind === "success" ? "ready" : "failed";
+                  },
                 });
                 return { baseUrl, api: "openai-completions", models };
               },
@@ -134,7 +192,9 @@ export type {
 } from "../config/types.models.js";
 export {
   bindsClaudeThinkingPrefix,
+  isReleasedAdaptiveClaudeGeneration,
   resolveClaudeFable5ModelIdentity,
+  resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
@@ -156,11 +216,8 @@ export type {
 } from "@openclaw/model-catalog-core/model-catalog-types";
 export { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 export { parseModelRef } from "../agents/model-selection-normalize.js";
-export type {
-  BedrockDiscoveryConfig,
-  ModelCompatConfig,
-  ModelDefinitionConfig,
-} from "../config/types.models.js";
+export type { BedrockDiscoveryConfig, ModelDefinitionConfig } from "../config/types.models.js";
+export type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 export type {
   ProviderEndpointClass,
   ProviderEndpointResolution,
@@ -171,12 +228,14 @@ export type {
   UnifiedModelCatalogProviderPlugin,
 } from "../plugins/types.js";
 
-export { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
+export {
+  DEFAULT_CONTEXT_TOKENS,
+  DEFAULT_MODEL_MAX_TOKENS,
+  resolveDefaultModelMaxTokens,
+} from "../agents/defaults.js";
 export {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-  GPT5_FRIENDLY_PROMPT_OVERLAY,
-  GPT5_HEARTBEAT_PROMPT_OVERLAY,
   isGpt5ModelId,
   normalizeGpt5PromptOverlayMode,
   resolveGpt5PromptOverlayMode,
@@ -204,16 +263,15 @@ export {
   buildStrictAnthropicReplayPolicy,
 };
 
-/** Compare canonical flat rates without assuming display-only models include cost metadata. */
+/** Compare canonical rates and tiers; display-only models may omit cost metadata. */
 export function modelCostsEqual(
   current: ProviderRuntimeModel["cost"] | undefined,
   expected: ProviderRuntimeModel["cost"],
 ): boolean {
   return (
-    current?.input === expected.input &&
-    current?.output === expected.output &&
-    current?.cacheRead === expected.cacheRead &&
-    current?.cacheWrite === expected.cacheWrite
+    current !== undefined &&
+    JSON.stringify(normalizeModelCostConfig(current)) ===
+      JSON.stringify(normalizeModelCostConfig(expected))
   );
 }
 
@@ -272,11 +330,6 @@ export {
   createMoonshotThinkingWrapper,
   resolveMoonshotThinkingType,
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
-export {
-  cloneFirstTemplateModel,
-  matchesExactOrPrefix,
-  resolveFamilyForwardCompatModel,
-} from "../plugins/provider-model-helpers.js";
 
 export {
   isClaudeAdaptiveThinkingDefaultModelId,
@@ -295,6 +348,7 @@ export function isProxyReasoningUnsupportedModelHint(
  * Shared replay-policy families reused by provider plugins with matching transcript semantics.
  */
 export type ProviderReplayFamily =
+  | "mistral"
   | "openai-compatible"
   | "anthropic-by-model"
   | "native-anthropic-by-model"
@@ -311,6 +365,7 @@ type ProviderReplayFamilyHooks = Pick<
 >;
 
 type BuildProviderReplayFamilyHooksOptions =
+  | { family: "mistral" }
   | {
       /** OpenAI-compatible transcript family using OpenAI-style tool calls. */
       family: "openai-compatible";
@@ -340,7 +395,7 @@ type BuildProviderReplayFamilyHooksOptions =
   | {
       /** Family that switches between Anthropic and OpenAI-compatible replay by request context. */
       family: "hybrid-anthropic-openai";
-      /** Whether Anthropic-model replay should drop thinking blocks in hybrid mode. */
+      /** Ignored: Anthropic-model replay keeps stored thinking; the API strips what a model does not read. */
       anthropicModelDropThinkingBlocks?: boolean;
     };
 
@@ -351,6 +406,10 @@ export function buildProviderReplayFamilyHooks(
   options: BuildProviderReplayFamilyHooksOptions,
 ): ProviderReplayFamilyHooks {
   switch (options.family) {
+    case "mistral":
+      return {
+        buildReplayPolicy: () => ({ sanitizeToolCallIds: true, toolCallIdMode: "strict9" }),
+      };
     case "openai-compatible": {
       const policyOptions = {
         sanitizeToolCallIds: options.sanitizeToolCallIds,
@@ -372,11 +431,8 @@ export function buildProviderReplayFamilyHooks(
           ? buildNativeAnthropicReplayPolicyForModel
           : buildAnthropicReplayPolicyForModel;
       return {
-        buildReplayPolicy: ({
-          modelId,
-          model,
-          inHistorySystemUpdates,
-        }: ProviderReplayPolicyContext) => buildPolicy(modelId, model, inHistorySystemUpdates),
+        buildReplayPolicy: ({ modelId, model }: ProviderReplayPolicyContext) =>
+          buildPolicy(modelId, model),
       };
     }
     case "google-gemini":

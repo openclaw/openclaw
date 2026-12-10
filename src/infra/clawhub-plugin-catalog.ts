@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type {
   ClawHubDownloadability,
@@ -10,6 +11,8 @@ import type {
   PluginInstallTrust,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
+import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
+import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import {
   fetchClawHubJson,
   isClawHubTelemetryDisabled,
@@ -35,6 +38,16 @@ import {
   readClawHubPluginReleaseFacts,
   type ClawHubPluginSecurity,
 } from "./clawhub-plugin-release.js";
+
+type ClawHubAppConnection = {
+  app: { slug: string; name: string; iconUrl?: string };
+  connectors: { id: string; name: string; packageName: string; appId: string }[];
+};
+
+type ClawHubConnectionEvidence = {
+  connections?: ClawHubAppConnection[];
+  connectionsIncomplete?: boolean;
+};
 
 export type ClawHubPluginCatalogEntry = {
   packageName: string;
@@ -95,7 +108,7 @@ export type ClawHubPluginVersionCategories = {
 
 type ClawHubReadOptions = Pick<
   ClawHubRequestParams,
-  "baseUrl" | "token" | "skipAuth" | "timeoutMs" | "fetchImpl"
+  "baseUrl" | "token" | "skipAuth" | "timeoutMs" | "signal"
 >;
 
 const BARE_ICON_KEY = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
@@ -133,6 +146,7 @@ function readOptionalNonNegativeNumber(
   value: Record<string, unknown>,
   field: string,
   context: string,
+  kind: "number" | "integer" = "number",
 ): number | undefined {
   const candidate = value[field];
   if (candidate === undefined || candidate === null) {
@@ -140,6 +154,9 @@ function readOptionalNonNegativeNumber(
   }
   if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate < 0) {
     throw new Error(`Malformed ClawHub ${context}: expected ${field} to be non-negative.`);
+  }
+  if (kind === "integer" && !Number.isInteger(candidate)) {
+    throw new Error(`Malformed ClawHub ${context}: expected ${field} to be an integer.`);
   }
   return candidate;
 }
@@ -150,18 +167,6 @@ function readOptionalBoolean(
   context: string,
 ): boolean | undefined {
   return value[field] == null ? undefined : readRequiredBoolean(value, field, context);
-}
-
-function readOptionalRank(
-  value: Record<string, unknown>,
-  field: string,
-  context: string,
-): number | undefined {
-  const candidate = readOptionalNonNegativeNumber(value, field, context);
-  if (candidate !== undefined && !Number.isInteger(candidate)) {
-    throw new Error(`Malformed ClawHub ${context}: expected ${field} to be an integer.`);
-  }
-  return candidate;
 }
 
 function parseCatalogPackage(
@@ -190,8 +195,8 @@ function parseCatalogPackage(
   const verificationTier = readClawHubStringField(value, "verificationTier", context);
   const featured = readOptionalBoolean(value, "featured", context);
   const trending = readOptionalBoolean(value, "trending", context);
-  const featuredRank = readOptionalRank(value, "featuredRank", context);
-  const trendingRank = readOptionalRank(value, "trendingRank", context);
+  const featuredRank = readOptionalNonNegativeNumber(value, "featuredRank", context, "integer");
+  const trendingRank = readOptionalNonNegativeNumber(value, "trendingRank", context, "integer");
   const downloads = stats
     ? readOptionalNonNegativeNumber(stats, "downloads", `${context} stats`)
     : undefined;
@@ -260,37 +265,10 @@ function parsePluginCategories(value: unknown): ClawHubPluginCategory[] {
       icon: PLUGIN_CATEGORY_ICON_KEYS.has(icon) ? icon : "package",
       order,
       ...(pinnedPackages ? { pinnedPackages } : {}),
+      ...readClawHubNonEmptyStringFields(entry, ["previewCursor"], `plugin category ${slug}`),
     };
   });
   return categories.toSorted((left, right) => left.order - right.order);
-}
-
-function parseCatalogList(value: unknown, baseUrl?: string) {
-  if (!isRecord(value) || !Array.isArray(value.items)) {
-    throw new Error("Malformed ClawHub plugin catalog response: expected items to be an array.");
-  }
-  const nextCursor = readClawHubStringField(value, "nextCursor", "plugin catalog response");
-  return {
-    items: value.items.map((item, index) =>
-      parseCatalogPackage(item, `plugin catalog item ${index}`, baseUrl),
-    ),
-    ...(nextCursor ? { nextCursor } : {}),
-    ...(value.categories !== undefined ? { categories: parsePluginCategories(value) } : {}),
-  };
-}
-
-function parseCatalogSearch(value: unknown, baseUrl?: string) {
-  if (!isRecord(value) || !Array.isArray(value.results)) {
-    throw new Error("Malformed ClawHub plugin search response: expected results to be an array.");
-  }
-  return {
-    items: value.results.map((result, index) => {
-      if (!isRecord(result)) {
-        throw new Error(`Malformed ClawHub plugin search result ${index}: expected an object.`);
-      }
-      return parseCatalogPackage(result.package, `plugin search result ${index}`, baseUrl);
-    }),
-  };
 }
 
 function readOptionalRecord(
@@ -402,6 +380,78 @@ function parseVersions(value: unknown): ClawHubPluginVersion[] {
   });
 }
 
+function readConnectionId(value: unknown, max: number): string | undefined {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    value === value.trim()
+    ? value
+    : undefined;
+}
+
+function readConnectionDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 512) {
+    return undefined;
+  }
+  return truncateUtf16Safe(value.trim().replace(/\s+/gu, " "), 120) || undefined;
+}
+
+// A registry can omit this enrichment entirely; ambiguous or unusable evidence must not
+// change ordinary plugin search results.
+function readAppConnections(response: Record<string, unknown>): ClawHubConnectionEvidence {
+  const evidence: ClawHubConnectionEvidence =
+    typeof response.connectionsIncomplete === "boolean"
+      ? { connectionsIncomplete: response.connectionsIncomplete }
+      : {};
+  const value = response.connections;
+  if (!Array.isArray(value) || value.length > 1) {
+    return evidence;
+  }
+  if (value.length === 0) {
+    return { ...evidence, connections: [] };
+  }
+  const [entry] = value;
+  if (!isRecord(entry) || !isRecord(entry.app) || !Array.isArray(entry.connectors)) {
+    return evidence;
+  }
+  const slug = readConnectionId(entry.app.slug, 160);
+  const name = readConnectionDisplayName(entry.app.name);
+  if (!slug || !name) {
+    return evidence;
+  }
+  const iconUrl =
+    typeof entry.app.iconUrl === "string" ? normalizeCatalogIconUrl(entry.app.iconUrl) : undefined;
+  const connectors: ClawHubAppConnection["connectors"] = [];
+  // Bound inspected rows, not just accepted packages: each can prompt a detail lookup.
+  const candidates = entry.connectors.slice(0, 5);
+  if (candidates.length < entry.connectors.length) {
+    evidence.connectionsIncomplete = true;
+  }
+  for (const item of candidates) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const id = readConnectionId(item.id, 128);
+    const connectorName = readConnectionDisplayName(item.name);
+    const appId = readConnectionId(item.appId, 256);
+    const packageName = readConnectionId(item.packageName, 214);
+    if (
+      id &&
+      connectorName &&
+      appId &&
+      packageName &&
+      isCanonicalClawHubPackageName(packageName) &&
+      !connectors.some((other) => other.packageName === packageName)
+    ) {
+      connectors.push({ id, name: connectorName, packageName, appId });
+    }
+  }
+  if (connectors.length || !entry.connectors.length) {
+    evidence.connections = [{ app: { slug, name, ...(iconUrl ? { iconUrl } : {}) }, connectors }];
+  }
+  return evidence;
+}
+
 export async function fetchClawHubPluginCatalog(
   params: ClawHubReadOptions & {
     query?: string;
@@ -412,17 +462,20 @@ export async function fetchClawHubPluginCatalog(
     cursor?: string;
     limit?: number;
   },
-): Promise<{
-  items: ClawHubPluginCatalogEntry[];
-  categories?: ClawHubPluginCategory[];
-  nextCursor?: string;
-}> {
+): Promise<
+  ClawHubConnectionEvidence & {
+    items: ClawHubPluginCatalogEntry[];
+    categories?: ClawHubPluginCategory[];
+    nextCursor?: string;
+  }
+> {
   const query = params.query?.trim();
   const shared = {
     baseUrl: params.baseUrl,
     token: params.token,
+    skipAuth: params.skipAuth,
     timeoutMs: params.timeoutMs,
-    fetchImpl: params.fetchImpl,
+    signal: params.signal,
   };
   if (query) {
     const searchSource = isClawHubTelemetryDisabled() ? undefined : params.searchSource;
@@ -439,17 +492,34 @@ export async function fetchClawHubPluginCatalog(
         limit: params.limit ? String(params.limit) : undefined,
       },
     });
-    return parseCatalogSearch(value, params.baseUrl);
+    const baseUrl = params.baseUrl;
+    if (!isRecord(value) || !Array.isArray(value.results)) {
+      throw new Error("Malformed ClawHub plugin search response: expected results to be an array.");
+    }
+    return {
+      ...readAppConnections(value),
+      items: value.results.map((result, index) => {
+        if (!isRecord(result)) {
+          throw new Error(`Malformed ClawHub plugin search result ${index}: expected an object.`);
+        }
+        return parseCatalogPackage(result.package, `plugin search result ${index}`, baseUrl);
+      }),
+    };
   }
+  const curatedCategory = (params.intent ?? "all") === "all" && Boolean(params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
+    // Curated discovery shares the public CDN snapshot, just like the overview.
+    skipAuth:
+      params.skipAuth ??
+      (curatedCategory && !params.token && isDefaultClawHubBaseUrl(params.baseUrl)),
     path: "/api/v1/plugins",
     search: {
       category: params.category,
       cursor: params.cursor,
       featured: params.intent === "featured" ? "true" : undefined,
       isOfficial: params.officialOnly || params.intent === "official" ? "true" : undefined,
-      curated: (params.intent ?? "all") === "all" && params.category ? "true" : undefined,
+      curated: curatedCategory ? "true" : undefined,
       sort:
         params.intent === "featured"
           ? undefined
@@ -459,7 +529,18 @@ export async function fetchClawHubPluginCatalog(
       limit: params.limit ? String(params.limit) : undefined,
     },
   });
-  return parseCatalogList(value, params.baseUrl);
+  const baseUrl = params.baseUrl;
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new Error("Malformed ClawHub plugin catalog response: expected items to be an array.");
+  }
+  const nextCursor = readClawHubStringField(value, "nextCursor", "plugin catalog response");
+  return {
+    items: value.items.map((item, index) =>
+      parseCatalogPackage(item, `plugin catalog item ${index}`, baseUrl),
+    ),
+    ...(nextCursor ? { nextCursor } : {}),
+    ...(value.categories !== undefined ? { categories: parsePluginCategories(value) } : {}),
+  };
 }
 
 export async function fetchClawHubPluginOverview(
@@ -470,6 +551,7 @@ export async function fetchClawHubPluginOverview(
     // This viewer-independent snapshot uses the public CDN; ambient auth bypasses its cache.
     skipAuth: options.skipAuth ?? (!options.token && isDefaultClawHubBaseUrl(options.baseUrl)),
     path: "/api/v1/plugins/overview",
+    search: { previewCursors: "true" },
   });
   if (!isRecord(value) || !Array.isArray(value.items)) {
     throw new Error("Malformed ClawHub plugin overview response: expected items to be an array.");

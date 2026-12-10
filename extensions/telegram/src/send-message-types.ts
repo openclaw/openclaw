@@ -26,6 +26,8 @@ export type TelegramSendOpts = {
   api?: TelegramApiOverride;
   retry?: RetryConfig;
   textMode?: "markdown" | "html";
+  /** Per-message link-preview override for literal copied content. */
+  linkPreview?: boolean;
   tableMode?: MarkdownTableMode;
   textLimit?: number;
   chunkMode?: ChunkMode;
@@ -48,6 +50,10 @@ export type TelegramSendOpts = {
   replyToMode?: ReplyToMode;
   /** Quote text for Telegram reply_parameters. */
   quoteText?: string;
+  quotePosition?: number;
+  quoteEntities?: unknown[];
+  /** Bot API message_effect_id for the first sent message; private chats only. */
+  messageEffectId?: string;
   /** Forum topic thread ID (for forum supergroups) */
   messageThreadId?: number;
   /** Channel Direct Messages topic ID. */
@@ -72,7 +78,7 @@ export type TelegramApiCallOpts = Pick<
 >;
 
 export type TelegramThreadedSendOpts = TelegramApiCallOpts &
-  Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId">;
+  Pick<TelegramSendOpts, "replyToMessageId" | "messageThreadId" | "assertPlatformSendAuthorized">;
 
 export type TelegramMessageActionOpts = TelegramApiCallOpts &
   Pick<TelegramSendOpts, "signal" | "assertPlatformSendAuthorized"> & { notify?: boolean };
@@ -92,6 +98,9 @@ export type TelegramLocationSendOpts = TelegramThreadedSendOpts &
     TelegramSendOpts,
     | "buttons"
     | "quoteText"
+    | "quotePosition"
+    | "quoteEntities"
+    | "messageEffectId"
     | "promptContextProjectionPlan"
     | "silent"
     | "onDeliveryResult"

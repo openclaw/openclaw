@@ -5,6 +5,7 @@ import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
+import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 
 export function createAgentTestSessionRowProjection(
   getConfig: () => OpenClawConfig,
@@ -13,6 +14,7 @@ export function createAgentTestSessionRowProjection(
   const projection = createSessionRowProjectionFixture({
     cfg: getConfig(),
     agentId: session?.agentId,
+    storePath: getAgentTestStorePath(),
     store: session
       ? {
           [session.row.key]: {
@@ -50,9 +52,9 @@ export function createAgentTestSessionRowProjection(
     withPreparedExactRows: async <T>(
       queries: Parameters<SessionRowProjection["withPreparedExactRows"]>[0],
       consume: (read: SessionRowReadView) => T,
-    ): Promise<{ kind: "complete"; value: T }> => {
+    ): Promise<T> => {
       queries(getConfig());
-      return { kind: "complete", value: consume(fixture) };
+      return consume(fixture);
     },
     snapshot: ({ key, agentId }: { key: string; agentId: string }) => ({
       row: session?.agentId === agentId && session.row.key === key ? session.row : null,

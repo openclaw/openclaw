@@ -1,15 +1,18 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
-  publishTranscriptUpdate,
   resolveSessionTranscriptRuntimeTarget,
   withTranscriptWriteLock,
+  withTranscriptWriteSequence,
   type SessionTranscriptWriteLockAccessorContext,
   type TranscriptMessageAppendOptions,
   type TranscriptMessageAppendResult,
   type TranscriptUpdatePayload,
 } from "../config/sessions/session-accessor.js";
 import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
+import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
+import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   type SessionTranscriptMemoryHitKey,
@@ -34,6 +37,7 @@ export type InternalSessionTranscriptWriteLockContext = {
   ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
   publishUpdate: (update?: TranscriptUpdatePayload) => Promise<void>;
   readEvents: () => Promise<unknown[]>;
+  readMessageFacts: SessionTranscriptWriteLockAccessorContext["readMessageFacts"];
   target: InternalSessionTranscriptTarget;
 };
 
@@ -48,7 +52,20 @@ export async function withProjectedSessionTranscriptWriteLock<
     context: InternalSessionTranscriptWriteLockContext,
     locked: SessionTranscriptWriteLockAccessorContext,
   ) => TContext,
+  mode: "lock" | "sequence" = "lock",
+  legacyMethod:
+    | "withSessionTranscriptWriteLock"
+    | "withCodexSessionTranscriptMirrorWriteLock" = "withSessionTranscriptWriteLock",
 ): Promise<T> {
+  if (mode === "lock") {
+    assertLegacyTranscriptPreparation(params);
+    warnSessionTranscriptPreparationDeprecation(
+      legacyMethod,
+      legacyMethod === "withCodexSessionTranscriptMirrorWriteLock"
+        ? "withCodexSessionTranscriptMirrorWrite"
+        : "withSessionTranscriptWrite",
+    );
+  }
   const storageTarget = await resolveSessionTranscriptRuntimeTarget(params, params.config);
   const agentId = normalizeAgentId(storageTarget.agentId);
   const target: InternalSessionTranscriptTarget = {
@@ -78,12 +95,16 @@ export async function withProjectedSessionTranscriptWriteLock<
   const guardProjectedContext = (
     locked: SessionTranscriptWriteLockAccessorContext,
   ): SessionTranscriptWriteLockAccessorContext => ({
+    publishUpdate: (update) => whileOpen(() => locked.publishUpdate(update)),
     readEvents: () => whileOpen(locked.readEvents),
     readMessageFacts: (query) => whileOpen(() => locked.readMessageFacts(query)),
     replaceEvents: (events) => whileOpen(() => locked.replaceEvents(events)),
-    appendMessage: (options) => whileOpen(() => locked.appendMessage(options)),
+    appendMessage: (options) =>
+      whileOpen(() => locked.appendMessage(projectSessionTranscriptAppendOptions(options))),
     appendMessageWithMessageSequence: (options) =>
-      whileOpen(() => locked.appendMessageWithMessageSequence(options)),
+      whileOpen(() =>
+        locked.appendMessageWithMessageSequence(projectSessionTranscriptAppendOptions(options)),
+      ),
   });
   const runOpen = async (context: TContext) => {
     try {
@@ -96,32 +117,32 @@ export async function withProjectedSessionTranscriptWriteLock<
       callbackClosed = true;
     }
   };
-  const result = await withTranscriptWriteLock(
-    boundScope,
-    async (locked) =>
-      await runOpen(
-        projectContext(
-          {
-            target,
-            readEvents: () => whileOpen(locked.readEvents),
-            appendMessage: (options) =>
-              whileOpen(() =>
-                locked.appendMessage({
-                  ...options,
-                  ...(params.config !== undefined ? { config: params.config } : {}),
-                }),
-              ),
-            publishUpdate: (update) =>
-              whileOpen(async () => {
-                queuedUpdates.push(update ? { ...update } : undefined);
+  const write = mode === "sequence" ? withTranscriptWriteSequence : withTranscriptWriteLock;
+  return await write(boundScope, async (locked) => {
+    const result = await runOpen(
+      projectContext(
+        {
+          target,
+          readEvents: () => whileOpen(locked.readEvents),
+          readMessageFacts: (query) => whileOpen(() => locked.readMessageFacts(query)),
+          appendMessage: (options) =>
+            whileOpen(() =>
+              locked.appendMessage({
+                ...projectSessionTranscriptAppendOptions(options),
+                ...(params.config !== undefined ? { config: params.config } : {}),
               }),
-          },
-          guardProjectedContext(locked),
-        ),
+            ),
+          publishUpdate: (update) =>
+            whileOpen(async () => {
+              queuedUpdates.push(update ? { ...update } : undefined);
+            }),
+        },
+        guardProjectedContext(locked),
       ),
-  );
-  for (const update of queuedUpdates) {
-    await publishTranscriptUpdate(boundScope, update);
-  }
-  return result;
+    );
+    for (const update of queuedUpdates) {
+      await locked.publishUpdate(update);
+    }
+    return result;
+  });
 }

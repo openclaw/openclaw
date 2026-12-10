@@ -45,11 +45,11 @@ export const MemoryWikiConfigSource = z
         enabled: z.boolean().optional(),
         useOfficialCli: z.boolean().optional(),
         vaultName: z.string().optional(),
-        openAfterWrites: z.boolean().optional(),
       })
       .optional(),
     bridge: z
       .strictObject({
+        ownership: z.enum(["sandboxed-only", "owner"]).optional(),
         enabled: z.boolean().optional(),
         readMemoryArtifacts: z.boolean().optional(),
         indexDreamReports: z.boolean().optional(),
@@ -67,8 +67,6 @@ export const MemoryWikiConfigSource = z
     ingest: z
       .strictObject({
         autoCompile: z.boolean().optional(),
-        maxConcurrentJobs: z.number().int().min(1).optional(),
-        allowUrlIngest: z.boolean().optional(),
       })
       .optional(),
     search: z
@@ -84,7 +82,6 @@ export const MemoryWikiConfigSource = z
       .optional(),
     render: z
       .strictObject({
-        preserveHumanBlocks: z.boolean().optional(),
         createBacklinks: z.boolean().optional(),
         createDashboards: z.boolean().optional(),
       })
@@ -122,8 +119,7 @@ export function resolveMemoryWikiConfig(
   options?: { homedir?: string; env?: NodeJS.ProcessEnv },
 ) {
   const homedir = options?.homedir ?? os.homedir();
-  const parsed = config ? MemoryWikiConfigSource.safeParse(config) : null;
-  const safeConfig = parsed?.success ? parsed.data : (config ?? {});
+  const safeConfig = config ?? {};
   const vaultScope = safeConfig.vault?.scope ?? "global";
   const vaultPath =
     safeConfig.vault?.path ??
@@ -144,9 +140,9 @@ export function resolveMemoryWikiConfig(
       enabled: safeConfig.obsidian?.enabled ?? false,
       useOfficialCli: safeConfig.obsidian?.useOfficialCli ?? false,
       ...(safeConfig.obsidian?.vaultName ? { vaultName: safeConfig.obsidian.vaultName } : {}),
-      openAfterWrites: safeConfig.obsidian?.openAfterWrites ?? false,
     },
     bridge: {
+      ownership: safeConfig.bridge?.ownership ?? "sandboxed-only",
       enabled: safeConfig.bridge?.enabled ?? false,
       readMemoryArtifacts: safeConfig.bridge?.readMemoryArtifacts ?? true,
       indexDreamReports: safeConfig.bridge?.indexDreamReports ?? true,
@@ -160,8 +156,6 @@ export function resolveMemoryWikiConfig(
     },
     ingest: {
       autoCompile: safeConfig.ingest?.autoCompile ?? true,
-      maxConcurrentJobs: safeConfig.ingest?.maxConcurrentJobs ?? 1,
-      allowUrlIngest: safeConfig.ingest?.allowUrlIngest ?? true,
     },
     search: {
       backend: safeConfig.search?.backend ?? "shared",
@@ -171,7 +165,6 @@ export function resolveMemoryWikiConfig(
       includeCompiledDigestPrompt: safeConfig.context?.includeCompiledDigestPrompt ?? false,
     },
     render: {
-      preserveHumanBlocks: safeConfig.render?.preserveHumanBlocks ?? true,
       createBacklinks: safeConfig.render?.createBacklinks ?? true,
       createDashboards: safeConfig.render?.createDashboards ?? true,
     },

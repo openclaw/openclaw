@@ -67,7 +67,7 @@ export function repairJson(
       if (!preserveValidControlEscapes && JSON_CONTROL_ESCAPES.has(nextChar)) {
         // Only this suffix can influence the Windows-path heuristic.
         stringValuePrefix = stringValuePrefix.slice(-160);
-        if (looksLikeWindowsPathPrefix(stringValuePrefix)) {
+        if (/(?:^|[^A-Za-z0-9])[A-Za-z]:(?:[\\/][^"\\/:*?<>|\r\n]*)*$/.test(stringValuePrefix)) {
           repaired += "\\\\";
           stringValuePrefix += "\\";
           continue;
@@ -97,10 +97,6 @@ export function parseJsonWithRepair(json: string): unknown {
   return JSON.parse(repairJson(json)) as unknown;
 }
 
-function looksLikeWindowsPathPrefix(prefix: string): boolean {
-  return /(?:^|[^A-Za-z0-9])[A-Za-z]:(?:[\\/][^"\\/:*?<>|\r\n]*)*$/.test(prefix);
-}
-
 /**
  * Attempts to parse potentially incomplete JSON during streaming.
  * Always returns a valid object, even if the JSON is incomplete.
@@ -108,13 +104,16 @@ function looksLikeWindowsPathPrefix(prefix: string): boolean {
  * @param partialJson The partial JSON string from streaming
  * @returns Parsed object or empty object if parsing fails
  */
-export function parseStreamingJson(partialJson: string | undefined): Record<string, unknown> {
+export function parseStreamingJson(
+  partialJson: string | undefined,
+  options?: { preserveValidControlEscapes?: boolean },
+): Record<string, unknown> {
   if (!partialJson || partialJson.trim() === "") {
     return {};
   }
 
   try {
-    return asNonArrayRecord(parseJsonWithRepair(partialJson));
+    return asNonArrayRecord(JSON.parse(repairJson(partialJson, options)));
   } catch {
     try {
       return asNonArrayRecord(partialParse(partialJson));

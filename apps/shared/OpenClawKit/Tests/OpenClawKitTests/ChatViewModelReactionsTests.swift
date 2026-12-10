@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 @testable import OpenClawKit
@@ -49,6 +51,7 @@ private actor ReactionTestTransport: OpenClawChatTransport {
     let access: OpenClawChatReactionAccess
     let listGate: ReactionRequestGate?
     let setGate: ReactionRequestGate?
+    let secondSetGate: ReactionRequestGate?
     let setFails: Bool
     let listOmitsMessage: Bool
     let initial: [OpenClawChatReactionSummary]
@@ -60,15 +63,20 @@ private actor ReactionTestTransport: OpenClawChatTransport {
         cap: String? = "write",
         listGate: ReactionRequestGate? = nil,
         setGate: ReactionRequestGate? = nil,
+        secondSetGate: ReactionRequestGate? = nil,
         setFails: Bool = false,
         listOmitsMessage: Bool = false,
         initial: [OpenClawChatReactionSummary] = [])
     {
         self.access = OpenClawChatReactionAccess(
-            role: "operator", scopes: ["operator.write"], sessionCap: cap,
-            methods: ["session.reactions.list", "session.reactions.set"], userID: "self")
+            role: "operator",
+            scopes: ["operator.write"],
+            sessionCap: cap,
+            methods: ["session.reactions.list", "session.reactions.set"],
+            userID: "self")
         self.listGate = listGate
         self.setGate = setGate
+        self.secondSetGate = secondSetGate
         self.setFails = setFails
         self.listOmitsMessage = listOmitsMessage
         self.initial = initial
@@ -103,7 +111,11 @@ private actor ReactionTestTransport: OpenClawChatTransport {
 
     private func set(_ request: Write) async throws -> OpenClawChatReactionsSetResult {
         self.writes.append(request)
-        if self.writes.count == 1 { await self.setGate?.wait() }
+        if self.writes.count == 1 {
+            await self.setGate?.wait()
+        } else if self.writes.count == 2 {
+            await self.secondSetGate?.wait()
+        }
         if self.setFails { throw Failure.rejected }
         let reactions: [OpenClawChatReactionSummary] = request.remove ? [] : [
             .init(emoji: request.emoji, count: 1, identities: [.init(id: "self", label: "You")]),
@@ -112,16 +124,19 @@ private actor ReactionTestTransport: OpenClawChatTransport {
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: "session-\(sessionKey)", messages: [
-            AnyCodable([
-                "role": "user", "content": "Saved prompt", "timestamp": 1,
-                "__openclaw": ["id": "saved"],
-            ]),
-            AnyCodable([
-                "role": "assistant", "content": "Saved reply", "timestamp": 2,
-                "__openclaw": ["id": "reply"],
-            ]),
-        ], thinkingLevel: "off")
+        .init(
+            sessionKey: sessionKey,
+            sessionId: "session-\(sessionKey)",
+            messages: [
+                AnyCodable([
+                    "role": "user", "content": "Saved prompt", "timestamp": 1,
+                    "__openclaw": ["id": "saved"],
+                ]),
+                AnyCodable([
+                    "role": "assistant", "content": "Saved reply", "timestamp": 2,
+                    "__openclaw": ["id": "reply"],
+                ]),
+            ], thinkingLevel: "off")
     }
 
     func listSessions(
@@ -144,7 +159,10 @@ private actor ReactionTestTransport: OpenClawChatTransport {
     }
 
     func sendMessage(
-        sessionKey _: String, message _: String, thinking _: String, idempotencyKey _: String,
+        sessionKey _: String,
+        message _: String,
+        thinking _: String,
+        idempotencyKey _: String,
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         throw Failure.rejected
@@ -164,7 +182,9 @@ private final class ReactionViewModelFixture {
     init(transport: ReactionTestTransport, sessionKey: String = "agent:main:a") {
         self.defaults = UserDefaults(suiteName: self.suite)!
         self.model = OpenClawChatViewModel(
-            sessionKey: sessionKey, transport: transport, activeAgentId: "main",
+            sessionKey: sessionKey,
+            transport: transport,
+            activeAgentId: "main",
             modelPickerStore: ChatModelPickerStore(defaults: self.defaults))
     }
 
@@ -239,6 +259,58 @@ struct ChatViewModelReactionsTests {
         #expect(access.role == "operator")
         #expect(access.scopes == ["operator.write"])
         #expect(access.methods?.contains("session.reactions.set") == true)
+    }
+
+    @Test func `reaction events only invalidate readers of the changed message`() async throws {
+        let initial = self.summary("👍", identity: "someone")
+        let fixture = ReactionViewModelFixture(transport: .init(initial: [initial]))
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let prompt = try #require(model.messages.first)
+        let reply = try #require(model.messages.last)
+        #expect(model.messageReactions(for: prompt) == [initial])
+        #expect(model.messageReactions(for: reply).isEmpty)
+
+        let changed = Mutex(0)
+        let unrelated = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: prompt)
+        } onChange: {
+            changed.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            unrelated.withLock { $0 += 1 }
+        }
+        let newer = self.summary("🎉", identity: "someone")
+        model.handleTransportEvent(.sessionReaction(self.event(reactions: [newer])))
+        let changedInvalidations = changed.withLock { $0 }
+        let unrelatedInvalidations = unrelated.withLock { $0 }
+        #expect(changedInvalidations == 1)
+        #expect(unrelatedInvalidations == 0)
+        #expect(model.messageReactions(for: prompt) == [newer])
+        #expect(model.messageReactions(for: reply).isEmpty)
+
+        let first = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            first.withLock { $0 += 1 }
+        }
+        model.handleTransportEvent(.sessionReaction(self.event(messageID: "reply", reactions: [initial])))
+        #expect(first.withLock { $0 } == 1)
+        #expect(model.messageReactions(for: reply) == [initial])
+
+        let unchanged = Mutex(0)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            unchanged.withLock { $0 += 1 }
+        }
+        model.handleTransportEvent(.sessionReaction(self.event(messageID: "reply", reactions: [initial])))
+        #expect(unchanged.withLock { $0 } == 0)
     }
 
     @Test func `list snapshots preserve later events and ignore other session identities`() async throws {
@@ -399,6 +471,31 @@ struct ChatViewModelReactionsTests {
         #expect(!fixture.model.isReactionPending(for: nextPrompt, emoji: "🎉"))
     }
 
+    @Test func `old session completion leaves a matching new session reaction pending`() async throws {
+        let oldGate = ReactionRequestGate()
+        let newGate = ReactionRequestGate()
+        let fixture = ReactionViewModelFixture(transport: .init(setGate: oldGate, secondSetGate: newGate))
+        defer { fixture.close() }
+        await fixture.load()
+        let prompt = try #require(fixture.model.messages.first)
+        let oldWrite = await self.startReaction(fixture.model, message: prompt, emoji: "👍")
+        await oldGate.waitForArrival()
+        fixture.model.switchSession(to: "agent:main:b")
+        await fixture.model.bootstrapTask?.value
+        await fixture.model.reactionState.refreshTask?.value
+        let nextPrompt = try #require(fixture.model.messages.first)
+        let newWrite = await self.startReaction(fixture.model, message: nextPrompt, emoji: "👍")
+        await newGate.waitForArrival()
+        await oldGate.release()
+        await oldWrite.value
+        #expect(fixture.model.isReactionPending(for: nextPrompt, emoji: "👍"))
+        #expect(fixture.model.messageReactions(for: nextPrompt).isEmpty)
+        await newGate.release()
+        await newWrite.value
+        #expect(!fixture.model.isReactionPending(for: nextPrompt, emoji: "👍"))
+        #expect(fixture.model.messageReactions(for: nextPrompt) == [self.summary("👍", identity: "self")])
+    }
+
     @Test func `a new transcript instance invalidates writes before its session row refreshes`() async throws {
         let gate = ReactionRequestGate()
         let transport = ReactionTestTransport(setGate: gate, initial: [self.summary("👀", identity: "someone")])
@@ -410,10 +507,16 @@ struct ChatViewModelReactionsTests {
         await gate.waitForArrival()
         let original = try await transport.requestHistory(sessionKey: fixture.model.sessionKey)
         let replacement = OpenClawChatHistoryPayload(
-            sessionKey: fixture.model.sessionKey, sessionId: "replacement-transcript",
-            messages: original.messages, thinkingLevel: "off")
-        #expect(fixture.model.applyHistoryPayload(
-            replacement, for: fixture.model.beginHistoryRequest(), preservingOptimisticLocalMessages: false))
+            sessionKey: fixture.model.sessionKey,
+            sessionId: "replacement-transcript",
+            messages: original.messages,
+            thinkingLevel: "off")
+        #expect(await fixture.model.applyHistoryPayload(
+            replacement,
+            for: fixture.model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: OpenClawChatViewModel.decodeMessages(
+                replacement.messages ?? [], activity: replacement.activity)))
         #expect(fixture.model.messageReactions(for: prompt).isEmpty)
         #expect(!fixture.model.canReact(to: prompt))
         await gate.release()
@@ -438,7 +541,7 @@ struct ChatViewModelReactionsTests {
         #expect(!fixture.model.canReact(to: prompt))
     }
 
-    @Test func `saved prompts and replies use live role metadata while optimistic rows stay unavailable`() async throws {
+    @Test func `saved rows use live role metadata and optimistic rows stay unavailable`() async throws {
         let fixture = ReactionViewModelFixture(transport: .init())
         defer { fixture.close() }
         await fixture.load()
@@ -533,7 +636,9 @@ struct ChatViewModelReactionsTests {
     }
 
     private func access(
-        role: String? = "operator", scopes: Set<String>? = ["operator.write"], cap: String? = nil,
+        role: String? = "operator",
+        scopes: Set<String>? = ["operator.write"],
+        cap: String? = nil,
         methods: Set<String>? = ["session.reactions.set"]) -> OpenClawChatReactionAccess
     {
         .init(role: role, scopes: scopes, sessionCap: cap, methods: methods)
@@ -544,10 +649,13 @@ struct ChatViewModelReactionsTests {
     }
 
     private func event(
-        sessionKey: String = "agent:main:a", agentID: String = "main",
+        sessionKey: String = "agent:main:a",
+        agentID: String = "main",
         sessionID: String = "session-agent:main:a",
+        messageID: String = "saved",
         reactions: [OpenClawChatReactionSummary]) -> OpenClawChatReactionEvent
     {
-        .init(sessionKey: sessionKey, agentID: agentID, sessionID: sessionID, messageID: "saved", reactions: reactions)
+        .init(
+            sessionKey: sessionKey, agentID: agentID, sessionID: sessionID, messageID: messageID, reactions: reactions)
     }
 }

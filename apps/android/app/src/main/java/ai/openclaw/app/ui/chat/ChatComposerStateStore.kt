@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -140,15 +141,15 @@ internal class ChatComposerStateStore(
     accepted: Boolean?,
   ) {
     synchronized(lock) {
-      if (accepted == null) {
-        val currentOwner = textDrafts.pendingAdmission(request.commandId)?.owner ?: request.owner
-        finishActiveSendLocked(request.owner, currentOwner, request.commandId)
-        return
-      }
-      val pending = textDrafts.resolveAdmission(request.commandId, accepted)
+      val pending =
+        if (accepted == null) {
+          textDrafts.pendingAdmission(request.commandId)
+        } else {
+          textDrafts.resolveAdmission(request.commandId, accepted)
+        }
       val resolvedOwner = pending?.owner ?: request.owner
-      if (pending == null) {
-        finishActiveSendLocked(request.owner, request.owner, request.commandId)
+      if (accepted == null || pending == null) {
+        finishActiveSendLocked(request.owner, resolvedOwner, request.commandId)
         return
       }
       if (accepted) {
@@ -203,12 +204,27 @@ internal class ChatComposerStateStore(
       }
     }
 
-  fun replaceAttachments(
+  fun seedForkDraft(
     owner: ChatComposerOwner,
-    candidates: List<PendingAttachment>,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
   ) {
     synchronized(lock) {
-      val omitted = attachmentStore.replace(owner, candidates)
+      if (textDrafts[owner].isNotEmpty() || attachmentStore.get(owner).isNotEmpty() || hasPendingGatewaySwitchWork(owner)) return
+      restoreSessionEditor(textDrafts.captureForRestore(owner), text, attachments)
+    }
+  }
+
+  fun restoreSessionEditor(
+    guard: ChatDraftTextGuard,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
+  ) {
+    synchronized(lock) {
+      val owner = textDrafts.takeRestoreOwner(guard) ?: return
+      textDrafts[owner] = text.orEmpty()
+      // Rewind replaces the whole prompt, including images staged during the round trip.
+      val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
       recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
     }
   }
@@ -277,9 +293,7 @@ internal class ChatComposerStateStore(
           shouldMigrateComposerDraft(source, to, mainSessionKey)
         }
       if (mediaSources.isNotEmpty()) {
-        for ((id, owner) in mediaOwners.toMap()) {
-          if (owner in mediaSources) mediaOwners[id] = to
-        }
+        mediaOwners.replaceAll { _, owner -> if (owner in mediaSources) to else owner }
       }
 
       val textSources = textDrafts.migrateMatching(to = to, mainSessionKey = mainSessionKey)

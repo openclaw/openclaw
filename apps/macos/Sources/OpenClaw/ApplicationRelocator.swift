@@ -5,13 +5,6 @@ import Foundation
 import OSLog
 import Security
 
-@_silgen_name("csops")
-private func csops(
-    _: pid_t,
-    _: UInt32,
-    _: UnsafeMutableRawPointer?,
-    _: Int) -> Int32
-
 @MainActor
 enum ApplicationRelocator {
     struct ApplicationIdentity: Equatable, Sendable {
@@ -128,7 +121,7 @@ enum ApplicationRelocator {
         let plistURL: URL
     }
 
-    private struct BundleReplacementSnapshot: Sendable {
+    struct BundleReplacementSnapshot: Sendable {
         let bundleURL: URL
         let bundleIdentifier: String
         let codeDirectoryHash: Data
@@ -148,7 +141,8 @@ enum ApplicationRelocator {
 
     private static let logger = Logger(subsystem: "ai.openclaw", category: "app-relocation")
     private static var bundleReplacementSnapshot: BundleReplacementSnapshot?
-    private static var bundleReplacementSource: DispatchSourceFileSystemObject?
+    private static var bundleReplacementWatcher: CoalescingFSEventsWatcher?
+    private static var linkedBundleWatcher: (url: URL, watcher: CoalescingFSEventsWatcher)?
     private static var bundleReplacementRecoveryTask: Task<Void, Never>?
     private static var bundleReplacementCheckPending = false
     private static var bundleReplacementHandoffInProgress = false
@@ -179,22 +173,18 @@ enum ApplicationRelocator {
         }
 
         if let currentIdentity = environment.currentIdentity {
-            for candidate in environment.candidates {
+            let trustedCandidates = environment.candidates.filter {
+                $0.isTrusted && $0.identity?.bundleIdentifier == currentIdentity.bundleIdentifier
+            }
+            for candidate in trustedCandidates {
                 guard let installedIdentity = candidate.identity,
-                      candidate.isTrusted,
-                      installedIdentity.bundleIdentifier == currentIdentity.bundleIdentifier,
                       installedIdentity.buildVersion.compare(currentIdentity.buildVersion, options: .numeric) !=
                       .orderedAscending
                 else { continue }
                 return .handOff(candidate.url)
             }
 
-            for candidate in environment.candidates {
-                guard candidate.isWritable,
-                      candidate.isTrusted,
-                      let installedIdentity = candidate.identity,
-                      installedIdentity.bundleIdentifier == currentIdentity.bundleIdentifier
-                else { continue }
+            if let candidate = trustedCandidates.first(where: \.isWritable) {
                 return .offerInstall(destination: candidate.url, replacing: true)
             }
         }
@@ -299,6 +289,23 @@ enum ApplicationRelocator {
         }
     }
 
+    /// The system cleans scratch directories, so nothing persistent may point into them.
+    /// Relocation still leaves deliberate local builds there alone.
+    static func allowsPersistentIntegration(
+        _ bundleURL: URL,
+        homeDirectory: URL,
+        temporaryDirectory: URL,
+        isReadOnlyVolume: Bool) -> Bool
+    {
+        // `/tmp` and `$TMPDIR` live under `/private`; compare both spellings alike.
+        let path = { (url: URL) in
+            url.standardizedFileURL.path.replacingOccurrences(of: "/private/", with: "/", options: .anchored)
+        }
+        let bundlePath = path(bundleURL)
+        return !self.isTransientLocation(bundleURL, homeDirectory: homeDirectory, isReadOnlyVolume: isReadOnlyVolume)
+            && !["/tmp", path(temporaryDirectory)].contains { self.isInside(bundlePath, root: $0) }
+    }
+
     static func currentBundleAllowsPersistentIntegration(
         bundle: Bundle = .main,
         fileManager: FileManager = .default,
@@ -312,9 +319,10 @@ enum ApplicationRelocator {
             fallback: bundle.bundleURL)
         let isReadOnlyVolume = (try? bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?
             .volumeIsReadOnly ?? false
-        return !self.isTransientLocation(
+        return self.allowsPersistentIntegration(
             bundleURL,
             homeDirectory: fileManager.homeDirectoryForCurrentUser,
+            temporaryDirectory: fileManager.temporaryDirectory,
             isReadOnlyVolume: isReadOnlyVolume)
     }
 }
@@ -417,7 +425,7 @@ extension ApplicationRelocator {
               parentPID == getppid(),
               let expectedHashText = environment[replacementCodeHashEnvironmentKey],
               let expectedHash = Data(base64Encoded: expectedHashText),
-              expectedHash == kernelCodeDirectoryHash(),
+              expectedHash == ProcessIdentity.codeDirectoryHash(pid: getpid()),
               let readyFDText = environment[replacementReadyFDEnvironmentKey],
               let readyFD = Int32(readyFDText),
               readyFD >= 3,
@@ -598,30 +606,78 @@ extension ApplicationRelocator {
             codeDirectoryHash: runningIdentity.codeDirectoryHash,
             requirementData: runningIdentity.requirementData)
 
-        let descriptor = open(bundleURL.deletingLastPathComponent().path, O_EVTONLY | O_CLOEXEC)
-        guard descriptor >= 0 else {
-            self.logger.error("Could not monitor installed app directory: errno \(errno)")
+        let watcher = self.installedBundleWatcher(at: bundleURL, onChange: self.enqueueBundleChange)
+        guard let watcher, watcher.start() else {
+            self.logger.error("Could not monitor the installed app for replacement")
             self.bundleReplacementSnapshot = nil
             return
         }
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor,
-            eventMask: [.write, .delete, .rename, .revoke],
-            queue: .main)
-        source.setEventHandler {
-            Task { @MainActor in
-                ApplicationRelocator.bundleDirectoryDidChange()
-            }
-        }
-        source.setCancelHandler {
-            Darwin.close(descriptor)
-        }
-        self.bundleReplacementSource = source
-        source.resume()
+        self.bundleReplacementWatcher = watcher
         // Reconcile once after arming. This closes the launch-to-watch window even
         // when the directory event coalesced before the source became active.
         self.bundleDirectoryDidChange()
         self.logger.notice("Monitoring the installed app for signed replacement")
+    }
+
+    static func installedBundleWatcher(
+        at bundleURL: URL,
+        onChange: @escaping @Sendable () -> Void) -> CoalescingFSEventsWatcher?
+    {
+        // The parent stays installed while an updater moves the old bundle aside.
+        let parent = bundleURL.deletingLastPathComponent()
+        // FSEvents reports physical paths. Foundation can shorten /private/var back to /var.
+        var ancestor = parent
+        var missingComponents: [String] = []
+        var resolved = realpath(ancestor.path, nil)
+        // WatchRoot also reports creation of a directory that a published link points into.
+        while resolved == nil, errno == ENOENT, ancestor.path != "/" {
+            missingComponents.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+            resolved = realpath(ancestor.path, nil)
+        }
+        guard let resolved else { return nil }
+        defer { free(resolved) }
+        let parentPath = missingComponents.reversed().reduce(String(cString: resolved)) {
+            ($0 as NSString).appendingPathComponent($1)
+        }
+        let volume = try? ancestor.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let caseSensitive = volume?.volumeSupportsCaseSensitiveNames == true
+        @Sendable func comparisonPath(_ path: String) -> String {
+            caseSensitive ? path : path.folding(options: .caseInsensitive, locale: nil)
+        }
+        let bundlePath = comparisonPath((parentPath as NSString).appendingPathComponent(bundleURL.lastPathComponent))
+        let descendantPrefix = bundlePath + "/"
+        return CoalescingFSEventsWatcher(
+            paths: [parentPath],
+            queue: DispatchQueue(label: "ai.openclaw.app-replacement"),
+            shouldNotify: { eventPath, mustScanSubdirectories in
+                let path = comparisonPath(eventPath)
+                if path == bundlePath || path.hasPrefix(descendantPrefix) { return true }
+                // A coalesced subtree can contain the bundle even when its own path is absent.
+                return mustScanSubdirectories && (path == "/" || bundlePath.hasPrefix(path + "/"))
+            },
+            onChange: onChange)
+    }
+
+    private nonisolated static func enqueueBundleChange() {
+        Task { @MainActor in self.bundleDirectoryDidChange() }
+    }
+
+    private static func observeLinkedBundle(at bundleURL: URL) {
+        // A publisher may switch the installed symlink before finishing its target elsewhere.
+        let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: bundleURL.path)
+        let target = destination.map {
+            URL(fileURLWithPath: $0, relativeTo: bundleURL.deletingLastPathComponent()).resolvingSymlinksInPath()
+        }
+        guard target != self.linkedBundleWatcher?.url else { return }
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
+        guard let target else { return }
+        if let watcher = self.installedBundleWatcher(at: target, onChange: self.enqueueBundleChange), watcher.start() {
+            self.linkedBundleWatcher = (target, watcher)
+        } else {
+            self.logger.warning("Could not monitor the linked app target for changes")
+        }
     }
 
     private static func bundleDirectoryDidChange() {
@@ -632,67 +688,50 @@ extension ApplicationRelocator {
         else { return }
 
         self.bundleReplacementRecoveryTask = Task { @MainActor in
-            defer {
-                self.bundleReplacementRecoveryTask = nil
-                if self.bundleReplacementCheckPending {
-                    self.bundleDirectoryDidChange()
-                }
+            self.bundleReplacementCheckPending = false
+            await self.reconcileInstalledBundle(snapshot)
+            self.bundleReplacementRecoveryTask = nil
+            if self.bundleReplacementCheckPending {
+                self.bundleDirectoryDidChange()
             }
+        }
+    }
 
-            // Atomic replacements can briefly remove the bundle or expose it before
-            // code-signature validation is complete. Keep the old process alive until
-            // the complete replacement is present and trusted.
-            var attempt = 0
-            while !Task.isCancelled {
-                self.bundleReplacementCheckPending = false
-                let evaluation = await Task.detached(priority: .utility) {
-                    self.replacementEvaluationOnDisk(for: snapshot)
-                }.value
-                switch evaluation {
-                case .unchanged:
-                    self.bundleReplacementHandoffAttempt = 0
-                    self.bundleReplacementHandoffTargetHash = nil
-                    if self.bundleReplacementCheckPending {
-                        continue
-                    }
-                    return
-                case .waitForTrustedReplacement:
-                    if attempt == 120 {
-                        self.logger.warning(
-                            "Installed app is still incomplete or untrusted; continuing replacement recovery")
-                    }
-                    let retryDelay: Duration = attempt < 120 ? .milliseconds(250) : .seconds(5)
-                    attempt += 1
-                    try? await Task.sleep(for: retryDelay)
-                    guard !Task.isCancelled else { return }
-                case let .relaunch(launchReference, launchCodeDirectoryHash):
-                    if self.bundleReplacementHandoffTargetHash != launchCodeDirectoryHash {
-                        self.bundleReplacementHandoffTargetHash = launchCodeDirectoryHash
-                        self.bundleReplacementHandoffAttempt = 0
-                    }
-                    self.bundleReplacementHandoffAttempt += 1
-                    let handoffAttempt = self.bundleReplacementHandoffAttempt
-                    let maximumAttempts = ReplacementHandoffPolicy.maximumAttempts
-                    self.bundleReplacementCheckPending = false
-                    self.logger.notice(
-                        "Relaunching trusted replacement (attempt \(handoffAttempt)/\(maximumAttempts))")
-                    self.bundleReplacementHandoffInProgress = true
-                    let scheduleResult = self.scheduleReplacementRelaunch(
-                        at: snapshot.bundleURL,
-                        launchReference: launchReference,
-                        codeDirectoryHash: launchCodeDirectoryHash,
-                        attempt: handoffAttempt)
-                    if case let .failed(supervisor) = scheduleResult {
-                        await self.handleReplacementHandoffFailure(
-                            attempt: handoffAttempt,
-                            targetCodeDirectoryHash: launchCodeDirectoryHash,
-                            supervisor: supervisor,
-                            reason: "Could not spawn the trusted replacement")
-                    }
-                    // The task defer clears recovery ownership before draining the
-                    // retry check queued by the failure handler.
-                    return
-                }
+    static func reconcileInstalledBundle(_ snapshot: BundleReplacementSnapshot) async {
+        self.observeLinkedBundle(at: snapshot.bundleURL)
+        let evaluation = await Task.detached(priority: .utility) {
+            self.replacementEvaluationOnDisk(for: snapshot)
+        }.value
+        guard !Task.isCancelled else { return }
+        switch evaluation {
+        case .unchanged:
+            self.bundleReplacementHandoffAttempt = 0
+            self.bundleReplacementHandoffTargetHash = nil
+        case .waitForTrustedReplacement:
+            self.logger.warning("Waiting for the incomplete or untrusted installed app to change")
+        case let .relaunch(launchReference, launchCodeDirectoryHash):
+            if self.bundleReplacementHandoffTargetHash != launchCodeDirectoryHash {
+                self.bundleReplacementHandoffTargetHash = launchCodeDirectoryHash
+                self.bundleReplacementHandoffAttempt = 0
+            }
+            self.bundleReplacementHandoffAttempt += 1
+            let handoffAttempt = self.bundleReplacementHandoffAttempt
+            let maximumAttempts = ReplacementHandoffPolicy.maximumAttempts
+            self.bundleReplacementCheckPending = false
+            self.logger.notice(
+                "Relaunching trusted replacement (attempt \(handoffAttempt)/\(maximumAttempts))")
+            self.bundleReplacementHandoffInProgress = true
+            let scheduleResult = self.scheduleReplacementRelaunch(
+                at: snapshot.bundleURL,
+                launchReference: launchReference,
+                codeDirectoryHash: launchCodeDirectoryHash,
+                attempt: handoffAttempt)
+            if case let .failed(supervisor) = scheduleResult {
+                await self.handleReplacementHandoffFailure(
+                    attempt: handoffAttempt,
+                    targetCodeDirectoryHash: launchCodeDirectoryHash,
+                    supervisor: supervisor,
+                    reason: "Could not spawn the trusted replacement")
             }
         }
     }
@@ -764,7 +803,7 @@ extension ApplicationRelocator {
     private static func runningCodeIdentity(
         bundleIdentifier: String) -> (codeDirectoryHash: Data, requirementData: Data)?
     {
-        guard let codeDirectoryHash = kernelCodeDirectoryHash(),
+        guard let codeDirectoryHash = ProcessIdentity.codeDirectoryHash(pid: getpid()),
               let teamIdentifier = kernelTeamIdentifier(),
               let requirementString = developerIDRequirementString(
                   bundleIdentifier: bundleIdentifier,
@@ -792,14 +831,6 @@ extension ApplicationRelocator {
             "certificate 1[field.1.2.840.113635.100.6.2.6] exists and " +
             "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and " +
             "certificate leaf[subject.OU] = \"\(teamIdentifier)\""
-    }
-
-    private static func kernelCodeDirectoryHash() -> Data? {
-        var bytes = [UInt8](repeating: 0, count: 20)
-        let result = bytes.withUnsafeMutableBytes {
-            csops(getpid(), 5, $0.baseAddress, $0.count)
-        }
-        return result == 0 ? Data(bytes) : nil
     }
 
     private static func kernelTeamIdentifier() -> String? {
@@ -1144,8 +1175,10 @@ extension ApplicationRelocator {
     }
 
     private static func disableBundleReplacementMonitoring() {
-        self.bundleReplacementSource?.cancel()
-        self.bundleReplacementSource = nil
+        self.bundleReplacementWatcher?.stop()
+        self.bundleReplacementWatcher = nil
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
         self.bundleReplacementSnapshot = nil
         self.bundleReplacementCheckPending = false
         self.bundleReplacementHandoffInProgress = false
@@ -1166,6 +1199,11 @@ extension ApplicationRelocator {
         guard pipe(&descriptors) == 0 else { return nil }
         let readDescriptor = descriptors[0]
         let writeDescriptor = descriptors[1]
+        var spawnResult: Int32 = -1
+        defer {
+            if spawnResult != 0 { Darwin.close(readDescriptor) }
+            Darwin.close(writeDescriptor)
+        }
 
         var environmentAssignments = [
             "\(replacementSourceBundleEnvironmentKey)=\(sourceBundleURL.path)",
@@ -1199,44 +1237,22 @@ extension ApplicationRelocator {
         defer { cArguments.compactMap(\.self).forEach { free($0) } }
 
         var fileActions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&fileActions) == 0 else { return nil }
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
         var attributes: posix_spawnattr_t?
-        guard posix_spawn_file_actions_init(&fileActions) == 0,
-              posix_spawnattr_init(&attributes) == 0
-        else {
-            Darwin.close(readDescriptor)
-            Darwin.close(writeDescriptor)
-            return nil
-        }
-        defer {
-            posix_spawn_file_actions_destroy(&fileActions)
-            posix_spawnattr_destroy(&attributes)
-        }
+        guard posix_spawnattr_init(&attributes) == 0 else { return nil }
+        defer { posix_spawnattr_destroy(&attributes) }
         guard posix_spawn_file_actions_adddup2(&fileActions, writeDescriptor, childReadyDescriptor) == 0,
               posix_spawnattr_setflags(
                   &attributes,
                   Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0
-        else {
-            Darwin.close(readDescriptor)
-            Darwin.close(writeDescriptor)
-            return nil
-        }
-        if readDescriptor != childReadyDescriptor,
-           posix_spawn_file_actions_addclose(&fileActions, readDescriptor) != 0
-        {
-            Darwin.close(readDescriptor)
-            Darwin.close(writeDescriptor)
-            return nil
-        }
-        if writeDescriptor != childReadyDescriptor,
-           posix_spawn_file_actions_addclose(&fileActions, writeDescriptor) != 0
-        {
-            Darwin.close(readDescriptor)
-            Darwin.close(writeDescriptor)
-            return nil
+        else { return nil }
+        for descriptor in descriptors where descriptor != childReadyDescriptor {
+            guard posix_spawn_file_actions_addclose(&fileActions, descriptor) == 0 else { return nil }
         }
 
         var processIdentifier = pid_t()
-        let spawnResult = cArguments.withUnsafeMutableBufferPointer { buffer in
+        spawnResult = cArguments.withUnsafeMutableBufferPointer { buffer in
             posix_spawn(
                 &processIdentifier,
                 "/usr/bin/env",
@@ -1245,11 +1261,7 @@ extension ApplicationRelocator {
                 buffer.baseAddress,
                 environ)
         }
-        Darwin.close(writeDescriptor)
-        guard spawnResult == 0 else {
-            Darwin.close(readDescriptor)
-            return nil
-        }
+        guard spawnResult == 0 else { return nil }
         return (processIdentifier, readDescriptor)
     }
 

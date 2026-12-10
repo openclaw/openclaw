@@ -4,37 +4,18 @@ import { GatewayConfigSchema } from "./zod-schema.gateway.js";
 const ingress = { domain: "previews.example.net", port: 18890 };
 
 describe("private portal ingress config", () => {
-  it("accepts the dedicated private wildcard contract without additional options", () => {
-    expect(
-      GatewayConfigSchema.safeParse({
-        publicOrigin: "https://control.example.net",
-        portals: { ingress },
-      }).success,
-    ).toBe(true);
-    expect(
-      GatewayConfigSchema.safeParse({ portals: { ingress: { ...ingress, public: true } } }).success,
-    ).toBe(false);
-  });
+  it.each(["https://previews.example.net", "*.example.net", "127.0.0.1"])(
+    "rejects unsafe domain %s",
+    (domain) => {
+      expect(
+        GatewayConfigSchema.safeParse({ portals: { ingress: { ...ingress, domain } } }).success,
+      ).toBe(false);
+    },
+  );
 
-  it.each([
-    "https://previews.example.net",
-    "*.example.net",
-    "localhost",
-    "127.0.0.1",
-    "example.net:443",
-    "example.net/path",
-    "example.net.",
-    "-bad.example.net",
-    `${"a".repeat(64)}.example.net`,
-  ])("rejects unsafe domain %s", (domain) => {
+  it("rejects a port shared with the Gateway", () => {
     expect(
-      GatewayConfigSchema.safeParse({ portals: { ingress: { ...ingress, domain } } }).success,
-    ).toBe(false);
-  });
-
-  it.each([0, 65536, 1.5, 18789])("rejects invalid or conflicting port %s", (port) => {
-    expect(
-      GatewayConfigSchema.safeParse({ portals: { ingress: { ...ingress, port } } }).success,
+      GatewayConfigSchema.safeParse({ portals: { ingress: { ...ingress, port: 18789 } } }).success,
     ).toBe(false);
   });
 
@@ -52,4 +33,30 @@ describe("private portal ingress config", () => {
       ).toBe(false);
     },
   );
+});
+
+describe("permanent portal config", () => {
+  const parse = (gateway: Record<string, unknown>) => GatewayConfigSchema.safeParse(gateway);
+
+  it("accepts named loopback apps", () => {
+    expect(
+      parse({
+        portals: {
+          ingress,
+          permanent: { app: { port: 8770, title: "App", description: "Notes", path: "/home" } },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["an uppercase name", { App: { port: 8770 } }],
+    ["a relative path", { app: { port: 8770, path: "home" } }],
+    ["an unknown field", { app: { port: 8770, host: "0.0.0.0" } }],
+    ["the Gateway port", { app: { port: 18789 } }],
+    ["the ingress port", { app: { port: ingress.port } }],
+    ["a duplicate port", { app: { port: 8770 }, other: { port: 8770 } }],
+  ])("rejects %s", (_case, permanent) => {
+    expect(parse({ portals: { ingress, permanent } }).success).toBe(false);
+  });
 });

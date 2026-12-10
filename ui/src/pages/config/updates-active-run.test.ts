@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 
-import { render } from "lit";
 import { beforeEach, describe, expect, it } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
@@ -8,14 +7,13 @@ import {
   createUpdatesViewDom,
   createUpdatesViewProps as createProps,
 } from "./updates.test-support.ts";
-import { renderUpdates } from "./updates.ts";
 
-let container: HTMLDivElement;
-let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  ({ container, row } = createUpdatesViewDom());
+  ({ now, mountUpdates } = createUpdatesViewDom());
 });
 
 describe("running update status", () => {
@@ -67,28 +65,29 @@ describe("running update status", () => {
           update.updateRun = createUpdateRunFixture({ origin: { campaignId: scenario } });
         }
       }
-      render(renderUpdates(createProps({ updateBusy: true, update })), container);
-      expect(row("Status").textContent).toContain("Updating · Staging");
+      mountUpdates(
+        createProps({ updateBusy: true, update, statusRead: new Promise<boolean>(() => {}) }),
+      );
+      const current = now();
+      expect(current.dataset.tone).toBe("accent");
+      expect(current.querySelector('[data-step="prepare"]')?.getAttribute("aria-current")).toBe(
+        "step",
+      );
       if (scenario === "read error") {
-        expect(row("Status").textContent).toContain("update.runs.get timed out");
+        expect(current.textContent).toContain("update.runs.get timed out");
       } else if (scenario === "separate campaign") {
-        expect(row("Status").textContent).not.toContain("Waiting for active work");
-        expect(row("Status").querySelector("[role='timer']")).toBeNull();
-        expect(row("Status").textContent).not.toContain("aaaaaaaa");
-        expect(row("Current step").textContent).toContain("build");
-        expect(row("Update target").querySelector("code")?.title).toBe("b".repeat(40));
-        expect(row("Last progress").querySelector("time")?.dateTime).toBe(
-          "1970-01-01T00:00:00.900Z",
+        expect(current.querySelector(".updates-event__title")?.textContent).toBe(
+          "Updating to bbbbbbb",
         );
-        const queued = row("Automatic update");
-        expect(queued.textContent).toContain("Waiting for active work · forced update in 12:41");
-        expect(queued.textContent).toContain("aaaaaaaa");
-        expect(queued.querySelector("[role='timer']")?.getAttribute("aria-live")).toBe("off");
+        expect(current.textContent).not.toContain("aaaaaaaa");
+        const queued = current.querySelector("[role='timer']");
+        expect(queued?.textContent).toBe("Next: Waiting for active work · forced update in 12:41");
+        expect(queued?.getAttribute("aria-live")).toBe("off");
       } else {
-        expect(row("Update target").textContent).toContain("2026.9.2");
-        expect(container.textContent).not.toContain("Automatic updateWaiting");
-        expect(() => row("Automatic update")).toThrow("Missing settings row");
-        expect(() => row("Current step")).toThrow("Missing settings row");
+        expect(current.querySelector(".updates-event__title")?.textContent).toBe(
+          "Updating to 2026.9.2",
+        );
+        expect(current.querySelector("[role='timer']")).toBeNull();
       }
     },
   );

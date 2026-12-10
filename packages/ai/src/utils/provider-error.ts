@@ -1,10 +1,21 @@
 import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { parseRetryAfterErrorSeconds } from "../internal/retry-after.js";
+import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import { projectDiagnosticValue, redactDiagnosticText } from "./credential-redaction.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
+
+/** Host-owned local process failure, not a retryable connection to a remote provider. */
+export const LOCAL_SERVICE_ERROR_CODE = "local_service_failed";
+
+/** Diagnostics accept provider classification labels, not arbitrary error prose or objects. */
+export function readTransportDiagnosticLabel(value: unknown): string | number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  return typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
+}
 
 export type ProviderErrorProjection = {
   stopReason: "aborted" | "error";
@@ -12,6 +23,7 @@ export type ProviderErrorProjection = {
   errorCode?: string;
   errorType?: string;
   errorBody?: string;
+  retryAfterMs?: number | null;
 };
 
 export type ProviderErrorRedactor = (value: unknown) => unknown;
@@ -67,8 +79,11 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderErrorProjection {
   const error = asOptionalRecord(snapshot);
-  const nestedError = asOptionalRecord(error?.error);
   const response = asOptionalRecord(error?.response);
+  const nestedError =
+    asOptionalRecord(error?.error) ??
+    asOptionalRecord(response?.error) ??
+    asOptionalRecord(asOptionalRecord(error?.payload)?.error);
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
@@ -121,7 +136,25 @@ export function projectProviderError(
   signal?: AbortSignal,
 ): ProviderErrorProjection {
   try {
-    const localSnapshot = projectDiagnosticValue(error);
+    // Diagnostic projection intentionally discards non-display response headers.
+    // Capture only the safe timing scalar before that lossy boundary, including
+    // RetryInfo that body truncation would cut off.
+    const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
+    let localSnapshot = projectDiagnosticValue(error);
+    // SDKs can wrap a host fetch in a generic connection error. The bounded
+    // snapshot has no cycles or getters; JSON from a provider cannot carry a Symbol.
+    let localServiceFailure = false;
+    for (
+      let cause = asOptionalRecord(localSnapshot);
+      cause;
+      cause = asOptionalRecord(cause.cause)
+    ) {
+      if (cause.code === Symbol.for(LOCAL_SERVICE_ERROR_CODE)) {
+        localSnapshot = cause.message;
+        localServiceFailure = true;
+        break;
+      }
+    }
     let snapshot = localSnapshot;
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
@@ -129,8 +162,19 @@ export function projectProviderError(
       // Package projection is independently safe when embedding-host strengthening fails.
     }
     const projection = buildProjection(snapshot, signal);
-    const retryAfterSeconds = parseRetryAfterErrorSeconds(localSnapshot);
+    if (localServiceFailure) {
+      projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
+    } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+      projection.errorCode = "provider_error";
+    }
     if (retryAfterSeconds !== undefined) {
+      const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);
+      if (Number.isSafeInteger(retryAfterMs)) {
+        projection.retryAfterMs = retryAfterMs;
+      } else {
+        // JSON cannot carry Infinity; null preserves the non-retryable timing floor.
+        projection.retryAfterMs = null;
+      }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }

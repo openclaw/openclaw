@@ -1,4 +1,3 @@
-import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type {
   ElevatedLevel,
@@ -36,6 +35,7 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
@@ -59,6 +59,10 @@ import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
+import {
+  formatSessionCapabilities,
+  resolveSessionCapabilities,
+} from "./session-status-capabilities.js";
 import { patchSessionStatusModel, withActiveStatusModelIdentity } from "./session-status-model.js";
 import {
   listImplicitDefaultDirectFallbackKeys,
@@ -81,6 +85,7 @@ import {
   resolveCurrentSessionClientAlias,
   resolveSessionReference,
   resolveSessionToolAccess,
+  resolveSessionReadToolContext,
   resolveSessionToolContext,
   resolveVisibleSessionReference,
   shouldResolveSessionIdInput,
@@ -179,16 +184,6 @@ function buildSessionStatusRouteDetails(params: {
   };
 }
 
-function formatSessionStatusRouteContext(details: SessionStatusRouteDetails): string | undefined {
-  if (Object.keys(details).length === 0) {
-    return undefined;
-  }
-  return `Route context:
-\`\`\`json
-${JSON.stringify(details, null, 2)}
-\`\`\``;
-}
-
 export function createSessionStatusTool(opts?: {
   agentSessionKey?: string;
   requesterAgentIdOverride?: string;
@@ -202,6 +197,8 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  requesterThinkingLevel?: ThinkLevel;
+  requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
   callGateway?: AgentToolGatewayRequestCaller;
   /** Active live-run route, kept separate from the persisted/origin delivery route. */
@@ -220,6 +217,7 @@ export function createSessionStatusTool(opts?: {
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
       const gatewayScoped = opts?.callGateway !== undefined || hasGatewayToolRoutingContext();
       const changesSince = readNonNegativeIntegerParam(params, "changesSince");
+      const includeCapabilities = params.capabilities === true;
       const {
         cfg,
         mainKey,
@@ -229,7 +227,12 @@ export function createSessionStatusTool(opts?: {
         restrictToSpawned,
         sessionVisibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } =
+        // A model change mutates the target; only reads admit creator-scoped access.
+        params.model === undefined
+          ? await resolveSessionReadToolContext(opts, gatewayCall)
+          : { ...resolveSessionToolContext(opts), creatorReads: undefined };
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: opts?.agentSessionKey ?? effectiveRequesterKey,
@@ -287,6 +290,7 @@ export function createSessionStatusTool(opts?: {
             mainSessionKey,
             visibility: sessionVisibility,
             a2aPolicy,
+            creatorReads,
             callGateway: gatewayCall,
           }));
         accessByTarget.set(cacheKey, access);
@@ -304,7 +308,7 @@ export function createSessionStatusTool(opts?: {
       const requestedKeyParam = readToolStringParam(params, "sessionKey");
       const isImplicitRunSessionStatus =
         requestedKeyParam === undefined && Boolean(opts?.runSessionKey?.trim());
-      // No-arg status should prefer the live run session when available (#82669).
+      // No-arg status should prefer the live run session when available.
       let requestedKeyInput =
         (isImplicitRunSessionStatus
           ? opts?.runSessionKey
@@ -313,27 +317,22 @@ export function createSessionStatusTool(opts?: {
 
       // Track whether this is a semantic-current request (literal "current" or a
       // current-client alias) BEFORE any rewrite, so visibility treats it as self.
+      const currentSessionAlias = resolveCurrentSessionClientAlias({
+        key: requestedKeyInput,
+        requesterInternalKey: effectiveRequesterKey,
+      });
       const isSemanticCurrentRequest =
         requestedKeyInput === "current" ||
         isImplicitRunSessionStatus ||
-        Boolean(
-          resolveCurrentSessionClientAlias({
-            key: requestedKeyInput,
-            requesterInternalKey: effectiveRequesterKey,
-          }),
-        );
+        Boolean(currentSessionAlias);
 
-      // Resolve semantic "current" to the live run session key for lookup purposes (#76708).
+      // Resolve semantic "current" to the live run session key for lookup purposes.
       // In sandboxed channel runs there may be no separate runSessionKey because the sandbox
       // key already is the live requester; avoid probing literal "current" through the gateway.
       if (requestedKeyInput === "current" && (opts?.runSessionKey || opts?.sandboxed === true)) {
         requestedKeyInput = (opts.runSessionKey ?? effectiveRequesterKey).trim();
       }
 
-      const currentSessionAlias = resolveCurrentSessionClientAlias({
-        key: requestedKeyInput,
-        requesterInternalKey: effectiveRequesterKey,
-      });
       if (currentSessionAlias) {
         requestedKeyInput = (opts?.runSessionKey ?? currentSessionAlias).trim();
       }
@@ -390,8 +389,7 @@ export function createSessionStatusTool(opts?: {
       // Resolve against the requester-scoped store first to avoid leaking default agent data.
       let resolved = deferTargetOwnerResolution
         ? undefined
-        : readStatusEntry(requestedKeyInput, requestedKeyInput !== "current");
-      resolved = isPromiseLike(resolved) ? await resolved : resolved;
+        : await readStatusEntry(requestedKeyInput, requestedKeyInput !== "current");
 
       if (
         !resolved &&
@@ -420,7 +418,7 @@ export function createSessionStatusTool(opts?: {
           });
           if (!visibleSession.ok) {
             // The resolver's copy already names the denying policy (including the
-            // watched-group carve-out); a local string here would drift from it.
+            // group-watch carve-out); a local string here would drift from it.
             throw new Error(visibleSession.error);
           }
           const visibleAgentId = resolveSessionToolTargetAgentId({
@@ -453,21 +451,18 @@ export function createSessionStatusTool(opts?: {
             agentId,
             mainKey,
           });
-          resolved = readStatusEntry(requestedKeyInput);
-          resolved = isPromiseLike(resolved) ? await resolved : resolved;
+          resolved = await readStatusEntry(requestedKeyInput);
         } else if (!resolvedSession.notFound || resolvedSession.status === "forbidden") {
           throw new Error(resolvedSession.error);
         }
       }
 
       if (!resolved && requestedKeyInput === "current" && effectiveRequesterLookupKey) {
-        resolved = readStatusEntry(effectiveRequesterLookupKey, false);
-        resolved = isPromiseLike(resolved) ? await resolved : resolved;
+        resolved = await readStatusEntry(effectiveRequesterLookupKey, false);
       }
 
       if (!resolved && requestedKeyInput === "current") {
-        resolved = readStatusEntry(requestedKeyInput, true);
-        resolved = isPromiseLike(resolved) ? await resolved : resolved;
+        resolved = await readStatusEntry(requestedKeyInput, true);
       }
 
       if (!resolved && requestedKeyParam === undefined) {
@@ -475,8 +470,7 @@ export function createSessionStatusTool(opts?: {
           keyRaw: requestedKeyInput,
           mainKey,
         })) {
-          resolved = readStatusEntry(fallbackKey, true);
-          resolved = isPromiseLike(resolved) ? await resolved : resolved;
+          resolved = await readStatusEntry(fallbackKey, true);
           if (resolved) {
             resolvedViaImplicitCurrentFallback = true;
             break;
@@ -608,21 +602,21 @@ export function createSessionStatusTool(opts?: {
               cfg,
               scopedResolved.entry,
               agentId,
-              `${configured.provider}/${configured.model}`,
+              configured && `${configured.provider}/${configured.model}`,
             );
           const hasExplicitModelOverride = Boolean(
             !activeModelIdentity &&
             (scopedResolved.entry.providerOverride?.trim() ||
               scopedResolved.entry.modelOverride?.trim()),
           );
-          const runtimeProviderForCard = runtimeModelIdentity.provider?.trim();
-          const runtimeModelForCard = runtimeModelIdentity.model.trim();
+          const runtimeProviderForCard = runtimeModelIdentity?.provider?.trim();
+          const runtimeModelForCard = runtimeModelIdentity?.model.trim() ?? "";
           const defaultProviderForCard = hasExplicitModelOverride
-            ? configured.provider
+            ? (configured?.provider ?? "")
             : (runtimeProviderForCard ?? "");
           const defaultModelForCard = hasExplicitModelOverride
-            ? configured.model
-            : runtimeModelForCard || configured.model;
+            ? (configured?.model ?? "")
+            : runtimeModelForCard || (configured?.model ?? "");
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -650,6 +644,14 @@ export function createSessionStatusTool(opts?: {
               : {}),
           });
           const { buildStatusText } = await loadCommandsStatusRuntime();
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
+          const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
+          const runFastMode = runModes?.requesterFastMode;
           const statusText = await buildStatusText({
             cfg,
             agentId,
@@ -663,8 +665,12 @@ export function createSessionStatusTool(opts?: {
             provider: providerForCard,
             model: defaultModelForCard,
             thinkingCatalog,
-            resolvedThinkLevel: statusSessionEntry.thinkingLevel as ThinkLevel | undefined,
-            resolvedFastMode: statusSessionEntry.fastMode,
+            resolvedThinkLevel:
+              runModes?.requesterThinkingLevel ??
+              (statusSessionEntry.thinkingLevel as ThinkLevel | undefined),
+            resolvedFastMode:
+              (typeof runFastMode === "function" ? runFastMode() : runFastMode) ??
+              statusSessionEntry.fastMode,
             resolvedVerboseLevel: (statusSessionEntry.verboseLevel ?? "off") as VerboseLevel,
             resolvedReasoningLevel: (statusSessionEntry.reasoningLevel ?? "off") as ReasoningLevel,
             resolvedElevatedLevel: statusSessionEntry.elevatedLevel as ElevatedLevel | undefined,
@@ -685,19 +691,18 @@ export function createSessionStatusTool(opts?: {
           });
           const resultOverrideProvider = statusSessionEntry.providerOverride?.trim();
           const resultOverrideModel = statusSessionEntry.modelOverride?.trim();
-          const activeRouteRunSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRouteSession =
-            agentId === requesterAgentId &&
-            (activeRouteRunSessionKey
-              ? scopedResolved.key.trim() === activeRouteRunSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const routeDetails = buildSessionStatusRouteDetails({
             entry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             activeDeliveryContext: opts?.activeDeliveryContext,
-            isLiveRunSession: isLiveRouteSession,
+            isLiveRunSession,
           });
-          const routeContextText = formatSessionStatusRouteContext(routeDetails);
+          const routeContextText = Object.keys(routeDetails).length
+            ? `Route context:
+\`\`\`json
+${JSON.stringify(routeDetails)}
+\`\`\``
+            : undefined;
           const stateVersion = await getSessionStateVersion(scopedResolved.key, agentId);
           const rawStateChanges =
             changesSince !== undefined
@@ -706,9 +711,18 @@ export function createSessionStatusTool(opts?: {
           const stateChanges = rawStateChanges
             ? compactSessionStateChanges(rawStateChanges)
             : undefined;
+          const capabilities = includeCapabilities
+            ? await resolveSessionCapabilities({
+                callGateway: gatewayCall,
+                agentId,
+                // The Gateway inventory resolves canonical keys, not legacy bare main aliases.
+                sessionKey: normalizeVisibilityTargetSessionKey(scopedResolved.key, agentId),
+              })
+            : undefined;
           const extraBlocks = [
             routeContextText,
             stateChanges ? formatSessionStateChanges({ stateVersion, stateChanges }) : undefined,
+            capabilities ? formatSessionCapabilities(capabilities) : undefined,
           ].filter((block): block is string => Boolean(block));
           const visibleStatusText = [statusText, ...extraBlocks].join("\n\n");
           const modelOverrideForResult =
@@ -738,6 +752,7 @@ export function createSessionStatusTool(opts?: {
                 }
               : {}),
             statusText: visibleStatusText,
+            ...(capabilities ? { capabilities } : {}),
             ...routeDetails,
           });
         },

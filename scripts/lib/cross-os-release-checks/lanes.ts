@@ -46,6 +46,7 @@ import {
   installTarballPackage,
   readInstalledMetadata,
   readInstalledMetadataFromCliPath,
+  readInstalledMetadataFromPackageRoot,
   readInstalledVersion,
   resolveInstalledPrefixDirFromCliPath,
   resolvePublishedInstallerUrl,
@@ -76,6 +77,7 @@ import { runPackagedSelfUpdateTransition } from "./packaged-self-update.ts";
 import {
   reserveGatewayPortForLane,
   runCleanup,
+  runCommand,
   startStaticFileServer,
   stopGateway,
 } from "./process.ts";
@@ -90,7 +92,7 @@ import {
   startGateway,
   waitForGateway,
 } from "./runtime.ts";
-import { formatError, trimForSummary } from "./shared.ts";
+import { formatError, sleep, trimForSummary } from "./shared.ts";
 
 export async function runFreshLane(params: LaneBaseParams & { build: CandidateBuild }) {
   const lane = createLaneState("fresh");
@@ -358,6 +360,11 @@ export async function runUpgradeLane(
     } else {
       verifyPackagedUpgradeUpdateResult(updateResult);
     }
+    // Release-aware baselines (2026.12.1+) honor --no-restart by preparing the
+    // candidate; the next Gateway start activates it. Older baselines swap in place.
+    const preparedRunId = usedWindowsPackagedUpgradeFallback
+      ? undefined
+      : readPreparedPackagedUpgradeRunId(updateResult.stdout);
 
     if (
       shouldRunPackagedUpgradeStatusProbe({
@@ -375,19 +382,49 @@ export async function runUpgradeLane(
         }),
       );
     }
-    await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
-      runBundledPluginPostinstall({
-        lane,
-        env,
-        logPath: join(params.logsDir, "upgrade-bundled-plugin-postinstall.log"),
-      }),
-    );
+    let installed: { version: string; commit: string } | undefined;
+    if (!preparedRunId) {
+      await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
+        runBundledPluginPostinstall({
+          lane,
+          env,
+          logPath: join(params.logsDir, "upgrade-bundled-plugin-postinstall.log"),
+        }),
+      );
+      installed = readInstalledMetadata(lane.prefixDir);
+      verifyInstalledCandidate(installed, params.build);
+      await installLaneCompanions({ ...params, lane, env });
+    }
 
-    const installed = readInstalledMetadata(lane.prefixDir);
-    verifyInstalledCandidate(installed, params.build);
-
-    await installLaneCompanions({ ...params, lane, env });
-    const agent = await runPackagedGatewaySmoke({ ...params, lane, env, cleanup });
+    const agent = await runPackagedGatewaySmoke({
+      ...params,
+      lane,
+      env,
+      cleanup,
+      afterGatewayReady: preparedRunId
+        ? async () => {
+            const activated = await runTimedLanePhase(
+              lane,
+              "verify-prepared-activation",
+              async () => {
+                const release = await verifyPreparedReleaseActivation({
+                  lane,
+                  env,
+                  runId: preparedRunId,
+                  logPath: join(params.logsDir, "upgrade-activation-status.log"),
+                });
+                verifyInstalledCandidate(release, params.build);
+                return release;
+              },
+            );
+            installed = activated;
+            await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+          }
+        : undefined,
+    });
+    if (!installed) {
+      throw new Error("Packaged upgrade finished without verifying the installed candidate.");
+    }
 
     return {
       ...result,
@@ -408,6 +445,74 @@ export async function runUpgradeLane(
   } finally {
     await runCleanup(cleanup);
   }
+}
+
+function readPreparedPackagedUpgradeRunId(stdout: string) {
+  let receipt: { runId?: unknown; phase?: unknown; status?: unknown };
+  try {
+    receipt = JSON.parse(stdout.trim()) as typeof receipt;
+  } catch {
+    return undefined;
+  }
+  return receipt?.phase === "activating" &&
+    receipt.status === "running" &&
+    typeof receipt.runId === "string" &&
+    receipt.runId
+    ? receipt.runId
+    : undefined;
+}
+
+// The baseline entry hands the first Gateway start to the resident launcher,
+// which activates the prepared release and settles the same update run.
+async function verifyPreparedReleaseActivation(params: {
+  lane: LaneState;
+  env: NodeJS.ProcessEnv;
+  runId: string;
+  logPath: string;
+}) {
+  const residentRoot = join(params.lane.stateDir, "git-install", "openclaw");
+  let lastRun: { runId?: unknown; phase?: unknown; status?: unknown } | undefined;
+  const deadline = performance.now() + 5 * 60_000;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
+    const status = await runCommand(
+      process.execPath,
+      [join(residentRoot, "openclaw.mjs"), "update", "status", "--json"],
+      {
+        cwd: params.lane.homeDir,
+        env: params.env,
+        logPath: params.logPath,
+        timeoutMs: Math.min(2 * 60_000, remaining),
+        check: false,
+      },
+    );
+    try {
+      lastRun = (JSON.parse(status.stdout.trim()) as { lastRun?: typeof lastRun }).lastRun;
+    } catch {
+      lastRun = undefined;
+    }
+    if (lastRun?.runId === params.runId && lastRun.phase === "finished") {
+      break;
+    }
+    await sleep(2_000);
+  }
+  if (
+    lastRun?.runId !== params.runId ||
+    lastRun.phase !== "finished" ||
+    lastRun.status !== "succeeded"
+  ) {
+    throw new Error(
+      `Prepared update ${params.runId} did not settle as finished/succeeded after Gateway start: ${JSON.stringify(lastRun ?? null)}`,
+    );
+  }
+  const packageRoot = realpathSync(residentRoot);
+  return {
+    ...readInstalledMetadataFromPackageRoot(packageRoot),
+    cliPath: join(packageRoot, "openclaw.mjs"),
+  };
 }
 
 async function runPackagedGatewaySmoke(
@@ -587,15 +692,6 @@ export async function runInstallerFreshSuite(
       });
     }
 
-    logLanePhase(lane, "models-set");
-    await runInstalledModelsSet({
-      cliPath: freshShell.cliPath,
-      env,
-      providerConfig: params.providerConfig,
-      cwd: lane.homeDir,
-      logPath: join(params.logsDir, "installer-fresh-models-set.log"),
-    });
-
     // Keep the Windows installer lane validating Scheduled Task registration during
     // onboarding and lifecycle commands, but use a manual gateway for the runtime
     // checks after that so the installer validation does not depend on the more
@@ -623,54 +719,26 @@ export async function runInstallerFreshSuite(
         logPath: join(params.logsDir, "installer-fresh-gateway-stop-managed-status.log"),
       });
     }
-    await gatewayPortReservation?.release();
-    logLanePhase(lane, "gateway-start");
-    const gateway = await startManualGatewayFromInstalledCli({
-      lane,
+    // `config set` refuses while a Gateway owns local state, so model setup runs only
+    // after the managed service has stopped and before the manual Gateway starts.
+    logLanePhase(lane, "models-set");
+    await runInstalledModelsSet({
       cliPath: freshShell.cliPath,
       env,
-      logPath: join(params.logsDir, "installer-fresh-gateway.log"),
-    });
-    manualGateway.current = gateway;
-    if (!usesManagedGateway) {
-      cleanup.push(() => stopGateway(manualGateway.current));
-    }
-    logLanePhase(lane, "gateway-status");
-    await waitForInstalledGateway({
-      lane,
-      cliPath: freshShell.cliPath,
-      env,
-      gatewayHolder: manualGateway,
-      gatewayLogPath: join(params.logsDir, "installer-fresh-gateway.log"),
-      logPath: join(params.logsDir, "installer-fresh-gateway-status.log"),
-    });
-
-    logLanePhase(lane, "dashboard");
-    await runDashboardSmoke({
-      lane,
-      logPath: join(params.logsDir, "installer-fresh-dashboard.log"),
-    });
-
-    logLanePhase(lane, "agent-turn");
-    const agent = await runInstalledAgentTurn({
-      cliPath: freshShell.cliPath,
-      env,
+      providerConfig: params.providerConfig,
       cwd: lane.homeDir,
-      label: "installer-fresh",
-      logPath: join(params.logsDir, "installer-fresh-agent.log"),
+      logPath: join(params.logsDir, "installer-fresh-models-set.log"),
     });
 
-    let discordStatus = "skipped";
-    if (params.runDiscordRoundtrip && process.platform === "darwin") {
-      logLanePhase(lane, "discord-roundtrip");
-      discordStatus = await maybeRunDiscordRoundtrip({
-        lane,
-        cliPath: freshShell.cliPath,
-        env,
-        gatewayHolder: manualGateway,
-        logPath: join(params.logsDir, "installer-fresh-discord.log"),
-      });
-    }
+    await gatewayPortReservation?.release();
+    const { agent, discordStatus } = await runInstalledGatewaySmoke({
+      ...params,
+      lane,
+      env,
+      cliPath: freshShell.cliPath,
+      gatewayHolder: manualGateway,
+      cleanup: usesManagedGateway ? undefined : cleanup,
+    });
 
     return {
       status: "pass",
@@ -860,51 +928,14 @@ export async function runDevUpdateSuite(
     });
 
     await gatewayPortReservation.release();
-    logLanePhase(lane, "gateway-start");
-    const gateway = await startManualGatewayFromInstalledCli({
+    const { agent, discordStatus } = await runInstalledGatewaySmoke({
+      ...params,
       lane,
-      cliPath: verifiedShell.cliPath,
       env,
-      logPath: join(params.logsDir, "dev-update-gateway.log"),
-    });
-    manualGateway.current = gateway;
-    cleanup.push(() => stopGateway(manualGateway.current));
-    logLanePhase(lane, "gateway-status");
-    await waitForInstalledGateway({
-      lane,
       cliPath: verifiedShell.cliPath,
-      env,
       gatewayHolder: manualGateway,
-      gatewayLogPath: join(params.logsDir, "dev-update-gateway.log"),
-      logPath: join(params.logsDir, "dev-update-gateway-status.log"),
+      cleanup,
     });
-
-    logLanePhase(lane, "dashboard");
-    await runDashboardSmoke({
-      lane,
-      logPath: join(params.logsDir, "dev-update-dashboard.log"),
-    });
-
-    logLanePhase(lane, "agent-turn");
-    const agent = await runInstalledAgentTurn({
-      cliPath: verifiedShell.cliPath,
-      env,
-      cwd: lane.homeDir,
-      label: "dev-update",
-      logPath: join(params.logsDir, "dev-update-agent.log"),
-    });
-
-    let discordStatus = "skipped";
-    if (params.runDiscordRoundtrip && process.platform === "darwin") {
-      logLanePhase(lane, "discord-roundtrip");
-      discordStatus = await maybeRunDiscordRoundtrip({
-        lane,
-        cliPath: verifiedShell.cliPath,
-        env,
-        gatewayHolder: manualGateway,
-        logPath: join(params.logsDir, "dev-update-discord.log"),
-      });
-    }
 
     return {
       status: "pass",
@@ -920,10 +951,70 @@ export async function runDevUpdateSuite(
   }
 }
 
+async function runInstalledGatewaySmoke(
+  params: Pick<LaneBaseParams, "logsDir"> & {
+    lane: LaneState;
+    env: NodeJS.ProcessEnv;
+    cliPath: string;
+    gatewayHolder: { current: GatewayHandle | null };
+    cleanup?: Cleanup[];
+    runDiscordRoundtrip: boolean;
+  },
+) {
+  const { lane, env, cliPath, gatewayHolder } = params;
+  const logPath = (phase: string) => join(params.logsDir, `${lane.name}-${phase}.log`);
+  logLanePhase(lane, "gateway-start");
+  gatewayHolder.current = await startManualGatewayFromInstalledCli({
+    lane,
+    cliPath,
+    env,
+    logPath: logPath("gateway"),
+  });
+  // Managed installer checks retain their host-level cleanup owner.
+  params.cleanup?.push(() => stopGateway(gatewayHolder.current));
+  logLanePhase(lane, "gateway-status");
+  await waitForInstalledGateway({
+    lane,
+    cliPath,
+    env,
+    gatewayHolder,
+    gatewayLogPath: logPath("gateway"),
+    logPath: logPath("gateway-status"),
+  });
+
+  logLanePhase(lane, "dashboard");
+  await runDashboardSmoke({ lane, logPath: logPath("dashboard") });
+
+  logLanePhase(lane, "agent-turn");
+  const agent = await runInstalledAgentTurn({
+    cliPath,
+    env,
+    cwd: lane.homeDir,
+    label: lane.name,
+    logPath: logPath("agent"),
+  });
+
+  let discordStatus = "skipped";
+  if (params.runDiscordRoundtrip && process.platform === "darwin") {
+    logLanePhase(lane, "discord-roundtrip");
+    discordStatus = await maybeRunDiscordRoundtrip({
+      lane,
+      cliPath,
+      env,
+      gatewayHolder,
+      logPath: logPath("discord"),
+    });
+  }
+  return { agent, discordStatus };
+}
+
 function createLaneState(name: string): LaneState {
   const createdRootDir = mkdtempSync(join(tmpdir(), `openclaw-${name}-`));
+  // Canonicalize before deriving the launcher prefix and state paths, not only its environment.
   const rootDir =
-    process.platform === "darwin" ? realpathSync.native(createdRootDir) : createdRootDir;
+    process.platform === "darwin" || process.platform === "win32"
+      ? realpathSync.native(createdRootDir)
+      : createdRootDir;
   const prefixDir = join(rootDir, "prefix");
   const homeDir = join(rootDir, "home");
   const stateDir = join(homeDir, ".openclaw");

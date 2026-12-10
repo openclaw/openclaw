@@ -1,17 +1,20 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
-import { resolveModelAuthLabel } from "../../agents/model-auth-label.js";
+import {
+  resolveModelAuthLabel,
+  resolveModelAuthLabelAsync,
+} from "../../agents/model-auth-label.js";
 import { normalizeProviderId } from "../../agents/model-selection.js";
-import { listOpenAIAuthProfileProvidersForAgentRuntime } from "../../agents/openai-routing.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import type { ReplyPayload } from "../types.js";
-import { defineAuthorizedTextCommand } from "./command-gates.js";
+import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import {
   loadModelsProviderData,
   type ModelsCommandSessionEntry,
@@ -45,21 +48,19 @@ function parseListArgs(tokens: string[]): Extract<ParsedModelsCommand, { action:
   let all = false;
   for (const [index, token] of tokens.entries()) {
     const lower = token.toLowerCase();
-    if (lower.startsWith("limit=") || lower.startsWith("size=")) {
-      const value = parseStrictPositiveInteger(lower.slice(lower.indexOf("=") + 1));
-      if (value !== undefined) {
+    if (index > 0 && (lower === "all" || lower === "--all")) {
+      all = true;
+      continue;
+    }
+    const isPageSize = lower.startsWith("limit=") || lower.startsWith("size=");
+    const value = parseStrictPositiveInteger(
+      isPageSize || lower.startsWith("page=") ? lower.slice(lower.indexOf("=") + 1) : lower,
+    );
+    if (value !== undefined) {
+      if (isPageSize) {
         pageSize = Math.min(PAGE_SIZE_MAX, value);
-      }
-    } else if (index > 0) {
-      if (lower === "all" || lower === "--all") {
-        all = true;
-      } else {
-        const value = parseStrictPositiveInteger(
-          lower.startsWith("page=") ? lower.slice("page=".length) : lower,
-        );
-        if (value !== undefined) {
-          page = value;
-        }
+      } else if (index > 0) {
+        page = value;
       }
     }
   }
@@ -93,38 +94,33 @@ function parseModelsArgs(raw: string): ParsedModelsCommand {
   }
 }
 
-function resolveProviderLabel(params: {
+type ProviderLabelParams = {
   provider: string;
   cfg: OpenClawConfig;
-  agentId?: string;
   agentDir?: string;
   workspaceDir?: string;
   sessionEntry?: ModelsCommandSessionEntry;
-}): string {
-  const harnessPolicy = resolveAgentHarnessPolicy({
-    config: params.cfg,
-    provider: params.provider,
-    agentId: params.agentId,
-  });
-  const acceptedProviderIds = listOpenAIAuthProfileProvidersForAgentRuntime({
-    provider: params.provider,
-    harnessRuntime: harnessPolicy.runtime,
-    config: params.cfg,
-  });
-  const authLabel = resolveModelAuthLabel({
-    provider: params.provider,
-    acceptedProviderIds,
-    cfg: params.cfg,
-    sessionEntry: params.sessionEntry,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-  });
+};
+
+function formatProviderLabel(params: ProviderLabelParams, authLabel: string | undefined): string {
+  const name = resolveProviderDisplayName(params.provider, { config: params.cfg });
   if (!authLabel || authLabel === "unknown") {
-    return params.provider;
+    return name;
   }
-  return `${params.provider} · 🔑 ${authLabel}`;
+  return `${name} · 🔑 ${authLabel}`;
 }
 
+/** A provider list entry keeps the id people type in `/models <provider>` beside its name. */
+function formatProviderEntry(provider: string, name: string, count?: number): string {
+  const details = [name === provider ? undefined : provider, count?.toString()].filter(Boolean);
+  return details.length ? `${name} (${details.join(", ")})` : name;
+}
+
+async function resolveProviderLabelAsync(params: ProviderLabelParams): Promise<string> {
+  return formatProviderLabel(params, await resolveModelAuthLabelAsync(params));
+}
+
+/** @deprecated Use formatModelsAvailableHeaderAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
 export function formatModelsAvailableHeader(params: {
   provider: string;
   total: number;
@@ -135,7 +131,25 @@ export function formatModelsAvailableHeader(params: {
   sessionEntry?: ModelsCommandSessionEntry;
   availability?: ModelsProviderMenu;
 }): string {
-  const providerLabel = resolveProviderLabel(params);
+  warnPluginSdkDeprecation({
+    family: "auth-profiles",
+    method: "formatModelsAvailableHeader",
+    replacement: "formatModelsAvailableHeaderAsync",
+  });
+  const providerLabel = formatProviderLabel(params, resolveModelAuthLabel(params));
+  return formatModelsHeader(params, providerLabel);
+}
+
+export async function formatModelsAvailableHeaderAsync(
+  params: Parameters<typeof formatModelsAvailableHeader>[0],
+): Promise<string> {
+  return formatModelsHeader(params, await resolveProviderLabelAsync(params));
+}
+
+function formatModelsHeader(
+  params: Parameters<typeof formatModelsAvailableHeader>[0],
+  providerLabel: string,
+): string {
   const count =
     params.availability && params.availability.available !== params.total
       ? `${params.availability.available} of ${params.total}`
@@ -143,21 +157,6 @@ export function formatModelsAvailableHeader(params: {
   return [`Models (${providerLabel}) — ${count} available`, params.availability?.notice]
     .filter(Boolean)
     .join("\n\n");
-}
-
-function buildModelsMenuText(params: {
-  providers: string[];
-  byProvider: ReadonlyMap<string, ReadonlySet<string>>;
-}): string {
-  return [
-    "Providers:",
-    ...params.providers.map(
-      (provider) => `- ${provider} (${params.byProvider.get(provider)?.size ?? 0})`,
-    ),
-    "",
-    "Use: /models <provider>",
-    "Switch: /model <provider/model>",
-  ].join("\n");
 }
 
 type ModelsCommandReplyParams = {
@@ -205,16 +204,17 @@ export async function resolveModelsCommandReply(
     }
     throw error;
   }
-  const reply = buildModelsCommandReply(params, parsed, data);
+  const reply = await buildModelsCommandReply(params, parsed, data);
   return { ...reply, text: [data.refreshWarning, reply.text].filter(Boolean).join("\n\n") };
 }
 
-function buildModelsCommandReply(
+async function buildModelsCommandReply(
   params: ModelsCommandReplyParams,
   parsed: ParsedModelsCommand,
   data: PreparedModelsProviderData,
-): ReplyPayload & { text: string } {
-  const { byProvider, providers } = data;
+): Promise<ReplyPayload & { text: string }> {
+  const { byProvider, providers, providerNames } = data;
+  const nameOf = (provider: string) => providerNames?.get(provider) ?? provider;
   const availability =
     parsed.action === "list" && parsed.provider
       ? data.modelMenu?.byProvider.get(parsed.provider)
@@ -231,12 +231,13 @@ function buildModelsCommandReply(
     ?.filter(
       (provider) => parsed.action !== "list" || !parsed.provider || parsed.provider === provider,
     )
-    .map((provider) => `${provider}: checking models…`)
+    .map((provider) => `${nameOf(provider)}: checking models…`)
     .join("\n");
   const withAvailability = (text: string) => [text, notice, checking].filter(Boolean).join("\n\n");
   const commandPlugin = params.surface ? getChannelPlugin(params.surface) : null;
   const providerInfos = providers.map((provider) => ({
     id: provider,
+    name: nameOf(provider),
     count: byProvider.get(provider)?.size ?? 0,
   }));
 
@@ -255,7 +256,18 @@ function buildModelsCommandReply(
       };
     }
     return {
-      text: withAvailability(buildModelsMenuText({ providers, byProvider })),
+      text: withAvailability(
+        [
+          "Providers:",
+          ...providers.map(
+            (provider) =>
+              `- ${formatProviderEntry(provider, nameOf(provider), byProvider.get(provider)?.size ?? 0)}`,
+          ),
+          "",
+          "Use: /models <provider>",
+          "Switch: /model <provider/model>",
+        ].join("\n"),
+      ),
     };
   };
 
@@ -279,7 +291,7 @@ function buildModelsCommandReply(
         `Unknown provider: ${provider}`,
         "",
         "Available providers:",
-        ...providers.map((entry) => `- ${entry}`),
+        ...providers.map((entry) => `- ${formatProviderEntry(entry, nameOf(entry))}`),
         "",
         "Use: /models <provider>",
       ].join("\n"),
@@ -293,7 +305,7 @@ function buildModelsCommandReply(
     if (checking) {
       return { text: checking };
     }
-    const emptyProviderLabel = resolveProviderLabel({ ...params, provider });
+    const emptyProviderLabel = await resolveProviderLabelAsync({ ...params, provider });
     return {
       text: [
         `Models (${emptyProviderLabel}) — none`,
@@ -319,7 +331,7 @@ function buildModelsCommandReply(
   });
   if (interactiveChannelData) {
     return {
-      text: formatModelsAvailableHeader({
+      text: await formatModelsAvailableHeaderAsync({
         ...params,
         provider,
         total,
@@ -336,13 +348,14 @@ function buildModelsCommandReply(
   const effectivePageSize = all ? total : pageSize;
   const pageCount = Math.ceil(total / effectivePageSize);
   const safePage = all ? 1 : Math.max(1, Math.min(page, pageCount));
+  const pageSizeSuffix = pageSize === PAGE_SIZE_DEFAULT ? "" : ` limit=${pageSize}`;
 
   if (!all && page !== safePage) {
     return {
       text: [
         `Page out of range: ${page} (valid: 1-${pageCount})`,
         "",
-        `Try: /models list ${provider} ${safePage}`,
+        `Try: /models list ${provider} ${safePage}${pageSizeSuffix}`,
         `All: /models list ${provider} all`,
       ].join("\n"),
     };
@@ -351,7 +364,7 @@ function buildModelsCommandReply(
   const startIndex = (safePage - 1) * effectivePageSize;
   const endIndexExclusive = Math.min(total, startIndex + effectivePageSize);
   const pageModels = models.slice(startIndex, endIndexExclusive);
-  const providerLabel = resolveProviderLabel({ ...params, provider });
+  const providerLabel = await resolveProviderLabelAsync({ ...params, provider });
   const lines = [
     `Models (${providerLabel}) — showing ${startIndex + 1}-${endIndexExclusive} of ${total} (page ${safePage}/${pageCount})`,
   ];
@@ -362,7 +375,7 @@ function buildModelsCommandReply(
   }
   lines.push("", "Switch: /model <provider/model>");
   if (!all && safePage < pageCount) {
-    lines.push(`More: /models list ${provider} ${safePage + 1}`);
+    lines.push(`More: /models list ${provider} ${safePage + 1}${pageSizeSuffix}`);
   }
   if (!all) {
     lines.push(`All: /models list ${provider} all`);
@@ -378,7 +391,7 @@ export const handleModelsCommand: CommandHandler = defineAuthorizedTextCommand(
   async (params, commandBodyNormalized) => {
     const parsed = parseModelsArgs(commandBodyNormalized.replace(/^\/models\b/i, "").trim());
     if (parsed.action === "add") {
-      return { shouldContinue: false, reply: { text: MODELS_ADD_DEPRECATED_TEXT } };
+      return commandReply(MODELS_ADD_DEPRECATED_TEXT);
     }
 
     const modelsAgentId = params.sessionKey
@@ -406,9 +419,6 @@ export const handleModelsCommand: CommandHandler = defineAuthorizedTextCommand(
         (modelsAgentId === currentAgentId ? params.workspaceDir : undefined),
       sessionEntry: targetSessionEntry,
     });
-    if (!reply) {
-      return null;
-    }
-    return { reply, shouldContinue: false };
+    return reply ? commandReply(reply) : null;
   },
 );

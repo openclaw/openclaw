@@ -1,5 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExplicitSkillSelection } from "../../skills/types.js";
@@ -7,7 +9,7 @@ import type { MsgContext, TemplateContext } from "../templating.js";
 import type { ElevatedLevel, ReasoningLevel, ThinkLevel, VerboseLevel } from "../thinking.js";
 import type { resolveBlockStreamingChunking } from "./block-streaming.js";
 import type { buildCommandContext } from "./commands.js";
-import type { InlineDirectives } from "./directive-handling.js";
+import type { InlineDirectives } from "./directive-handling.parse.js";
 import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { createModelSelectionState } from "./model-selection.js";
@@ -18,7 +20,7 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
 export type RunPreparedReplyParams = {
-  ctx: MsgContext;
+  ctx: MsgContext & { ReplyDeliveryTo?: string };
   sessionCtx: TemplateContext;
   conversation: PreparedReplyConversation;
   cfg: OpenClawConfig;
@@ -33,6 +35,7 @@ export type RunPreparedReplyParams = {
   directives: InlineDirectives;
   defaultActivation: "always" | "mention";
   resolvedThinkLevel: ThinkLevel | undefined;
+  thinkingExplicit?: boolean;
   resolvedFastMode?: FastMode;
   resolvedFastModeAutoOnSeconds?: number;
   resolvedFastModeOverride?: boolean;
@@ -49,11 +52,11 @@ export type RunPreparedReplyParams = {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   provider: string;
   model: string;
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
   /** Turn-local account pin from the selected model reference. */
   configuredProfileId?: string;
-  requestedRouteResolution?: Awaited<
-    ReturnType<typeof createModelSelectionState>
-  >["requestedRouteResolution"];
+  requestedRouteResolution?: RunPreparedReplyParams["modelState"]["requestedRouteResolution"];
   perMessageQueueMode?: InlineDirectives["queueMode"];
   perMessageQueueOptions?: Pick<InlineDirectives, "debounceMs" | "cap" | "dropPolicy">;
   typing: TypingController;
@@ -67,6 +70,8 @@ export type RunPreparedReplyParams = {
   sessionEntryHandle?: ReplySessionEntryHandle;
   sessionStore?: Record<string, SessionEntry>;
   sessionKey?: string;
+  /** Fixed by session initialization; absent only when the turn has no session key. */
+  runtimePolicySessionKey?: string;
   sessionId?: string;
   storePath?: string;
   workspaceDir: string;

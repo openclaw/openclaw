@@ -65,8 +65,8 @@ assertions to carry into keepers, and the test-only production seams unlocked.
 Edit lane by lane. Serialize changes to shared harnesses and support files
 through one owner. With each lane, remove the test-only production seams it
 unlocks: injection parameters, getters, reset exports, and indirection layers.
-Register moved suites in CI routing and test inventories. Update shrink-only
-line-cap baselines. Put durable test-ownership rules in the subsystem's
+Register moved suites in CI routing and test inventories. Put durable
+test-ownership rules in the subsystem's
 `AGENTS.md`, drawn from mistakes this campaign actually found.
 
 Done when every lane plan is applied and each lane's keepers pass.
@@ -101,8 +101,9 @@ on the same harness.
 Campaigns outlive many `main` commits. Merge `main` rather than rebasing a
 long, many-commit campaign. When `main` modified a file the campaign
 deleted, keep the deletion. Port the new contract into the keeper instead, and
-confirm every new regression `main` added still has a home. Rerun the whole
-subsystem suite and repeat live proof on the merged head.
+confirm every new regression `main` added still has a home. PR CI reruns broad
+subsystem suite on merged head. Locally rerun only tests touched by merge or
+failed in CI; repeat live proof when merged inputs affect live contract.
 
 Expect review tooling to see a truncated file list on a diff this large.
 Record maintainer decisions for generic compatibility flags in the PR evidence

@@ -10,14 +10,15 @@ export function createUpdateCommandAuthority(
     executorFence?: UpdateRecoveryFence;
     assertCurrent?: () => void;
     onAuthorityRefused?: () => void;
+    checkRequesterOnce?: true;
   },
   label = "Update",
 ) {
   const run = params.opts?.run;
-  const runExecutorFence = run?.executorFence;
-  const executorFence = runExecutorFence ?? params.executorFence;
+  const executorFence = run?.executorFence ?? params.executorFence;
   const runId = run?.runId;
   const requester = run?.requesterAuthority;
+  let requesterAdmitted = false;
   let authorityFailure: { error: unknown } | undefined;
   const refuseAuthority = (error: unknown): never => {
     authorityFailure ??= { error };
@@ -36,22 +37,19 @@ export function createUpdateCommandAuthority(
   };
   const assertRequesterCurrent = () =>
     checkAuthority(() => {
-      if (
-        params.opts?.run !== run ||
-        run?.executorFence !== runExecutorFence ||
-        run?.runId !== runId ||
-        run?.requesterAuthority !== requester ||
-        (run && (!runExecutorFence || !runId?.trim()))
-      ) {
+      if (run && (!executorFence || !runId?.trim())) {
         throw new UpdateCommandRecoveryPendingError(`${label} lost its original update executor.`);
       }
       if (requester?.isCurrent() === false) {
         throw new UpdateRequesterRevokedError();
       }
+      requesterAdmitted = true;
     });
   const assertCurrent = () =>
     checkAuthority(() => {
-      assertRequesterCurrent();
+      if (!params.checkRequesterOnce || !requesterAdmitted) {
+        assertRequesterCurrent();
+      }
       params.assertCurrent?.();
       executorFence?.assertCurrent();
     });

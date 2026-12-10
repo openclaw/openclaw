@@ -1,54 +1,71 @@
 import crypto from "node:crypto";
+import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
+import {
+  captureSessionEventTargetForHost,
+  enqueueSessionEventForHost,
+} from "../../auto-reply/reply/session-event-handoff.js";
 import { shouldLogVerbose } from "../../globals.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import {
   resolveEventSessionKeyForPolicy,
   resolveEventSessionRoutingPolicy,
-  scopedHeartbeatWakeOptionsForPolicy,
 } from "../../infra/event-session-routing.js";
-import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
+import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { RunExit } from "../../process/supervisor/types.js";
-import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
+import { resolveSessionAgentId } from "../agent-scope.js";
+import type {
+  CliNativeReplyCallbacks,
+  CliOutput,
+  CliTerminalInterruption,
+} from "../cli-output-contracts.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
-import { parseCliOutput } from "../cli-output.js";
-import type { FailoverError } from "../failover-error.js";
-import type { CliExecuteDeps } from "./execute-deps.js";
+import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
+import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
+import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
+import { classifyFailoverReason } from "../failover/classify.js";
+import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
-import { appendCliOutputTail } from "./execute-output-buffer.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import {
   createCliExitFailoverError,
   createCliFailoverError,
+  createCliStreamRefusalError,
+  markCliReusedProcessAuthFailure,
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
 } from "./no-output-timeout-policy.js";
-import { createCliOutputFailoverError } from "./output-error.js";
 import { buildCliSupervisorScopeKey } from "./reliability.js";
 import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
+const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
 
-type ExecuteCliProcessOptions = {
+type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
 };
 
 export async function executeCliProcess(params: {
   context: PreparedCliRunContext;
-  assertCurrent: () => void;
   backend: CliBackendConfig;
-  deps: CliExecuteDeps;
   events: CliEventHandlers;
   toolTracking: CliToolTracking;
   diagnostics: ReturnType<typeof createClaudeCliModelCallDiagnostics>;
@@ -85,17 +102,131 @@ export async function executeCliProcess(params: {
     sessionId: runParams.sessionId,
     lane: runParams.lane,
   };
-  const outputErrorContext = { ...failoverContext, runId: runParams.runId };
+  const outputErrorContext = {
+    ...failoverContext,
+    runId: runParams.runId,
+    classifyErrorCode: context.backendResolved.classifyErrorCode,
+  };
+  // The runner may keep a refused first turn's native session, so the refusal
+  // carries the executed prompt for its reseed receipt as a returned turn does.
+  const refuseStream = (
+    errorText: string,
+    output: CliOutput | null | undefined,
+    options?: Parameters<typeof createCliStreamRefusalError>[3],
+  ) =>
+    createCliStreamRefusalError(
+      errorText,
+      failoverContext,
+      output && { ...output, finalPromptText: params.prompt },
+      options,
+    );
   // buildCliArgs emits this option only for an actual checkpointed resume.
   const resumeAtArg =
     params.useResume && runParams.cliSessionResumeAt ? params.backend.resumeAtArg : undefined;
+  const resumeCheckpointId = params.useResume ? runParams.cliSessionResumeAt : undefined;
+  const createOutputFailoverError = (output: CliOutput): FailoverError | undefined => {
+    if (!output.errorText) {
+      return undefined;
+    }
+    // The CLI can report a rejected resume checkpoint as a structured result
+    // error instead of a process exit failure; classify it before the generic
+    // provider-reason mapping so recovery sees the invalidated session.
+    const resumeAtError = resolveCliResumeAtError(
+      output.errorText,
+      { resumeCheckpointId },
+      failoverContext,
+    );
+    if (resumeAtError) {
+      return resumeAtError;
+    }
+    const message = formatCliOutputError(output, {
+      runId: outputErrorContext.runId,
+      sessionId: outputErrorContext.sessionId,
+    });
+    const terminalFailure = output.terminalFailure?.reason;
+    // Record terminal facts before provider hooks can throw or reclassify them;
+    // losing a max-turn stop here could replay tools in another model attempt.
+    const reason = terminalFailure
+      ? terminalFailure === "synthetic_no_response"
+        ? "format"
+        : "unknown"
+      : (classifyFailoverReason(message, { provider: outputErrorContext.provider }) ?? "unknown");
+    const code = terminalFailure
+      ? `cli_${terminalFailure}`
+      : reason === "context_overflow"
+        ? "cli_context_overflow"
+        : outputErrorContext.classifyErrorCode?.(output.errorText);
+    return new FailoverError(message, {
+      reason,
+      provider: outputErrorContext.provider,
+      model: outputErrorContext.model,
+      sessionId: outputErrorContext.sessionId,
+      lane: outputErrorContext.lane,
+      status: resolveFailoverStatus(reason),
+      code,
+      rawError: output.errorText,
+    });
+  };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  // Live turns pinned to a warm generation cannot move to a fresh process.
+  const requiredLiveGeneration = params.cliSessionIdToUse
+    ? context.requiredClaudeLiveSessionGeneration
+    : undefined;
+  let reusedLiveProcess = false;
+  let sawNativeReply = false;
+  const eventDelivery =
+    runParams.sourceReplyDeliveryMode === "message_tool_only" ||
+    getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
+      ? false
+      : undefined;
+  const eventSessionKey = runParams.sessionKey
+    ? resolveEventSessionKeyForPolicy(
+        runParams.sessionKey,
+        resolveEventSessionRoutingPolicy({
+          cfg: runParams.config,
+          sessionKey: runParams.sessionKey,
+          channel: runParams.messageProvider,
+          accountId: runParams.agentAccountId,
+        }),
+      )
+    : undefined;
+  const eventAgentId = eventSessionKey
+    ? resolveSessionAgentId({
+        config: runParams.config ?? {},
+        sessionKey: eventSessionKey,
+        agentId: runParams.agentId,
+      })
+    : undefined;
+  let eventTarget: SessionEventTarget | undefined;
+  if (eventSessionKey && eventAgentId && params.events.emitLiveEvents) {
+    try {
+      eventTarget = await captureSessionEventTargetForHost(eventAgentId, eventSessionKey, {
+        producerPolicy: context.sessionEventSourcePolicy,
+      });
+    } catch (error) {
+      cliBackendLog.warn(`CLI watchdog follow-up unavailable: ${formatErrorMessage(error)}`);
+    }
+  }
 
+  await using contextPublisher =
+    hasJsonlOutput &&
+    runParams.publishContext &&
+    !runParams.sessionManager &&
+    !runParams.isolatedCompletion &&
+    runParams.executionMode !== "side-question"
+      ? createCliContextPublisher(runParams.publishContext)
+      : undefined;
+  const manualCompaction =
+    runParams.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
+  const compactionValidator = hasJsonlOutput
+    ? manualCompaction?.createJsonlValidator?.()
+    : undefined;
   const streamingParser = hasJsonlOutput
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
+        onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
         onAssistantDelta: params.events.emitCliAssistantDelta,
         onCompletedReply: params.events.emitCliCompletedReply,
@@ -103,6 +234,7 @@ export async function executeCliProcess(params: {
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
         onToolUseStart: params.events.emitParsedToolUseStart,
+        onToolInputDelta: params.events.emitCliToolInputDelta,
         onToolResult: params.events.emitParsedToolResult,
         onDisplayToolUseStart: params.events.emitCliDisplayToolUseStart,
         onDisplayToolResult: params.events.emitCliDisplayToolResult,
@@ -111,9 +243,29 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onNativeTools: params.toolTracking.onNativeTools,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
+        onNativeReplyRejected: params.options?.onNativeReplyRejected,
+        onNativeReply: (reply) => {
+          sawNativeReply = true;
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
+          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            params.options?.onNativeReply?.({
+              ...reply,
+              text: applyPluginTextReplacements(
+                reply.text,
+                context.backendResolved.textTransforms?.output,
+              ),
+            });
+          }
+        },
         onUsage: params.diagnostics?.observeUsage,
+        onContextTokens: contextPublisher?.observe,
         onAttributedSubagentProgress: (parentToolUseId) => {
           if (!params.events.isActiveForegroundAgentTool(parentToolUseId)) {
             return;
@@ -135,19 +287,20 @@ export async function executeCliProcess(params: {
   // Only the core lifecycle owner may publish recovery facts. Plugin records
   // carry output, never the authority or deadline used to protect its execution.
   const reportStreamProgress = createModelCallStreamProgressReporter({
-    recordProgress: () => backendActivity?.observeOutput(true) ?? false,
+    recordProgress: () => backendActivity?.observeOutput(false) ?? false,
+    target: {
+      runId: runParams.runId,
+      ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
+      ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
+    },
   });
-  const streamProgressTarget = {
-    runId: runParams.runId,
-    ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
-    ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
-  };
+  let stopForParserRefusal: (() => void) | undefined;
   const consumeStdout = (chunk: string) => {
     const chunkBytes = Buffer.byteLength(chunk);
     params.diagnostics?.observeCliOutput(chunk, "stdout", chunkBytes);
     if (chunkBytes > 0) {
       if (params.events.activeParsedToolCount() === 0) {
-        reportStreamProgress(streamProgressTarget);
+        reportStreamProgress();
       } else {
         // Tool chatter renews the transport's quiet allowance, not the separate
         // blocked-tool progress clock.
@@ -156,17 +309,20 @@ export async function executeCliProcess(params: {
     }
     stdoutBytes += chunkBytes;
     stdoutHash.update(chunk);
-    stdoutTail = appendCliOutputTail(stdoutTail, chunk);
+    stdoutTail = truncateUtf8Suffix(`${stdoutTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
     if (chunk && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
     streamingParser?.push(chunk);
+    if (streamingParser?.getErrorText()) {
+      stopForParserRefusal?.();
+    }
   };
   const consumeStderr = (chunk: string) => {
     params.diagnostics?.observeCliOutput(chunk, "stderr");
     stderrBytes += Buffer.byteLength(chunk);
     stderrHash.update(chunk);
-    stderrTail = appendCliOutputTail(stderrTail, chunk);
+    stderrTail = truncateUtf8Suffix(`${stderrTail}${chunk}`, CLI_RUNNER_OUTPUT_TAIL_BYTES);
     if (chunk && stderrCapture.truncatedBytes === 0) {
       appendCapturedOutput(stderrCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
@@ -178,24 +334,36 @@ export async function executeCliProcess(params: {
     model: context.modelId,
     backend: context.backendResolved.id,
   });
+  const interruptedOutput = () => {
+    streamingParser?.finish();
+    const output = streamingParser?.getOutput();
+    if (output?.partialOutputRejected && output.errorText) {
+      throw refuseStream(output.errorText, output, {
+        code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
+      });
+    }
+    return output;
+  };
   let managedRunPid: number | undefined;
   let nodeRunAbortSignal: AbortSignal | undefined;
   let nodeRunTruncated = false;
   const pluginTimeout: { error?: FailoverError } = {};
   let terminalInterruption: CliTerminalInterruption | undefined;
   let result: RunExit;
-  runParams.assertCurrent?.();
   params.diagnostics?.observeRequestPayload(params.stdin ?? params.argsPrompt ?? "");
-  params.assertCurrent();
+  runParams.diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
+    Date.now() + runParams.timeoutMs + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+  );
   const backendActivity = runParams.diagnosticOwner
     ? beginDiagnosticBackendActivity({
         owner: runParams.diagnosticOwner,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
-        assertCurrent: params.assertCurrent,
+        assertCurrent: () => runParams.abortSignal?.throwIfAborted(),
       })
     : undefined;
   try {
     if (params.nodePlacement) {
+      await context.preparedBackend.prepareCredentialUse?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
         nodePlacement: params.nodePlacement,
@@ -209,7 +377,6 @@ export async function executeCliProcess(params: {
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         consumeStdout,
         consumeStderr,
-        deps: params.deps,
       });
       result = nodeRun.result;
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
@@ -218,7 +385,6 @@ export async function executeCliProcess(params: {
       result = await executePluginOwnedProcess({
         context,
         execute: context.executionTarget.execute,
-        watchdogClock: params.deps.watchdogClock,
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
@@ -230,20 +396,25 @@ export async function executeCliProcess(params: {
           params.cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
         sessionId: params.resolvedSessionId,
         noOutputTimeoutMs: params.noOutputTimeoutMs,
-        consumeStdout,
+        consumeStdout: (chunk) => {
+          consumeStdout(chunk);
+          const errorText = streamingParser?.getErrorText();
+          if (errorText) {
+            throw refuseStream(errorText, streamingParser?.getOutput());
+          }
+        },
         onOutstandingWorkChange: backendActivity?.setOutstandingWork,
         activeToolCount: params.events.activeParsedToolCount,
         compactionActive: params.events.hasActiveCompaction,
-        onCompactionActiveChange: params.events.onCompactionActiveChange,
+        setOnCompactionActiveChange: params.events.setOnCompactionActiveChange,
         getActiveLoopbackAskUserDeadline: params.toolTracking.getActiveLoopbackAskUserDeadline,
-        onActiveLoopbackAskUserDeadlineChange:
-          params.toolTracking.onActiveLoopbackAskUserDeadlineChange,
+        setOnActiveLoopbackAskUserDeadlineChange:
+          params.toolTracking.setOnActiveLoopbackAskUserDeadlineChange,
         onNoOutputTimeout: (error) => {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          streamingParser?.finish();
-          const partialOutput = streamingParser?.getOutput();
+          const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||
@@ -257,40 +428,42 @@ export async function executeCliProcess(params: {
         mcpCapture: {
           captureKey: params.initialGatewayCaptureKey,
           beginCapture: params.toolTracking.beginGatewayCapture,
+          registerTurnInterrupt: params.toolTracking.registerTurnInterrupt,
+          waitForTurnInterrupt: params.toolTracking.waitForTurnInterrupt,
+          onInputSubmitted: params.toolTracking.onInputSubmitted,
         },
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
-                requiredGeneration: params.cliSessionIdToUse
-                  ? context.requiredClaudeLiveSessionGeneration
-                  : undefined,
+                requiredGeneration: requiredLiveGeneration,
+                onProcessReused: () => {
+                  reusedLiveProcess = true;
+                },
               },
             }
           : {}),
       }).catch((error: unknown) => {
-        runParams.assertCurrent?.();
         if (runParams.abortSignal?.aborted || params.events.hasObservedCliActivity()) {
           throw error;
         }
-        throw resolveCliResumeAtError(error, resumeAtArg, failoverContext) ?? error;
+        throw resolveCliResumeAtError(error, { resumeAtArg }, failoverContext) ?? error;
       });
     } else {
-      const supervisor = params.deps.getProcessSupervisor();
+      const supervisor = getProcessSupervisor();
       const scopeKey = buildCliSupervisorScopeKey({
         backend: params.backend,
         backendId: context.backendResolved.id,
         cliSessionId: params.useResume ? params.resolvedSessionId : undefined,
       });
       if (runParams.abortSignal?.aborted) {
-        throw createCliAbortError();
+        throw createCliAbortError(runParams.abortSignal);
       }
       // Startup can wait behind another scoped run. Reserve cancellation under
       // the caller's run id before awaiting the child or replacement fence.
       let processCancelled = false;
       const assertProcessCurrent = () => {
-        params.assertCurrent();
         if (processCancelled) {
-          throw new Error("CLI process authority is no longer active");
+          throw new Error("The CLI process was stopped. Start a new turn to retry.");
         }
       };
       const abortManagedRun = () => {
@@ -303,33 +476,41 @@ export async function executeCliProcess(params: {
           params.initialGatewayCaptureKey,
           assertProcessCurrent,
         );
-        const managedRun = await supervisor.spawn({
-          assertCurrent: params.assertCurrent,
-          runId: runParams.runId,
-          scopeKey,
-          replaceExistingScope: Boolean(params.useResume && scopeKey),
-          mode: "child",
-          argv: [params.executionCommand, ...params.executionLeadingArgv],
-          resolveArgs: params.resolveExecutionArgs,
-          argv0: params.executionArgv0,
-          timeoutMs: runParams.timeoutMs,
-          noOutputTimeoutMs: params.noOutputTimeoutMs,
-          onCancel: () => {
-            processCancelled = true;
-          },
-          cwd: context.cwd ?? context.workspaceDir,
-          env: params.env,
-          input: params.stdin ?? "",
-          secretInput: context.preparedBackend.secretInput,
-          captureOutput: false,
-          onStdout: consumeStdout,
-          onStderr: consumeStderr,
-        });
+        const managedRun = await withChildProcessOperation("agent.cli", () =>
+          supervisor.spawn({
+            prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
+            prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
+            runId: runParams.runId,
+            scopeKey,
+            replaceExistingScope: Boolean(params.useResume && scopeKey),
+            mode: "child",
+            argv: [params.executionCommand, ...params.executionLeadingArgv],
+            resolveArgs: params.resolveExecutionArgs,
+            argv0: params.executionArgv0,
+            timeoutMs: runParams.timeoutMs,
+            noOutputTimeoutMs: params.noOutputTimeoutMs,
+            onCancel: () => {
+              processCancelled = true;
+            },
+            cwd: context.cwd ?? context.workspaceDir,
+            env: params.env,
+            input: params.stdin ?? "",
+            secretInput: context.preparedBackend.secretInput,
+            captureOutput: false,
+            onStdout: consumeStdout,
+            onStderr: consumeStderr,
+          }),
+        );
         managedRunPid = managedRun.pid;
-        const detachReplyBackend = attachCliReplyBackend(runParams, () => {
+        stopForParserRefusal = () => {
           processCancelled = true;
           managedRun.cancel("manual-cancel");
-        });
+        };
+        // Output can arrive before the managed run handle is available.
+        if (streamingParser?.getErrorText()) {
+          stopForParserRefusal();
+        }
+        const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
         try {
           result = await managedRun.wait();
           processCancelled ||= result.reason !== "exit";
@@ -348,13 +529,14 @@ export async function executeCliProcess(params: {
     result.reason === "manual-cancel" &&
     !terminalInterruption
   ) {
-    throw createCliAbortError();
+    interruptedOutput();
+    throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {
-    throw createCliFailoverError(streamingParserErrorText, "format", failoverContext);
+    throw refuseStream(streamingParserErrorText, streamingParser?.getOutput());
   }
   // The node re-injects the terminal result after truncation. If even that is
   // missing, the turn outcome is unknowable and cannot pass as a clean exit.
@@ -389,42 +571,35 @@ export async function executeCliProcess(params: {
     stderrHash: stderrHash.digest("hex").slice(0, 12),
     useResume: params.useResume,
   };
-  if (params.logOutputText) {
-    if (stdoutDiagnostic) {
-      cliBackendLog.info(`cli stdout:\n${stdoutDiagnostic}`);
-    }
-    if (stderrDiagnostic) {
-      cliBackendLog.info(`cli stderr:\n${stderrDiagnostic}`);
-    }
-  }
-  if (shouldLogVerbose()) {
-    if (stdoutDiagnostic) {
-      cliBackendLog.debug(`cli stdout:\n${stdoutDiagnostic}`);
-    }
-    if (stderrDiagnostic) {
-      cliBackendLog.debug(`cli stderr:\n${stderrDiagnostic}`);
+  for (const level of ["info", "debug"] as const) {
+    if (level === "info" ? params.logOutputText : shouldLogVerbose()) {
+      for (const [stream, diagnostic] of [
+        ["stdout", stdoutDiagnostic],
+        ["stderr", stderrDiagnostic],
+      ]) {
+        if (diagnostic) {
+          cliBackendLog[level](`cli ${stream}:\n${diagnostic}`);
+        }
+      }
     }
   }
 
   const streamedJsonlOutput = streamingParser?.getOutput();
+  const parseOutput = () =>
+    parseCliOutput({
+      raw: readStdout(),
+      backend: params.backend,
+      providerId: context.backendResolved.id,
+      outputMode: params.outputMode,
+      fallbackSessionId: params.resolvedSessionId,
+    });
   const parsedStructuredOutput =
     streamedJsonlOutput ??
-    (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0
-      ? parseCliOutput({
-          raw: readStdout(),
-          backend: params.backend,
-          providerId: context.backendResolved.id,
-          outputMode: params.outputMode,
-          fallbackSessionId: params.resolvedSessionId,
-        })
-      : null);
+    (params.outputMode === "json" && stdoutCapture.truncatedBytes === 0 ? parseOutput() : null);
   // A completed terminal record is authoritative even if the CLI hangs
   // afterward. Reclassifying it as a timeout could replay completed tools.
   if (parsedStructuredOutput?.terminalFailure) {
-    const terminalError = createCliOutputFailoverError({
-      output: parsedStructuredOutput,
-      ...outputErrorContext,
-    });
+    const terminalError = createOutputFailoverError(parsedStructuredOutput);
     if (terminalError) {
       throw terminalError;
     }
@@ -470,25 +645,24 @@ export async function executeCliProcess(params: {
           "It may have been waiting for interactive input or an approval prompt.",
           "Check CLI permission settings and OpenClaw approval prompts.",
         ].join(" ");
-        const routing = resolveEventSessionRoutingPolicy({
-          cfg: runParams.config,
-          sessionKey: runParams.sessionKey,
-          channel: runParams.messageProvider,
-          accountId: runParams.agentAccountId,
-        });
-        params.deps.enqueueSystemEvent(stallNotice, {
-          sessionKey: resolveSystemEventQueueKey(
-            resolveEventSessionKeyForPolicy(runParams.sessionKey, routing),
-            runParams.agentId,
-          ),
-        });
-        params.deps.requestHeartbeat(
-          scopedHeartbeatWakeOptionsForPolicy(
-            runParams.sessionKey,
-            { source: "cli-watchdog", intent: "event", reason: "cli:watchdog:stall" },
-            routing,
-          ),
-        );
+        if (eventSessionKey && eventAgentId && eventTarget) {
+          try {
+            const receipt = enqueueSessionEventForHost(stallNotice, {
+              agentId: eventAgentId,
+              sessionKey: eventSessionKey,
+              source: "exec",
+              expectedTarget: eventTarget,
+              deliver: eventDelivery,
+            });
+            void receipt.settled.then((outcome) => {
+              if (outcome.status === "failed") {
+                cliBackendLog.warn(`CLI watchdog follow-up failed: ${outcome.error}`);
+              }
+            });
+          } catch (error) {
+            cliBackendLog.warn(`CLI watchdog follow-up rejected: ${formatErrorMessage(error)}`);
+          }
+        }
       }
       throw timeoutDecision.error;
     }
@@ -510,14 +684,17 @@ export async function executeCliProcess(params: {
     const stderr = Buffer.concat(stderrCapture.chunks, stderrCapture.bytes).toString("utf8").trim();
     throw createCliExitFailoverError({
       context: failoverContext,
+      classifyErrorCode: context.backendResolved.classifyErrorCode,
       candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
-      fallbackMessage: "CLI failed.",
       retryEmptyFailure,
       resumeAtArg: retryEmptyFailure ? resumeAtArg : undefined,
+      // The checkpoint guard names the exact uuid this run sent, so it stays
+      // safe after observed CLI activity (a rejection result record counts).
+      resumeCheckpointId,
     });
   }
 
-  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput) {
+  if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput && !compactionValidator) {
     throw createCliFailoverError(
       `CLI stdout exceeded ${CLI_RUNNER_OUTPUT_PARSE_BYTES} bytes; refusing to parse truncated output.`,
       "format",
@@ -525,37 +702,43 @@ export async function executeCliProcess(params: {
     );
   }
   if (runParams.controlOperation === "compact") {
-    const manualCompaction = context.backendResolved.manualCompaction;
     if (!manualCompaction) {
       throw new Error(
         `CLI backend ${context.backendResolved.id} does not support manual compaction`,
       );
     }
-    const validation = manualCompaction.validateOutput(readStdout());
+    const validation =
+      compactionValidator?.finish() ?? manualCompaction.validateOutput(readStdout());
     if (!validation.ok) {
       throw createCliFailoverError(validation.reason, "unknown", failoverContext);
     }
     return {
       text: "",
       rawText: "",
+      sessionId: parsedStructuredOutput?.sessionId,
+      ...(validation.compacted === false
+        ? { nativeCompaction: { compactionCount: 0, compactionSkipReason: validation.reason } }
+        : { resumeCheckpointId: validation.resumeCheckpointId }),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };
   }
-  const parsed =
-    parsedStructuredOutput ??
-    parseCliOutput({
-      raw: readStdout(),
-      backend: params.backend,
-      providerId: context.backendResolved.id,
-      outputMode: params.outputMode,
-      fallbackSessionId: params.resolvedSessionId,
-    });
-  const parsedError = createCliOutputFailoverError({
-    output: parsed,
-    ...outputErrorContext,
-  });
+  const parsed = parsedStructuredOutput ?? parseOutput();
+  const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
+    // A warm process keeps the credential it started with. When it is refused before the
+    // model or any tool ran, a fresh process can retry this turn with the current login.
+    if (
+      parsedError.reason === "auth" &&
+      reusedLiveProcess &&
+      !requiredLiveGeneration &&
+      params.useResume &&
+      !sawNativeReply &&
+      params.events.getToolSummary().calls === 0 &&
+      !params.events.hasObservedCliActivity()
+    ) {
+      markCliReusedProcessAuthFailure(parsedError);
+    }
     throw parsedError;
   }
   const rawText = parsed.text;

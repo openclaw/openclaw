@@ -74,6 +74,19 @@ impl Rect {
             && self.height >= 0.0
     }
 
+    #[cfg(target_os = "linux")]
+    fn gtk_logical(self, device_pixel_ratio: f64, window_scale: f64) -> Self {
+        // The dashboard's DPR includes GTK's device scale and WebKit's page
+        // scale. GTK widget allocations only account for the former.
+        let scale = device_pixel_ratio / window_scale;
+        Self {
+            x: self.x * scale,
+            y: self.y * scale,
+            width: self.width * scale,
+            height: self.height * scale,
+        }
+    }
+
     fn clipped(self, width: f64, height: f64) -> Option<Self> {
         let left = self.x.max(0.0).min(width);
         let top = self.y.max(0.0).min(height);
@@ -141,6 +154,8 @@ enum Request {
         tab_id: Option<String>,
         rect: Option<Rect>,
         visible: bool,
+        #[cfg(target_os = "linux")]
+        device_pixel_ratio: Option<f64>,
     },
     ReleaseScope {
         scope: String,
@@ -173,6 +188,13 @@ impl BrowserHost {
             .ok_or_else(|| "This browser tab has closed.".into())
     }
 
+    fn current_tab(&mut self, label: &str, clock: &AtomicU64, event: u64) -> Option<&mut Tab> {
+        if clock.load(Ordering::SeqCst) != event {
+            return None;
+        }
+        self.tabs.iter_mut().find(|tab| tab.label == label)
+    }
+
     fn view(&self, app: &AppHandle, id: &str) -> Result<Webview, String> {
         app.get_webview(&self.tab(id)?.label)
             .ok_or_else(|| "This browser tab is unavailable.".into())
@@ -182,16 +204,13 @@ impl BrowserHost {
         if url == "about:blank" {
             return None;
         }
-        self.tabs
+        let mut tabs = self
+            .tabs
             .iter()
-            .find(|tab| !tab.failed && tab.session_key == session && tab.url == url)
-            .or_else(|| {
-                self.tabs.iter().find(|tab| {
-                    !tab.failed
-                        && tab.session_key == session
-                        && tab.initial_alias.as_deref() == Some(url)
-                })
-            })
+            .filter(|tab| !tab.failed && tab.session_key == session);
+        tabs.clone()
+            .find(|tab| tab.url == url)
+            .or_else(|| tabs.find(|tab| tab.initial_alias.as_deref() == Some(url)))
     }
 
     fn publish(&mut self, app: &AppHandle) {
@@ -219,7 +238,7 @@ impl BrowserHost {
     async fn layout(&self, app: &AppHandle) -> Result<(), String> {
         let window = app
             .get_window("main")
-            .ok_or_else(|| "The dashboard window is unavailable.".to_string())?;
+            .ok_or_else(|| "The main window is unavailable.".to_string())?;
         let scale = window.scale_factor().map_err(|error| error.to_string())?;
         let size = window.inner_size().map_err(|error| error.to_string())?;
         for tab in &self.tabs {
@@ -239,16 +258,12 @@ impl BrowserHost {
                     LogicalSize::new(rect.width, rect.height),
                 )
                 .await?;
-                if app.get_webview("main").is_some_and(|dashboard| {
-                    crate::native_browser_bridge::dashboard_is_current(app, &dashboard)
-                }) {
-                    view.show().map_err(|error| error.to_string())?;
-                } else {
-                    view.hide().map_err(|error| error.to_string())?;
-                }
-            } else {
-                view.hide().map_err(|error| error.to_string())?;
             }
+            let visible = rect.is_some()
+                && app.get_webview("main").is_some_and(|dashboard| {
+                    crate::native_browser_bridge::dashboard_is_current(app, &dashboard)
+                });
+            if visible { view.show() } else { view.hide() }.map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -293,6 +308,15 @@ impl NativeBrowserState {
         generation: Option<u64>,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
         Box::pin(async move {
+            let current = || {
+                if generation.is_some_and(|generation| {
+                    !crate::native_browser_bridge::request_is_current(app, generation)
+                }) {
+                    Err("The native browser document changed.".to_string())
+                } else {
+                    Ok(())
+                }
+            };
             identifier(&id)?;
             if !session_key.is_empty() {
                 identifier(&session_key)?;
@@ -302,16 +326,12 @@ impl NativeBrowserState {
             }
             let window = app
                 .get_window("main")
-                .ok_or_else(|| "The dashboard window is unavailable.".to_string())?;
+                .ok_or_else(|| "The main window is unavailable.".to_string())?;
             let dashboard = app
                 .get_webview("main")
-                .ok_or_else(|| "The dashboard is unavailable.".to_string())?;
+                .ok_or_else(|| "OpenClaw is unavailable.".to_string())?;
             platform::prepare_surface(&dashboard).await?;
-            if generation.is_some_and(|generation| {
-                !crate::native_browser_bridge::request_is_current(app, generation)
-            }) {
-                return Err("The native browser document changed.".into());
-            }
+            current()?;
             // WebView labels are generated by the host, never controlled by page input.
             // These views match no IPC capability and receive no dashboard auth scripts.
             let label = format!("inline-browser-{}", uuid::Uuid::new_v4());
@@ -352,10 +372,7 @@ impl NativeBrowserState {
                 let url = url.to_string();
                 tauri::async_runtime::spawn(async move {
                     let mut host = owner.inner.lock().await;
-                    if clock.load(Ordering::SeqCst) != event {
-                        return;
-                    }
-                    if let Some(tab) = host.tabs.iter_mut().find(|tab| tab.label == label) {
+                    if let Some(tab) = host.current_tab(&label, &clock, event) {
                         if tab.initial_finished && tab.url != url {
                             tab.initial_alias = None;
                         }
@@ -382,10 +399,7 @@ impl NativeBrowserState {
                 let event = clock.fetch_add(1, Ordering::SeqCst) + 1;
                 tauri::async_runtime::spawn(async move {
                     let mut host = owner.inner.lock().await;
-                    if clock.load(Ordering::SeqCst) != event {
-                        return;
-                    }
-                    if let Some(tab) = host.tabs.iter_mut().find(|tab| tab.label == view.label()) {
+                    if let Some(tab) = host.current_tab(view.label(), &clock, event) {
                         // An engine can finish its initial empty document after
                         // the requested page has already begun navigating.
                         if url == "about:blank" && tab.url != "about:blank" {
@@ -417,11 +431,7 @@ impl NativeBrowserState {
                 .first()
                 .and_then(|tab| app.get_webview(&tab.label));
             let builder = platform::configure_browser(builder, sibling.as_ref()).await?;
-            if generation.is_some_and(|generation| {
-                !crate::native_browser_bridge::request_is_current(app, generation)
-            }) {
-                return Err("The native browser document changed.".into());
-            }
+            current()?;
             let view = window
                 .add_child(
                     builder,
@@ -429,11 +439,9 @@ impl NativeBrowserState {
                     LogicalSize::new(1.0, 1.0),
                 )
                 .map_err(|error| format!("Could not open the browser tab: {error}"))?;
-            if generation.is_some_and(|generation| {
-                !crate::native_browser_bridge::request_is_current(app, generation)
-            }) {
+            if let Err(error) = current() {
                 let _ = view.close();
-                return Err("The native browser document changed.".into());
+                return Err(error);
             }
             if let Err(error) = view.hide() {
                 let _ = view.close();
@@ -490,21 +498,14 @@ impl NativeBrowserState {
                     let label = failure_label.clone();
                     tauri::async_runtime::spawn(async move {
                         let mut host = owner.inner.lock().await;
-                        if clock.load(Ordering::SeqCst) != event {
-                            return;
-                        }
-                        if let Some(tab) = host.tabs.iter_mut().find(|tab| tab.label == label) {
+                        if let Some(tab) = host.current_tab(&label, &clock, event) {
                             tab.navigation_failed();
                             host.publish(&app);
                         }
                     });
                 })
                 .await?;
-                if generation.is_some_and(|generation| {
-                    !crate::native_browser_bridge::request_is_current(app, generation)
-                }) {
-                    return Err("The native browser document changed.".to_string());
-                }
+                current()?;
                 bootstrap.store(false, Ordering::SeqCst);
                 view.navigate(url)
                     .map_err(|error| format!("Could not load the browser page: {error}"))
@@ -532,10 +533,7 @@ impl NativeBrowserState {
             return;
         }
         let mut host = self.inner.lock().await;
-        if clock.load(Ordering::SeqCst) != event {
-            return;
-        }
-        if let Some(tab) = host.tabs.iter_mut().find(|tab| tab.label == label) {
+        if let Some(tab) = host.current_tab(label, &clock, event) {
             if browser_url(&url).is_ok() {
                 if tab.initial_finished && tab.url != url.as_str() {
                     tab.initial_alias = None;
@@ -612,6 +610,8 @@ impl NativeBrowserState {
                 tab_id,
                 rect,
                 visible,
+                #[cfg(target_os = "linux")]
+                device_pixel_ratio,
             } => {
                 identifier(&scope)?;
                 if rect.is_some_and(|rect| !rect.valid()) {
@@ -619,6 +619,18 @@ impl NativeBrowserState {
                 }
                 if let (true, Some(tab_id), Some(rect)) = (visible, tab_id, rect) {
                     host.tab(&tab_id)?;
+                    #[cfg(target_os = "linux")]
+                    let rect = if let Some(dpr) =
+                        device_pixel_ratio.filter(|dpr| dpr.is_finite() && *dpr > 0.0)
+                    {
+                        let window = app
+                            .get_window("main")
+                            .ok_or_else(|| "The main window is unavailable.".to_string())?;
+                        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+                        rect.gtk_logical(dpr, scale)
+                    } else {
+                        rect
+                    };
                     host.order += 1;
                     let order = host.order;
                     host.presentations.insert(
@@ -676,18 +688,12 @@ impl NativeBrowserState {
                 }
                 host.publish(app);
             }
-            operation @ (Request::Snapshot { .. }
-            | Request::Download { .. }
-            | Request::Inspect { .. }) => {
+            ref operation @ (Request::Snapshot { ref tab_id }
+            | Request::Download { ref tab_id }
+            | Request::Inspect { ref tab_id, .. }) => {
                 // Native dialogs and image capture may outlive a tab. Do not block
                 // close/switch while awaiting them, and discard results from a closed view.
-                let tab_id = match &operation {
-                    Request::Snapshot { tab_id }
-                    | Request::Download { tab_id }
-                    | Request::Inspect { tab_id, .. } => tab_id.clone(),
-                    _ => unreachable!(),
-                };
-                let view = host.view(app, &tab_id)?;
+                let view = host.view(app, tab_id)?;
                 let downloading = matches!(operation, Request::Download { .. });
                 if downloading && !host.downloads.insert(view.label().to_string()) {
                     return Err("This browser tab already has a download in progress.".into());
@@ -697,9 +703,9 @@ impl NativeBrowserState {
                     Request::Snapshot { .. } => platform::snapshot(&view).await,
                     Request::Download { .. } => platform::download(&view, generation).await,
                     Request::Inspect { x, y, .. }
-                        if x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0 =>
+                        if x.is_finite() && y.is_finite() && *x >= 0.0 && *y >= 0.0 =>
                     {
-                        platform::inspect(&view, x, y).await
+                        platform::inspect(&view, *x, *y).await
                     }
                     _ => Err("Invalid browser inspection coordinates.".into()),
                 };
@@ -707,7 +713,7 @@ impl NativeBrowserState {
                 if downloading {
                     host.downloads.remove(view.label());
                 }
-                if host.tab(&tab_id)?.label != view.label() {
+                if host.tab(tab_id)?.label != view.label() {
                     return Err("This browser tab has changed.".into());
                 }
                 return result;
@@ -838,6 +844,26 @@ mod tests {
         host.presentations.clear();
         assert!(host.presentation("one").is_none());
         assert_eq!(host.tabs.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gtk_browser_bounds_include_webkit_page_scale_and_exclude_monitor_scale() {
+        let rect = Rect {
+            x: 120.0,
+            y: 144.0,
+            width: 360.0,
+            height: 220.0,
+        };
+        for (dpr, monitor_scale, expected) in [
+            (1.0, 1.0, (120.0, 144.0, 360.0, 220.0)),
+            (1.25, 1.0, (150.0, 180.0, 450.0, 275.0)),
+            (2.0, 2.0, (120.0, 144.0, 360.0, 220.0)),
+            (2.5, 2.0, (150.0, 180.0, 450.0, 275.0)),
+        ] {
+            let bounds = rect.gtk_logical(dpr, monitor_scale);
+            assert_eq!((bounds.x, bounds.y, bounds.width, bounds.height), expected);
+        }
     }
 
     #[test]

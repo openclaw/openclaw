@@ -92,7 +92,7 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
     `groupAllowFrom` entries should be numeric Telegram user IDs, and `telegram:` / `tg:` prefixes are normalized. Non-numeric entries are ignored. Do not put group or supergroup chat IDs here — negative chat IDs belong under `channels.telegram.groups`.
     In multi-account configs, root `channels.telegram.groups` is the shared default for accounts that omit `groups`. An account-level `groups` map replaces the root map for that account. It is not deep-merged. An explicit empty account map (`groups: {}`) keeps that account isolated from the shared groups.
     Practical pattern for one-owner bots: set your user ID in `channels.telegram.allowFrom`, leave `groupAllowFrom` unset, and allow the target groups under `channels.telegram.groups`.
-    If `channels.telegram` is entirely missing from config, runtime defaults to fail-closed `groupPolicy="allowlist"` unless `channels.defaults.groupPolicy` is explicitly set.
+    If `channels.telegram` is entirely missing from config, runtime defaults to `groupPolicy="allowlist"` unless `channels.defaults.groupPolicy` is explicitly set.
 
     Owner-only group setup:
 
@@ -201,6 +201,44 @@ curl "https://api.telegram.org/bot<bot_token>/getUpdates"
     This option applies only when OpenClaw knows that the receiving bot created the forum topic. A topic's `requireMentionInBotThreads` overrides the selected group setting. Set it to `true` to require a mention in those topics, even when ordinary `requireMention` is `false` or the message replies to the bot. Native and authorized control commands keep their existing behavior. Omit the option to preserve the existing mention policy.
 
     Telegram must deliver ordinary group messages for `false` to work: disable privacy mode or make the bot a group admin. See [Privacy mode and group visibility](/channels/telegram/setup#privacy-mode-and-group-visibility). Group and sender authorization, group silence policy, and visible-reply policy still apply. See [Bot-created forum topics](/channels/telegram/threads-and-sessions#bot-created-forum-topics) for ownership tracking and its limits.
+
+    By default, a group message that does not mention the bot never starts an agent turn, but it is still retained in the group's history. Set `ingest: true` on a group (or a topic) to also deliver those mention-skipped messages to the internal `message:received` hook, without starting an agent turn:
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "-1001234567890": {
+          requireMention: true,
+          ingest: true,
+        },
+      },
+    },
+  },
+}
+```
+
+    With `ingest: true`, mention-skipped group messages are delivered to the internal `message:received` hook in addition to being retained in history. They never trigger an agent turn. The value is inherited: a topic that leaves `ingest` unset uses the group's setting.
+
+    When `requireMention` is on and a group message contains audio but no text, OpenClaw first transcribes the audio to check whether it mentions the bot. Set `disableAudioPreflight: true` to skip that preflight transcription (for example, when group members routinely send voice notes that should not start a turn):
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "-1001234567890": {
+          requireMention: true,
+          disableAudioPreflight: true,
+        },
+      },
+    },
+  },
+}
+```
+
+    `disableAudioPreflight` applies only when audio arrives without accompanying text in a group that requires a mention. It is inherited the same way as `ingest`: a topic that leaves it unset uses the group's setting.
 
     Group history context is bounded by `historyLimit` (default 50). Set `channels.telegram.historyLimit: 0` to disable the automatic window without deleting retained group messages or disabling explicit history reads. Permitted unmentioned messages are recorded without starting agent turns when mentions are required. See [Retained group history](/channels/telegram/messaging#retained-group-history). `openclaw doctor --fix` removes the retired `includeGroupHistoryContext` key.
 

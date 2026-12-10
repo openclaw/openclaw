@@ -49,6 +49,7 @@ struct HealthSnapshot: Codable {
     }
 
     let ok: Bool?
+    let coreReady: Bool?
     let ts: Double
     let durationMs: Double
     let channels: [String: ChannelSummary]
@@ -95,23 +96,21 @@ final class HealthStore {
         let revision: UInt64?
         var lease: GatewayConnection.ServerLease?
         var snapshot: HealthSnapshot?
+        var snapshotLease: GatewayConnection.ServerLease?
         var lastError: String?
     }
 
-    private final class Refresh {
-        let revision: UInt64?
-        var lease: GatewayConnection.ServerLease?
-        var task: Task<Void, Never>?
-
-        init(revision: UInt64?) {
-            self.revision = revision
-        }
-    }
-
     private var output: Output
-    private var activeRefresh: Refresh?
+    private var activeRefresh: GatewayStoreRefresh?
     var snapshot: HealthSnapshot? {
         self.sourceIsCurrent ? self.output.snapshot : nil
+    }
+
+    var coreReady: Bool? {
+        // Channel details can survive a reconnect. Readiness belongs to the server that answered.
+        guard self.output.lastError == nil, let lease = self.output.snapshotLease,
+              self.gateway.serverLeaseMatchesCurrentState(lease) else { return nil }
+        return self.output.snapshot?.coreReady
     }
 
     var lastError: String? {
@@ -176,7 +175,7 @@ final class HealthStore {
         self.clearReplacedSource()
         if let refresh = self.activeRefresh, self.refreshIsCurrent(refresh) { return nil }
         self.cancelRefresh()
-        let refresh = Refresh(revision: self.gateway.selectedEndpointRevision)
+        let refresh = GatewayStoreRefresh(revision: self.gateway.selectedEndpointRevision)
         self.activeRefresh = refresh
         let task = Task<Void, Never> { [weak self] in
             await self?.performRefresh(onDemand: onDemand, refresh: refresh)
@@ -190,12 +189,11 @@ final class HealthStore {
         self.activeRefresh = nil
     }
 
-    private func refreshIsCurrent(_ refresh: Refresh) -> Bool {
-        self.ownsRefresh(refresh) &&
-            refresh.lease.map(self.gateway.serverLeaseMatchesCurrentState) != false
+    private func refreshIsCurrent(_ refresh: GatewayStoreRefresh) -> Bool {
+        self.activeRefresh === refresh && refresh.isCurrent(on: self.gateway)
     }
 
-    private func ownsRefresh(_ refresh: Refresh) -> Bool {
+    private func ownsRefresh(_ refresh: GatewayStoreRefresh) -> Bool {
         self.activeRefresh === refresh && refresh.task?.isCancelled != true &&
             refresh.revision == self.gateway.selectedEndpointRevision
     }
@@ -236,7 +234,7 @@ final class HealthStore {
         }
     }
 
-    private func performRefresh(onDemand: Bool, refresh: Refresh) async {
+    private func performRefresh(onDemand: Bool, refresh: GatewayStoreRefresh) async {
         defer {
             if self.activeRefresh === refresh { self.activeRefresh = nil }
         }
@@ -252,6 +250,7 @@ final class HealthStore {
             guard self.refreshIsCurrent(refresh) else { return }
             if let decoded = decodeHealthSnapshot(from: data) {
                 self.output.snapshot = decoded
+                self.output.snapshotLease = lease
                 self.output.lastError = nil
                 if previousError != nil {
                     Self.logger.info("health refresh recovered")

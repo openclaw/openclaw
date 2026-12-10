@@ -6,6 +6,7 @@ import {
   isRenderablePayload,
   shouldSuppressReasoningPayload,
 } from "../../auto-reply/reply-payload.js";
+import { prepareProviderFailurePayload } from "../../auto-reply/reply/provider-failure-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { stripLeadingInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
@@ -15,15 +16,17 @@ import {
   hasLegacyInteractiveReplyBlocks,
   hasMessagePresentationBlocks,
   hasReplyChannelData,
-  hasReplyPayloadContent,
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
-  renderMessagePresentationChartFallbackText,
-  renderMessagePresentationTableFallbackText,
+  renderMessagePresentationControlFallbackLabel,
   type LegacyInteractiveReply,
   type MessagePresentation,
   type ReplyPayloadDelivery,
 } from "../../interactive/payload.js";
+import {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../../interactive/presentation-data-fallback.js";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
@@ -76,23 +79,15 @@ function appendBlockMirrorText(lines: string[], blocks: readonly MirrorTextBlock
   for (const block of blocks) {
     if ((block.type === "text" || block.type === "context") && block.text.trim()) {
       lines.push(block.text.trim());
-      continue;
-    }
-    if (block.type === "buttons") {
+    } else if (block.type === "buttons") {
       for (const button of block.buttons) {
         lines.push(button.label);
       }
-      continue;
-    }
-    if (block.type === "chart") {
+    } else if (block.type === "chart") {
       lines.push(renderMessagePresentationChartFallbackText(block));
-      continue;
-    }
-    if (block.type === "table") {
+    } else if (block.type === "table") {
       lines.push(renderMessagePresentationTableFallbackText(block));
-      continue;
-    }
-    if (block.type === "select") {
+    } else if (block.type === "select") {
       if (block.placeholder) {
         lines.push(block.placeholder);
       }
@@ -134,25 +129,17 @@ export function resolveOutboundPayloadMirrorText(payload: ReplyPayload): string 
   return lines.join("\n");
 }
 
-function isSuppressedRelayStatusText(text: string): boolean {
-  const normalized = text.trim();
-  // Prevent relay housekeeping text from leaking into user-visible channels.
-  return (
-    /^no channel reply\.?$/i.test(normalized) ||
-    /^replied in-thread\.?$/i.test(normalized) ||
-    /^replied in #[-\w]+\.?$/i.test(normalized) ||
-    /^updated\s+\[[^\]]*wiki\/[^\]]+\](?:\([^)]+\))?(?:\s+with\b[\s\S]*)?(?:\.\s*)?(?:no channel reply\.?)?$/i.test(
-      normalized,
-    )
-  );
-}
-
 function normalizeRawOutboundPayload(
   payload: ReplyPayload,
-  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages"> = {},
+  context: Pick<OutboundPayloadPlanContext, "extractMarkdownImages" | "cfg"> = {},
+  admittedReasoning?: true,
 ): ReplyPayload | null {
-  if (shouldSuppressReasoningPayload(payload)) {
+  if (!admittedReasoning && shouldSuppressReasoningPayload(payload)) {
     return null;
+  }
+  // Classified notices carry display text, not assistant-authored reply controls.
+  if (payload.failure) {
+    return prepareProviderFailurePayload(payload, { cfg: context.cfg });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
     extractMarkdownImages: context.extractMarkdownImages,
@@ -168,13 +155,10 @@ function normalizeRawOutboundPayload(
   const strippedParsed =
     strippedText === (parsed.text ?? "") ? parsed : parseReplyDirectives(strippedText);
   const parsedText = strippedParsed.text ?? "";
-  const suppressedText = strippedParsed.isSilent || isSuppressedRelayStatusText(parsedText);
   const normalizedPayload: ReplyPayload = applyReplyPayloadTargetPolicy(
     copyReplyPayloadMetadata(payload, {
       ...payload,
-      text:
-        formatBtwTextForExternalDelivery({ ...payload, text: suppressedText ? "" : parsedText }) ??
-        "",
+      text: formatBtwTextForExternalDelivery({ ...payload, text: parsedText }) ?? "",
       mediaUrls,
       mediaUrl: explicitMediaUrl,
       ...(payload.attachments
@@ -197,38 +181,7 @@ function normalizeRawOutboundPayload(
     ...(parsed.mediaFailures ?? []),
     ...(strippedParsed === parsed ? [] : (strippedParsed.mediaFailures ?? [])),
   ]);
-  return suppressedText && !hasReplyPayloadContent(normalizedPayload) ? null : normalizedPayload;
-}
-
-function createStructuredOutboundPayloadPlanEntry(
-  payload: ReplyPayload,
-): Omit<OutboundPayloadPlan, "sourceIndex"> | null {
-  const mediaEntries = indexFirstByKey(collectReplyMediaEntries(payload), ({ url }) => url.trim());
-  mediaEntries.delete("");
-  const mediaUrls = [...mediaEntries.keys()];
-  const attachments = payload.attachments
-    ? [...mediaEntries.values()].map(({ attachment }) => attachment ?? {})
-    : undefined;
-  const normalizedPayload = applyReplyPayloadTargetPolicy(
-    copyReplyPayloadMetadata(payload, {
-      ...payload,
-      text: payload.text ?? "",
-      mediaUrls: mediaUrls.length ? mediaUrls : undefined,
-      mediaUrl: mediaUrls.length > 1 ? undefined : payload.mediaUrl,
-      ...(attachments ? { attachments } : {}),
-    }),
-  );
-  if (!isRenderablePayload(normalizedPayload)) {
-    return null;
-  }
-  const hasChannelData = hasReplyChannelData(normalizedPayload.channelData);
-  return {
-    payload: normalizedPayload,
-    parts: resolveSendableOutboundReplyParts(normalizedPayload),
-    hasPresentation: hasMessagePresentationBlocks(normalizedPayload.presentation),
-    hasInteractive: hasLegacyInteractiveReplyBlocks(normalizedPayload.interactive),
-    hasChannelData,
-  };
+  return normalizedPayload;
 }
 
 function buildOutboundPayloadPlan(
@@ -244,11 +197,34 @@ function buildOutboundPayloadPlan(
     if (!prepared) {
       continue;
     }
-    const entry = createStructuredOutboundPayloadPlanEntry(prepared);
-    if (!entry) {
+    const mediaEntries = indexFirstByKey(collectReplyMediaEntries(prepared), ({ url }) =>
+      url.trim(),
+    );
+    mediaEntries.delete("");
+    const mediaUrls = [...mediaEntries.keys()];
+    const attachments = prepared.attachments
+      ? [...mediaEntries.values()].map(({ attachment }) => attachment ?? {})
+      : undefined;
+    const normalizedPayload = applyReplyPayloadTargetPolicy(
+      copyReplyPayloadMetadata(prepared, {
+        ...prepared,
+        text: prepared.text ?? "",
+        mediaUrls: mediaUrls.length ? mediaUrls : undefined,
+        mediaUrl: mediaUrls.length > 1 ? undefined : prepared.mediaUrl,
+        ...(attachments ? { attachments } : {}),
+      }),
+    );
+    if (!isRenderablePayload(normalizedPayload)) {
       continue;
     }
-    plan.push({ sourceIndex, ...entry });
+    plan.push({
+      sourceIndex,
+      payload: normalizedPayload,
+      parts: resolveSendableOutboundReplyParts(normalizedPayload),
+      hasPresentation: hasMessagePresentationBlocks(normalizedPayload.presentation),
+      hasInteractive: hasLegacyInteractiveReplyBlocks(normalizedPayload.interactive),
+      hasChannelData: hasReplyChannelData(normalizedPayload.channelData),
+    });
   }
   return plan;
 }
@@ -260,6 +236,16 @@ export function createOutboundPayloadPlan(
 ): OutboundPayloadPlan[] {
   return buildOutboundPayloadPlan(payloads, (payload) =>
     normalizeRawOutboundPayload(payload, context),
+  );
+}
+
+/** Internal lane handoff: retain admitted reasoning while parsing raw reply controls normally. */
+export function createOutboundPayloadPlanWithAdmittedReasoning(
+  payloads: readonly ReplyPayload[],
+  context: OutboundPayloadPlanContext = {},
+): OutboundPayloadPlan[] {
+  return buildOutboundPayloadPlan(payloads, (payload) =>
+    normalizeRawOutboundPayload(payload, context, true),
   );
 }
 
@@ -316,7 +302,8 @@ export function projectOutboundPayloadPlanForJson(
 ): OutboundPayloadJson[] {
   return plan.map((entry) => {
     const payload = entry.payload;
-    return {
+    // In-process callers (Talk consults) still read private payload metadata; it never serializes.
+    return copyReplyPayloadMetadata(payload, {
       text: entry.parts.text,
       isError: payload.isError,
       mediaUrl: payload.mediaUrl ?? null,
@@ -330,7 +317,7 @@ export function projectOutboundPayloadPlanForJson(
       interactive: payload.interactive,
       channelData: payload.channelData,
       ...(payload.location ? { location: payload.location } : {}),
-    };
+    });
   });
 }
 
@@ -378,16 +365,23 @@ export function normalizeReplyPayloadsForDelivery(
 }
 
 export function formatOutboundPayloadLog(
-  payload: Pick<NormalizedOutboundPayload, "text" | "channelData"> & {
+  payload: Pick<NormalizedOutboundPayload, "text" | "channelData" | "presentation"> & {
     mediaUrls: readonly string[];
   },
 ): string {
-  const lines: string[] = [];
-  if (payload.text) {
-    lines.push(payload.text.trimEnd());
-  }
+  const lines = payload.text ? [payload.text.trimEnd()] : [];
   for (const url of payload.mediaUrls) {
     lines.push(`Attachment: ${url}`);
+  }
+  // A terminal has no buttons; link buttons (for example a sign-in) print as "<label>: <url>".
+  for (const block of payload.presentation?.blocks ?? []) {
+    if (block.type === "buttons") {
+      for (const button of block.buttons) {
+        if (button.action?.type === "url") {
+          lines.push(renderMessagePresentationControlFallbackLabel(button));
+        }
+      }
+    }
   }
   return lines.join("\n");
 }

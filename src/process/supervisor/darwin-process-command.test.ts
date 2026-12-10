@@ -1,129 +1,228 @@
+import path from "node:path";
+import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { sysctl, errno, dead, rosetta } = vi.hoisted(() => ({
-  sysctl: vi.fn(),
-  errno: vi.fn(),
+const { readCommand, dead, spawn } = vi.hoisted(() => ({
+  readCommand: vi.fn(),
   dead: vi.fn(),
-  rosetta: vi.fn(),
+  spawn: vi.fn(),
 }));
-vi.mock("node:module", () => ({
-  createRequire: () => () => ({
-    load: () => ({
-      func: () => sysctl,
-    }),
-    errno,
-  }),
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  spawnSync: spawn,
 }));
-vi.mock("../../logging/subsystem.js", () => ({
+vi.mock("@openclaw/proc-safe/inspect", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/inspect")>()),
+  readProcessCommand: readCommand,
+}));
+vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../logging/subsystem.js")>()),
   createSubsystemLogger: () => ({ debug: vi.fn() }),
 }));
-vi.mock("../../shared/pid-alive.js", () => ({ isPidDefinitelyDead: dead }));
-// mock-isolation: the real detector reads and caches the test host's CPU brand.
-vi.mock("../../shared/rosetta-translation.js", () => ({ isRosettaTranslatedProcess: rosetta }));
+vi.mock("../../shared/pid-alive.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../shared/pid-alive.js")>()),
+  isPidDefinitelyDead: dead,
+}));
 import { readDarwinProcessCommand } from "./darwin-process-command.js";
 
-let reply: Buffer | undefined;
-const uid = process.getuid?.() ?? 501;
-const foreignUid = uid + 1;
-const getuidDescriptor = Object.getOwnPropertyDescriptor(process, "getuid");
+const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 
 afterEach(() => {
-  if (getuidDescriptor) {
-    Object.defineProperty(process, "getuid", getuidDescriptor);
-  } else {
-    Reflect.deleteProperty(process, "getuid");
-  }
+  Object.defineProperty(process, "platform", platformDescriptor);
 });
 
-function argumentsReply(argv: string[], argc = argv.length, environment = "SYNTHETIC_ENV=private") {
-  const header = Buffer.alloc(4);
-  header.writeInt32LE(argc);
-  return Buffer.concat([
-    header,
-    Buffer.from(`/runtime path/node\0\0\0${argv.join("\0")}\0${environment}\0`),
-  ]);
-}
-
 beforeEach(() => {
-  Object.defineProperty(process, "getuid", { configurable: true, value: () => uid });
-  reply = undefined;
-  errno.mockReset().mockReturnValue(1);
   dead.mockReset().mockReturnValue(false);
-  rosetta.mockReset().mockReturnValue(false);
-  sysctl
-    .mockReset()
-    .mockImplementation((mib: Int32Array, _count: number, output: Buffer, size: Buffer) => {
-      if (mib[1] === 8) {
-        output.writeInt32LE(4096);
-        size.writeBigUInt64LE(4n);
-        return 0;
-      }
-      if (!reply) {
-        return -1;
-      }
-      reply.copy(output);
-      size.writeBigUInt64LE(BigInt(reply.length));
-      return 0;
-    });
+  spawn.mockReset().mockReturnValue({ status: 1, stdout: "" });
+  readCommand.mockReset().mockImplementation(() => {
+    throw new ProcSafeError("access-denied", "Process arguments denied");
+  });
 });
 
 it.each([
   { argv: ["node", "/app with spaces/openclaw.mjs", "", "doctor"], serviceMarker: undefined },
-  { argv: ["openclaw-gateway", "", "", ""], serviceMarker: undefined },
+  { argv: ["openclaw-gateway", "", "", ""], serviceMarker: "" },
   { argv: ["node", "dist/index.js"], serviceMarker: "openclaw" },
-])("preserves native argv $argv and only the service marker", ({ argv, serviceMarker }) => {
-  reply = argumentsReply(
+  // Helpers the Gateway starts inherit its marker; only a JS runtime reports it, as on Linux.
+  {
+    executable: "/opt/homebrew/bin/op",
+    argv: ["op", "daemon"],
+    serviceMarker: "openclaw",
+    inherited: true,
+  },
+])("preserves exact argv $argv and selects only the service marker", (row) => {
+  const { argv, serviceMarker, executable = "/runtime path/node" } = row;
+  readCommand.mockReturnValue({
+    executable,
+    argv: Object.freeze(argv),
+    environment: serviceMarker === undefined ? {} : { OPENCLAW_SERVICE_MARKER: serviceMarker },
+  });
+  expect(readDarwinProcessCommand(12, "same")).toEqual({
     argv,
-    argv.length,
-    `UNRELATED_PRIVATE_VALUE=fixture${serviceMarker ? `\0OPENCLAW_SERVICE_MARKER=${serviceMarker}` : ""}`,
-  );
-  expect(readDarwinProcessCommand(12, uid)).toEqual({
-    argv,
-    ...(serviceMarker ? { serviceMarker } : {}),
+    executable,
+    ...(serviceMarker === undefined || "inherited" in row ? {} : { serviceMarker }),
+  });
+  expect(readCommand).toHaveBeenCalledExactlyOnceWith(12, {
+    environmentKeys: ["OPENCLAW_SERVICE_MARKER"],
   });
 });
 
-it.each([-1, 100])("rejects invalid native argument count %s", (argc) => {
-  reply = argumentsReply(["node"], argc);
-  expect(() => readDarwinProcessCommand(12, uid)).toThrow(/Darwin process arguments/);
+it.each(
+  [
+    ...["node", "bun", "tsx"].flatMap((family) =>
+      ["image", "argv", "both"].map((identity) => ({
+        name: `${family} in ${identity}`,
+        executable: identity === "argv" ? "/bin/ordinary" : `/runtime/${family}`,
+        argv0: identity === "image" ? "ordinary" : `/runtime/${family}`,
+        isRuntime: true,
+      })),
+    ),
+    { name: "shell", executable: "/bin/zsh", argv0: "/bin/zsh", isRuntime: false },
+  ].flatMap((profile) =>
+    [
+      { name: "plain", tail: ["app.js", "--check"] },
+      {
+        name: "exact",
+        tail: ["", "/app with spaces/script.mjs", '"quoted"', "line\nbreak", "雪🦊"],
+      },
+    ].flatMap((args) =>
+      [false, true].map((serviceMarker) => ({
+        name: `${profile.name} ${args.name} marker=${serviceMarker}`,
+        profile,
+        tail: args.tail,
+        serviceMarker,
+      })),
+    ),
+  ),
+)("reads exact argv without environment for $name", ({ profile, tail, serviceMarker }) => {
+  const argv = Object.freeze([profile.argv0, ...tail]);
+  const command = Object.freeze({
+    executable: profile.executable,
+    argv,
+    environment: Object.freeze({}),
+  });
+  const before = structuredClone(command);
+  readCommand.mockImplementation(
+    (_pid: number, options?: { environmentKeys?: readonly string[] }) => {
+      if (options?.environmentKeys?.length) {
+        throw new ProcSafeError("incomplete", "unterminated Darwin environment");
+      }
+      return command;
+    },
+  );
+
+  const result = serviceMarker
+    ? readDarwinProcessCommand(12, "same")
+    : readDarwinProcessCommand(12, "same", { serviceMarker: false });
+
+  expect(result).toEqual({
+    argv: [profile.argv0, ...tail],
+    executable: profile.executable,
+    ...(serviceMarker && profile.isRuntime ? { serviceMarkerUnavailable: true } : {}),
+  });
+  expect(readCommand.mock.calls).toEqual(
+    serviceMarker ? [[12, { environmentKeys: ["OPENCLAW_SERVICE_MARKER"] }], [12]] : [[12]],
+  );
+  expect(command).toEqual(before);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(dead).not.toHaveBeenCalled();
+});
+
+it("returns no command for proven absence", () => {
+  readCommand.mockReturnValue(null);
+  expect(readDarwinProcessCommand(12, "same")).toBeUndefined();
 });
 
 it.each([
-  { observedUid: uid, inspectorUid: uid, exited: false, error: 1, outcome: "uncertain" },
-  { observedUid: undefined, inspectorUid: uid, exited: false, error: 13, outcome: "uncertain" },
-  {
-    observedUid: foreignUid,
-    inspectorUid: undefined,
-    exited: false,
-    error: 1,
-    outcome: "uncertain",
-  },
-  { observedUid: foreignUid, inspectorUid: uid, exited: false, error: 1, outcome: "foreign" },
-  { observedUid: foreignUid, inspectorUid: uid, exited: false, error: 13, outcome: "foreign" },
-  { observedUid: foreignUid, inspectorUid: uid, exited: true, error: 1, outcome: "gone" },
-])(
-  "classifies unreadable PID as $outcome ($observedUid/$inspectorUid, errno $error)",
-  ({ observedUid, inspectorUid, exited, error, outcome }) => {
-    Object.defineProperty(process, "getuid", {
-      configurable: true,
-      value: inspectorUid === undefined ? undefined : () => inspectorUid,
+  { owner: "same", exited: false, outcome: "uncertain" },
+  { owner: "unknown", exited: false, outcome: "uncertain" },
+  { owner: undefined, exited: false, outcome: "uncertain" },
+  { owner: "different", exited: false, outcome: "foreign" },
+  { owner: "different", exited: true, outcome: "gone" },
+] as const)("classifies unreadable PID as $outcome ($owner)", ({ owner, exited, outcome }) => {
+  dead.mockReturnValue(exited);
+  const inspect = () => readDarwinProcessCommand(12, owner);
+  if (outcome === "uncertain") {
+    expect(inspect).toThrow("Could not classify PID 12: cannot inspect Darwin arguments");
+  } else {
+    expect(inspect()).toEqual(
+      outcome === "gone" ? undefined : { owner: "different", argvUnavailable: true },
+    );
+  }
+});
+
+it.each(["layout-mismatch", "incomplete", "helper-unavailable"] as const)(
+  "does not turn %s into foreign ownership or absence",
+  (code) => {
+    const error = new ProcSafeError(code, "Inspection unavailable");
+    readCommand.mockImplementation(() => {
+      throw error;
     });
-    errno.mockReturnValue(error);
-    dead.mockReturnValue(exited);
-    const inspect = () => readDarwinProcessCommand(12, observedUid);
-    if (outcome === "uncertain") {
-      expect(inspect).toThrow("Could not classify PID 12: cannot inspect Darwin arguments");
+    dead.mockReturnValue(true);
+    expect(() => readDarwinProcessCommand(12, "different")).toThrow(error);
+  },
+);
+
+const mdworker =
+  "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker";
+
+it.each([
+  { code: "layout-mismatch", image: mdworker, entitled: true, owner: "same", redacted: true },
+  { code: "incomplete", image: mdworker, entitled: true, owner: undefined, redacted: true },
+  { code: "layout-mismatch", image: mdworker, entitled: false, owner: "same", redacted: false },
+  // Non-UTF-8 argv also fails alignment; an unentitled shell may hold a runtime.
+  { code: "layout-mismatch", image: "/bin/sh", entitled: true, owner: "same", redacted: false },
+  { code: "layout-mismatch", image: "", entitled: true, owner: "same", redacted: false },
+  // A process that maps the entitled binary below its own image is still itself.
+  {
+    code: "layout-mismatch",
+    image: mdworker,
+    ucomm: "node",
+    entitled: true,
+    owner: "same",
+    redacted: false,
+  },
+] as const)(
+  "trusts a $code argument image only for an entitled system image ($image)",
+  ({ code, image, entitled, owner, redacted, ...row }) => {
+    const error = new ProcSafeError(code, "invalid Darwin argument alignment");
+    readCommand.mockImplementation(() => {
+      throw error;
+    });
+    const ucomm = "ucomm" in row ? row.ucomm : path.basename(image);
+    spawn.mockImplementation((command: string) =>
+      command === "/bin/ps"
+        ? { status: 0, stdout: `${ucomm}\n` }
+        : command === "/usr/sbin/lsof"
+          ? {
+              status: image ? 0 : 1,
+              stdout: image ? `p992\nftxt\nn${image}\nftxt\nn/usr/lib/dyld\n` : "",
+            }
+          : {
+              status: 0,
+              stdout: entitled
+                ? "[Dict]\n\t[Key] com.apple.private.no-read-procargs\n\t[Value]\n\t\t[Bool] true\n"
+                : "[Dict]\n",
+            },
+    );
+    const inspect = () => readDarwinProcessCommand(992, owner);
+    if (redacted) {
+      expect(inspect()).toEqual({
+        argvUnavailable: true,
+        executable: image,
+        ...(owner ? { owner } : {}),
+      });
     } else {
-      expect(inspect()).toEqual(
-        outcome === "gone" ? undefined : { uid: foreignUid, argvUnavailable: true },
-      );
+      expect(inspect).toThrow(error);
     }
   },
 );
 
-it("fails visibly instead of calling sysctl through koffi under Rosetta", () => {
-  rosetta.mockReturnValue(true);
-  reply = argumentsReply(["node", "dist/index.js"]);
-  expect(() => readDarwinProcessCommand(12, uid)).toThrow(/under Rosetta/);
-  expect(sysctl).not.toHaveBeenCalled();
+it("preserves the native Rosetta refusal", () => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  readCommand.mockImplementation(() => {
+    throw new ProcSafeError("unsupported-platform", "Rosetta is unsupported");
+  });
+  expect(() => readDarwinProcessCommand(12, "different")).toThrow(/under Rosetta/);
+  expect(dead).not.toHaveBeenCalled();
 });

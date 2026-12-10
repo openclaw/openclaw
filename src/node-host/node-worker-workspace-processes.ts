@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
   decodeWindowsOutputBuffer,
@@ -10,6 +12,12 @@ import {
   finalizeCapturedOutput,
   type CapturedOutputBuffers,
 } from "../process/exec-output.js";
+import {
+  CommandProcessCleanupError,
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
@@ -17,10 +25,13 @@ import type { NodeWorkerEnvironmentStopInput } from "../worker/node-supervisor-p
 import {
   NODE_WORKER_WORKSPACE_STDERR_MAX_BYTES,
   NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
-  projectNodeWorkerWorkspaceExecResult,
   type NodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecResult,
 } from "../worker/node-workspace-protocol.js";
+import {
+  prepareNodeWorkerFilesystemCommand,
+  type NodeWorkerCommandIsolation,
+} from "./node-worker-command-filesystem.js";
 
 const MAX_PROCESSES_PER_WORKSPACE = 32;
 const MAX_OUTPUT_CHARS = 4_096;
@@ -56,15 +67,21 @@ type WorkspaceProcess = {
   releaseWorkspace: () => void;
 };
 
+type NativeWorkspaceCommand = {
+  owner: Pick<
+    NodeWorkerWorkspaceExecInput,
+    "gatewayNamespace" | "environmentId" | "sessionId" | "generation"
+  >;
+  stop: () => void;
+  completion: Promise<void>;
+  cleanupError?: unknown;
+};
+
 async function joinWorkspaceCleanup(operations: Promise<void>[]): Promise<void> {
   const failures = (await Promise.allSettled(operations)).flatMap((outcome) =>
     outcome.status === "rejected" ? [outcome.reason] : [],
   );
-  if (failures.length > 0) {
-    throw failures.length === 1
-      ? failures[0]
-      : new AggregateError(failures, "Workspace process cleanup failed");
-  }
+  throwCollectedErrors(failures, "Workspace process cleanup failed");
 }
 
 /** A workspace owns preview processes across tool calls and joins their trees before retirement. */
@@ -73,10 +90,12 @@ export class NodeWorkerWorkspaceProcesses {
   private readonly owners = new Map<string, ProcessOwner>();
   private readonly stopped = new Map<string, WorkspaceProcessStop>();
   private readonly stopping = new Set<Promise<void>>();
+  private readonly nativeCommands = new Set<NativeWorkspaceCommand>();
   private closed = false;
 
   hasActiveWork(): boolean {
     return (
+      this.nativeCommands.size > 0 ||
       this.stopping.size > 0 ||
       [...this.stopped.values()].some((marker) => !marker.open) ||
       [...this.owners.values()].some((owner) =>
@@ -107,41 +126,61 @@ export class NodeWorkerWorkspaceProcesses {
     };
   }
 
-  async executeForeground(params: {
-    input: NodeWorkerWorkspaceExecInput;
-    assertCurrent: () => void;
-    workspaceDir: string;
-    env: NodeJS.ProcessEnv;
-    signal?: AbortSignal;
-    timeoutMs: number;
-    retainWorkspace: () => () => void;
-  }): Promise<NodeWorkerWorkspaceExecResult> {
-    // Legacy callers retain their shipped executor, including detached lease helpers.
-    if (!params.input.nativeProcessOwner) {
-      const result = await runCommandWithTimeout(params.input.argv, {
-        cwd: params.workspaceDir,
-        baseEnv: params.env,
-        ...(params.input.input === undefined ? {} : { input: params.input.input }),
-        timeoutMs: params.timeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}),
-        killProcessTree: true,
-        requireProcessTreeExtinction: true,
-        maxOutputBytes: {
-          stdout: NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
-          stderr: NODE_WORKER_WORKSPACE_STDERR_MAX_BYTES,
-        },
-        terminateOnOutputLimit: true,
-      });
-      return projectNodeWorkerWorkspaceExecResult(params.workspaceDir, result);
+  async executeNative<T>(
+    params: {
+      input: NodeWorkerWorkspaceExecInput;
+      assertCurrent: () => void;
+      signal?: AbortSignal;
+      retainWorkspace: () => () => void;
+    },
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    params.assertCurrent();
+    params.signal?.throwIfAborted();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, ...(params.signal ? [params.signal] : [])]);
+    const completed = Promise.withResolvers<void>();
+    const releaseWorkspace = params.retainWorkspace();
+    let command: NativeWorkspaceCommand | undefined;
+    try {
+      return await withCommandProcessScope(async (stop) => {
+        const input = params.input;
+        command = {
+          owner: {
+            gatewayNamespace: input.gatewayNamespace,
+            environmentId: input.environmentId,
+            sessionId: input.sessionId,
+            generation: input.generation,
+          },
+          stop: () => {
+            controller.abort();
+            stop();
+          },
+          completion: completed.promise,
+        };
+        this.nativeCommands.add(command);
+        return await run(signal);
+      }, signal);
+    } catch (error) {
+      if (
+        command &&
+        (hasCommandProcessCleanupError(error) ||
+          readCommandProcessFailure(error)?.cleanup === "uncertain")
+      ) {
+        // Like a supervised process, unconfirmed writes keep their workspace pin
+        // and prevent Stop from reopening admission.
+        command.cleanupError = error;
+      }
+      throw error;
+    } finally {
+      if (!command?.cleanupError) {
+        if (command) {
+          this.nativeCommands.delete(command);
+        }
+        releaseWorkspace();
+      }
+      completed.resolve();
     }
-    return this.execute({
-      ...params,
-      input: {
-        ...params.input,
-        process: { action: "start", processId: "foreground-" + randomUUID() },
-      },
-      foregroundTimeoutMs: params.timeoutMs,
-    });
   }
 
   async execute(params: {
@@ -149,12 +188,57 @@ export class NodeWorkerWorkspaceProcesses {
     assertCurrent: () => void;
     workspaceDir: string;
     env: NodeJS.ProcessEnv;
+    homeDir?: string;
+    isolation?: NodeWorkerCommandIsolation;
+    temporaryHome?: true;
     signal?: AbortSignal;
+    timeoutMs: number;
     retainWorkspace: () => () => void;
-    foregroundTimeoutMs?: number;
   }): Promise<NodeWorkerWorkspaceExecResult> {
     const { input, workspaceDir, signal } = params;
-    const operation = input.process!;
+    // Legacy callers retain their shipped executor, including detached lease helpers.
+    if (!input.process && !input.nativeProcessOwner) {
+      const filesystem = await prepareNodeWorkerFilesystemCommand({
+        ...params,
+        homeDir: params.homeDir ?? params.env.HOME ?? workspaceDir,
+        argv: input.argv,
+      });
+      let cleanupUncertain = false;
+      try {
+        const run = () =>
+          runCommandWithTimeout(
+            filesystem ? [filesystem.command, ...filesystem.args] : input.argv,
+            {
+              cwd: workspaceDir,
+              baseEnv: params.env,
+              ...(input.input === undefined ? {} : { input: input.input }),
+              timeoutMs: params.timeoutMs,
+              ...(signal ? { signal } : {}),
+              killProcessTree: true,
+              requireProcessTreeExtinction: true,
+              maxOutputBytes: {
+                stdout: NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES,
+                stderr: NODE_WORKER_WORKSPACE_STDERR_MAX_BYTES,
+              },
+              terminateOnOutputLimit: true,
+            },
+          );
+        const result = filesystem ? await withCommandProcessScope(run, signal) : await run();
+        return { ...result, workspaceDir };
+      } catch (error) {
+        cleanupUncertain = hasCommandProcessCleanupError(error);
+        throw error;
+      } finally {
+        if (!cleanupUncertain) {
+          await filesystem?.cleanup();
+        }
+      }
+    }
+    const operation: NonNullable<NodeWorkerWorkspaceExecInput["process"]> = input.process ?? {
+      action: "start",
+      processId: "foreground-" + randomUUID(),
+    };
+    const foregroundTimeoutMs = input.process ? undefined : params.timeoutMs;
     const key = JSON.stringify([
       input.gatewayNamespace,
       input.environmentId,
@@ -172,9 +256,7 @@ export class NodeWorkerWorkspaceProcesses {
     }
     let process = owner?.processes.get(operation.processId);
     if (operation.action === "start") {
-      const fingerprint = createHash("sha256")
-        .update(JSON.stringify([input.argv, input.input ?? null]))
-        .digest("hex");
+      const fingerprint = sha256Hex(JSON.stringify([input.argv, input.input ?? null]));
       if (process && process.fingerprint !== fingerprint) {
         throw new Error("INVALID_REQUEST: processId already belongs to a different command");
       }
@@ -203,7 +285,7 @@ export class NodeWorkerWorkspaceProcesses {
           this.owners.set(key, owner);
         }
         if (
-          params.foregroundTimeoutMs === undefined &&
+          foregroundTimeoutMs === undefined &&
           [...owner.processes.values()].filter((entry) => !entry.output).length >=
             MAX_PROCESSES_PER_WORKSPACE
         ) {
@@ -218,15 +300,22 @@ export class NodeWorkerWorkspaceProcesses {
           key,
           operation.processId,
         ]);
+        let filesystem: Awaited<ReturnType<typeof prepareNodeWorkerFilesystemCommand>>;
+        const cleanupScope = this.supervisor.acquireScopeCleanup(scopeKey, {
+          processTree: "required-all",
+        });
         const created: WorkspaceProcess = {
           fingerprint,
-          cleanup: this.supervisor.acquireScopeCleanup(scopeKey, { processTree: "required-all" }),
+          cleanup: async () => {
+            await cleanupScope();
+            await filesystem?.cleanup();
+          },
           stdout: "",
           stderr: "",
           settled: false,
           started: Promise.resolve(),
           releaseWorkspace: params.retainWorkspace(),
-          ...(params.foregroundTimeoutMs !== undefined
+          ...(foregroundTimeoutMs !== undefined
             ? {
                 output: {
                   stdout: createCapturedOutputBuffers(),
@@ -261,19 +350,26 @@ export class NodeWorkerWorkspaceProcesses {
           };
           signal?.addEventListener("abort", abortStartup, { once: true });
           try {
+            filesystem = await prepareNodeWorkerFilesystemCommand({
+              ...params,
+              homeDir: params.homeDir ?? params.env.HOME ?? workspaceDir,
+              argv: [executable, ...input.argv.slice(1)],
+            });
             const run = await this.supervisor.spawn({
               mode: "child",
               runId,
-              argv: [executable, ...input.argv.slice(1)],
+              argv: filesystem
+                ? [filesystem.command, ...filesystem.args]
+                : [executable, ...input.argv.slice(1)],
               scopeKey,
               cwd: workspaceDir,
               env: params.env,
               exactEnv: true,
               ...(input.input === undefined ? {} : { input: input.input }),
               captureOutput: false,
-              ...(params.foregroundTimeoutMs !== undefined
+              ...(foregroundTimeoutMs !== undefined
                 ? {
-                    timeoutMs: params.foregroundTimeoutMs,
+                    timeoutMs: foregroundTimeoutMs,
                     onStdoutRaw: (bytes: Buffer) => capture("stdout", bytes),
                     onStderrRaw: (bytes: Buffer) => capture("stderr", bytes),
                   }
@@ -295,6 +391,7 @@ export class NodeWorkerWorkspaceProcesses {
               .then(async (result) => {
                 created.completion = result;
                 await this.joinExtinction(created);
+                await filesystem?.cleanup();
               })
               .catch((error: unknown) => {
                 created.cleanupError =
@@ -326,7 +423,7 @@ export class NodeWorkerWorkspaceProcesses {
       throw new Error("INVALID_REQUEST: unknown workspace process");
     }
     await process.started;
-    if (params.foregroundTimeoutMs !== undefined) {
+    if (foregroundTimeoutMs !== undefined) {
       const accepted = process;
       const cancelAccepted = () => accepted.run!.cancel();
       signal?.addEventListener("abort", cancelAccepted, { once: true });
@@ -380,7 +477,7 @@ export class NodeWorkerWorkspaceProcesses {
         : completion?.reason === "manual-cancel" || completion?.reason === "signal"
           ? "signal"
           : "exit",
-      ...(params.foregroundTimeoutMs !== undefined
+      ...(foregroundTimeoutMs !== undefined
         ? {
             killIssuedByAbort: signal?.aborted === true || undefined,
             stdoutTruncatedBytes: process.output?.stdout.truncatedBytes || undefined,
@@ -410,17 +507,19 @@ export class NodeWorkerWorkspaceProcesses {
     if (!previous || previous.epoch <= input.ownerEpoch) {
       this.stopped.set(environmentKey, marker);
     }
-    const owners = [...this.owners.values()].filter(
-      (owner) =>
-        owner.gatewayNamespace === input.gatewayNamespace &&
-        owner.environmentId === input.environmentId &&
-        owner.generation <= input.ownerEpoch &&
-        owner.sessionId === input.sessionId,
-    );
+    const matchesStop = (owner: NativeWorkspaceCommand["owner"]) =>
+      owner.gatewayNamespace === input.gatewayNamespace &&
+      owner.environmentId === input.environmentId &&
+      owner.generation <= input.ownerEpoch &&
+      owner.sessionId === input.sessionId;
+    const owners = [...this.owners.values()].filter(matchesStop);
+    const native = [...this.nativeCommands].filter(({ owner }) => matchesStop(owner));
     // Failed cleanup keeps admission closed; retries join the exact earlier stop.
     const stopping = (previous?.settled ?? Promise.resolve())
       .catch(() => undefined)
-      .then(() => this.stopOwners(owners, stopExecution))
+      .then(() =>
+        joinWorkspaceCleanup([this.stopOwners(owners, stopExecution), this.stopNative(native)]),
+      )
       .then(() => {
         marker.open = true;
       });
@@ -431,7 +530,25 @@ export class NodeWorkerWorkspaceProcesses {
 
   async close(): Promise<void> {
     this.closed = true;
-    await joinWorkspaceCleanup([...this.stopping, this.stopOwners([...this.owners.values()])]);
+    await joinWorkspaceCleanup([
+      ...this.stopping,
+      this.stopOwners([...this.owners.values()]),
+      this.stopNative([...this.nativeCommands]),
+    ]);
+  }
+
+  private async stopNative(commands: NativeWorkspaceCommand[]): Promise<void> {
+    for (const command of commands) {
+      command.stop();
+    }
+    await joinWorkspaceCleanup(
+      commands.map(async (command) => {
+        await command.completion;
+        if (command.cleanupError) {
+          throw new CommandProcessCleanupError({ cause: command.cleanupError });
+        }
+      }),
+    );
   }
 
   private async joinExtinction(process: WorkspaceProcess): Promise<void> {

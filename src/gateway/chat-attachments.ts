@@ -1,14 +1,26 @@
+import { MIMEType } from "node:util";
+import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
 import { MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
-import { extensionForMime, kindFromMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import {
+  extensionForMime,
+  getFileExtension,
+  mimeTypeFromFilePath,
+  HEADERLESS_CSV_MIME_TYPE,
+  kindFromMime,
+  normalizeMimeType,
+} from "@openclaw/media-core/mime";
+import type { Static } from "typebox";
+import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
+import type { ChatAttachmentSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import type { ImageContent } from "../llm/types.js";
 import type { SubsystemLogger } from "../logging/subsystem.js";
-import { prepareMediaAttachment } from "../media/attachment-processor.js";
+import { AttachmentTooLargeError, prepareMediaAttachment } from "../media/attachment-processor.js";
 import {
   ATTACHMENT_OFFLOAD_THRESHOLD_BYTES,
   isGenericContainerMime,
 } from "../media/attachment-processor.runtime.js";
-import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
@@ -18,25 +30,21 @@ import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { formatForLog } from "./ws-log.js";
 
-export type ChatAttachment = {
-  type?: string;
-  mimeType?: string;
-  fileName?: string;
+export type ChatAttachment = SchemaContract<Omit<Static<typeof ChatAttachmentSchema>, "origin">> & {
   origin?: MediaFact["origin"];
-  content?: unknown;
-  sizeBytes?: number;
-  durationMs?: number;
+};
+
+export type ChatImageContent = ImageContent;
+
+type InlineImageMetadata = {
+  fileName?: string;
+  sourceIndex: number;
   width?: number;
   height?: number;
 };
 
-export type ChatImageContent = {
-  type: "image";
-  data: string;
-  mimeType: string;
-  fileName?: string;
-  sourceIndex: number;
-};
+// Upload metadata belongs to persistence, never the serialized model-facing image part.
+const inlineImageMetadata = new WeakMap<ChatImageContent, InlineImageMetadata>();
 
 export type OffloadedRef = {
   mediaRef: string;
@@ -52,6 +60,28 @@ export type OffloadedRef = {
   width?: number;
   height?: number;
 };
+
+function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFact {
+  const fact: MediaFact = {
+    ...(durable ? {} : { path: ref.path }),
+    url: durable ? `media://inbound/${ref.id}` : ref.mediaRef,
+    contentType: ref.mimeType,
+    kind: ref.kind,
+    fileName: ref.label,
+    ...(ref.origin ? { origin: ref.origin } : {}),
+    sizeBytes: ref.sizeBytes,
+  };
+  for (const field of ["durationMs", "width", "height"] as const) {
+    // Durable facts preserve measured zeroes; parsed input retains its existing omission policy.
+    if (durable ? ref[field] !== undefined : ref[field]) {
+      fact[field] = ref[field];
+    }
+  }
+  if (durable && !ref.mimeType.startsWith("image/")) {
+    fact.hydrationSuppressed = true;
+  }
+  return fact;
+}
 
 /** Deletes prepared inbound files that never reached a durable owner. */
 export async function discardPreparedInboundMedia(
@@ -70,14 +100,6 @@ export async function discardPreparedInboundMedia(
     }
   }
 }
-
-type ParsedMessageWithImages = {
-  message: string;
-  images: ChatImageContent[];
-  imageOrder: PromptImageOrderEntry[];
-  media: MediaFact[];
-  offloadedRefs: OffloadedRef[];
-};
 
 type AttachmentLog = {
   info?: (message: string) => void;
@@ -161,8 +183,8 @@ export async function persistInboundImagesForTranscript(params: {
   const entries: PersistInboundImagesResult["entries"] = [];
   let omission: PersistInboundImagesResult["omission"] = "none";
   try {
-    params.assertCurrent?.();
-    for (const image of params.images) {
+    for (const [imageIndex, image] of params.images.entries()) {
+      const metadata = inlineImageMetadata.get(image);
       try {
         params.assertCurrent?.();
         const saved = await saveMediaBuffer(
@@ -170,21 +192,23 @@ export async function persistInboundImagesForTranscript(params: {
           image.mimeType,
           "inbound",
           undefined,
-          image.fileName,
+          metadata?.fileName,
           undefined,
           { assertCommitAllowed: params.assertCurrent },
         );
         entries.push({
           id: saved.id,
           path: saved.path,
-          sourceIndex: image.sourceIndex,
+          sourceIndex: metadata?.sourceIndex ?? imageIndex,
           imageKind: "inline",
           fact: {
-            url: buildManagedInboundMediaRef(saved.id),
+            url: `media://inbound/${saved.id}`,
             contentType: saved.contentType ?? image.mimeType,
             kind: "image",
-            ...(image.fileName ? { fileName: image.fileName } : {}),
+            ...(metadata?.fileName ? { fileName: metadata.fileName } : {}),
             sizeBytes: saved.size,
+            width: metadata?.width,
+            height: metadata?.height,
           },
         });
       } catch (err) {
@@ -207,18 +231,7 @@ export async function persistInboundImagesForTranscript(params: {
   }
 
   for (const ref of params.offloadedRefs) {
-    const fact: MediaFact = {
-      url: buildManagedInboundMediaRef(ref.id),
-      contentType: ref.mimeType,
-      kind: ref.kind,
-      fileName: ref.label,
-      ...(ref.origin ? { origin: ref.origin } : {}),
-      sizeBytes: ref.sizeBytes,
-      ...(ref.durationMs !== undefined ? { durationMs: ref.durationMs } : {}),
-      ...(ref.width !== undefined ? { width: ref.width } : {}),
-      ...(ref.height !== undefined ? { height: ref.height } : {}),
-      ...(ref.mimeType.startsWith("image/") ? {} : { hydrationSuppressed: true }),
-    };
+    const fact = projectOffloadedMediaFact(ref, true);
     entries.push({
       id: ref.id,
       path: ref.path,
@@ -263,13 +276,15 @@ function ensureExtension(label: string, mime: string): string {
   return ext ? `${label}${ext}` : label;
 }
 
-function buildManagedInboundMediaRef(id: string): string {
-  const candidate = `media://inbound/${id}`;
-  const parsed = parseInboundMediaUri(candidate);
-  if (!parsed || parsed.id !== id) {
-    throw new Error("Saved media ID failed canonical validation");
+function hasHeaderlessCsvDeclaration(mime: string): boolean {
+  try {
+    const declared = new MIMEType(mime);
+    return (
+      declared.essence === "text/csv" && declared.params.get("header")?.toLowerCase() === "absent"
+    );
+  } catch {
+    return false;
   }
-  return parsed.normalizedSource;
 }
 
 function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttachment {
@@ -296,18 +311,25 @@ export async function parseMessageWithAttachments(
     maxBytes?: number;
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
+    claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
     supportsInlineImages?: boolean;
-    acceptNonImage?: boolean;
+    acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
     /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
     imageStorage?: "inline";
     signal?: AbortSignal;
     assertCurrent?: () => void;
   },
-): Promise<ParsedMessageWithImages> {
+): Promise<{
+  message: string;
+  images: ChatImageContent[];
+  imageOrder: PromptImageOrderEntry[];
+  media: MediaFact[];
+  offloadedRefs: OffloadedRef[];
+}> {
   const maxBytes = opts?.maxBytes ?? DEFAULT_CHAT_ATTACHMENT_MAX_BYTES;
   const log = opts?.log;
   const supportsInlineImages = opts?.supportsInlineImages !== false;
-  const acceptNonImage = opts?.acceptNonImage !== false;
+  const acceptNonImage = opts?.acceptNonImage ?? true;
   const supportsImagesOption = opts?.supportsImages;
   let resolvedSupportsImages =
     typeof supportsImagesOption === "boolean" ? supportsImagesOption : undefined;
@@ -344,6 +366,26 @@ export async function parseMessageWithAttachments(
         continue;
       }
 
+      if (att.videoUploadId !== undefined) {
+        if (!opts?.claimVideo) {
+          throw new Error("This entry point cannot accept a video upload.");
+        }
+        const saved = await opts.claimVideo(att.videoUploadId);
+        savedMediaIds.push(saved.id);
+        const mediaRef = `media://inbound/${saved.id}`;
+        offloadedRefs.push({
+          id: saved.id,
+          path: saved.path,
+          mediaRef,
+          kind: "video",
+          mimeType: saved.contentType,
+          sizeBytes: saved.size,
+          label: att.fileName ?? "Video",
+          sourceIndex: idx,
+        });
+        updatedMessage += "\n[media attached: " + mediaRef + "]";
+        continue;
+      }
       const { base64: b64, label, mime } = normalizeAttachment(att, idx);
 
       if (b64.length === 0) {
@@ -377,6 +419,43 @@ export async function parseMessageWithAttachments(
           `attachment ${label}: non-image attachments (${finalMime}) are not supported on this entrypoint`,
         );
       }
+      if (!isImage && typeof acceptNonImage === "object") {
+        if (sizeBytes > acceptNonImage.maxBytes) {
+          throw new AttachmentTooLargeError(
+            `attachment ${label}: exceeds size limit (${sizeBytes} > ${acceptNonImage.maxBytes} bytes)`,
+          );
+        }
+        const documentType = normalizeMimeType(finalMime);
+        const namedType =
+          att.fileName && getFileExtension(att.fileName)
+            ? mimeTypeFromFilePath(att.fileName)
+            : documentType;
+        // The extension hands us untrusted names and MIME hints. Only allow readable
+        // documents, with a matching signature or text content independent of hints.
+        const bytes = prepared.buffer
+          ? Buffer.from(
+              prepared.buffer.buffer,
+              prepared.buffer.byteOffset,
+              prepared.buffer.byteLength,
+            )
+          : Buffer.from(b64, "base64");
+        const signature = await classifyAttachmentBytes({ buffer: bytes.subarray(0, 8192) });
+        if (
+          !documentType ||
+          !acceptNonImage.allowedMimes.has(documentType) ||
+          namedType !== documentType ||
+          !(documentType === "application/pdf"
+            ? signature.mime === documentType
+            : (documentType.startsWith("text/") || documentType === "application/json") &&
+              signature.class === "text" &&
+              !bytes.subarray(0, 2).equals(Buffer.from("#!")))
+        ) {
+          throw new UnsupportedAttachmentError(
+            "unsupported-non-image",
+            `attachment ${label}: unsupported document type`,
+          );
+        }
+      }
       // Agent-side hydration (loadImageFromRef via optimizeAndClampImage / GIF
       // direct compare) caps at MAX_IMAGE_BYTES. Accepting images above that
       // would offload a file the runner later drops to null — a successful
@@ -405,18 +484,22 @@ export async function parseMessageWithAttachments(
         (opts?.imageStorage !== "inline" && sizeBytes > ATTACHMENT_OFFLOAD_THRESHOLD_BYTES);
 
       if (!shouldOffload) {
-        images.push({
+        const image: ChatImageContent = {
           type: "image",
           data: b64,
           mimeType: finalMime,
+        };
+        inlineImageMetadata.set(image, {
           ...(att.fileName ? { fileName: att.fileName } : {}),
           sourceIndex: idx,
+          width: prepared.width,
+          height: prepared.height,
         });
+        images.push(image);
         imageOrder.push("inline");
         continue;
       }
 
-      opts?.assertCurrent?.();
       const bytes = prepared.buffer;
       const buffer = bytes
         ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -435,7 +518,7 @@ export async function parseMessageWithAttachments(
           undefined,
           { assertCommitAllowed: opts?.assertCurrent },
         );
-        mediaRef = buildManagedInboundMediaRef(savedMedia.id);
+        mediaRef = `media://inbound/${savedMedia.id}`;
       } catch (err) {
         if (err instanceof SessionMutationAuthorizationChangedError) {
           throw err;
@@ -456,28 +539,28 @@ export async function parseMessageWithAttachments(
           : `[Gateway] Offloaded attachment (${finalMime}). Saved: ${mediaRef}`,
       );
 
-      offloadedRefs.push({
+      const offloaded: OffloadedRef = {
         mediaRef,
         id: savedMedia.id,
         path: savedMedia.path,
         kind: kindFromMime(finalMime) ?? "unknown",
-        mimeType: finalMime,
+        mimeType:
+          finalMime === "text/csv" && hasHeaderlessCsvDeclaration(mime)
+            ? HEADERLESS_CSV_MIME_TYPE
+            : finalMime,
         label,
         sizeBytes,
         sourceIndex: idx,
         ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
-        ...(typeof att.durationMs === "number" &&
-        Number.isFinite(att.durationMs) &&
-        att.durationMs >= 0
-          ? { durationMs: att.durationMs }
-          : {}),
-        ...(typeof att.width === "number" && Number.isFinite(att.width) && att.width >= 0
-          ? { width: att.width }
-          : {}),
-        ...(typeof att.height === "number" && Number.isFinite(att.height) && att.height >= 0
-          ? { height: att.height }
-          : {}),
-      });
+      };
+      for (const field of ["durationMs", "width", "height"] as const) {
+        // Only byte-derived image geometry is authoritative; absent metadata stays unknown.
+        const value = isImage && field !== "durationMs" ? prepared[field] : att[field];
+        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+          offloaded[field] = value;
+        }
+      }
+      offloadedRefs.push(offloaded);
       if (isImage) {
         imageOrder.push("offloaded");
         if (shouldForceImageOffload) {
@@ -507,18 +590,7 @@ export async function parseMessageWithAttachments(
     message: updatedMessage !== message ? updatedMessage.trimEnd() : message,
     images,
     imageOrder,
-    media: offloadedRefs.map((ref) => ({
-      path: ref.path,
-      url: ref.mediaRef,
-      contentType: ref.mimeType,
-      kind: ref.kind,
-      fileName: ref.label,
-      ...(ref.origin ? { origin: ref.origin } : {}),
-      sizeBytes: ref.sizeBytes,
-      ...(ref.durationMs ? { durationMs: ref.durationMs } : {}),
-      ...(ref.width ? { width: ref.width } : {}),
-      ...(ref.height ? { height: ref.height } : {}),
-    })),
+    media: offloadedRefs.map((ref) => projectOffloadedMediaFact(ref, false)),
     offloadedRefs,
   };
 }

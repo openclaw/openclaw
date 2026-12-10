@@ -2,22 +2,73 @@ import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
+import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
+import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
+import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
+import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
+export const outputLimitDetails = {
+  eventType: "response.incomplete",
+  stopReason: "length",
+  incompleteReason: "max_output_tokens",
+};
+
+export const outputLimitScenario = {
+  errorCode: "incomplete_tool_call",
+  errorMessage: "Responses stream completed with an incomplete terminal tool call",
+  diagnostics: [
+    {
+      type: "openai_responses_terminal",
+      timestamp: 1,
+      details: outputLimitDetails,
+    },
+  ],
+  usage: createMockUsage(440_445, 128_000),
+} satisfies TransportDropScenario;
+
+export const emptyLengthScenario = {
+  assistant: buildEmbeddedRunnerAssistant({
+    stopReason: "length",
+    content: [],
+    usage: createMockUsage(1000, 4096),
+  }),
+} satisfies TransportDropScenario;
+
+export const outputLimitScenarios = [
+  outputLimitScenario,
+  emptyLengthScenario,
+  { ...emptyLengthScenario, trigger: "cron" as const, toolResultText: "NO_REPLY" },
+];
+
 export type TransportDropScenario = {
+  continueFromCurrentTranscript?: Awaited<
+    ReturnType<typeof createEmbeddedRunSessionPromptState>
+  >["continueFromCurrentTranscript"];
   config?: OpenClawConfig;
   assistant?: AssistantMessage;
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
+  precedingMessages?: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
+  answerSegments?: EmbeddedRunAttemptWithReceiptEvidence["answerSegments"];
+  toolMediaUrls?: string[];
+  sourceReplyDelivered?: EmbeddedRunAttemptWithReceiptEvidence["sourceReplyDelivered"];
+  trigger?: "cron";
+  modelRun?: boolean;
+  promptMode?: "none";
+  toolResultText?: string;
+  preToolText?: string;
+  resolveReplyDelivery?: ReplyDeliveryObserver;
   errorMessage?: string;
   errorBody?: string;
   errorCode?: string;
@@ -39,11 +90,13 @@ export type TransportDropScenario = {
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
+  isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
+  preparedRuntimeSupersededRetries?: number;
 };
 
 export const disabledCompactionRuntime = {
@@ -55,10 +108,16 @@ export const disabledCompactionRuntime = {
 // Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
 // died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
+  const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
-    content: toolCalls.map((id) => ({ type: "toolCall", id, name: "exec", arguments: {} })),
+    content: toolCalls.map((id) => ({
+      type: "toolCall",
+      id,
+      name: toolName,
+      arguments: toolName === "read" ? { path: "note.txt" } : { command: "touch note.txt" },
+    })),
   });
   const erroredAssistant =
     scenario.assistant ??
@@ -82,37 +141,48 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       content: scenario.content ?? [{ type: "thinking", thinking: "checking the results" }],
       usage: scenario.usage ?? createMockUsage(0, 0),
     });
-  const provider = erroredAssistant.provider;
-  const modelId = erroredAssistant.model;
+  const { provider, model: modelId } = erroredAssistant;
   const messagesSnapshot = [
+    ...(scenario.precedingMessages ?? []),
     { role: "user", content: "why is it unauthorized?" },
+    ...(scenario.preToolText
+      ? [
+          buildEmbeddedRunnerAssistant({
+            stopReason: "stop",
+            content: [{ type: "text", text: scenario.preToolText }],
+          }),
+        ]
+      : []),
     ...(toolCalls.length > 0 ? [toolAssistant] : []),
     ...toolCalls
       .filter((id) => !scenario.missingToolResult || id !== "call_2")
       .map((id) => ({
         role: "toolResult",
         toolCallId: id,
-        toolName: "exec",
+        toolName,
         isError: id === scenario.failedToolCallId,
+        content: scenario.toolResultText
+          ? [{ type: "text", text: scenario.toolResultText }]
+          : undefined,
       })),
     erroredAssistant,
   ] as never;
-  const attempt = makeEmbeddedRunnerAttempt({
-    assistantTexts: scenario.assistantTexts ?? [],
+  const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({
+    assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
+    toolMediaUrls: scenario.toolMediaUrls,
+    sourceReplyDelivered: scenario.sourceReplyDelivered,
     messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
-      toolName: "exec",
-      replaySafe: false,
-      ...(scenario.asyncStarted ? { asyncStarted: true } : {}),
-      ...(scenario.terminate ? { terminate: true } : {}),
-      ...(scenario.codeModeSuspended ? { codeModeSuspended: true } : {}),
+      toolName,
+      replaySafe: toolName === "read",
+      asyncStarted: scenario.asyncStarted || undefined,
+      terminate: scenario.terminate || undefined,
+      codeModeSuspended: scenario.codeModeSuspended || undefined,
     })) as never,
     lastAssistant: erroredAssistant,
     currentAttemptAssistant: erroredAssistant,
-    ...(scenario.completedAssistant
-      ? { currentAttemptCompletedAssistant: scenario.completedAssistant }
-      : {}),
+    currentAttemptCompletedAssistant: scenario.completedAssistant,
     lastToolError: scenario.lastToolError,
     didSendDeterministicApprovalPrompt: scenario.didSendDeterministicApprovalPrompt,
     itemLifecycle: {
@@ -122,42 +192,49 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     },
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
-    ...(scenario.providerRetryMaxDelayMs !== undefined
-      ? { providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs }
-      : {}),
-    ...(scenario.replaySafe
-      ? { currentAttemptReplayMetadata: { replaySafe: true, hadPotentialSideEffects: false } }
-      : {}),
+    providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
+    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
   });
+  rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
+  rawAttempt.answerSegments = scenario.answerSegments;
+  const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
     attempt,
     assistant: erroredAssistant,
   });
   const markOwnedTranscriptRetry = vi.fn();
-  const continueFromCurrentTranscript = vi.fn();
+  const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
   const contextRecoveryState = createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
-    runParams: {
-      runId: "run:transport-drop",
-      config: scenario.config,
-      retryConnectionErrors: scenario.retryConnectionErrors,
-    } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runParams"],
-    provider,
-    modelId,
-    globalLane: "test",
-    agentDir: "/tmp/provider-recovery-test",
-    fallbackConfigured: scenario.fallbackConfigured ?? false,
-    profileFailureStore: { version: 1, profiles: {} },
-    getLastProfileId: () => undefined,
+    runInput: {
+      runParams: {
+        runId: "run:transport-drop",
+        config: scenario.config,
+        retryConnectionErrors: scenario.retryConnectionErrors,
+      } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
+      globalLane: "test",
+      agentDir: "/tmp/provider-recovery-test",
+      fallbackConfigured: scenario.fallbackConfigured ?? false,
+      startedAtMs: Date.now(),
+    },
+    preparedRuntime: {
+      provider,
+      modelId,
+      profileFailureStore: { version: 1, profiles: {} },
+      snapshot: () => ({
+        lastProfileId: undefined,
+        pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
+        agentHarness: { id: "embedded" },
+      }),
+      getApiKeyInfo: () => null,
+      advanceAttemptAuthProfile: vi.fn(async () => false),
+    },
     getSessionId: () => "session:transport-drop",
-    harnessOwnsTransport: () => scenario.pluginHarnessOwnsTransport ?? false,
-    getRuntimeAuthOwnerId: () => "embedded",
-    getApiKeyInfo: () => null,
-    advanceAuthProfile: vi.fn(async () => false),
   });
   if (scenario.retryAvailable === false) {
     failoverRetryController.observeAttempt({ providerRetryMaxRetries: 0 });
   }
+  vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
   const onAgentEvent = vi.fn();
   const recover = () =>
@@ -166,7 +243,14 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         runParams: {
           config: scenario.config ?? {},
           agentId: "main",
+          trigger: scenario.trigger,
+          modelRun: scenario.modelRun,
+          promptMode: scenario.promptMode,
+          isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
+          resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
+          // This fixture owns no durable session, including under a frozen retry clock.
+          sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,
         },
@@ -183,8 +267,10 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
+        refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
           thinkLevel: "off",
+          thinking: { kind: "resolved", level: "off" },
           agentHarness: { id: "openclaw" },
           outerContextTokenMeta: {},
           contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
@@ -230,6 +316,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimeAuthRetry: false,
       codexAppServerRecoveryRetryAvailable: false,
       codexAppServerRecoveryRetries: 0,
+      preparedRuntimeSupersededRetries: scenario.preparedRuntimeSupersededRetries ?? 0,
       lastRetryFailoverReason: null,
       traceAttempts: [],
       sessionAgentId: "main",
@@ -246,4 +333,62 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     failoverRetryController,
     onAgentEvent,
   };
+}
+
+export function handleAssistantFailureAfterRecovery(
+  fixture: Awaited<ReturnType<typeof recoverAfterTransportDrop>>,
+  previousRetryFailoverReason: Parameters<
+    typeof handleEmbeddedAssistantFailure
+  >[0]["previousRetryFailoverReason"] = null,
+) {
+  const { attempt, erroredAssistant: assistant, failoverRetryController: failover } = fixture;
+  return handleEmbeddedAssistantFailure({
+    runInput: {
+      runParams: {
+        sessionId: "session:transport-drop",
+        sessionFile: "/tmp/provider-recovery-test/session.jsonl",
+        runId: "run:transport-drop",
+        workspaceDir: "/tmp/provider-recovery-test",
+        prompt: "Continue",
+        timeoutMs: 60_000,
+      },
+      fallbackConfigured: true,
+      suspendForFailure: vi.fn(),
+      agentDir: "/tmp/provider-recovery-test",
+      isProbeSession: false,
+    },
+    normalizedAttempt: {
+      attempt,
+      attemptAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      terminalState: resolveEmbeddedRunAttemptTerminalState({ attempt, assistant }),
+      activeErrorContext: { provider: "openai", model: "synthetic-model" },
+    },
+    preparedRuntime: {
+      provider: "openai",
+      modelId: "synthetic-model",
+      model: { id: "synthetic-model" },
+      attemptedThinking: new Set(["off"]),
+      attemptAuthProfileStore: { version: 1, profiles: {} },
+      maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
+    },
+    runtime: {
+      thinkLevel: "off",
+      lastProfileId: undefined,
+      pluginHarnessOwnsTransport: false,
+    },
+    providerOwner: undefined,
+    getThinkLevel: () => "off",
+    runtimeAuthRetry: false,
+    failover,
+    emptyErrorRetries: 0,
+    overloadProfileRotations: 0,
+    previousRetryFailoverReason,
+    traceAttempts: [],
+    suspensionSessionId: "session:transport-drop",
+    transcriptContinuationFallback:
+      fixture.recovery.action === "proceed"
+        ? fixture.recovery.transcriptContinuationFallback
+        : undefined,
+  });
 }

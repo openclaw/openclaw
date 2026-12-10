@@ -1,8 +1,8 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AgentMessage } from "../runtime/index.js";
 
 export type AgentAttemptLifecycleState = {
-  currentTurnUserMessagePersisted: boolean;
+  attemptStartedAt?: number;
   lifecycleError?: string;
   lifecycleErrorObservation?: Record<string, unknown>;
   lifecycleFinishing: boolean;
@@ -37,21 +37,26 @@ export function createAgentAttemptLifecycleCallbacks(
   state: AgentAttemptLifecycleState,
   onRuntimeTurnStarted?: () => void | Promise<void>,
 ): {
-  onUserMessagePersisted: (message: Extract<AgentMessage, { role: "user" }>) => void;
+  onAttemptStart: () => void;
+  onAttemptTerminalReplaced: () => void;
   onAgentEvent: (evt: AgentAttemptLifecycleEvent) => void | Promise<void>;
 } {
   return {
-    onUserMessagePersisted: () => {
-      state.currentTurnUserMessagePersisted = true;
+    onAttemptStart: () => resetAgentAttemptLifecycle(state),
+    onAttemptTerminalReplaced: () => {
+      if (!state.lifecycleEnded) {
+        resetAgentAttemptLifecycle(state);
+      }
     },
     onAgentEvent: (evt) => {
       if (evt.stream !== "lifecycle" || typeof evt.data?.phase !== "string") {
         return;
       }
       if (evt.data.phase === "start") {
-        // A same-candidate retry replaces deferred terminal state from the
-        // preceding attempt; retaining it would abort a recovered run.
+        // Replacing a deferred result or reporting untimed activity does not
+        // publish a new start to the subagent registry.
         resetAgentAttemptLifecycle(state);
+        state.attemptStartedAt = asFiniteNumber(evt.data.startedAt) ?? state.attemptStartedAt;
         return onRuntimeTurnStarted?.();
       }
       if (typeof evt.data.error === "string" && evt.data.error.trim()) {

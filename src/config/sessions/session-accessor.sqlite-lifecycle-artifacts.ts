@@ -5,8 +5,9 @@ import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -21,22 +22,22 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SqliteSessionArtifactPreparationDiagnostics } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryStore } from "./session-accessor.sqlite-entry-store.js";
-import {
-  planSessionStateDeleteIfUnreferenced,
-  readReferencedSessionIds,
-} from "./session-accessor.sqlite-lifecycle-state.js";
+import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
+import { readSessionEntryStore } from "./session-accessor.sqlite-entry-inventory.js";
 import type {
   LifecycleArtifactCleanupInput,
   LifecycleArtifactCleanupPlan,
 } from "./session-accessor.sqlite-lifecycle-types.js";
-import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
+import {
+  collectSessionStateIdsForEntry,
+  readReferencedSessionIds,
+} from "./session-accessor.sqlite-references.js";
 import { getSessionKysely, withSqliteSessionDatabase } from "./session-accessor.sqlite-scope.js";
 import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { readTranscriptPayload, transcriptEventJsonSql } from "./transcript-payload.js";
 
 function sessionKeySegmentStartsWith(sessionKey: string, prefix: string): boolean {
   const firstSeparator = sessionKey.indexOf(":");
@@ -88,35 +89,94 @@ function sqliteTranscriptStateIsReclaimable(params: {
   return updatedAt === undefined || params.nowMs - updatedAt >= params.orphanTranscriptMinAgeMs;
 }
 
-function sqliteTranscriptStateHasMarker(params: {
+function readOrphanTranscriptMarkerSessionIds(params: {
   database: Pick<OpenClawAgentDatabase, "db">;
-  sessionId: string;
+  sessionIds: string[];
+  updatedBefore: number;
   transcriptContentMarker: string;
   diagnostics?: SqliteSessionArtifactPreparationDiagnostics;
-}): boolean {
-  const startedAt = params.diagnostics ? performance.now() : 0;
-  if (params.diagnostics) {
-    params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+}): Set<string> {
+  const marked = new Set<string>();
+  if (params.sessionIds.length === 0) {
+    return marked;
   }
+  const markSessionId = (sessionId: string) => {
+    if (marked.has(sessionId)) {
+      return;
+    }
+    marked.add(sessionId);
+    if (params.diagnostics) {
+      params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
+      params.diagnostics.markerWindows = (params.diagnostics.markerWindows ?? 0) + 1;
+    }
+  };
+  const startedAt = params.diagnostics ? performance.now() : 0;
   try {
     const db = getSessionKysely(params.database.db);
-    const rows = iterateSqliteQuerySync(
-      params.database.db,
-      db
-        .selectFrom("transcript_events")
-        .select(transcriptEventJsonSql(params.database.db).as("event_json"))
-        .where("session_id", "=", params.sessionId)
-        .orderBy("seq", "asc"),
-    );
-    // Consume every row so late SQLite errors still abort cleanup planning.
-    let hasMarker = false;
-    for (const row of rows) {
-      if (params.diagnostics) {
-        params.diagnostics.markerRows = (params.diagnostics.markerRows ?? 0) + 1;
+    if (isPostgresSqlConnection(params.database.db)) {
+      const rows = iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .distinct()
+          .where(
+            "session_id",
+            "in",
+            db
+              .selectFrom("transcript_events")
+              .select("session_id")
+              .where("session_id", "in", params.sessionIds)
+              .groupBy("session_id")
+              .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+          )
+          .where((eb) =>
+            eb(
+              eb.fn<number>("strpos", [
+                transcriptEventJsonSql(params.database.db),
+                eb.val(params.transcriptContentMarker),
+              ]),
+              ">",
+              0,
+            ),
+          )
+          .orderBy("session_id", "asc"),
+      );
+      for (const row of rows) {
+        markSessionId(row.session_id);
       }
-      hasMarker ||= row.event_json.includes(params.transcriptContentMarker);
+    } else {
+      const eligibleSessionIds: string[] = [];
+      for (const row of iterateSqliteQuerySync(
+        params.database.db,
+        db
+          .selectFrom("transcript_events")
+          .select("session_id")
+          .where("session_id", "in", params.sessionIds)
+          .groupBy("session_id")
+          .having((eb) => eb(eb.fn.max("created_at"), "<=", params.updatedBefore)),
+      )) {
+        eligibleSessionIds.push(row.session_id);
+      }
+      if (eligibleSessionIds.length > 0) {
+        const payloadRows = iterateSqliteQuerySync(
+          params.database.db,
+          db
+            .selectFrom("transcript_events")
+            .select(["session_id", "event_json", "event_zstd", "event_utf8_bytes"])
+            .where("session_id", "in", eligibleSessionIds)
+            .orderBy("session_id", "asc")
+            .orderBy("seq", "asc"),
+        );
+        // Decode one row at a time; still visit later payloads to preserve decode errors.
+        for (const row of payloadRows) {
+          if (readTranscriptPayload(row).includes(params.transcriptContentMarker)) {
+            markSessionId(row.session_id);
+          }
+        }
+      }
     }
-    return hasMarker;
+    return marked;
   } finally {
     if (params.diagnostics) {
       params.diagnostics.markerScanMs =
@@ -135,6 +195,11 @@ function readOrphanWindowPage(database: OpenClawAgentReadOnlyDatabase, afterSess
       .selectFrom("session_windows")
       .select(["session_id", "session_key", "plugin_owner_id"])
       .where("session_id", "not in", db.selectFrom("session_nodes").select("current_session_id"))
+      .where(
+        "session_id",
+        "not in",
+        db.selectFrom("session_transcript_cold_archives").select("session_id"),
+      )
       .$if(afterSessionId !== undefined, (query) => query.where("session_id", ">", afterSessionId!))
       .orderBy("session_id", "asc")
       .limit(ORPHAN_WINDOW_PAGE_SIZE),
@@ -165,31 +230,26 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
     if (params.diagnostics) {
       params.diagnostics.windowRows = (params.diagnostics.windowRows ?? 0) + rows.length;
     }
-    for (const row of rows) {
-      if (
-        !sessionKeyBelongsToAgent(row.session_key, params.agentId) ||
-        params.referencedSessionIds.has(row.session_id) ||
-        params.excludedSessionIds?.has(row.session_id) ||
-        (params.pluginOwnerId &&
-          row.plugin_owner_id &&
-          row.plugin_owner_id !== params.pluginOwnerId)
-      ) {
-        continue;
-      }
-      if (
-        !sqliteTranscriptStateIsReclaimable({
-          database: params.database,
-          sessionId: row.session_id,
-          nowMs: params.nowMs,
-          orphanTranscriptMinAgeMs: params.orphanTranscriptMinAgeMs,
-        }) ||
-        !sqliteTranscriptStateHasMarker({
-          database: params.database,
-          sessionId: row.session_id,
-          transcriptContentMarker: params.transcriptContentMarker,
-          diagnostics: params.diagnostics,
-        })
-      ) {
+    const eligibleIds = rows
+      .filter(
+        (row) =>
+          sessionKeyBelongsToAgent(row.session_key, params.agentId) &&
+          !params.referencedSessionIds.has(row.session_id) &&
+          !params.excludedSessionIds?.has(row.session_id) &&
+          (!params.pluginOwnerId ||
+            !row.plugin_owner_id ||
+            row.plugin_owner_id === params.pluginOwnerId),
+      )
+      .map((row) => row.session_id);
+    const markedIds = readOrphanTranscriptMarkerSessionIds({
+      database: params.database,
+      sessionIds: eligibleIds,
+      updatedBefore: params.nowMs - params.orphanTranscriptMinAgeMs,
+      transcriptContentMarker: params.transcriptContentMarker,
+      diagnostics: params.diagnostics,
+    });
+    for (const sessionId of eligibleIds) {
+      if (!markedIds.has(sessionId)) {
         continue;
       }
       const plan = planSessionStateDeleteIfUnreferenced({
@@ -198,7 +258,7 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
         database: params.database,
         reason: "deleted",
         referencedSessionIds: params.referencedSessionIds,
-        sessionId: row.session_id,
+        sessionId,
       });
       if (plan) {
         deletePlans.push(plan);
@@ -214,7 +274,7 @@ function* planSqliteOrphanLifecycleTranscriptStateDeletes(params: {
 }
 
 /** Called inside the lifecycle writer FIFO; only candidate stores need writable preparation. */
-export async function prepareSessionLifecycleArtifactCleanup(
+export async function prepareSessionLifecycleArtifactCleanupForMaintenance(
   databaseOptions: OpenClawAgentDatabaseOptions,
   params: Parameters<typeof planSessionLifecycleArtifactCleanup>[1],
 ): Promise<LifecycleArtifactCleanupPlan> {
@@ -243,9 +303,7 @@ export function readSessionLifecycleArtifactCleanup(
   expectedSource: DatabaseFileIdentity,
 ): LifecycleArtifactCleanupPlan {
   assertOpenClawAgentDatabaseIdentity(database, expectedSource);
-  const plan = planSessionLifecycleArtifactCleanup(database, params);
-  assertOpenClawAgentDatabaseIdentity(database, expectedSource);
-  return plan;
+  return planSessionLifecycleArtifactCleanup(database, params);
 }
 
 export function planSessionLifecycleArtifactCleanup(
@@ -255,7 +313,7 @@ export function planSessionLifecycleArtifactCleanup(
   const pages = planSessionLifecycleArtifactCleanupPages(database, params);
   for (;;) {
     const page = readWithCanonicalSessionReaderContinuation(database, params.continuation, () =>
-      runSqliteDeferredTransactionSync(database.db, () => {
+      runSqliteReadSnapshotSync(database.db, () => {
         assertCanonicalSqliteSessionKeysCurrent(database);
         return pages.next();
       }),
@@ -295,10 +353,7 @@ function* planSessionLifecycleArtifactCleanupPages(
     const db = getSessionKysely(database.db);
     const rows = executeSqliteQuerySync(
       database.db,
-      db
-        .selectFrom("session_nodes")
-        .select(["session_key", "current_session_id", "updated_at"])
-        .orderBy("session_key", "asc"),
+      db.selectFrom("session_nodes").select(["session_key", "current_session_id", "updated_at"]),
     ).rows;
 
     if (diagnostics) {
@@ -319,41 +374,43 @@ function* planSessionLifecycleArtifactCleanupPages(
     );
     const removedSessionIds = new Set<string>();
     const entries: LifecycleArtifactCleanupPlan["entries"] = [];
-    const candidateEntries = readSessionEntryStore(database, {
-      sessionKeys: candidates.map((row) => row.session_key),
-    });
-    const foreignOwnedSessionIds = params.pluginOwnerId
-      ? new Set(
-          executeSqliteQuerySync(
-            database.db,
-            db
-              .selectFrom("session_windows")
-              .select("session_id")
-              .where("plugin_owner_id", "is not", null)
-              .where("plugin_owner_id", "!=", params.pluginOwnerId),
-          ).rows.map((row) => row.session_id),
-        )
-      : undefined;
-    for (const row of candidates) {
-      const entry = candidateEntries[row.session_key];
-      const sessionIds = uniqueStrings([
-        row.current_session_id,
-        ...(entry ? collectSessionStateIdsForEntry(entry) : []),
-      ]);
-      // Window ownership survives placeholder nodes and ownerless row projections; preserve
-      // the entire node when any referenced generation belongs to another plugin.
-      if (
-        (params.pluginOwnerId &&
-          entry?.pluginOwnerId &&
-          entry.pluginOwnerId !== params.pluginOwnerId) ||
-        sessionIds.some((sessionId) => foreignOwnedSessionIds?.has(sessionId))
-      ) {
-        continue;
+    if (candidates.length > 0) {
+      const candidateEntries = readSessionEntryStore(database, {
+        sessionKeys: candidates.map((row) => row.session_key),
+      });
+      const foreignOwnedSessionIds = params.pluginOwnerId
+        ? new Set(
+            executeSqliteQuerySync(
+              database.db,
+              db
+                .selectFrom("session_windows")
+                .select("session_id")
+                .where("plugin_owner_id", "is not", null)
+                .where("plugin_owner_id", "!=", params.pluginOwnerId),
+            ).rows.map((row) => row.session_id),
+          )
+        : undefined;
+      for (const row of candidates) {
+        const entry = candidateEntries[row.session_key];
+        const sessionIds = uniqueStrings([
+          row.current_session_id,
+          ...(entry ? collectSessionStateIdsForEntry(entry) : []),
+        ]);
+        // Window ownership survives placeholder nodes and ownerless row projections; preserve
+        // the entire node when any referenced generation belongs to another plugin.
+        if (
+          (params.pluginOwnerId &&
+            entry?.pluginOwnerId &&
+            entry.pluginOwnerId !== params.pluginOwnerId) ||
+          sessionIds.some((sessionId) => foreignOwnedSessionIds?.has(sessionId))
+        ) {
+          continue;
+        }
+        for (const sessionId of sessionIds) {
+          removedSessionIds.add(sessionId);
+        }
+        entries.push({ expectedEntry: entry, sessionKey: row.session_key });
       }
-      for (const sessionId of sessionIds) {
-        removedSessionIds.add(sessionId);
-      }
-      entries.push({ expectedEntry: entry, sessionKey: row.session_key });
     }
 
     if (diagnostics) {

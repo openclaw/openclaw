@@ -38,6 +38,12 @@ Copy the **state directory** (`~/.openclaw/` by default) and your **workspace** 
 Run `openclaw status` on the old machine to confirm your state directory path. Custom profiles use `~/.openclaw-<profile>/` or a path set via `OPENCLAW_STATE_DIR`.
 </Tip>
 
+After moving or renaming the state directory, run `openclaw gateway restart`.
+The Gateway keeps its state and install paths from startup, so a full restart is
+required; a reload is not enough. Then run `openclaw doctor` to confirm there is
+no CLI/Gateway state-directory mismatch. Use the intended profile or
+`OPENCLAW_STATE_DIR` for both commands.
+
 ### Migration steps
 
 <Steps>
@@ -83,6 +89,16 @@ Run `openclaw status` on the old machine to confirm your state directory path. C
     [backup symbolic-link caveat](/cli/backup#what-gets-backed-up).
 
     <Warning>
+    Full archives carry saved model sign-ins, including shared credentials in
+    `state/openclaw.sqlite` (`config_machine_state`, `authProfiles.*`), not just
+    the per-agent auth tables. Full archive creation and restore do not support
+    `--exclude-secrets`; see [Secrets in full archives](/cli/backup#secrets-in-full-archives).
+
+    Keep the old Gateway stopped after moving its sign-ins. With providers that
+    rotate OAuth refresh tokens, running both copies can invalidate the other
+    host's sign-in. If both hosts must run, use separate provider-authorized
+    sign-ins rather than relying on copied credentials.
+
     Restoring older channel state can desynchronize ratcheting credentials such
     as WhatsApp. Approvals and delivery/dedupe state also roll back, and plugin
     `node_modules` trees must be reinstalled. See [Restore a full archive](/install/backups#restore-a-full-archive).
@@ -122,7 +138,7 @@ awk -F= '/^(TELEGRAM_BOT_TOKEN|DISCORD_BOT_TOKEN)=/ { print $1 "=present" }' ~/.
   </Accordion>
 
   <Accordion title="Permissions and ownership">
-    If you copied as root or switched users, the gateway may fail to read credentials. Ensure the state directory and workspace are owned by the user running the gateway.
+    If you copied as root or switched users, the gateway may fail to read credentials. Check that the state directory and workspace are owned by the user running the gateway.
   </Accordion>
 
   <Accordion title="Remote mode">

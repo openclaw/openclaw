@@ -2,10 +2,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString as normalizeText,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
-import type { MsgContext } from "../../auto-reply/templating.js";
 import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
-import { resolveConversationLabel } from "../../channels/conversation-label.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import {
   buildConversationRef,
@@ -15,18 +12,10 @@ import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
-import {
-  mergeDeliveryContext,
-  normalizeDeliveryContext,
-} from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import {
-  conversationRouteContextFromMsgContext,
-  type ConversationRouteContext,
-} from "./conversation-route-context.js";
-import { resolveGroupSessionKey } from "./group.js";
-import { deriveSessionOrigin } from "./metadata.js";
-import type { GroupKeyResolution, SessionEntry } from "./types.js";
+import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { canonicalTelegramGeneralTopicAddress } from "./telegram-general-topic-identity.js";
+import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
 
@@ -105,14 +94,14 @@ export function buildConversationIdentity(params: {
   if (!channel || !rawPeerId) {
     return null;
   }
-  const peerId = normalizeConversationPeerId(channel, rawPeerId);
-  if (!peerId) {
+  const routedPeerId = normalizeConversationPeerId(channel, rawPeerId);
+  if (!routedPeerId) {
     return null;
   }
   // A normalized peer id identifies a conversation but is not necessarily a
   // routable transport address. Exact-address tools require authoritative egress facts.
-  const deliveryTarget = normalizeText(params.deliveryTarget);
-  if (!deliveryTarget) {
+  const routedTarget = normalizeText(params.deliveryTarget);
+  if (!routedTarget) {
     return null;
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
@@ -128,6 +117,16 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  const general = canonicalTelegramGeneralTopicAddress({
+    channel,
+    kind: params.kind,
+    peerId: routedPeerId,
+    deliveryTarget: routedTarget,
+    threadId,
+    parentConversationRef,
+  });
+  const peerId = general?.peerId ?? routedPeerId;
+  const deliveryTarget = general?.deliveryTarget ?? routedTarget;
   const nativeChannelId = normalizeText(params.nativeChannelId);
   const nativeDirectUserId = normalizeText(params.nativeDirectUserId);
   const label = normalizeText(params.label);
@@ -188,58 +187,5 @@ export function conversationIdentityFromSessionEntry(
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
     label: entry.displayName ?? entry.label,
-  });
-}
-
-/** Derives the same stable address from live inbound channel facts. */
-export function conversationIdentityFromMsgContext(params: {
-  ctx: MsgContext;
-  deliveryContext?: DeliveryContext;
-  groupResolution?: GroupKeyResolution | null;
-}): ConversationIdentity | null {
-  normalizeInternalTurnContext(params.ctx);
-  const route = deriveSessionOrigin(params.ctx);
-  const explicitDeliveryContext = normalizeDeliveryContext(params.deliveryContext);
-  const deliveryContext = mergeDeliveryContext(explicitDeliveryContext, {
-    channel: route?.provider,
-    to: route?.to,
-    accountId: route?.accountId,
-    threadId: route?.threadId,
-  });
-  const groupResolution = params.groupResolution ?? resolveGroupSessionKey(params.ctx);
-  const routeContext = conversationRouteContextFromMsgContext(params.ctx);
-  const kind = groupResolution?.chatType ?? normalizeKind(params.ctx.ChatType);
-  const directIngressTarget = kind === "direct" ? normalizeText(params.ctx.From) : undefined;
-  // An explicit delivery context is already a paired route. Otherwise direct ingress
-  // addresses the sender (`From`), while OriginatingTo can describe the local endpoint.
-  const useDirectIngressTarget = Boolean(directIngressTarget && !explicitDeliveryContext?.to);
-  const deliveryTarget = useDirectIngressTarget
-    ? directIngressTarget
-    : (normalizeText(deliveryContext?.to) ??
-      normalizeText(params.ctx.OriginatingTo) ??
-      normalizeText(params.ctx.To));
-  const channel = useDirectIngressTarget
-    ? (normalizeText(route?.provider) ??
-      normalizeText(params.ctx.OriginatingChannel) ??
-      normalizeText(params.ctx.Provider))
-    : (deliveryContext?.channel ??
-      groupResolution?.channel ??
-      normalizeText(route?.provider) ??
-      normalizeText(params.ctx.OriginatingChannel) ??
-      normalizeText(params.ctx.Provider));
-  return buildConversationIdentity({
-    channel,
-    accountId: useDirectIngressTarget
-      ? (route?.accountId ?? params.ctx.AccountId)
-      : (deliveryContext?.accountId ?? route?.accountId ?? params.ctx.AccountId),
-    kind,
-    peerId: routeContext?.peerId ?? deliveryTarget,
-    deliveryTarget,
-    threadId: useDirectIngressTarget
-      ? (route?.threadId ?? params.ctx.MessageThreadId)
-      : (deliveryContext?.threadId ?? params.ctx.MessageThreadId),
-    nativeChannelId: params.ctx.NativeChannelId ?? route?.nativeChannelId,
-    nativeDirectUserId: params.ctx.NativeDirectUserId ?? route?.nativeDirectUserId,
-    label: normalizeText(resolveConversationLabel(params.ctx)) ?? route?.label,
   });
 }

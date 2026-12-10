@@ -1,12 +1,17 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import {
   applyModelOverrideWithAuthProfileCompatibility,
   ModelSelectionLockedError,
+  prepareAuthProfileProvider,
 } from "openclaw/plugin-sdk/model-session-runtime";
+import type { PluginCommandContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  getSessionEntry,
-  patchSessionEntry,
+  getSessionEntryAsync,
+  prepareSessionEntryPatch,
   resolveStorePath,
+  type SessionEntrySourceAuthority,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   isCodexAppServerNativeAuthProfile,
@@ -43,11 +48,7 @@ type PermissionsMode = "default" | "yolo";
 const CODEX_CONVERSATION_CONTROL_STATE = Symbol.for("openclaw.codex.conversationControl");
 
 function getActiveTurns(): Map<string, ActiveTurn> {
-  const globalState = globalThis as typeof globalThis & {
-    [CODEX_CONVERSATION_CONTROL_STATE]?: Map<string, ActiveTurn>;
-  };
-  globalState[CODEX_CONVERSATION_CONTROL_STATE] ??= new Map();
-  return globalState[CODEX_CONVERSATION_CONTROL_STATE];
+  return resolveGlobalMap<string, ActiveTurn>(CODEX_CONVERSATION_CONTROL_STATE);
 }
 
 export function trackCodexConversationActiveTurn(active: ActiveTurn): () => void {
@@ -72,6 +73,7 @@ export async function stopCodexConversationTurn(params: {
   identity: CodexAppServerBindingIdentity;
   binding: CodexAppServerThreadBinding | undefined;
   assertCurrent: () => void;
+  assertCurrentAsync?: () => Promise<void>;
 }): Promise<{ stopped: boolean; message: string }> {
   const active = readCodexConversationActiveTurn(params.identity);
   if (!active) {
@@ -87,7 +89,15 @@ export async function stopCodexConversationTurn(params: {
   await active.client.request(
     "turn/interrupt",
     { threadId: active.threadId, turnId: active.turnId },
-    { timeoutMs: active.requestTimeoutMs, assertCurrent: params.assertCurrent },
+    {
+      timeoutMs: active.requestTimeoutMs,
+      assertCurrent: params.assertCurrent,
+      withCurrent: async (write) => {
+        await params.assertCurrentAsync?.();
+        params.assertCurrent();
+        write();
+      },
+    },
   );
   return { stopped: true, message: "Codex stop requested." };
 }
@@ -97,6 +107,7 @@ export async function steerCodexConversationTurn(params: {
   binding: CodexAppServerThreadBinding | undefined;
   message: string;
   assertCurrent: () => void;
+  assertCurrentAsync?: () => Promise<void>;
 }): Promise<{ steered: boolean; message: string }> {
   const active = readCodexConversationActiveTurn(params.identity);
   const text = params.message.trim();
@@ -120,7 +131,15 @@ export async function steerCodexConversationTurn(params: {
       expectedTurnId: active.turnId,
       input: [{ type: "text", text, text_elements: [] }],
     },
-    { timeoutMs: active.requestTimeoutMs, assertCurrent: params.assertCurrent },
+    {
+      timeoutMs: active.requestTimeoutMs,
+      assertCurrent: params.assertCurrent,
+      withCurrent: async (write) => {
+        await params.assertCurrentAsync?.();
+        params.assertCurrent();
+        write();
+      },
+    },
   );
   return { steered: true, message: "Sent steer message to Codex." };
 }
@@ -134,9 +153,11 @@ export async function setCodexConversationModel(input: {
   config?: CodexAppServerBindingLookup["config"];
   storePath?: string;
   assertCurrent: () => void;
-  assertCommitAllowed?: () => void;
+  assertCurrentAsync?: () => Promise<void>;
+  assertCommitAllowed?: SessionEntrySourceAuthority;
 }): Promise<string> {
   const params = { ...input };
+  await params.assertCurrentAsync?.();
   const model = params.model.trim();
   if (!model) {
     return "Usage: /codex model <model>";
@@ -148,7 +169,7 @@ export async function setCodexConversationModel(input: {
   if (binding.connectionScope === "supervision") {
     throw new ModelSelectionLockedError();
   }
-  const modelProvider = resolveThreadRequestModelProvider({
+  const modelProvider = await resolveThreadRequestModelProvider({
     authProfileId: binding.authProfileId,
     modelProvider: resolveCodexBindingModelProviderFallback({
       bindingModel: binding.model,
@@ -157,13 +178,13 @@ export async function setCodexConversationModel(input: {
     }),
     ...lookup,
   });
-  const modelSelection = resolveCodexAppServerRequestModelSelection({
+  const modelSelection = await resolveCodexAppServerRequestModelSelection({
     model,
     modelProvider,
     authProfileId: binding.authProfileId,
     ...lookup,
   });
-  const nextModelProvider = normalizeCodexAppServerBindingModelProvider({
+  const nextModelProvider = await normalizeCodexAppServerBindingModelProvider({
     authProfileId: binding.authProfileId,
     modelProvider: modelSelection.modelProvider,
     ...lookup,
@@ -178,7 +199,7 @@ export async function setCodexConversationModel(input: {
   if (identity.kind === "session" && identity.sessionKey) {
     // SessionEntry owns the desired model; retain the loaded binding until
     // lifecycle reconciliation can rotate its native generation safely.
-    const updated = await patchSessionEntry({
+    const updated = await prepareSessionEntryPatch({
       agentId: identity.agentId,
       storePath:
         params.storePath ??
@@ -186,15 +207,23 @@ export async function setCodexConversationModel(input: {
       sessionKey: identity.sessionKey,
       requireWriteSuccess: true,
       replaceEntry: true,
-      assertCommitAllowed,
-      update: (entry) => {
+      authority: params.assertCommitAllowed
+        ? { kind: "source", source: params.assertCommitAllowed }
+        : { kind: "host", assertCurrent: params.assertCurrent },
+      prepare: async (entry) => {
         if (entry.sessionId !== identity.sessionId) {
           throw new Error("Codex session changed while applying the model selection.");
         }
+        const agentDir = params.agentDir ?? resolveAgentDir(params.config ?? {}, identity.agentId);
+        const profileId = entry.authProfileOverride?.trim();
+        const recordedProvider = profileId
+          ? await prepareAuthProfileProvider({ agentDir, profileId })
+          : undefined;
         applyModelOverrideWithAuthProfileCompatibility({
           cfg: params.config ?? {},
-          agentDir: params.agentDir ?? resolveAgentDir(params.config ?? {}, identity.agentId),
+          agentDir,
           entry,
+          recordedProvider,
           currentProvider: binding.modelProvider ?? "openai",
           selection: { provider: nextModelProvider ?? "openai", model: nextModel },
           markLiveSwitchPending: true,
@@ -258,6 +287,9 @@ export async function setCodexConversationFastMode(params: {
 }
 
 export async function setCodexConversationPermissions(params: {
+  patchSessionPermissions: NonNullable<
+    PluginCommandContext["runtimeContext"]
+  >["setPermissionModeV1"];
   mode?: PermissionsMode;
   config?: CodexAppServerBindingLookup["config"];
   storePath?: string;
@@ -270,46 +302,33 @@ export async function setCodexConversationPermissions(params: {
     resolveStorePath(params.config?.session?.store, {
       agentId: params.session.agentId,
     });
+  const entry = await getSessionEntryAsync({
+    agentId: params.session.agentId,
+    hydrateSkillPromptRefs: false,
+    readConsistency: "latest",
+    sessionKey: params.session.sessionKey,
+    storePath,
+  });
+  params.assertCurrent();
+  if (entry?.sessionId !== params.session.sessionId) {
+    throw new Error("Codex session changed while reading the permission mode.");
+  }
   if (!params.mode) {
-    const entry = getSessionEntry({
-      agentId: params.session.agentId,
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-      sessionKey: params.session.sessionKey,
-      storePath,
-    });
-    params.assertCurrent();
-    if (entry?.sessionId !== params.session.sessionId) {
-      throw new Error("Codex session changed while reading the permission mode.");
-    }
     return `Codex permissions: ${formatPermissionsMode(entry.permissionMode)}.`;
   }
-  const updated = await patchSessionEntry({
-    agentId: params.session.agentId,
-    storePath,
-    sessionKey: params.session.sessionKey,
-    requireWriteSuccess: true,
-    replaceEntry: true,
-    assertCommitAllowed: params.assertCurrent,
-    update: (entry) => {
-      if (entry.sessionId !== params.session.sessionId) {
-        throw new Error("Codex session changed while applying the permission mode.");
-      }
-      entry.permissionMode = params.mode === "yolo" ? "full" : "guarded";
-      return entry;
-    },
-  });
-  if (!updated) {
-    throw new Error("Codex session changed while applying the permission mode.");
+  if (!params.patchSessionPermissions) {
+    // Only verified entries carry operator authority for a permission write.
+    return operatorRefusalText("channel-unverified", "change Codex permissions");
   }
-  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}.`;
+  // The Gateway owner persists the mode; a running turn keeps its mode until it ends.
+  await params.patchSessionPermissions({
+    permissionMode: params.mode === "yolo" ? "full" : "guarded",
+  });
+  return `Codex permissions set to ${params.mode === "yolo" ? "full access" : "guarded"}. The change applies from the next turn.`;
 }
 
 export function parseCodexFastModeArg(arg: string | undefined): boolean | undefined {
   const normalized = arg?.trim().toLowerCase();
-  if (!normalized || normalized === "status") {
-    return undefined;
-  }
   if (normalized === "on" || normalized === "true" || normalized === "fast") {
     return true;
   }
@@ -320,10 +339,7 @@ export function parseCodexFastModeArg(arg: string | undefined): boolean | undefi
 }
 
 export function parseCodexPermissionsModeArg(arg: string | undefined): PermissionsMode | undefined {
-  const normalized = arg?.trim().toLowerCase();
-  if (!normalized || normalized === "status") {
-    return undefined;
-  }
+  const normalized = arg?.trim().toLowerCase() ?? "";
   if (normalized === "yolo" || normalized === "full" || normalized === "full-access") {
     return "yolo";
   }
@@ -369,14 +385,17 @@ export function buildCodexConversationAgentLookup(params: {
   };
 }
 
-export function resolveThreadRequestModelProvider(
+export async function resolveThreadRequestModelProvider(
   params: CodexAppServerAuthProfileLookup & { modelProvider?: string },
-): string | undefined {
+): Promise<string | undefined> {
   const modelProvider = params.modelProvider?.trim();
   if (!modelProvider || modelProvider.toLowerCase() === "codex") {
     return undefined;
   }
-  if (isCodexAppServerNativeAuthProfile(params) && modelProvider.toLowerCase() === "openai") {
+  if (
+    modelProvider.toLowerCase() === "openai" &&
+    (await isCodexAppServerNativeAuthProfile(params))
+  ) {
     return undefined;
   }
   return modelProvider.toLowerCase() === "openai" ? "openai" : modelProvider;

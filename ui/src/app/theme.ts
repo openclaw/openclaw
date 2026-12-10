@@ -6,6 +6,7 @@ import {
   type ThemeId,
   type ThemeMode,
 } from "../../../packages/gateway-protocol/src/theme-ids.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 export type ThemeName = ThemeId | "custom";
 export type { ThemeMode };
@@ -25,11 +26,9 @@ export function parseThemeSelection(
 export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
   let resolvedMode = mode;
   if (resolvedMode === "system") {
-    resolvedMode =
-      typeof globalThis.matchMedia === "function" &&
-      globalThis.matchMedia("(prefers-color-scheme: light)").matches
-        ? "light"
-        : "dark";
+    resolvedMode = globalThis.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark";
   }
   if (theme === "claw") {
     return resolvedMode;
@@ -40,13 +39,21 @@ export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
 
 /** Publish theme colors only after their stylesheet is available. */
 export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void): void {
-  if (typeof document === "undefined" || theme === "claw" || !isBuiltinThemeId(theme)) {
+  // Consume the document-start host marker without changing the saved theme ID.
+  const nativeIOS =
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("openclaw-native-ios");
+  if (
+    typeof document === "undefined" ||
+    (!nativeIOS && (theme === "claw" || !isBuiltinThemeId(theme)))
+  ) {
     ready();
     return;
   }
-  // Retain the six built-in families once visited. Their exclusive selectors
+  // Retain visited palettes, including the private iOS embed palette. Their exclusive selectors
   // leave the previous theme intact during loading and make repeat switches synchronous.
-  const id = `openclaw-theme-palette-${theme}`;
+  const palette = nativeIOS ? "native-ios" : theme;
+  const id = `openclaw-theme-palette-${palette}`;
   const existing = document.getElementById(id);
   if (existing instanceof HTMLLinkElement && existing.sheet) {
     ready();
@@ -54,8 +61,7 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
   }
   const link = existing instanceof HTMLLinkElement ? existing : document.createElement("link");
   const finish = (event: Event) => {
-    link.removeEventListener("load", finish);
-    link.removeEventListener("error", finish);
+    stops.forEach((stop) => stop());
     if (event.type === "error") {
       // Failed assets must not strand startup; normal CSS defaults stay readable.
       // Remove the failed link so a later selection can retry rather than wait forever.
@@ -64,12 +70,11 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     }
     ready();
   };
-  link.addEventListener("load", finish);
-  link.addEventListener("error", finish);
+  const stops = [listen(link, "load", finish), listen(link, "error", finish)];
   if (!existing) {
     link.id = id;
     link.rel = "stylesheet";
-    link.href = inferControlUiPublicAssetPath(`themes/${theme}.css`);
+    link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
     document.head.append(link);
   }
 }

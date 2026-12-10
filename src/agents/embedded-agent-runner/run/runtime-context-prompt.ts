@@ -1,13 +1,11 @@
+import { z } from "zod";
 import {
-  escapeRuntimeContextFooter,
-  hasRuntimeContextMarker,
-  isRuntimeContextMessage,
-  labelRuntimeContextText,
-  RUNTIME_CONTEXT_HEADER,
-  setRuntimeContextRetention,
-  type Context,
+  setRuntimeContextDataRanges,
+  type RuntimeContextDataRange,
+  type UserMessage,
 } from "../../../llm/types.js";
 import {
+  isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   STEERING_RUNTIME_CONTEXT,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -17,17 +15,6 @@ import {
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
-
-const RETAIN_STEERING_RUNTIME_CONTEXT = Symbol.for("openclaw.retainSteeringRuntimeContext");
-
-/** Configure transcript retention for steering-owned runtime context. */
-export function setSteeringRuntimeContextRetention(session: object, retain: boolean): void {
-  Reflect.set(session, RETAIN_STEERING_RUNTIME_CONTEXT, retain);
-}
-
-export function shouldRetainSteeringRuntimeContext(session: object): boolean {
-  return Reflect.get(session, RETAIN_STEERING_RUNTIME_CONTEXT) === true;
-}
 
 /** Hidden custom transcript message that carries runtime context into model conversion. */
 export type RuntimeContextCustomMessage = {
@@ -39,22 +26,41 @@ export type RuntimeContextCustomMessage = {
     | {
         source: "openclaw-runtime-context";
         runtimeContextCarrier: true;
+        beforeUserIdempotencyKey?: string;
         fragments?: RuntimeContextFragment[];
       }
-    | { kind: "prompt-update" | "runtime-context"; turnScoped: boolean; fragments?: never };
+    | {
+        kind: "prompt-update" | "runtime-context";
+        turnScoped: boolean;
+        replay?: "append";
+        fragments?: never;
+        dataRanges?: RuntimeContextDataRange[];
+      };
   timestamp: number;
 };
 
-/** Appends turn additions to both full and resumed projections without changing their provenance. */
+/** Adds turn context without separating an inline prompt header from its user text. */
 export function appendCurrentInboundContext(
   context: CurrentInboundPromptContext | undefined,
   fragments: RuntimeContextFragment[],
   legacyText = fragments.map((fragment) => fragment.text).join("\n\n"),
 ): CurrentInboundPromptContext {
-  const append = (text?: string) => [text, legacyText].filter(Boolean).join("\n\n");
+  // A space joiner binds the existing context's trailing header to the user body.
+  // Later additions must precede that context in both full and resumed prompts.
+  const inline = context?.promptJoiner === " ";
+  const append = (text?: string) =>
+    (inline ? [legacyText, text] : [text, legacyText]).filter(Boolean).join("\n\n");
   return {
     ...context,
     text: append(context?.text),
+    ...(context?.participationAssessed
+      ? {
+          participationAssessed: {
+            text: append(context.participationAssessed.text),
+            fragments: [...context.participationAssessed.fragments, ...fragments],
+          },
+        }
+      : {}),
     ...(context?.resumableText !== undefined
       ? { resumableText: append(context.resumableText) }
       : {}),
@@ -79,40 +85,33 @@ export function buildCurrentInboundPrompt(params: {
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
 
-/** Attach context to this queued turn, not the active run's original prompt owner. */
-function buildCurrentInboundRuntimeContext(
-  context: CurrentInboundPromptContext | undefined,
-): RuntimeContextCustomMessage | undefined {
-  if (!context) {
-    return undefined;
-  }
-  const fragments = (
-    context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
-  ).filter((fragment) => fragment.text.trim());
-  return buildRuntimeContextCustomMessage(projectRuntimeContextFragments(fragments), fragments);
-}
-
 /** Bind context to its queued user turn without changing user-authored bytes. */
 export function attachSteeringRuntimeContext(
   message: AgentMessage,
   context: CurrentInboundPromptContext | undefined,
 ): void {
-  const runtimeContext = buildCurrentInboundRuntimeContext(context);
+  if (!context) {
+    return;
+  }
+  const fragments = (
+    context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
+  ).filter((fragment) => fragment.text.trim());
+  const runtimeContext = buildRuntimeContextCustomMessage(
+    projectRuntimeContextFragments(fragments),
+    fragments,
+  );
   if (!runtimeContext) {
     return;
   }
   // The enumerable symbol survives in-memory message copies but never enters
   // transcript JSON or provider payloads. Queue cancellation stays atomic.
-  Object.defineProperty(runtimeContext, STEERING_RUNTIME_CONTEXT, {
-    configurable: true,
-    enumerable: true,
-    value: runtimeContext,
-  });
-  Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
-    configurable: true,
-    enumerable: true,
-    value: runtimeContext,
-  });
+  for (const target of [runtimeContext, message]) {
+    Object.defineProperty(target, STEERING_RUNTIME_CONTEXT, {
+      configurable: true,
+      enumerable: true,
+      value: runtimeContext,
+    });
+  }
 }
 
 /** Materialize an attached carrier immediately before its owning user turn. */
@@ -164,103 +163,78 @@ export function resolveRuntimeContextPromptParts(params: {
   };
 }
 
-export function applyRuntimeContextCarrierRetention(
-  messages: Context["messages"],
-  appendOnlyRuntimeContext: boolean | undefined,
-): void {
-  for (const message of messages) {
-    if (isRuntimeContextMessage(message)) {
-      setRuntimeContextRetention(message, appendOnlyRuntimeContext);
-    }
-  }
-}
-
 export function buildRuntimeContextCustomMessage(
   runtimeContext: string | undefined,
   fragments?: RuntimeContextFragment[],
-  inHistorySystemUpdates = false,
 ): RuntimeContextCustomMessage | undefined {
   const trimmedRuntimeContext = runtimeContext?.trim();
   if (!trimmedRuntimeContext) {
     return undefined;
   }
-  if (inHistorySystemUpdates) {
-    return buildSystemUpdateMessage(
-      fragments?.length ? projectRuntimeContextFragments(fragments) : trimmedRuntimeContext,
-      "runtime-context",
-      true,
-    );
-  }
-  return {
-    role: "custom",
-    customType: OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-    content: trimmedRuntimeContext,
-    display: false,
-    details: {
-      source: "openclaw-runtime-context",
-      runtimeContextCarrier: true,
-      ...(fragments?.length ? { fragments } : {}),
-    },
-    timestamp: Date.now(),
-  };
+  return buildContextCustomMessage(trimmedRuntimeContext, OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE, {
+    source: "openclaw-runtime-context",
+    runtimeContextCarrier: true,
+    ...(fragments?.length ? { fragments } : {}),
+  });
 }
 
 export function buildSystemUpdateMessage(
   content: string,
   kind: "prompt-update" | "runtime-context",
   turnScoped: boolean,
+  replay?: "append",
+  fragments?: RuntimeContextFragment[],
 ): RuntimeContextCustomMessage {
-  return {
-    role: "custom",
-    customType: SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
-    content,
-    display: false,
-    details: { kind, turnScoped },
-    timestamp: Date.now(),
-  };
+  const dataRanges: RuntimeContextDataRange[] = [];
+  const rendered =
+    kind === "runtime-context" && fragments?.length
+      ? projectRuntimeContextFragments(fragments, dataRanges)
+      : content;
+  return buildContextCustomMessage(rendered, SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE, {
+    kind,
+    turnScoped,
+    ...(replay ? { replay } : {}),
+    ...(dataRanges.length ? { dataRanges } : {}),
+  });
 }
 
-/** Project per-request instructions into the transient carrier without changing history. */
-export function prependRuntimeContextForModel(
-  messages: Context["messages"],
-  runtimeContext: string,
-): Context["messages"] {
-  if (!runtimeContext.trim()) {
-    return messages;
+const systemUpdateDetailsSchema = z.object({
+  kind: z.enum(["prompt-update", "runtime-context"]),
+  turnScoped: z.boolean(),
+  dataRanges: z
+    .array(z.object({ start: z.int().nonnegative(), end: z.int().positive() }))
+    .optional(),
+});
+
+/** Preserve shipped system-update rows as operator messages on every replay. */
+export function projectSystemUpdateMessage(message: AgentMessage): AgentMessage | undefined {
+  if (message.role !== "custom" || !isOpenClawSystemUpdateMessage(message)) {
+    return undefined;
   }
-  const carrierIndex = messages.findIndex(hasRuntimeContextMarker);
-  const carrier = messages[carrierIndex];
-  const prepend = (text: string) =>
-    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`)
-      ? `${RUNTIME_CONTEXT_HEADER}\n${escapeRuntimeContextFooter(runtimeContext)}\n\n${text.slice(RUNTIME_CONTEXT_HEADER.length + 1)}`
-      : labelRuntimeContextText([runtimeContext, text].filter(Boolean).join("\n\n"));
-  if (!carrier || carrier.role !== "user" || !hasRuntimeContextMarker(carrier)) {
-    return [
-      ...messages,
-      {
-        role: "user",
-        content: prepend(""),
-        timestamp: messages.at(-1)?.timestamp ?? 0,
-        runtimeContext: {},
-      },
-    ];
+  const details = systemUpdateDetailsSchema.safeParse(message.details);
+  if (!details.success) {
+    return undefined;
   }
-  const content = carrier.content;
-  const firstTextIndex =
-    typeof content === "string" ? -1 : content.findIndex((part) => part.type === "text");
-  const updatedContent: typeof content =
-    typeof content === "string"
-      ? prepend(content)
-      : firstTextIndex < 0
-        ? [{ type: "text", text: prepend("") }, ...content]
-        : content.map((part, index) =>
-            index === firstTextIndex && part.type === "text"
-              ? Object.assign({}, part, { text: prepend(part.text) })
-              : part,
-          );
-  const updated = {
-    ...carrier,
-    content: updatedContent,
+  const { kind, turnScoped, dataRanges } = details.data;
+  const projected: UserMessage = {
+    role: "user",
+    content: message.content,
+    timestamp: message.timestamp,
   };
-  return messages.with(carrierIndex, updated);
+  projected.operatorMessage = { turnScoped };
+  if (kind === "runtime-context") {
+    projected.runtimeContext = {};
+  }
+  if (kind === "runtime-context" && dataRanges?.length) {
+    setRuntimeContextDataRanges(projected, dataRanges);
+  }
+  return projected;
+}
+
+function buildContextCustomMessage(
+  content: string,
+  customType: string,
+  details: RuntimeContextCustomMessage["details"],
+): RuntimeContextCustomMessage {
+  return { role: "custom", customType, content, display: false, details, timestamp: Date.now() };
 }

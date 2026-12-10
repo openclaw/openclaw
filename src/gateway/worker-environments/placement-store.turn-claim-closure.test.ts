@@ -9,7 +9,10 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import {
+  applyAssistantDeliveryDirectives,
+  type PrepareAssistantTranscriptMessage,
+} from "../../config/sessions/transcript-assistant-delivery.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -19,6 +22,7 @@ import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync.js
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { tryBeginGatewayRootWorkAdmission } from "../../process/gateway-work-admission.js";
+import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import {
   openOpenClawStateDatabase,
@@ -28,6 +32,7 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { projectSessionMessagePayload } from "../session-transcript-message.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
+import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { readWorkerSessionPlacementProjectionInDatabase } from "./placement-read-projection.js";
 import { placementTurnOwner, type WorkerSessionPlacementIdentity } from "./placement-record.js";
 import {
@@ -42,6 +47,7 @@ import {
   getWorkerTurnExecutionIdentityCapability,
   runWorkerTurnAdmissionContinuation,
 } from "./placement-turn-claim-events.js";
+import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import { createWorkerTranscriptCommitStore } from "./transcript-commit-ledger.js";
 import { createWorkerTranscriptCommitter } from "./transcript-commit.js";
 
@@ -113,13 +119,40 @@ it("projects worker-turn workspace reconciliation at its owned boundary", async 
   expect(
     (await store.readProjection([active.sessionId])).placements.get(active.sessionId),
   ).not.toHaveProperty("workspaceResultConflict");
-  await store.acceptWorkspaceResult(claim);
-  await store.completeWorkspaceResultAndReleaseTurn(claim);
-  expect(
-    (await store.readProjection([active.sessionId])).workspaceResultReconcilingSessionIds.has(
-      active.sessionId,
-    ),
-  ).toBe(false);
+  const published: unknown[] = [];
+  const unsubscribe = onSessionLifecycleEvent((event) => {
+    if (event.sessionKey === active.sessionKey) {
+      published.push({
+        event,
+        placement: store.get(active.sessionId),
+        resultCurrent: store.validateWorkspaceResultClaim(claim),
+      });
+    }
+  });
+  try {
+    await store.acceptWorkspaceResult(claim);
+    expect(published).toEqual([]);
+    await store.completeWorkspaceResultAndReleaseTurn(claim);
+    expect(published).toEqual([
+      {
+        event: {
+          sessionKey: active.sessionKey,
+          agentId: active.agentId,
+          reason: "placement",
+          scope: "runtime",
+        },
+        placement: expect.objectContaining({ state: "active", turnClaim: null }),
+        resultCurrent: false,
+      },
+    ]);
+    expect(
+      (await store.readProjection([active.sessionId])).workspaceResultReconcilingSessionIds.has(
+        active.sessionId,
+      ),
+    ).toBe(false);
+  } finally {
+    unsubscribe();
+  }
 });
 
 it("batches placement facts in one statement per chunk and keeps the snapshot across a peer commit", async () => {
@@ -265,18 +298,12 @@ async function bindFinishingOwner() {
       () => abort.signal.throwIfAborted(),
     );
   const { takeFinishingOutcome: take } = await bind();
-  const identity: WorkerConnectionIdentity = {
+  const identity: WorkerConnectionIdentity = createWorkerConnectionIdentity(claim, {
     environmentId: active.environmentId,
     credentialHash: "finishing-credential-hash",
-    bundleHash: "a".repeat(64),
-    sessionId: claim.sessionId,
-    runId: claim.runId,
-    turnClaim: claim,
     ownerEpoch: active.activeOwnerEpoch,
-    rpcSetVersion: 1,
-    protocolFeatures: [],
     credentialExpiresAtMs: Date.now() + 60_000,
-  };
+  });
   const request = {
     runEpoch: identity.ownerEpoch,
     lastAckedSeq: 0,
@@ -466,6 +493,7 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
     () => {},
   );
   const placementCapability = getWorkerTurnExecutionIdentityCapability(store, placementClosedClaim);
+  const placementGate = createWorkerSessionPlacementGate(store);
   if (!placementCapability) {
     throw new Error("expected placement-bound lineage capability");
   }
@@ -485,6 +513,7 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
     expect(getWorkerTurnExecutionIdentityCapability(store, placementClosedClaim)).toBe(
       placementCapability,
     );
+    expect(placementGate.validateWorkerTurn(placementClosedClaim)).toBe(true);
     await placementCapability.run((identity) => {
       placementReceiptAuthority = identity.receiptAuthority;
       identity.receiptAuthority();
@@ -494,10 +523,9 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
     sql.restore();
   }
   await store.releaseTurn(placementClosedClaim);
-  expect(() => placementReceiptAuthority?.()).toThrow("worker turn authority changed");
-  await expect(placementCapability.run(async () => "stale")).rejects.toThrow(
-    "worker turn authority changed",
-  );
+  expect(placementGate.validateWorkerTurn(placementClosedClaim)).toBe(false);
+  expect(() => placementReceiptAuthority?.()).toThrow("worker turn ended");
+  await expect(placementCapability.run(async () => "stale")).rejects.toThrow("worker turn ended");
   releaseAgentRunDelegatedAuthority(placementClosedAuthority);
 
   const runClosedClaim = await store.claimTurn({
@@ -526,7 +554,7 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
       releaseAgentRunDelegatedAuthority(runClosedAuthority);
       return "closed-after-await";
     }),
-  ).rejects.toThrow("worker turn authority changed");
+  ).rejects.toThrow("worker turn ended");
   await store.releaseTurn(runClosedClaim);
 });
 
@@ -562,18 +590,12 @@ it("lets an unaudited admitted worker complete the exact turn that closes its ow
     await getWorkerTurnExecutionIdentityCapability(store, claim)?.run((owner) => {
       expect(owner.executionIdentityToken).toBeUndefined();
     });
-    const identity: WorkerConnectionIdentity = {
+    const identity: WorkerConnectionIdentity = createWorkerConnectionIdentity(claim, {
       environmentId: active.environmentId,
       credentialHash: "worker-terminal-continuation",
-      bundleHash: "a".repeat(64),
-      sessionId: claim.sessionId,
-      runId: claim.runId,
-      turnClaim: claim,
       ownerEpoch: active.activeOwnerEpoch,
-      rpcSetVersion: 1,
-      protocolFeatures: [],
       credentialExpiresAtMs: Date.now() + 60_000,
-    };
+    });
 
     await expect(
       runWorkerTurnAdmissionContinuation(identity, async () => {
@@ -601,25 +623,19 @@ it.each(["root admission", "wrong generation"] as const)(
     });
     const instance = createOperationalRunInstanceRef(claim.runId);
     const authority = claimAgentRunDelegatedAuthority(instance);
-    const identity: WorkerConnectionIdentity = {
+    const identity: WorkerConnectionIdentity = createWorkerConnectionIdentity(claim, {
       environmentId: active.environmentId,
       credentialHash: "worker-media-publication",
-      bundleHash: "a".repeat(64),
-      sessionId: claim.sessionId,
-      runId: claim.runId,
-      turnClaim: claim,
       ownerEpoch: active.activeOwnerEpoch,
-      rpcSetVersion: 1,
-      protocolFeatures: [],
       credentialExpiresAtMs: Date.now() + 60_000,
-    };
+    });
     const text = "Prepared\nMEDIA:./owned.png\nMEDIA:./unowned.png";
-    const prepare = vi.fn(
-      (message: ReturnType<typeof makeAgentAssistantMessage>, sourceText: string | undefined) => {
-        expect(sourceText).toBe(text);
-        return applyAssistantDeliveryDirectives(message, { managedMediaUrls: ["./owned.png"] });
-      },
-    );
+    const prepareSpy = vi.fn();
+    const prepare: PrepareAssistantTranscriptMessage = (message, sourceText) => {
+      prepareSpy(message, sourceText);
+      expect(sourceText).toBe(text);
+      return applyAssistantDeliveryDirectives(message, { managedMediaUrls: ["./owned.png"] });
+    };
     const admission =
       scenario === "root admission" ? tryBeginGatewayRootWorkAdmission() : undefined;
     const target = { ...SESSION, storePath: path.join(root, "sessions.json") };
@@ -651,7 +667,6 @@ it.each(["root admission", "wrong generation"] as const)(
       }
       await upsertSessionEntryCore(target, { sessionId: SESSION.sessionId, updatedAt: 1 });
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: target.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const userText = "Keep this example\nMEDIA:./user.png";
@@ -681,7 +696,7 @@ it.each(["root admission", "wrong generation"] as const)(
           content: [{ type: "text", text: current ? "Prepared\nMEDIA:./unowned.png" : text }],
         },
       });
-      expect(prepare).toHaveBeenCalledTimes(current ? 1 : 0);
+      expect(prepareSpy).toHaveBeenCalledTimes(current ? 1 : 0);
       const rows = await loadTranscriptEvents(target);
       expect(rows.at(-1)).toMatchObject({
         message: {

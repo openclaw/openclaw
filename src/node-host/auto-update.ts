@@ -1,15 +1,18 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sleepWithAbort } from "@openclaw/retry";
-import type { OpenClawConfig } from "../config/config.js";
 import { createConfigIO } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import {
+  compareOpenClawReleaseVersions,
+  compareSemverStrings,
+} from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import {
-  compareSemverStrings,
   resolveNpmChannelTag,
   resolveUpdateInstallKind,
   resolveUpdateRegistryTarget,
@@ -23,20 +26,95 @@ import { isNodeHostLauncherChild, requestNodeHostLauncherRestart } from "./launc
 const CHECK_INTERVAL_MS = 60 * 60_000;
 const IDLE_CHECK_INTERVAL_MS = 30_000;
 const MIN_ACTIVATION_INTERVAL_MS = 12 * CHECK_INTERVAL_MS;
+// `<version>-<sha256 of integrity>`, plus a UUID when a partial release was reinstalled.
+const RELEASE_NAME = /^(.+)-[0-9a-f]{64}(?:-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+
+/**
+ * Keeps what a launcher can still start: this process's release, the selected one and its
+ * Windows swap backup, newer staged candidates, and the two newest versions at or below the
+ * selection (the active release and one rollback target). Removes the rest.
+ * Accepted edge: another node on this state directory that stays two activations behind
+ * loses its files and next starts the selected release.
+ */
+export async function pruneNodeRuntimeReleases(
+  stateDir: string,
+  packageRoot: string,
+): Promise<string[]> {
+  const runtimeDirectory = path.join(stateDir, "node-runtime");
+  let releases: string;
+  try {
+    releases = await fs.realpath(path.join(runtimeDirectory, "releases"));
+  } catch (error) {
+    return ignoreMissingPath(error) ?? [];
+  }
+  const releaseOf = async (target: string) => {
+    try {
+      const relative = path.relative(releases, await fs.realpath(target));
+      return relative.startsWith("..") || path.isAbsolute(relative)
+        ? undefined
+        : relative.split(path.sep)[0];
+    } catch (error) {
+      // A selector mid-swap (Windows EPERM) is still in use: skip the whole pass.
+      return ignoreMissingPath(error);
+    }
+  };
+  const inUse = new Set(
+    await Promise.all(
+      [packageRoot, "current", "current.previous"].map((target) =>
+        releaseOf(path.resolve(runtimeDirectory, target)),
+      ),
+    ),
+  );
+  const names = await fs.readdir(releases);
+  // Unknown names and versions stay.
+  const versions = new Map(
+    names.flatMap((name) => {
+      const version = RELEASE_NAME.exec(name)?.[1];
+      return version && compareOpenClawReleaseVersions(version, VERSION) !== null
+        ? [[name, version] as const]
+        : [];
+    }),
+  );
+  const newer = (left: string, right: string) =>
+    (compareOpenClawReleaseVersions(left, right) ?? 0) > 0;
+  const selected = [...inUse].flatMap((name) => versions.get(name ?? "") ?? []);
+  const baseline = selected.reduce(
+    (max, version) => (newer(version, max) ? version : max),
+    VERSION,
+  );
+  const retained = new Set(
+    [...new Set(versions.values())]
+      .filter((version) => !newer(version, baseline))
+      .toSorted((left, right) => compareOpenClawReleaseVersions(right, left) ?? 0)
+      .slice(0, 2),
+  );
+  const removed: string[] = [];
+  for (const name of names) {
+    const version = versions.get(name);
+    if (name.startsWith(".collecting-")) {
+      await fs.rm(path.join(releases, name), { recursive: true, force: true });
+    }
+    if (!version || inUse.has(name) || retained.has(version) || newer(version, baseline)) {
+      continue;
+    }
+    // Leave the release namespace first, so a partial removal is never a startable release.
+    const doomed = path.join(releases, `.collecting-${name}-${randomBytes(4).toString("hex")}`);
+    try {
+      await fs.rename(path.join(releases, name), doomed);
+    } catch {
+      // Windows refuses to rename a directory a process still runs from.
+      continue;
+    }
+    await fs.rm(doomed, { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
+}
 
 type NodeUpdateRuntime = {
   tryPauseForUpdate(): Promise<boolean>;
   resumeAfterUpdate(): void;
 };
-
-function updatesEnabled(config: OpenClawConfig, env: NodeJS.ProcessEnv): boolean {
-  return (
-    config.nodeHost?.autoUpdate?.enabled !== false &&
-    config.update?.checkOnStart !== false &&
-    !isTruthyEnvValue(env.OPENCLAW_NO_AUTO_UPDATE) &&
-    !isTruthyEnvValue(env.OPENCLAW_NO_RESPAWN)
-  );
-}
 
 /** Owns discovery and idle admission; the launcher owns executable activation. */
 export function startNodeHostAutoUpdate(params: {
@@ -52,7 +130,6 @@ export function startNodeHostAutoUpdate(params: {
   const stateDir = resolveStateDir(env);
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
   let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
-  let paused = false;
   let handedOff = false;
   let waitingLogged = false;
 
@@ -68,7 +145,12 @@ export function startNodeHostAutoUpdate(params: {
       installKind: "package",
     }).channel;
     return {
-      enabled: updatesEnabled(snapshot.config, env) && (channel === "stable" || channel === "beta"),
+      enabled:
+        snapshot.config.nodeHost?.autoUpdate?.enabled !== false &&
+        snapshot.config.update?.checkOnStart !== false &&
+        !isTruthyEnvValue(env.OPENCLAW_NO_AUTO_UPDATE) &&
+        !isTruthyEnvValue(env.OPENCLAW_NO_RESPAWN) &&
+        (channel === "stable" || channel === "beta"),
       channel,
     };
   };
@@ -81,16 +163,14 @@ export function startNodeHostAutoUpdate(params: {
       signal.throwIfAborted();
       return Date.now() - current.mtimeMs >= MIN_ACTIVATION_INTERVAL_MS;
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return true;
-      }
-      throw error;
+      ignoreMissingPath(error);
+      return true;
     }
   };
 
   const tryActivate = async () => {
     const candidate = pending;
-    if (!candidate || !(await activationAllowed())) {
+    if (!candidate) {
       return CHECK_INTERVAL_MS;
     }
     signal.throwIfAborted();
@@ -103,7 +183,6 @@ export function startNodeHostAutoUpdate(params: {
       }
       return IDLE_CHECK_INTERVAL_MS;
     }
-    paused = true;
     try {
       const { assertNodeRuntimeUpdateCompatible } = await import("./auto-update-compatibility.js");
       signal.throwIfAborted();
@@ -120,7 +199,6 @@ export function startNodeHostAutoUpdate(params: {
         pending = undefined;
         return CHECK_INTERVAL_MS;
       }
-      signal.throwIfAborted();
       await requestNodeHostLauncherRestart({
         runtimeRoot: candidate.runtimeRoot,
         version: candidate.version,
@@ -132,7 +210,6 @@ export function startNodeHostAutoUpdate(params: {
     } finally {
       if (!handedOff) {
         params.runtime.resumeAfterUpdate();
-        paused = false;
       }
     }
   };
@@ -173,10 +250,6 @@ export function startNodeHostAutoUpdate(params: {
     }
     params.log(`node auto-update preparing ${available.version}`);
     const { prepareNodeRuntimeUpdate } = await import("./auto-update-install.js");
-    const installPolicy = await readPolicy();
-    if (!installPolicy.enabled || installPolicy.channel !== policy.channel) {
-      return CHECK_INTERVAL_MS;
-    }
     signal.throwIfAborted();
     const candidate = await prepareNodeRuntimeUpdate({
       targetVersion: available.version,
@@ -186,10 +259,6 @@ export function startNodeHostAutoUpdate(params: {
     signal.throwIfAborted();
     for (const warning of candidate.warnings ?? []) {
       params.log(redactSensitiveText(warning));
-    }
-    const currentPolicy = await readPolicy();
-    if (!currentPolicy.enabled || currentPolicy.channel !== policy.channel) {
-      return CHECK_INTERVAL_MS;
     }
     pending = { ...candidate, channel: policy.channel };
     waitingLogged = false;
@@ -207,6 +276,18 @@ export function startNodeHostAutoUpdate(params: {
     if (!root || (await resolveUpdateInstallKind(root, { signal })) !== "package") {
       return;
     }
+    // Runs beside discovery; an interrupted removal leaves only a swept `.collecting-` copy.
+    void pruneNodeRuntimeReleases(stateDir, root).then(
+      (removed) => {
+        if (removed.length) {
+          params.log(`node auto-update removed old runtime releases: ${removed.join(", ")}`);
+        }
+      },
+      (error: unknown) =>
+        params.log(
+          `node auto-update kept old runtime releases: ${redactSensitiveText(String(error))}`,
+        ),
+    );
     while (!signal.aborted) {
       let delay = CHECK_INTERVAL_MS;
       try {
@@ -223,17 +304,11 @@ export function startNodeHostAutoUpdate(params: {
       }
       await sleepWithAbort(delay, signal, { ref: false });
     }
-  })()
-    .catch((error: unknown) => {
-      if (!signal.aborted) {
-        params.log(`node auto-update stopped: ${redactSensitiveText(String(error))}`);
-      }
-    })
-    .finally(() => {
-      if (paused && !handedOff) {
-        params.runtime.resumeAfterUpdate();
-      }
-    });
+  })().catch((error: unknown) => {
+    if (!signal.aborted) {
+      params.log(`node auto-update stopped: ${redactSensitiveText(String(error))}`);
+    }
+  });
 
   return {
     stop: async () => {

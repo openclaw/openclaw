@@ -1,4 +1,5 @@
 // Slack plugin module implements slash harness behavior.
+import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, vi } from "vitest";
 import { installSlackTestRuntime } from "../test-runtime.test-support.js";
 
@@ -10,10 +11,14 @@ const mocks = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(),
   upsertPairingRequestMock: vi.fn(),
   resolveAgentRouteMock: vi.fn(),
-  finalizeInboundContextMock: vi.fn(),
-  resolveConversationLabelMock: vi.fn(),
   recordSessionMetaFromInboundMock: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   resolveStorePathMock: vi.fn(),
+  recordDeliveredCommandExchangeMock:
+    vi.fn<
+      (
+        params: Parameters<typeof SessionTranscriptRuntime.recordDeliveredCommandExchange>[0],
+      ) => Promise<{ ok: true }>
+    >(),
   deliverSlackSlashRepliesMock: vi.fn<(params: unknown) => Promise<unknown>>(async (params) => {
     const delivery = params as {
       replies?: unknown[];
@@ -28,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
   return {
     ...(await importOriginal<typeof import("./slash-dispatch.runtime.js")>()),
+    recordDeliveredCommandExchange: mocks.recordDeliveredCommandExchangeMock,
     deliverSlackSlashReplies: (params: unknown) => mocks.deliverSlackSlashRepliesMock(params),
     dispatchChannelInboundTurn: async (plan: {
       cfg: unknown;
@@ -78,7 +84,6 @@ vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
         dispatchResult,
       };
     },
-    finalizeInboundContext: (...args: unknown[]) => mocks.finalizeInboundContextMock(...args),
     isChannelPartialDeliveryError: (error: unknown) =>
       Boolean(
         error &&
@@ -87,7 +92,6 @@ vi.mock("./slash-dispatch.runtime.js", async (importOriginal) => {
       ),
     resolveAgentRoute: (...args: unknown[]) => mocks.resolveAgentRouteMock(...args),
     resolveChunkMode: vi.fn(() => "auto"),
-    resolveConversationLabel: (...args: unknown[]) => mocks.resolveConversationLabelMock(...args),
     resolveMarkdownTableMode: vi.fn(() => "auto"),
   };
 });
@@ -98,11 +102,10 @@ type SlashHarnessMocks = {
   readAllowFromStoreMock: ReturnType<typeof vi.fn>;
   upsertPairingRequestMock: ReturnType<typeof vi.fn>;
   resolveAgentRouteMock: ReturnType<typeof vi.fn>;
-  finalizeInboundContextMock: ReturnType<typeof vi.fn>;
-  resolveConversationLabelMock: ReturnType<typeof vi.fn>;
   recordSessionMetaFromInboundMock: AsyncMock;
   resolveStorePathMock: ReturnType<typeof vi.fn>;
   deliverSlackSlashRepliesMock: AsyncMock;
+  recordDeliveredCommandExchangeMock: typeof mocks.recordDeliveredCommandExchangeMock;
 };
 
 export function getSlackSlashMocks(): SlashHarnessMocks {
@@ -113,6 +116,7 @@ export function resetSlackSlashMocks() {
   installSlackTestRuntime();
   mocks.dispatchMock.mockReset().mockResolvedValue({ counts: { final: 1, tool: 0, block: 0 } });
   mocks.turnPlanMock.mockReset();
+  mocks.recordDeliveredCommandExchangeMock.mockReset().mockResolvedValue({ ok: true });
   mocks.readAllowFromStoreMock.mockReset().mockResolvedValue([]);
   mocks.upsertPairingRequestMock.mockReset().mockResolvedValue({ code: "PAIRCODE", created: true });
   mocks.resolveAgentRouteMock.mockReset().mockReturnValue({
@@ -120,8 +124,6 @@ export function resetSlackSlashMocks() {
     sessionKey: "session:1",
     accountId: "acct",
   });
-  mocks.finalizeInboundContextMock.mockReset().mockImplementation((ctx: unknown) => ctx);
-  mocks.resolveConversationLabelMock.mockReset().mockReturnValue(undefined);
   mocks.recordSessionMetaFromInboundMock.mockReset().mockResolvedValue(undefined);
   mocks.resolveStorePathMock.mockReset().mockReturnValue("/tmp/openclaw-sessions.json");
   mocks.deliverSlackSlashRepliesMock.mockReset().mockImplementation(async (params: unknown) => {

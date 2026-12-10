@@ -1,33 +1,39 @@
-// Resolution helpers derive media-understanding timeouts, prompts, byte/char
-// caps, scope decisions, model entries, and concurrency.
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
+  clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import { normalizeMediaExecutionProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import {
+  mergeProviderRequestHeaders,
+  normalizeBaseUrl,
+  resolveConfiguredBearerToken,
+} from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { assertSecretInputResolved } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
   MediaUnderstandingScopeConfig,
 } from "../config/types.tools.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
-import {
-  DEFAULT_MAX_BYTES,
-  DEFAULT_MAX_CHARS_BY_CAPABILITY,
-  DEFAULT_MEDIA_CONCURRENCY,
-  DEFAULT_PROMPT,
-  DEFAULT_TIMEOUT_SECONDS,
-} from "./defaults.constants.js";
+import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
 import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
-import { resolveMediaUnderstandingScope } from "./scope.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
   entry: MediaUnderstandingModelConfig;
+  configuredModelIndex?: number;
   secretOwnerId?: string;
 };
 
@@ -67,7 +73,6 @@ export function resolveCliModelEntry(
   return ok({ command, args });
 }
 
-/** Default per-provider media-understanding runtime timeout in milliseconds. */
 const DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS = 30_000;
 const MIN_MEDIA_TIMEOUT_MS = 1000;
 
@@ -95,28 +100,87 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
+  request?: { timeoutMs?: number };
 };
+
+export type ResolveImageModelRequest = (
+  entry: MediaUnderstandingModelConfig,
+  headerNames: string[],
+  useBearer: boolean,
+) => Promise<MediaUnderstandingModelConfig["request"]>;
+
+export async function resolveImageRequestEndpoint(
+  config: MediaUnderstandingConfig | undefined,
+  entry: MediaUnderstandingModelConfig | undefined,
+  resolveModelRequest?: ResolveImageModelRequest,
+) {
+  const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
+  const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
+  if (!baseUrl) {
+    return undefined;
+  }
+  const image = baseUrl === imageBaseUrl ? config : undefined;
+  const overriddenHeaders = new Set<string>();
+  const resolveRequest = (
+    owner: MediaUnderstandingModelConfig | undefined,
+    inheritAuth: boolean,
+  ) => {
+    if (!owner?.request || !resolveModelRequest) {
+      return owner?.request;
+    }
+    const useBearer = inheritAuth && owner.request.auth?.mode === "authorization-bearer";
+    if (useBearer) {
+      overriddenHeaders.add("authorization");
+    }
+    const headerNames = Object.keys(
+      mergeProviderRequestHeaders(owner.request.headers) ?? {},
+    ).filter((name) => !overriddenHeaders.has(name.toLowerCase()));
+    return resolveModelRequest(owner, headerNames, useBearer);
+  };
+  const request = await resolveRequest(entry, true);
+  const modelHeaders = mergeProviderRequestHeaders(entry?.headers, request?.headers);
+  for (const name of Object.keys(modelHeaders ?? {})) {
+    overriddenHeaders.add(name.toLowerCase());
+  }
+  const inheritAuth = !request?.auth && !overriddenHeaders.has("authorization");
+  const imageRequest = await resolveRequest(image, inheritAuth);
+  const auth = inheritAuth ? imageRequest?.auth : request?.auth;
+  const selected = mergeProviderRequestHeaders(
+    image?.headers,
+    imageRequest?.headers,
+    modelHeaders,
+    auth?.mode === "authorization-bearer"
+      ? { Authorization: `Bearer ${resolveConfiguredBearerToken(auth.token)}` }
+      : undefined,
+  );
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(selected ?? {})) {
+    if (typeof value === "string") {
+      headers[name] = value;
+    } else {
+      assertSecretInputResolved({ value, path: `request.headers.${name}` });
+    }
+  }
+  return { baseUrl, headers };
+}
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {
   const { capability, entry, cfg } = params;
-  const configured =
-    entry.maxChars ?? params.config?.maxChars ?? cfg.tools?.media?.[capability]?.maxChars;
-  if (typeof configured === "number") {
-    return configured;
-  }
-  return DEFAULT_MAX_CHARS_BY_CAPABILITY[capability];
+  return (
+    entry.maxChars ??
+    params.config?.maxChars ??
+    cfg.tools?.media?.[capability]?.maxChars ??
+    MEDIA_CAPABILITY_DEFAULTS[capability].maxChars
+  );
 }
 
-/** Resolves the effective input byte cap for a model entry and capability. */
 export function resolveMaxBytes(params: MediaEntryRunParams): number {
-  const configured =
+  return (
     params.entry.maxBytes ??
     params.config?.maxBytes ??
-    params.cfg.tools?.media?.[params.capability]?.maxBytes;
-  if (typeof configured === "number") {
-    return configured;
-  }
-  return DEFAULT_MAX_BYTES[params.capability];
+    params.cfg.tools?.media?.[params.capability]?.maxBytes ??
+    MEDIA_CAPABILITY_DEFAULTS[params.capability].maxBytes
+  );
 }
 
 export function resolveEntryRunOptions(params: MediaEntryRunParams): {
@@ -129,18 +193,20 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
   const maxChars = resolveMaxChars(params);
-  const timeoutMs = resolveTimeoutMs(
-    entry.timeoutSeconds ??
-      params.config?.timeoutSeconds ??
-      cfg.tools?.media?.[capability]?.timeoutSeconds,
-    DEFAULT_TIMEOUT_SECONDS[capability],
-  );
+  const timeoutMs =
+    clampPositiveTimerTimeoutMs(params.request?.timeoutMs) ??
+    resolveTimeoutMs(
+      entry.timeoutSeconds ??
+        params.config?.timeoutSeconds ??
+        cfg.tools?.media?.[capability]?.timeoutSeconds,
+      MEDIA_CAPABILITY_DEFAULTS[capability].timeoutSeconds,
+    );
   const configuredPrompt = (
     entry.prompt ??
     params.config?.prompt ??
     cfg.tools?.media?.[capability]?.prompt
   )?.trim();
-  const basePrompt = configuredPrompt || DEFAULT_PROMPT[capability];
+  const basePrompt = configuredPrompt || MEDIA_CAPABILITY_DEFAULTS[capability].prompt;
   return {
     maxBytes,
     maxChars,
@@ -153,25 +219,57 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   };
 }
 
-/** Maps the message context to an allow/deny decision for configured media scope rules. */
 export function resolveScopeDecision(params: {
   scope?: MediaUnderstandingScopeConfig;
   ctx: MsgContext;
 }): "allow" | "deny" {
-  return resolveMediaUnderstandingScope({
-    scope: params.scope,
-    sessionKey: params.ctx.SessionKey,
-    channel: params.ctx.Surface ?? params.ctx.Provider,
-    chatType: params.ctx.ChatType,
-  });
+  const scope = params.scope;
+  if (!scope) {
+    return "allow";
+  }
+
+  const channel = normalizeOptionalLowercaseString(params.ctx.Surface ?? params.ctx.Provider);
+  const chatType = normalizeChatType(params.ctx.ChatType);
+  const sessionKey = normalizeOptionalLowercaseString(params.ctx.SessionKey) ?? "";
+
+  for (const rule of scope.rules ?? []) {
+    // Rules are first-match-wins so operators can place specific denials before
+    // broader default allow rules.
+    const match = rule.match ?? {};
+    const matchChannel = normalizeOptionalLowercaseString(match.channel);
+    const matchChatType = normalizeChatType(match.chatType);
+    const matchPrefix = normalizeOptionalLowercaseString(match.keyPrefix);
+    const matchRawPrefix = normalizeOptionalLowercaseString(match.rawKeyPrefix);
+
+    if (matchChannel && matchChannel !== channel) {
+      continue;
+    }
+    if (matchChatType && matchChatType !== chatType) {
+      continue;
+    }
+    if (matchRawPrefix && !sessionKey.startsWith(matchRawPrefix)) {
+      continue;
+    }
+    if (
+      matchPrefix &&
+      !sessionKey.startsWith(matchPrefix) &&
+      !toAgentRequestSessionKey(sessionKey)?.startsWith(matchPrefix)
+    ) {
+      continue;
+    }
+    return rule.action;
+  }
+
+  return scope.default ?? "allow";
 }
 
-/** Resolves configured model entries that can handle the requested media capability. */
 export function resolveModelEntries(params: {
   cfg: OpenClawConfig;
   capability: MediaUnderstandingCapability;
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
+  modelOverride?: ProviderModelRef;
+  defaultModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -190,16 +288,42 @@ export function resolveModelEntries(params: {
       return;
     }
     if (caps.includes(capability)) {
-      entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
+      entries.push({
+        entry,
+        configuredModelIndex: index,
+        secretOwnerId: runtimeMediaModelSecretOwnerId(index),
+      });
     }
   });
-  const preferred = config?.preferredModel?.trim();
+  const preferred = config?.preferredModel;
   if (preferred) {
     entries.sort(
       (left, right) =>
         preferredMediaModelRank(right.entry, preferred) -
         preferredMediaModelRank(left.entry, preferred),
     );
+  }
+  if (params.modelOverride) {
+    // An explicit model is a pin (docs/cli/infer.md): it is the only attempt, and it reuses a
+    // configured descriptor (credential owner, transport) only for the same provider/model.
+    const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
+    const model = params.modelOverride.model.trim();
+    const candidates = entries.filter(
+      ({ entry }) =>
+        (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
+    );
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    if (params.defaultModel === model) {
+      const implicit = candidates.find(({ entry }) => !entry.model?.trim());
+      if (implicit) {
+        return [{ ...implicit, entry: { ...implicit.entry, model } }];
+      }
+    }
+    return [{ entry: { provider, model } }];
   }
   return entries;
 }
@@ -218,11 +342,6 @@ function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred
   return preferred === model ? 1 : 0;
 }
 
-/** Resolves the bounded media-understanding task concurrency from config. */
 export function resolveConcurrency(cfg: OpenClawConfig): number {
-  const configured = cfg.tools?.media?.concurrency;
-  if (typeof configured === "number" && Number.isFinite(configured) && configured > 0) {
-    return Math.floor(configured);
-  }
-  return DEFAULT_MEDIA_CONCURRENCY;
+  return cfg.tools?.media?.concurrency ?? DEFAULT_MEDIA_CONCURRENCY;
 }

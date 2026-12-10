@@ -2,16 +2,37 @@ import { randomUUID } from "node:crypto";
 import { Value } from "typebox/value";
 import {
   isWorkerGatewayToolFrameWithinBudget,
+  WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
+  WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
+  WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
-  type WorkerGatewayToolResult,
+  type WorkerGatewayToolInvokeResult,
   type WorkerGatewayToolUpdateFrame,
   type WorkerToolSurface,
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
-import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import {
+  bindAgentToolExecutionLocation,
+  copyAgentToolMetadata,
+  getAgentToolExecutionLocation,
+} from "../../agents/agent-tool-metadata.js";
+import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
-import { projectAgentToolDefinition } from "../../agents/prepared-tool-surface.js";
+import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
+import { projectAgentToolDefinition } from "../../agents/prepared-tool-definition.js";
+import { readToolExecutionRefusal } from "../../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
+import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -20,6 +41,7 @@ import type {
   WorkerGatewayToolSink,
 } from "./worker-gateway-tool-contract.js";
 import {
+  boundWorkerMcpRefusal,
   boundWorkerToolResult as bounded,
   workerSessionToolErrorResult,
 } from "./worker-session-tool-result.js";
@@ -30,6 +52,7 @@ export function createWorkerGatewayToolRuntime(params: {
   signal: AbortSignal;
   prepare(identity: WorkerConnectionIdentity): Promise<{
     tools: AnyAgentTool[];
+    additionalInheritedToolNames?: string[];
     policy: WorkerToolSurface["policy"];
     presentation: WorkerToolSurface["presentation"];
   }>;
@@ -46,6 +69,7 @@ export function createWorkerGatewayToolRuntime(params: {
   let modelTools: Awaited<ReturnType<WorkerGatewayToolRuntime["getPromptProjection"]>> | undefined;
   let issuedTools: Map<string, AnyAgentTool> | undefined;
   let preparedSurface: WorkerToolSurface | undefined;
+  let additionalInheritedToolNames: string[] = [];
   const calls = new Map<
     string,
     {
@@ -53,7 +77,7 @@ export function createWorkerGatewayToolRuntime(params: {
       controller: AbortController;
       signal: AbortSignal;
       sinks: Set<WorkerGatewayToolSink>;
-      result: Promise<WorkerGatewayToolResult>;
+      result: Promise<WorkerGatewayToolInvokeResult>;
     }
   >();
   let sequential: Promise<unknown> = Promise.resolve();
@@ -65,35 +89,104 @@ export function createWorkerGatewayToolRuntime(params: {
         throw new Error("Worker tools have not been prepared");
       }
       if (toolsAllow === undefined) {
-        return [...handles.values()].map((tool) => tool.name);
+        return [...handles.values()].filter(isAgentToolExecutionAvailable).map((tool) => tool.name);
       }
-      const allowed = new Set(
-        applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
+      const admitted = applyEmbeddedToolEntryCap(
+        [...handles],
+        toolsAllow,
+        ([, tool]) => tool,
+        ([id], tool): [string, AnyAgentTool] => [id, tool],
+        { toolMeta: getPluginToolMeta },
       );
+      additionalInheritedToolNames = applyEmbeddedAttemptToolsAllow(
+        additionalInheritedToolNames.map((name) => ({ name })),
+        toolsAllow,
+      ).map((tool) => tool.name);
+      // Prompt-hook restrictions gate execution and keep the session's definitions; a
+      // refused tool answers at the Gateway, never at the placement.
+      const allowedById = new Map(admitted);
       for (const [id, tool] of handles) {
-        if (!allowed.has(tool.name)) {
-          handles.delete(id);
+        const allowed = allowedById.get(id);
+        if (allowed) {
+          handles.set(id, allowed);
+        } else {
+          // Refuse whatever the handle was: an unavailable tool can still run part of its work.
+          const refused = markAgentToolExecutionUnavailable(
+            copyAgentToolMetadata(
+              tool,
+              gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+              ),
+            ),
+          );
+          // The refusal answers at the Gateway, whatever the tool's own placement.
+          bindAgentToolExecutionLocation(refused, { kind: "gateway" });
+          handles.set(id, refused);
         }
       }
-      preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
+      for (const tool of preparedSurface.tools) {
+        if (!allowedById.has(tool.id)) {
+          tool.execution = "gateway";
+        }
+      }
       modelTools = undefined;
-      return [...allowed];
+      return [
+        ...new Set(
+          admitted
+            .filter(([, tool]) => isAgentToolExecutionAvailable(tool))
+            .map(([, tool]) => tool.name),
+        ),
+      ];
+    },
+    getInheritedToolNames(authorized) {
+      assertCurrent();
+      return [
+        ...Array.from(issuedTools?.values() ?? [])
+          .filter((tool) => authorized(tool.name) && isAgentToolExecutionAvailable(tool))
+          .flatMap(toolPolicyNames),
+        ...additionalInheritedToolNames,
+      ];
+    },
+    isToolCallable(name) {
+      assertCurrent();
+      return [...(issuedTools?.values() ?? [])].some(
+        (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+      );
+    },
+    recordPlacementToolPolicyDenial(toolId, toolCallId) {
+      const tool = issuedTools?.get(toolId);
+      if (tool && getAgentToolExecutionLocation(tool).kind === "placement") {
+        recordGenericToolActionDecision(tool, toolCallId, "denied");
+      }
     },
     async getSurface(identity) {
       assertCurrent();
       const surface = await (prepared ??= params
         .prepare(identity)
-        .then(({ tools, policy, presentation }) => {
+        .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
           const handles = new Map<string, AnyAgentTool>();
+          const supportsRank = identity.protocolFeatures.includes(
+            WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
+          );
           const catalog = {
             generation,
             policy,
             presentation,
             tools: tools.map((tool, index) => {
               const location = getAgentToolExecutionLocation(tool);
-              const plugin = getPluginToolMeta(tool);
-              const id = String(index);
+              const metadata = getPluginToolMeta(tool);
+              const plugin = metadata && structuredClone(metadata);
+              if (plugin && !supportsRank) {
+                delete plugin.alwaysLoadedRank;
+              }
+              // Local MCP handles also cross the node supervisor. Keep them distinct
+              // across turns on a retained worker even when catalog indices repeat.
+              const id =
+                location.kind === "placement" && plugin?.mcp?.node
+                  ? `${generation}:${index}`
+                  : String(index);
               handles.set(id, tool);
               return {
                 id,
@@ -101,7 +194,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 plugin: plugin
                   ? Value.Clean(
                       WorkerToolSurfaceSchema.properties.tools.items.properties.plugin,
-                      structuredClone(plugin),
+                      plugin,
                     )
                   : undefined,
                 ...(location.kind === "gateway" && location.replay
@@ -113,7 +206,7 @@ export function createWorkerGatewayToolRuntime(params: {
                 definition: {
                   ...projectAgentToolDefinition(tool),
                   outputSchema: tool.outputSchema,
-                  catalogMode: tool.catalogMode,
+                  catalogMode: tool.catalogMode === "direct-only" ? "direct-only" : undefined,
                 },
               };
             }),
@@ -123,9 +216,16 @@ export function createWorkerGatewayToolRuntime(params: {
           }
           issuedTools = handles;
           preparedSurface = catalog;
+          additionalInheritedToolNames = names;
           return catalog;
         }));
       assertCurrent();
+      if (
+        surface.policy.execDefaults &&
+        !identity.protocolFeatures.includes(WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE)
+      ) {
+        throw new Error("Configured exec defaults require an updated worker");
+      }
       return surface;
     },
     async getPromptProjection(identity) {
@@ -141,12 +241,16 @@ export function createWorkerGatewayToolRuntime(params: {
         try {
           const execute: AnyAgentTool["execute"] = () =>
             Promise.reject(new Error("Schema projection cannot execute tools"));
-          const tools = surface.tools.map(({ definition, plugin }) => {
+          const tools = surface.tools.map(({ id, definition, plugin }) => {
             const tool: AnyAgentTool = Object.assign({ execute }, definition);
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            return tool;
+            // A refused handle stays listed but must not read as granted in the directory.
+            const handle = issuedTools?.get(id);
+            return handle && !isAgentToolExecutionAvailable(handle)
+              ? markAgentToolExecutionUnavailable(tool)
+              : tool;
           });
           const projected = runtime
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
@@ -158,6 +262,10 @@ export function createWorkerGatewayToolRuntime(params: {
               parameters,
             })),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
+            // Render before cleanup disposes the catalog.
+            runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
+              ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)
+              : undefined,
           };
         } finally {
           runtime.cleanup();
@@ -165,7 +273,7 @@ export function createWorkerGatewayToolRuntime(params: {
       }
       return modelTools;
     },
-    async invoke(_identity, request, sink, connectionSignal) {
+    async invoke(identity, request, sink, connectionSignal) {
       // Admission issues handles; cancellation must see the call before its first yield.
       assertCurrent();
       const tool = issuedTools?.get(request.toolId);
@@ -174,7 +282,12 @@ export function createWorkerGatewayToolRuntime(params: {
         throw new Error("Worker tool handle is unavailable");
       }
       if (!Value.Check(tool.parameters, request.arguments)) {
-        throw new Error("Worker tool arguments are invalid");
+        const errors = formatToolArgumentErrors(
+          Value.Errors(tool.parameters, request.arguments),
+          request.arguments,
+          tool.parameters,
+        );
+        throw new Error(`Worker tool arguments are invalid:\n${errors}`);
       }
       const digest = JSON.stringify([request.toolId, request.arguments]);
       const prior = calls.get(request.toolCallId);
@@ -200,9 +313,17 @@ export function createWorkerGatewayToolRuntime(params: {
       let seq = 0;
       const execute = async () => {
         assertCurrent(callSignal);
+        const includeMcp =
+          getPluginToolMeta(tool)?.mcp &&
+          identity.protocolFeatures.includes(WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE);
+        let result: Awaited<ReturnType<AnyAgentTool["execute"]>>;
+        let refusal: ReturnType<typeof readToolExecutionRefusal>;
         try {
-          return bounded(
-            await tool.execute(request.toolCallId, request.arguments, callSignal, (update) => {
+          result = await tool.execute(
+            request.toolCallId,
+            request.arguments,
+            callSignal,
+            (update) => {
               assertCurrent(callSignal);
               const frame: WorkerGatewayToolUpdateFrame = {
                 type: "event",
@@ -223,18 +344,25 @@ export function createWorkerGatewayToolRuntime(params: {
                   }
                 }
               }
-            }),
+            },
           );
+          refusal = readToolExecutionRefusal(result);
         } catch (error) {
-          return workerSessionToolErrorResult(error);
-        } finally {
-          assertCurrent();
+          result = workerSessionToolErrorResult(error);
+          refusal = readToolExecutionRefusal(error);
         }
+        if (!includeMcp) {
+          return bounded(result);
+        }
+        if (refusal?.kind === "blocked" || refusal?.kind === "gated") {
+          return boundWorkerMcpRefusal(result, refusal.reason);
+        }
+        return bounded(result, consumeMcpCodeModeGuestResult(result));
       };
       const predecessor =
         tool.executionMode === "parallel"
           ? sequential
-          : Promise.allSettled([...calls.values()].map((call) => call.result));
+          : Promise.allSettled(Array.from(calls.values(), (call) => call.result));
       const result = predecessor.then(execute);
       if (tool.executionMode !== "parallel") {
         sequential = result.catch(() => undefined);
@@ -262,7 +390,7 @@ export function createWorkerGatewayToolRuntime(params: {
     },
     async close() {
       lifetime.abort(new Error("Worker tool surface closed"));
-      await Promise.allSettled([...calls.values()].map((call) => call.result));
+      await Promise.allSettled(Array.from(calls.values(), (call) => call.result));
     },
   };
 }

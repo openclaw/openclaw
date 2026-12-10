@@ -1,27 +1,13 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type {
-  ButtonInteraction,
-  ChannelSelectMenuInteraction,
-  MentionableSelectMenuInteraction,
-  ModalInteraction,
-  RoleSelectMenuInteraction,
-  StringSelectMenuInteraction,
-  UserSelectMenuInteraction,
-} from "../internal/discord.js";
+import type { BaseComponentInteraction, ModalInteraction } from "../internal/discord.js";
 import type { DiscordGuildEntryResolved } from "./allow-list.js";
 import type { formatDiscordUserTag } from "./format.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
 
 export type DiscordUser = Parameters<typeof formatDiscordUserTag>[0];
 
-export type AgentComponentMessageInteraction =
-  | ButtonInteraction
-  | StringSelectMenuInteraction
-  | RoleSelectMenuInteraction
-  | UserSelectMenuInteraction
-  | MentionableSelectMenuInteraction
-  | ChannelSelectMenuInteraction;
+export type AgentComponentMessageInteraction = BaseComponentInteraction;
 
 export type AgentComponentInteraction = AgentComponentMessageInteraction | ModalInteraction;
 
@@ -43,7 +29,8 @@ export type AgentComponentContext = {
   accountId: string;
   discordConfig?: DiscordAccountConfig;
   runtime?: import("openclaw/plugin-sdk/runtime-env").RuntimeEnv;
-  channelRuntime?: PluginRuntime["channel"];
+  channelRuntime: Pick<PluginRuntime["channel"], "inbound"> &
+    Partial<Pick<PluginRuntime["channel"], "reply">>;
   token?: string;
   guildEntries?: Record<string, DiscordGuildEntryResolved>;
   allowFrom?: string[];

@@ -10,6 +10,7 @@ import {
   forkSessionEntryFromParentTargetWithPatch,
   prepareSessionForkTranscript,
 } from "../../config/sessions/session-accessor.sqlite-parent-session.js";
+import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import type { ParentForkEntryPatch } from "../../config/sessions/session-parent-fork.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -28,15 +29,12 @@ type ParentForkDecisionParams = {
   storePath?: string;
 };
 
-type ForkSessionFromParentParams = {
-  maxTokens?: number;
+type ForkSessionFromParentParams = ParentForkDecisionParams & {
   parentSessionKey: string;
-  parentEntry: SessionEntry;
   agentId: string;
   commitGuard?: () => void;
-  config?: OpenClawConfig;
   sessionKey: string;
-  storePath?: string;
+  targetSessionId?: string;
   forkFrom?: "last-completed";
 
   /** Cross-agent forks land the child transcript in the target agent's store. */
@@ -45,16 +43,16 @@ type ForkSessionFromParentParams = {
 
 type ForkSessionEntryFromParentParams = Omit<ForkSessionFromParentParams, "parentEntry"> &
   Pick<ForkSessionEntryFromParentTargetParams, "fallbackEntry"> & {
-    entryPatch?: ParentForkEntryPatch;
+    entryPatch?: ParentForkEntryPatch & {
+      forked?: Pick<SessionEntryWithForkRequesterInput, "forkRequesterUserEntryId">;
+    };
     parentStoreKeys?: readonly string[];
     sessionStoreKeys?: readonly string[];
   };
 
-function resolveParentForkStorePath(params: {
-  agentId?: string;
-  config?: OpenClawConfig;
-  storePath?: string;
-}): string {
+function resolveParentForkStorePath(
+  params: Pick<ParentForkDecisionParams, "agentId" | "config" | "storePath">,
+): string {
   return (
     params.storePath ??
     resolveSessionStorePathCore(params.config?.session?.store, { agentId: params.agentId })
@@ -72,51 +70,54 @@ export async function resolveParentForkDecision(
   });
 }
 
-export async function forkSessionFromParent(
-  params: ForkSessionFromParentParams,
-): Promise<{ sessionId: string; sessionFile: string } | null> {
+function resolveParentForkParams(params: ForkSessionFromParentParams) {
   // Keep direct callers fail-closed even if they skipped the normal decision step.
   assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  const storePath = resolveParentForkStorePath(params);
-  const fork = await forkSessionFromParentTranscript({
+  return {
     agentId: params.agentId,
     ...(params.commitGuard ? { commitGuard: params.commitGuard } : {}),
     parentEntry: params.parentEntry,
     parentSessionKey: params.parentSessionKey,
     sessionKey: params.sessionKey,
-    storePath,
-    ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
-    ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),
-  });
-  return fork.status === "created" ? fork.transcript : null;
-}
-
-export async function prepareSessionForkFromParent(params: ForkSessionFromParentParams) {
-  assertModelSelectionUnlocked(params.parentEntry, MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
-  return await prepareSessionForkTranscript({
-    agentId: params.agentId,
-    ...(params.commitGuard ? { commitGuard: params.commitGuard } : {}),
-    enforceTokenLimit: true,
-    ...(params.maxTokens ? { maxTokens: params.maxTokens } : {}),
-    parentEntry: params.parentEntry,
-    parentSessionKey: params.parentSessionKey,
-    sessionKey: params.sessionKey,
+    targetSessionId: params.targetSessionId,
     storePath: resolveParentForkStorePath(params),
     ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
     ...(params.targetStorePath ? { targetStorePath: params.targetStorePath } : {}),
+  };
+}
+
+export async function forkSessionFromParent(
+  params: ForkSessionFromParentParams,
+): Promise<{ sessionId: string; sessionFile: string } | null> {
+  const fork = await forkSessionFromParentTranscript(resolveParentForkParams(params));
+  return fork.status === "created" ? fork.transcript : null;
+}
+
+export type SessionForkAdmission =
+  | { enforceTokenLimit: false }
+  | { enforceTokenLimit: true; maxTokens?: number };
+
+export async function prepareSessionForkFromParent(
+  params: ForkSessionFromParentParams & SessionForkAdmission,
+) {
+  return await prepareSessionForkTranscript({
+    ...resolveParentForkParams(params),
+    enforceTokenLimit: params.enforceTokenLimit,
+    ...(params.enforceTokenLimit ? { maxTokens: params.maxTokens } : {}),
   });
 }
 
-function normalizeForkTarget(params: { canonicalKey: string; storeKeys?: readonly string[] }): {
+function normalizeForkTarget(
+  canonicalKey: string,
+  storeKeys?: readonly string[],
+): {
   canonicalKey: string;
   storeKeys: string[];
 } {
   return {
-    canonicalKey: params.canonicalKey,
+    canonicalKey,
     storeKeys: [
-      ...new Set(
-        [params.canonicalKey, ...(params.storeKeys ?? [])].map((key) => key.trim()).filter(Boolean),
-      ),
+      ...new Set([canonicalKey, ...(storeKeys ?? [])].map((key) => key.trim()).filter(Boolean)),
     ],
   };
 }
@@ -134,14 +135,8 @@ export async function forkSessionEntryFromParent(
       agentId: params.agentId,
       commitGuard: params.commitGuard,
       fallbackEntry: params.fallbackEntry,
-      parentTarget: normalizeForkTarget({
-        canonicalKey: params.parentSessionKey,
-        storeKeys: params.parentStoreKeys,
-      }),
-      sessionTarget: normalizeForkTarget({
-        canonicalKey: params.sessionKey,
-        storeKeys: params.sessionStoreKeys,
-      }),
+      parentTarget: normalizeForkTarget(params.parentSessionKey, params.parentStoreKeys),
+      sessionTarget: normalizeForkTarget(params.sessionKey, params.sessionStoreKeys),
       storePath,
     },
     params.entryPatch,

@@ -11,7 +11,6 @@ import {
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { getSelfIdentity, getSenderIdentity } from "./identity.js";
-import { requireWhatsAppInboundAdmission } from "./inbound/admission.js";
 import { resolveWhatsAppGroupConversationId } from "./inbound/group-conversation.js";
 import type { AdmittedWebInboundMessage } from "./inbound/types.js";
 import { getWhatsAppRuntime } from "./runtime.js";
@@ -19,12 +18,19 @@ import { isSelfChatMode } from "./targets-runtime.js";
 
 type ResolvedWhatsAppInboundPolicy = ReturnType<typeof resolveWhatsAppInboundPolicy>;
 
+// Brazilian mobiles gained a ninth digit (+55, area code, 9, eight digits), but WhatsApp still
+// identifies many older accounts by the eight-digit form. Mobile numbers began with 6-9 before
+// the change and landlines never do, so dropping that 9 cannot match a different line.
+const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
+
 function normalizeWhatsAppIngressPhone(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
   }
-  return normalizeE164(trimmed);
+  const e164 = normalizeE164(trimmed);
+  const brazilMobile = BRAZIL_NINTH_DIGIT_MOBILE_RE.exec(e164);
+  return brazilMobile ? `+55${brazilMobile[1]}${brazilMobile[2]}` : e164;
 }
 
 export function resolveWhatsAppInboundPolicy(params: {
@@ -40,14 +46,9 @@ export function resolveWhatsAppInboundPolicy(params: {
   const dmPolicy = account.dmPolicy ?? "pairing";
   const dmAllowFrom =
     configuredAllowFrom.length > 0 ? configuredAllowFrom : params.selfE164 ? [params.selfE164] : [];
-  const configuredGroupAllowFrom =
-    Array.isArray(account.groupAllowFrom) && account.groupAllowFrom.length > 0
-      ? account.groupAllowFrom
-      : undefined;
-  const groupAllowFrom =
-    configuredGroupAllowFrom ??
-    (configuredAllowFrom.length > 0 ? configuredAllowFrom : undefined) ??
-    [];
+  const groupAllowFrom = account.groupAllowFrom?.length
+    ? account.groupAllowFrom
+    : configuredAllowFrom;
   const defaultGroupPolicy = resolveDefaultGroupPolicy(params.cfg);
   const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
     providerConfigPresent: params.cfg.channels?.whatsapp !== undefined,
@@ -57,8 +58,7 @@ export function resolveWhatsAppInboundPolicy(params: {
   const resolvedGroupCfg: OpenClawConfig = {
     channels: { whatsapp: { groupPolicy, groups: account.groups } },
   };
-  const isSamePhone = (value?: string | null) =>
-    typeof value === "string" && typeof params.selfE164 === "string" && value === params.selfE164;
+  const isSamePhone = (value?: string | null) => value != null && value === params.selfE164;
   return {
     account,
     dmPolicy,
@@ -99,7 +99,9 @@ export async function resolveWhatsAppIngressAccess(params: {
     accountId: params.policy.account.accountId,
     identity: {
       key: "whatsapp-sender-phone",
-      kind: "phone",
+      // Baileys reads the sender from WhatsApp's authenticated stanza metadata (Noise-pinned
+      // linked-device session), never from message text or display names.
+      authentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
       entryIdPrefix: "whatsapp-entry",
@@ -138,7 +140,7 @@ export async function resolveWhatsAppCommandAuthorized(params: {
   authDir?: string;
 }): Promise<boolean> {
   const self = getSelfIdentity(params.msg, params.authDir);
-  const admission = requireWhatsAppInboundAdmission(params.msg);
+  const admission = params.msg.admission;
   const policy =
     params.policy ??
     resolveWhatsAppInboundPolicy({

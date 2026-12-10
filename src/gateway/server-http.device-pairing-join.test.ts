@@ -1,16 +1,28 @@
-// Real Gateway lifecycle proof for admin mint -> public single-use join exchange.
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import type { WebSocket } from "ws";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { getPairedDevice } from "../infra/device-pairing.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { decodePairingSetupCode } from "../pairing/setup-code.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import * as workerContext from "../state/openclaw-state-worker-context.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
+import { createHooksConfig } from "./hooks-test-helpers.js";
+import { createTestGatewayServer, AUTH_TOKEN } from "./server-http.test-harness.js";
+import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
+import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import {
-  connectReq,
+  connectOk,
   createGatewaySuiteHarness,
   installGatewayTestHooks,
   rpcReq,
@@ -19,10 +31,9 @@ import {
 
 installGatewayTestHooks({ scope: "suite" });
 
-type JoinSetupResult = {
-  setupCode: string;
-  joinUrl: string;
-};
+type JoinSetupResult = { setupCode: string; joinUrl: string };
+type NodeAuth = { bootstrapToken?: string; deviceToken?: string };
+const opaqueNotFound = { error: "not_found" };
 
 let harness: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
 let adminSocket: WebSocket;
@@ -31,21 +42,11 @@ beforeAll(async () => {
   testState.gatewayAuth = {
     mode: "token",
     token: "secret",
-    rateLimit: {
-      maxAttempts: 2,
-      windowMs: 60_000,
-      lockoutMs: 60_000,
-    },
+    rateLimit: { maxAttempts: 2, windowMs: 60_000, lockoutMs: 60_000 },
   };
   harness = await createGatewaySuiteHarness();
   adminSocket = await harness.openWs();
-  const connected = await connectReq(adminSocket, {
-    token: "secret",
-    scopes: ["operator.admin"],
-  });
-  if (!connected.ok) {
-    throw new Error(`admin test client failed to connect: ${JSON.stringify(connected.error)}`);
-  }
+  await connectOk(adminSocket, { token: "secret", scopes: ["operator.admin"] });
 });
 
 afterAll(async () => {
@@ -66,192 +67,258 @@ async function mintJoinUrl(contextPath = ""): Promise<JoinSetupResult> {
   return response.payload;
 }
 
-function shortcodeFromUrl(joinUrl: string): string {
-  return new URL(joinUrl).pathname.split("/").at(-1) ?? "";
-}
+const shortcodeFromUrl = (joinUrl: string) => new URL(joinUrl).pathname.split("/").at(-1) ?? "";
 
-async function readJson(response: Response): Promise<unknown> {
-  return JSON.parse(await response.text()) as unknown;
-}
-
-describe("Gateway device join route", () => {
-  it("keeps the code-less /j route claimed by the join handler", async () => {
-    // One miss only: a second recorded failure would trip the suite's
-    // maxAttempts=2 limiter before the next test's successful reset.
-    const response = await fetch(`http://127.0.0.1:${harness.port}/j`);
-    expect(response.status).toBe(404);
-    expect(await readJson(response)).toEqual({ error: "not_found" });
-  });
-
-  it("mints by RPC and redeems by HTTP without caller-thread join-code SQL", async () => {
-    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-    const exec = vi.spyOn(DatabaseSync.prototype, "exec");
-    try {
-      const setup = await mintJoinUrl();
-      const response = await fetch(setup.joinUrl);
-      expect(response.status).toBe(200);
-      expect(await readJson(response)).toEqual(decodePairingSetupCode(setup.setupCode));
-      const joinCodeSql = [...prepare.mock.calls, ...exec.mock.calls].filter(([sql]) =>
-        /\bdevice_pairing_join_codes\b/u.test(sql),
-      );
-      expect(joinCodeSql).toEqual([]);
-    } finally {
-      prepare.mockRestore();
-      exec.mockRestore();
+function accessJoinCode(
+  joinUrl: string,
+  values?: { shortcode?: string; expires_at_ms?: number; payload_json?: string | null },
+) {
+  return runOpenClawStateWriteTransaction(({ db }) => {
+    const table = "device_pairing_join_codes";
+    const codes = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, typeof table>>(db);
+    const shortcode = shortcodeFromUrl(joinUrl);
+    if (values) {
+      const update = codes.updateTable(table).set(values).where("shortcode", "=", shortcode);
+      return executeSqliteQuerySync(db, update).rows;
     }
+    const read = codes.selectFrom(table).select("shortcode").where("shortcode", "=", shortcode);
+    return executeSqliteQuerySync(db, read).rows;
   });
+}
 
-  it("routes advertised context paths when the shortcode begins with j", async () => {
-    const setup = await mintJoinUrl("/public-gateway");
+async function expectJoined({ joinUrl, setupCode }: JoinSetupResult) {
+  const response = await fetch(joinUrl);
+  expect(Buffer.from(shortcodeFromUrl(joinUrl), "base64url").byteLength).toBeGreaterThanOrEqual(16);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("application/json");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  const payload = decodePairingSetupCode(setupCode);
+  expect(await response.text()).toBe(JSON.stringify(payload));
+  return payload;
+}
+
+async function expectConcurrent(url: string, statuses: number[], bodies: Record<number, unknown>) {
+  const responses = await Promise.all(statuses.map(() => fetch(url)));
+  expect(responses.map(({ status }) => status).toSorted((a, b) => a - b)).toEqual(statuses);
+  for (const response of responses) {
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe(JSON.stringify(bodies[response.status]));
+  }
+}
+
+it("leaves mapped hooks and plugin paths containing j outside the join budget", async () => {
+  const scheduler = createTestGatewayScheduler("fake-timers");
+  const joinRateLimiter = createGatewayAuthRateLimiter(
+    { maxAttempts: 2, exemptLoopback: false, pruneIntervalMs: 0 },
+    { scheduler },
+  );
+  const dispatchWakeHook = vi.fn(() => ({ eventOutcome: "queued" as const }));
+  const hooksConfig = createHooksConfig();
+  hooksConfig.mappings = [
+    {
+      id: "join-route-hook",
+      matchPath: "j",
+      action: "wake",
+      textTemplate: "Join route regression: {{payload.subject}}",
+      wakeMode: "next-heartbeat",
+    },
+  ];
+  const log = createSubsystemLogger("test/join-route");
+  const registry = createEmptyPluginRegistry();
+  registry.httpRoutes.push({
+    pluginId: "join-route-fixture",
+    source: "test",
+    path: "/demo",
+    match: "prefix",
+    auth: "plugin",
+    handler: (_req, res) => {
+      res.end("plugin route");
+      return true;
+    },
+  });
+  const server = createTestGatewayServer({
+    resolvedAuth: AUTH_TOKEN,
+    overrides: {
+      controlUiBasePath: "/proxy/j/app",
+      getRuntimeConfig: () => ({
+        plugins: {
+          entries: { "device-pair": { config: { publicUrl: "wss://join.example/configured" } } },
+        },
+      }),
+      joinRateLimiter,
+      handleHooksRequest: createHooksRequestHandler({
+        scheduler,
+        getHooksConfig: () => hooksConfig,
+        bindHost: "127.0.0.1",
+        port: 18789,
+        logHooks: log,
+        dispatchWakeHook,
+        dispatchAgentHook: () => {
+          throw new Error("Unexpected agent hook");
+        },
+      }),
+      handlePluginRequest: createGatewayPluginRequestHandler({ registry, log }),
+      shouldEnforcePluginGatewayAuth: () => false,
+    },
+  });
+  onTestFinished(async () => {
+    await closeHttpServer(server);
+    joinRateLimiter.dispose();
+  });
+  const origin = await listenLoopback(server);
+  const setup = await mintJoinUrl();
+  const hook = await fetch(`${origin}/hooks/j`, {
+    method: "POST",
+    headers: { authorization: "Bearer hook-secret", "content-type": "application/json" },
+    body: JSON.stringify({ subject: "hook reached" }),
+  });
+  expect
+    .soft([hook.status, await hook.text()])
+    .toEqual([200, JSON.stringify({ ok: true, mode: "next-heartbeat", eventOutcome: "queued" })]);
+  expect.soft(dispatchWakeHook).toHaveBeenCalledWith(
+    expect.objectContaining({
+      text: "Join route regression: hook reached",
+      mode: "next-heartbeat",
+    }),
+    "main",
+    expect.any(Function),
+  );
+  for (const path of [
+    "/demo/ok",
+    "/demo/j",
+    "/demo/j/bar",
+    "/demo/assets/j/app.js",
+    `/demo/j/${shortcodeFromUrl(setup.joinUrl)}`,
+  ]) {
+    const response = await fetch(`${origin}${path}`);
+    expect.soft([response.status, await response.text()], path).toEqual([200, "plugin route"]);
+  }
+  await expectJoined(setup);
+  for (const [path, status] of [
+    ["/proxy/j/app/j", 404],
+    [`/configured/j/${"z".repeat(22)}`, 404],
+    [`/j/${"z".repeat(22)}`, 429],
+  ] as const) {
+    const response = await fetch(`${origin}${path}`);
+    expect([response.status, await response.json()], path).toEqual([
+      status,
+      status === 404 ? opaqueNotFound : { error: "rate_limited" },
+    ]);
+  }
+});
+
+it("keeps the code-less /j route claimed by the join handler", async () => {
+  // One miss only: a second recorded failure would trip the suite's
+  // maxAttempts=2 limiter before the next test's successful reset.
+  const response = await fetch(`http://127.0.0.1:${harness.port}/j`);
+  expect([response.status, await response.json()]).toEqual([404, opaqueNotFound]);
+});
+
+it("mints by RPC and redeems by HTTP without caller-thread join-code SQL", async () => {
+  const statements = (["prepare", "exec"] as const).map((method) =>
+    vi.spyOn(DatabaseSync.prototype, method),
+  );
+  onTestFinished(() => statements.forEach((spy) => spy.mockRestore()));
+  await expectJoined(await mintJoinUrl());
+  const joinCodeSql = statements
+    .flatMap((spy) => spy.mock.calls)
+    .filter(([sql]) => /\bdevice_pairing_join_codes\b/u.test(sql));
+  expect(joinCodeSql).toEqual([]);
+});
+
+it.each(["/public-gateway", "/proxy/j/app"])(
+  "routes advertised context %s when the shortcode begins with j",
+  async (contextPath) => {
+    const setup = await mintJoinUrl(contextPath);
+    const bare = await fetch(`http://127.0.0.1:${harness.port}${contextPath}/j`);
+    expect([bare.status, await bare.json()]).toEqual([404, opaqueNotFound]);
     const originalShortcode = shortcodeFromUrl(setup.joinUrl);
     const jPrefixedShortcode = `j${"a".repeat(21)}`;
-    runOpenClawStateWriteTransaction(({ db }) => {
-      executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "device_pairing_join_codes">>(db)
-          .updateTable("device_pairing_join_codes")
-          .set({ shortcode: jPrefixedShortcode })
-          .where("shortcode", "=", originalShortcode),
-      );
-    });
+    accessJoinCode(setup.joinUrl, { shortcode: jPrefixedShortcode });
     const joinUrl = new URL(setup.joinUrl);
     joinUrl.pathname = joinUrl.pathname.replace(originalShortcode, jPrefixedShortcode);
 
-    const response = await fetch(joinUrl);
+    await expectJoined({ ...setup, joinUrl: joinUrl.href });
+  },
+);
 
-    expect(response.status).toBe(200);
-    expect(await readJson(response)).toEqual(decodePairingSetupCode(setup.setupCode));
-  });
+it("approves the joined node's initial surface but gates a later manifest escalation", async () => {
+  const payload = await expectJoined(await mintJoinUrl());
+  const commands = ["system.run"];
+  const loaded = loadDeviceIdentity("join-code-node-surface");
+  const connectNode = async (auth: NodeAuth, requested: string[]) => {
+    const socket = await harness.openWs();
+    await connectOk(socket, {
+      skipDefaultAuth: true,
+      role: "node",
+      scopes: [],
+      client: {
+        id: GATEWAY_CLIENT_NAMES.NODE_HOST,
+        version: "1.0.0",
+        platform: "macos",
+        deviceFamily: "Mac",
+        mode: GATEWAY_CLIENT_MODES.NODE,
+      },
+      deviceIdentityPath: loaded.identityPath,
+      ...auth,
+      commands: requested,
+    });
+    socket.close();
+  };
+  await connectNode({ bootstrapToken: payload.bootstrapToken }, commands);
 
-  it("approves the joined node's initial surface but gates a later manifest escalation", async () => {
+  const paired = await getPairedDevice(loaded.identity.deviceId);
+  expect(paired).toMatchObject({ approvedVia: "bootstrap", nodeSurface: { commands } });
+  expect(paired?.pendingNodeSurface).toBeUndefined();
+
+  await connectNode({ deviceToken: paired?.tokens?.node?.token }, ["system.run", "system.which"]);
+
+  const escalated = await getPairedDevice(loaded.identity.deviceId);
+  expect(escalated?.nodeSurface?.commands).toEqual(["system.run"]);
+  expect(escalated?.pendingNodeSurface?.commands).toEqual(["system.run", "system.which"]);
+});
+
+it("burns once and malformed payloads, expires opaquely, and serializes concurrent misses", async () => {
+  for (const [index, values] of [
+    { expires_at_ms: 0 },
+    { payload_json: "{malformed" },
+    { payload_json: null },
+  ].entries()) {
+    if (index > 0) {
+      await expectJoined(await mintJoinUrl("/public-gateway"));
+    }
     const setup = await mintJoinUrl();
-    const joined = await fetch(setup.joinUrl);
-    expect(joined.status).toBe(200);
-    const payload = (await readJson(joined)) as ReturnType<typeof decodePairingSetupCode>;
-    const loaded = loadDeviceIdentity("join-code-node-surface");
-    const client = {
-      id: GATEWAY_CLIENT_NAMES.NODE_HOST,
-      version: "1.0.0",
-      platform: "macos",
-      deviceFamily: "Mac",
-      mode: GATEWAY_CLIENT_MODES.NODE,
-    };
+    accessJoinCode(setup.joinUrl, values);
+    const response = await fetch(setup.joinUrl);
+    expect([response.status, await response.text()]).toEqual([404, JSON.stringify(opaqueNotFound)]);
+    expect(accessJoinCode(setup.joinUrl)).toEqual([]);
+  }
 
-    const firstNode = await harness.openWs();
-    const first = await connectReq(firstNode, {
-      skipDefaultAuth: true,
-      bootstrapToken: payload.bootstrapToken,
-      role: "node",
-      scopes: [],
-      client,
-      deviceIdentityPath: loaded.identityPath,
-      commands: ["system.run"],
-    });
-    expect(first.ok).toBe(true);
-    firstNode.close();
-
-    const paired = await getPairedDevice(loaded.identity.deviceId);
-    expect(paired).toMatchObject({
-      approvedVia: "bootstrap",
-      nodeSurface: { commands: ["system.run"] },
-    });
-    expect(paired?.pendingNodeSurface).toBeUndefined();
-
-    const secondNode = await harness.openWs();
-    const second = await connectReq(secondNode, {
-      skipDefaultAuth: true,
-      deviceToken: paired?.tokens?.node?.token,
-      role: "node",
-      scopes: [],
-      client,
-      deviceIdentityPath: loaded.identityPath,
-      commands: ["system.run", "system.which"],
-    });
-    expect(second.ok).toBe(true);
-    secondNode.close();
-
-    const escalated = await getPairedDevice(loaded.identity.deviceId);
-    expect(escalated?.nodeSurface?.commands).toEqual(["system.run"]);
-    expect(escalated?.pendingNodeSurface?.commands).toEqual(["system.run", "system.which"]);
+  const raced = await mintJoinUrl();
+  await expectConcurrent(raced.joinUrl, [200, 404], {
+    200: decodePairingSetupCode(raced.setupCode),
+    404: opaqueNotFound,
   });
 
-  it("burns once and malformed payloads, expires opaquely, and serializes concurrent misses", async () => {
-    const expired = await mintJoinUrl();
-    const expiredShortcode = shortcodeFromUrl(expired.joinUrl);
-    runOpenClawStateWriteTransaction(({ db }) => {
-      executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "device_pairing_join_codes">>(db)
-          .updateTable("device_pairing_join_codes")
-          .set({ expires_at_ms: 0 })
-          .where("shortcode", "=", expiredShortcode),
-      );
-    });
-
-    const expiredResponse = await fetch(expired.joinUrl);
-    expect(expiredResponse.status).toBe(404);
-    const opaqueNotFound = await readJson(expiredResponse);
-    expect(opaqueNotFound).toEqual({ error: "not_found" });
-
-    for (const payloadJson of ["{malformed", null]) {
-      const live = await mintJoinUrl("/public-gateway");
-      const shortcode = shortcodeFromUrl(live.joinUrl);
-      expect(Buffer.from(shortcode, "base64url").byteLength).toBeGreaterThanOrEqual(16);
-
-      const first = await fetch(live.joinUrl);
-      expect(first.status).toBe(200);
-      expect(first.headers.get("content-type")).toContain("application/json");
-      expect(first.headers.get("cache-control")).toBe("no-store");
-      expect(await readJson(first)).toEqual(decodePairingSetupCode(live.setupCode));
-
-      const malformed = await mintJoinUrl();
-      const malformedShortcode = shortcodeFromUrl(malformed.joinUrl);
-      runOpenClawStateWriteTransaction(({ db }) => {
-        executeSqliteQuerySync(
-          db,
-          getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "device_pairing_join_codes">>(db)
-            .updateTable("device_pairing_join_codes")
-            .set({ payload_json: payloadJson })
-            .where("shortcode", "=", malformedShortcode),
-        );
-      });
-      const malformedResponse = await fetch(malformed.joinUrl);
-      expect(malformedResponse.status).toBe(404);
-      expect(await readJson(malformedResponse)).toEqual(opaqueNotFound);
-      const malformedRows = runOpenClawStateWriteTransaction(({ db }) =>
-        executeSqliteQuerySync(
-          db,
-          getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "device_pairing_join_codes">>(db)
-            .selectFrom("device_pairing_join_codes")
-            .select("shortcode")
-            .where("shortcode", "=", malformedShortcode),
-        ),
-      );
-      expect(malformedRows.rows).toEqual([]);
-    }
-
-    const raced = await mintJoinUrl();
-    const racedResponses = await Promise.all([fetch(raced.joinUrl), fetch(raced.joinUrl)]);
-    expect(racedResponses.map((response) => response.status).toSorted((a, b) => a - b)).toEqual([
-      200, 404,
-    ]);
-    for (const response of racedResponses) {
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await readJson(response)).toEqual(
-        response.status === 200 ? decodePairingSetupCode(raced.setupCode) : opaqueNotFound,
-      );
-    }
-
-    const unknownUrl = `http://127.0.0.1:${harness.port}/j/${"z".repeat(22)}`;
-    const misses = await Promise.all(Array.from({ length: 3 }, () => fetch(unknownUrl)));
-    expect(misses.map((response) => response.status).toSorted((a, b) => a - b)).toEqual([
-      404, 429, 429,
-    ]);
-    for (const response of misses) {
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await readJson(response)).toEqual(
-        response.status === 404 ? opaqueNotFound : { error: "rate_limited" },
-      );
-    }
+  const unknownUrl = `http://127.0.0.1:${harness.port}/j/${"z".repeat(22)}`;
+  await expectConcurrent(unknownUrl, [404, 429, 429], {
+    404: opaqueNotFound,
+    429: { error: "rate_limited" },
   });
+
+  // Rate limiting keeps precedence even if capturing storage fails.
+  const blocked = await mintJoinUrl();
+  const capture = vi
+    .spyOn(workerContext, "captureOpenClawStateWorkerContext")
+    .mockImplementation(() => {
+      throw new Error("Synthetic storage failure");
+    });
+  onTestFinished(() => capture.mockRestore());
+  const response = await fetch(blocked.joinUrl);
+  expect([response.status, await response.text()]).toEqual([429, '{"error":"rate_limited"}']);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  capture.mockRestore();
+  expect(accessJoinCode(blocked.joinUrl)).toEqual([
+    { shortcode: shortcodeFromUrl(blocked.joinUrl) },
+  ]);
 });

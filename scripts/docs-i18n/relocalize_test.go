@@ -7,46 +7,18 @@ import (
 	"testing"
 )
 
-func TestPostprocessLocalizedDocsFixesStaleLinksAfterLaterPagesExist(t *testing.T) {
-	t.Parallel()
-
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
-	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
-	writeFile(t, filepath.Join(docsRoot, "gateway", "troubleshooting.md"), "# Troubleshooting\n")
-	writeFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "index.md"), stringsJoin(
-		"---",
-		"title: 网关",
-		"x-i18n:",
-		"  source_hash: test",
-		"---",
-		"",
-		"See [Troubleshooting](/gateway/troubleshooting).",
-	))
-	writeFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "troubleshooting.md"), stringsJoin(
-		"---",
-		"title: 故障排除",
-		"x-i18n:",
-		"  source_hash: test",
-		"---",
-		"",
-		"# 故障排除",
-	))
-
-	if err := postprocessLocalizedDocs(docsRoot, "zh-CN", []string{
-		filepath.Join(docsRoot, "zh-CN", "gateway", "index.md"),
-		filepath.Join(docsRoot, "zh-CN", "gateway", "troubleshooting.md"),
-	}); err != nil {
-		t.Fatalf("postprocessLocalizedDocs failed: %v", err)
+func TestPostprocessLocalizedDocsKeepsSourceOutlineForSectionLinks(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs.json"), "{}")
+	writeFile(t, filepath.Join(root, "tool-search.md"), "[Modes](#modes)\n\n## Modes\n\n~~~md\n## Example only\n~~~\n\n### Search\n")
+	page := filepath.Join(root, "zh-CN", "tool-search.md")
+	writeFile(t, page, "---\nx-i18n:\n  postprocess_version: locale-links-v1\n---\n\n[模式](#modes)\n\n## 模式\n\n### 搜索\n")
+	if err := postprocessLocalizedDocs(root, "zh-CN", []string{page}); err != nil {
+		t.Fatal(err)
 	}
-
-	got := mustReadFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "index.md"))
-	if !strings.Contains(got, "---\ntitle: 网关\nx-i18n:\n  source_hash: test\n  postprocess_version: "+localizedLinkPostprocessVersion+"\n---\n\n") {
-		t.Fatalf("front matter corrupted after rewrite:\n%s", got)
-	}
-	want := "See [Troubleshooting](/zh-CN/gateway/troubleshooting)."
-	if !containsLine(got, want) {
-		t.Fatalf("expected rewritten localized link %q in output:\n%s", want, got)
+	front, body := splitFrontMatter(mustReadFile(t, page))
+	if !strings.Contains(front, "source_headings: [\"## Modes\",\"### Search\"]") || !strings.Contains(body, "[模式](#modes)") {
+		t.Fatalf("missing source outline or changed fragment:\n%s\n%s", front, body)
 	}
 }
 
@@ -123,6 +95,9 @@ func TestPostprocessLocalizedDocsRewritesPublishedPageLinksForEachLocale(t *test
 			}
 
 			got := mustReadFile(t, pagePath)
+			if !strings.Contains(got, "---\ntitle: "+tt.title+"\nx-i18n:\n  source_hash: test\n  postprocess_version: "+localizedLinkPostprocessVersion+"\n---\n\n") {
+				t.Fatalf("front matter corrupted after rewrite:\n%s", got)
+			}
 			expectedLinks := []string{
 				"See [Troubleshooting](" + tt.wantPrefix + "/gateway/troubleshooting).",
 				"See [Example provider](" + tt.wantPrefix + "/providers/example-provider).",

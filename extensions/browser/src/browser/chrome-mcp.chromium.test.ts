@@ -1,81 +1,216 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import type { BrowserContext, Page } from "playwright-core";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test-support.js";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { callTargetTool, resolveChromeMcpSnapshotRef } from "./chrome-mcp-routing.js";
+import * as fixture from "./chrome-mcp.chromium.test-support.js";
 import {
   clickChromeMcpCoords,
   clickChromeMcpElement,
-  closeChromeMcpSession,
   evaluateChromeMcpScript,
   listChromeMcpTabs,
   navigateChromeMcpPage,
   openChromeMcpTab,
   selectChromeMcpOption,
   takeChromeMcpSnapshot,
+  uploadChromeMcpFile,
 } from "./chrome-mcp.js";
-import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
-import { resolveBrowserConfig } from "./config.js";
-import { getPlaywrightCore } from "./playwright-core.runtime.js";
-import { registerBrowserAgentActRoutes } from "./routes/agent.act.js";
-import { registerBrowserAgentSnapshotRoutes } from "./routes/agent.snapshot.js";
-import { createBrowserRouteApp, createBrowserRouteResponse } from "./routes/test-helpers.js";
-import { createBrowserRouteContext, type BrowserServerState } from "./server-context.js";
+import {
+  buildAiSnapshotFromChromeMcpSnapshot,
+  flattenChromeMcpSnapshotToAriaResult,
+  type ChromeMcpSnapshotNode,
+} from "./chrome-mcp.snapshot.js";
+import { DEFAULT_UPLOAD_DIR } from "./paths.js";
+import { REDACTED_FIELD_VALUE } from "./sensitive-field-values.js";
 import { getFreePort } from "./test-port.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-function snapshotRef(root: ChromeMcpSnapshotNode, role: string, name: string): string {
-  const nodes = [root];
-  while (nodes.length) {
-    const node = nodes.pop()!;
-    if (node.role?.toLowerCase() === role && node.name === name && node.id) {
-      return node.id;
-    }
-    nodes.push(...(node.children ?? []));
-  }
-  throw new Error(`Snapshot has no ${role} named "${name}"`);
+async function act(routes: ReturnType<typeof fixture.mcpRoutes>, body: Record<string, unknown>) {
+  const response = await fixture.routePost(routes, "/act", body);
+  expect(response.statusCode, JSON.stringify(response.body)).toBe(200);
 }
 
-async function withMcpBrowser(
-  run: (fixture: {
-    profile: { cdpUrl: string; mcpCommand?: string };
-    profileName: string;
-    context: BrowserContext;
-    page: Page;
-  }) => Promise<void>,
-) {
-  const port = await getFreePort();
-  const profile = {
-    cdpUrl: `http://127.0.0.1:${port}`,
-    mcpCommand: process.env.OPENCLAW_BROWSER_MCP_TEST_COMMAND,
-  };
-  const profileName = "mcp-contract-proof";
-  const context = await getPlaywrightCore().chromium.launchPersistentContext(
-    path.join(tempDirs.make("openclaw-mcp-contract-"), "profile"),
-    {
-      headless: true,
-      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-      args: [`--remote-debugging-port=${port}`, "--site-per-process"],
-    },
+function snapshotRef(root: ChromeMcpSnapshotNode, role: string, name: string): string {
+  const node = flattenChromeMcpSnapshotToAriaResult(root).nodes.find(
+    (candidate) => candidate.role === role && candidate.name === name,
   );
-  try {
-    const page = context.pages()[0] ?? (await context.newPage());
-    await run({ profile, profileName, context, page });
-  } finally {
-    try {
-      await closeChromeMcpSession(profileName);
-    } finally {
-      await context.close();
-    }
+  if (!node?.ref) {
+    throw new Error(`Snapshot has no ${role} named "${name}"`);
   }
+  return node.ref;
 }
 
 describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
   "pinned Chrome MCP in Chromium",
   () => {
+    it("uploads supplied bytes through direct inputs and frame-owned choosers without changing path uploads", async () => {
+      await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
+      const directory = await fs.mkdtemp(path.join(DEFAULT_UPLOAD_DIR, "stream-proof-"));
+      onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+      const logPath = path.join(directory, "mcp.log");
+      const files = [
+        {
+          name: "notes-π.txt",
+          mimeType: "text/plain",
+          lastModified: 1700000000000,
+          bytes: Buffer.from("Controller-only UTF-8: π, 🦞\n"),
+        },
+        {
+          name: "data.bin",
+          mimeType: "application/octet-stream",
+          lastModified: 1700000001000,
+          bytes: Buffer.from(Array.from({ length: 4097 }, (_, i) => i % 256)),
+        },
+      ];
+      await fixture.withMcpBrowser(async ({ page, context, profile: baseProfile, profileName }) => {
+        const profile = {
+          mcpCommand: baseProfile.mcpCommand,
+          mcpArgs: ["--browserUrl", baseProfile.cdpUrl, "--logFile", logPath],
+        };
+        const sourcePaths = await Promise.all(
+          files.map(async (file) => {
+            const filePath = path.join(directory, file.name);
+            await fs.writeFile(filePath, file.bytes);
+            await fs.utimes(filePath, file.lastModified / 1000, file.lastModified / 1000);
+            return filePath;
+          }),
+        );
+        const expected = files.map(({ bytes, mimeType, ...metadata }) => ({
+          ...metadata,
+          type: mimeType,
+          size: bytes.length,
+          bytes: [...bytes],
+        }));
+        const port = await getFreePort();
+        const mainUrl = `http://127.0.0.1:${port}/upload`;
+        const frameUrl = `http://127.0.0.1:${port}/frame`;
+        await fixture.serveHtml(
+          context,
+          frameUrl,
+          `<!doctype html>
+          <input id="chosen" type="file" multiple hidden>
+          <button onclick="document.querySelector('#chosen').click()">Choose files</button>
+          <button onclick="document.querySelector('#chosen').value = ''; setTimeout(() => document.querySelector('#chosen').click(), 3200)">Choose delayed files</button>`,
+        );
+        await fixture.serveHtml(
+          context,
+          mainUrl,
+          `<!doctype html>
+          <input id="direct" type="file" multiple aria-label="Direct files">
+          <input id="single" type="file" aria-label="Single file">
+          <input id="decoy" type="file" multiple hidden>
+          <iframe src="${frameUrl}"></iframe>
+          <script>
+            for (const type of ['input', 'change']) {
+              document.querySelector('#direct').addEventListener(type, () => {
+                document.body.dataset.events = (document.body.dataset.events || '') + type + ',';
+              });
+            }
+          </script>`,
+        );
+        await page.goto(mainUrl);
+        await page.frameLocator("iframe").getByRole("button", { name: "Choose files" }).waitFor();
+        const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
+        const target = { profileName, profile, targetId: tab!.targetId, timeoutMs: 10_000 };
+        const root = await takeChromeMcpSnapshot(target);
+        const direct = snapshotRef(root, "button", "Direct files");
+        const single = snapshotRef(root, "button", "Single file");
+        const chooser = snapshotRef(root, "button", "Choose files");
+        const delayedChooser = snapshotRef(root, "button", "Choose delayed files");
+        const upload = (ref: string, args: Record<string, unknown>) =>
+          callTargetTool(target, "upload_file", (session) => ({
+            uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
+            ...args,
+          }));
+        const uploadFiles = (ref: string, filePaths: string[]) =>
+          uploadChromeMcpFile({ ...target, uid: ref, filePaths });
+        const readFiles = async (input: import("playwright-core").Locator) =>
+          input.evaluate(async (element) => {
+            if (!(element instanceof HTMLInputElement)) {
+              throw new Error("Not a file input");
+            }
+            return Promise.all(
+              [...element.files!].map(async (file) => ({
+                name: file.name,
+                type: file.type,
+                lastModified: file.lastModified,
+                size: file.size,
+                bytes: [...new Uint8Array(await file.arrayBuffer())],
+              })),
+            );
+          });
+
+        await uploadFiles(direct, sourcePaths);
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
+        await uploadFiles(chooser, sourcePaths);
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
+        expect(await readFiles(page.locator("#decoy"))).toEqual([]);
+        await uploadFiles(delayedChooser, sourcePaths);
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(expected);
+        await uploadFiles(single, sourcePaths.slice(0, 1));
+        await expect(uploadFiles(single, sourcePaths)).rejects.toThrow(/Multiple file uploads/);
+        expect(await readFiles(page.locator("#single"))).toEqual([expected[0]]);
+        await expect(
+          uploadFiles(direct, [sourcePaths[0]!, path.join(directory, "missing.bin")]),
+        ).rejects.toThrow();
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        expect(await page.locator("body").getAttribute("data-events")).toBe("input,change,");
+
+        await upload(direct, { filePaths: sourcePaths });
+        expect(await readFiles(page.locator("#direct"))).toEqual(expected);
+        await upload(chooser, { filePaths: sourcePaths.slice(0, 1) });
+        expect(await readFiles(page.frameLocator("iframe").locator("#chosen"))).toEqual(
+          expected.slice(0, 1),
+        );
+
+        await page.goto(mainUrl);
+        await expect(uploadFiles(direct, sourcePaths)).rejects.toThrow(
+          /no longer exists|not found/,
+        );
+        expect(await readFiles(page.locator("#direct"))).toEqual([]);
+      });
+      const logs = await fs.readFile(logPath, "utf8");
+      expect(logs).toContain("upload_file request:");
+      for (const file of files) {
+        expect(logs).not.toContain(file.bytes.toString("base64"));
+      }
+      const staged = [...logs.matchAll(/"localFilePaths": (\[[\s\S]*?\])/g)].flatMap(
+        (match) => JSON.parse(match[1]!) as string[],
+      );
+      expect(staged.length).toBeGreaterThan(0);
+      for (const stagedPath of staged) {
+        await expect(fs.stat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }, 120_000);
+
+    it("redacts sensitive field values while preserving a benign input", async () => {
+      await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
+        await page.setContent(`<!doctype html>
+        <input aria-label="Email" autocomplete="username" value="visible@example.test">
+        <input aria-label="Code" autocomplete="one-time-code" value="123456">
+        <input aria-label="Card" autocomplete="cc-number" value="4242424242424242">
+        <input aria-label="Security code" autocomplete="cc-csc" value="123">`);
+        const [tab] = await listChromeMcpTabs(profileName, profile, { timeoutMs: 30_000 });
+        const root = await takeChromeMcpSnapshot({
+          profileName,
+          profile,
+          targetId: tab!.targetId,
+          timeoutMs: 10_000,
+        });
+        const nodes = flattenChromeMcpSnapshotToAriaResult(root).nodes;
+        const value = (name: string) => nodes.find((node) => node.name === name)?.value;
+
+        expect(value("Email")).toBe("visible@example.test");
+        expect(value("Code")).toBe(REDACTED_FIELD_VALUE);
+        expect(value("Card")).toBe(REDACTED_FIELD_VALUE);
+        expect(value("Security code")).toBe(REDACTED_FIELD_VALUE);
+        const ai = buildAiSnapshotFromChromeMcpSnapshot({ root }).snapshot;
+        expect(ai).toContain("visible@example.test");
+        expect(ai).not.toMatch(/123456|4242424242424242|value="123"/);
+      });
+    }, 120_000);
+
     it("preserves native input, option values, and operation outcomes", async () => {
-      await withMcpBrowser(async ({ page, profile, profileName }) => {
+      await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(`<!doctype html>
         <input id="focus" style="position:absolute;left:10px;top:10px;width:100px;height:30px">
         <iframe style="position:absolute;left:200px;top:10px;width:100px;height:80px;border:0"
@@ -139,188 +274,114 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
     }, 120_000);
 
     it("preserves controls through polling and recaptures after cross-origin navigation", async () => {
-      await withMcpBrowser(async ({ page, context: browserContext, profile, profileName }) => {
-        const fixturePort = await getFreePort();
-        const originalUrl = `http://127.0.0.1:${fixturePort}/original`;
-        const replacementUrl = `http://localhost:${fixturePort}/replacement`;
-        for (const { url, phase } of [
-          { url: originalUrl, phase: "original" },
-          { url: replacementUrl, phase: "replacement" },
-        ]) {
-          await browserContext.route(url, (route) =>
-            route.fulfill({
-              contentType: "text/html",
-              body: `<!doctype html><body data-phase="${phase}">${Array.from(
-                { length: 32 },
-                (_, index) =>
+      await fixture.withMcpBrowser(
+        async ({ page, context: browserContext, profile, profileName }) => {
+          const fixturePort = await getFreePort();
+          const originalUrl = `http://127.0.0.1:${fixturePort}/original`;
+          const replacementUrl = `http://localhost:${fixturePort}/replacement`;
+          for (const { url, phase } of [
+            { url: originalUrl, phase: "original" },
+            { url: replacementUrl, phase: "replacement" },
+          ]) {
+            await fixture.serveHtml(
+              browserContext,
+              url,
+              `<!doctype html><body data-phase="${phase}">${fixture.controls(
+                32,
+                (index) =>
                   `<button onclick="document.body.dataset.clicked = '${phase}'">${index === 0 ? "Run" : `${phase} ${index}`}</button>`,
-              ).join("")}</body>`,
-            }),
-          );
-        }
-        await page.goto(originalUrl);
-        const state: BrowserServerState = {
-          port: 0,
-          resolved: resolveBrowserConfig({
-            defaultProfile: profileName,
-            ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-            profiles: {
-              [profileName]: { ...profile, driver: "existing-session", color: "#123456" },
-            },
-          }),
-          profiles: new Map(),
-        };
-        const routes = createBrowserRouteApp();
-        const context = createBrowserRouteContext({ getState: () => state });
-        registerBrowserAgentSnapshotRoutes(routes.app, context);
-        registerBrowserAgentActRoutes(routes.app, context);
-        const snapshotResponse = createBrowserRouteResponse();
-        await routes.getHandlers.get("/snapshot")!(
-          { params: {}, query: { format: "ai" } },
-          snapshotResponse.res,
-        );
-        expect(snapshotResponse.statusCode, JSON.stringify(snapshotResponse.body)).toBe(200);
-        const snapshot = snapshotResponse.body as {
-          targetId: string;
-          refs: Record<string, { name?: string }>;
-        };
-        const ref = Object.entries(snapshot.refs).find(([, value]) => value.name === "Run")?.[0];
-        expect(ref).toBeTypeOf("string");
-        const waitResponse = createBrowserRouteResponse();
-        await routes.postHandlers.get("/act")!(
-          {
-            params: {},
-            query: {},
-            body: {
-              kind: "wait",
-              targetId: snapshot.targetId,
-              timeoutMs: 10_000,
-              fn: `() => {
+              )}</body>`,
+            );
+          }
+          await page.goto(originalUrl);
+          const routes = fixture.mcpRoutes(profileName, profile, true);
+          const snapshot = await fixture.routeSnapshot(routes);
+          const target = { profileName, profile, targetId: snapshot.targetId };
+          const ref = Object.entries(snapshot.refs).find(([, value]) => value.name === "Run")?.[0];
+          expect(ref).toBeTypeOf("string");
+          await act(routes, {
+            kind: "wait",
+            targetId: snapshot.targetId,
+            timeoutMs: 10_000,
+            fn: `() => {
             const polls = Number(document.body.dataset.polls ?? 0) + 1;
             document.body.dataset.polls = String(polls);
             return polls >= 2;
           }`,
-            },
-          },
-          waitResponse.res,
-        );
-        expect(waitResponse.statusCode, JSON.stringify(waitResponse.body)).toBe(200);
-        const clickResponse = createBrowserRouteResponse();
-        await routes.postHandlers.get("/act")!(
-          {
-            params: {},
-            query: {},
-            body: {
-              kind: "click",
-              targetId: snapshot.targetId,
-              ref,
-            },
-          },
-          clickResponse.res,
-        );
-        expect(clickResponse.statusCode, JSON.stringify(clickResponse.body)).toBe(200);
-        expect(await page.evaluate(() => document.body.dataset.clicked)).toBe("original");
-        expect(
-          Number(await page.evaluate(() => document.body.dataset.polls)),
-        ).toBeGreaterThanOrEqual(2);
+          });
+          await act(routes, { kind: "click", targetId: snapshot.targetId, ref });
+          expect(await page.evaluate(() => document.body.dataset.clicked)).toBe("original");
+          expect(
+            Number(await page.evaluate(() => document.body.dataset.polls)),
+          ).toBeGreaterThanOrEqual(2);
 
-        await page.goto(replacementUrl);
-        await expect(
-          evaluateChromeMcpScript({
-            profileName,
-            profile,
-            targetId: snapshot.targetId,
-            timeoutMs: 10_000,
-            args: [ref!],
-            fn: `(element) => {
+          await page.goto(replacementUrl);
+          await expect(
+            evaluateChromeMcpScript({
+              ...target,
+              timeoutMs: 10_000,
+              args: [ref!],
+              fn: `(element) => {
               element.ownerDocument.body.dataset.staleRefExecuted = "true";
               return element.textContent;
             }`,
-          }),
-        ).rejects.toThrow(/Element (?:with )?uid .* (?:not found|no longer exists)/);
-        expect(await page.evaluate(() => document.body.dataset.staleRefExecuted)).toBeUndefined();
+            }),
+          ).rejects.toThrow(/Element (?:with )?uid .* (?:not found|no longer exists)/);
+          expect(await page.evaluate(() => document.body.dataset.staleRefExecuted)).toBeUndefined();
 
-        const replacementWait = createBrowserRouteResponse();
-        await routes.postHandlers.get("/act")!(
-          {
-            params: {},
-            query: {},
-            body: {
-              kind: "wait",
-              targetId: snapshot.targetId,
-              timeoutMs: 10_000,
-              fn: '() => document.body.dataset.phase === "replacement"',
-            },
-          },
-          replacementWait.res,
-        );
-        expect(replacementWait.statusCode, JSON.stringify(replacementWait.body)).toBe(200);
-        await expect(
-          evaluateChromeMcpScript({
-            profileName,
-            profile,
+          await act(routes, {
+            kind: "wait",
             targetId: snapshot.targetId,
-            args: [ref!],
-            fn: "(element) => element.textContent",
-          }),
-        ).rejects.toThrow(/Unknown ref/);
+            timeoutMs: 10_000,
+            fn: '() => document.body.dataset.phase === "replacement"',
+          });
+          await expect(
+            evaluateChromeMcpScript({
+              ...target,
+              args: [ref!],
+              fn: "(element) => element.textContent",
+            }),
+          ).rejects.toThrow(/Unknown ref/);
 
-        const replacementResponse = createBrowserRouteResponse();
-        await routes.getHandlers.get("/snapshot")!(
-          { params: {}, query: { format: "ai", targetId: snapshot.targetId } },
-          replacementResponse.res,
-        );
-        expect(replacementResponse.statusCode, JSON.stringify(replacementResponse.body)).toBe(200);
-        const replacementSnapshot = replacementResponse.body as typeof snapshot;
-        expect(replacementSnapshot.targetId).toBe(snapshot.targetId);
-        const replacementRef = Object.entries(replacementSnapshot.refs).find(
-          ([, value]) => value.name === "Run",
-        )?.[0];
-        expect(replacementRef).toBeTypeOf("string");
-        expect(replacementRef).not.toBe(ref);
-        const replacementClick = createBrowserRouteResponse();
-        await routes.postHandlers.get("/act")!(
-          {
-            params: {},
-            query: {},
-            body: { kind: "click", targetId: snapshot.targetId, ref: replacementRef },
-          },
-          replacementClick.res,
-        );
-        expect(replacementClick.statusCode, JSON.stringify(replacementClick.body)).toBe(200);
-        expect(await page.evaluate(() => document.body.dataset.clicked)).toBe("replacement");
-      });
+          const replacementSnapshot = await fixture.routeSnapshot(routes, snapshot.targetId);
+          expect(replacementSnapshot.targetId).toBe(snapshot.targetId);
+          const replacementRef = Object.entries(replacementSnapshot.refs).find(
+            ([, value]) => value.name === "Run",
+          )?.[0];
+          expect(replacementRef).toBeTypeOf("string");
+          expect(replacementRef).not.toBe(ref);
+          await act(routes, { kind: "click", targetId: snapshot.targetId, ref: replacementRef });
+          expect(await page.evaluate(() => document.body.dataset.clicked)).toBe("replacement");
+        },
+      );
     }, 120_000);
 
     it("keeps CSS lookup bound to the captured renderer and document", async () => {
-      await withMcpBrowser(async ({ page, context, profile, profileName }) => {
+      await fixture.withMcpBrowser(async ({ page, context, profile, profileName }) => {
         const fixturePort = await getFreePort();
         const mainUrl = `http://127.0.0.1:${fixturePort}/styles`;
         const frameUrl = `http://localhost:${fixturePort}/frame`;
         const replacementUrl = `http://localhost:${fixturePort}/replacement`;
-        await context.route(mainUrl, (route) =>
-          route.fulfill({
-            contentType: "text/html",
-            body: `<!doctype html><style>.top { color: red; }</style>${Array.from(
-              { length: 64 },
-              (_, index) => `<button class="top">Top ${index}</button>`,
-            ).join("")}<iframe src="${frameUrl}"></iframe>`,
-          }),
+        await fixture.serveHtml(
+          context,
+          mainUrl,
+          `<!doctype html><style>.top { color: red; }</style>${fixture.controls(
+            64,
+            (index) => `<button class="top">Top ${index}</button>`,
+          )}<iframe src="${frameUrl}"></iframe>`,
         );
-        await context.route(frameUrl, (route) =>
-          route.fulfill({
-            contentType: "text/html",
-            body: `<!doctype html><style>.frame { color: blue; }</style>${Array.from(
-              { length: 32 },
-              (_, index) => `<button class="frame">Frame ${index}</button>`,
-            ).join("")}`,
-          }),
+        await fixture.serveHtml(
+          context,
+          frameUrl,
+          `<!doctype html><style>.frame { color: blue; }</style>${fixture.controls(
+            32,
+            (index) => `<button class="frame">Frame ${index}</button>`,
+          )}`,
         );
-        await context.route(replacementUrl, (route) =>
-          route.fulfill({
-            contentType: "text/html",
-            body: '<!doctype html><button class="replacement">Replacement</button>',
-          }),
+        await fixture.serveHtml(
+          context,
+          replacementUrl,
+          '<!doctype html><button class="replacement">Replacement</button>',
         );
         await page.goto(mainUrl);
 
@@ -334,29 +395,23 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         const snapshot = await takeChromeMcpSnapshot(target);
         const topRef = snapshotRef(snapshot, "button", "Top 0");
         const frameRef = snapshotRef(snapshot, "button", "Frame 0");
-        const cssArgs =
-          (ref: string) => (session: Parameters<typeof resolveChromeMcpSnapshotRef>[0]) => ({
+        const styles = (ref: string) =>
+          callTargetTool(target, "get_css_styles", (session) => ({
             uid: resolveChromeMcpSnapshotRef(session, target.targetId, ref).uid,
             pageSize: 10,
             pageIdx: 0,
-          });
+          }));
 
-        await expect(
-          callTargetTool(target, "get_css_styles", cssArgs(topRef)),
-        ).resolves.toBeDefined();
-        await expect(callTargetTool(target, "get_css_styles", cssArgs(frameRef))).rejects.toThrow(
-          /detached or no longer exists/,
-        );
+        await expect(styles(topRef)).resolves.toBeDefined();
+        await expect(styles(frameRef)).rejects.toThrow(/detached or no longer exists/);
 
         await page.goto(replacementUrl);
-        await expect(callTargetTool(target, "get_css_styles", cssArgs(topRef))).rejects.toThrow(
-          /no longer exists/,
-        );
+        await expect(styles(topRef)).rejects.toThrow(/no longer exists/);
       });
     }, 120_000);
 
     it("retires canceled session handles and reconnects to the same browser", async () => {
-      await withMcpBrowser(async ({ page, profile, profileName }) => {
+      await fixture.withMcpBrowser(async ({ page, profile, profileName }) => {
         await page.setContent(
           "<button onclick=\"document.body.dataset.clicked = 'true'\">Run</button>",
         );

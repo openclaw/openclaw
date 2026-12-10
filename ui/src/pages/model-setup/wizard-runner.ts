@@ -1,3 +1,4 @@
+import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WizardStartResult,
@@ -9,6 +10,7 @@ import type {
   SystemAgentSetupActivateParams,
   WizardNextResult,
 } from "../../api/types.ts";
+import { hasNativeExternalLink, postNativeExternalLink } from "../../app/native-link-routing.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSetupAdmissionBusyError, isWizardNotFoundError } from "../../lib/gateway-errors.ts";
 import {
@@ -22,17 +24,13 @@ import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
   MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS,
   type ModelSetupWizardResult,
+  type ModelSetupWizardStartMethod,
   type ModelSetupWizardRecovery,
   type ModelSetupWizardState,
   wizardStateFromResult,
 } from "./state.ts";
 
-export type ModelSetupWizardStartMethod =
-  | "mcp.authLogin"
-  | "models.authLogin"
-  | "openclaw.setup.auth.start"
-  | "openclaw.setup.prepare.start"
-  | "openclaw.setup.activate.start";
+export type McpCardOrigin = { agentId: string; sessionKey: string };
 
 export type ModelSetupWizardCompletion = {
   startMethod: ModelSetupWizardStartMethod;
@@ -44,7 +42,19 @@ export type ModelSetupWizardCompletion = {
 
 type WizardTerminalObserver = (result: ModelSetupWizardResult) => (() => boolean) | void;
 
-type WizardRunnerOptions = {
+type SignInHandoff = { kind: "native"; window?: never } | { kind: "tab"; window: WindowProxy };
+
+function reserveSignInHandoff(deferBrowserTab = false): SignInHandoff | undefined {
+  if (hasNativeExternalLink()) {
+    // WKWebView cannot reserve a blank tab. Keep this click's one handoff on the live wizard.
+    return navigator.userActivation?.isActive ? { kind: "native" } : undefined;
+  }
+  const tab = deferBrowserTab ? null : reserveExternalWindowForDeferredNavigation();
+  return tab ? { kind: "tab", window: tab } : undefined;
+}
+
+export type WizardRunnerOptions = {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onChange: (state: ModelSetupWizardState) => void;
@@ -65,9 +75,9 @@ type WizardSession = {
   sessionId: string;
   authChoice: string;
   authKind?: ProviderLoginOption["kind"];
-  notes: string[];
-  reservedWindow?: WindowProxy | null;
+  handoff?: SignInHandoff;
   openedUrl?: string;
+  cardSignIn?: boolean;
   externalInputTimer?: ReturnType<typeof setTimeout>;
   externalInputRequest?: Promise<ModelSetupWizardCompletion | null>;
   admitted?: boolean;
@@ -89,19 +99,27 @@ export class ModelSetupWizardRunner {
   private session: WizardSession | null = null;
   private retirementGeneration = 0;
   private authLabel: string | undefined;
-  private pendingSignIn:
-    | { kind: ProviderLoginOption["kind"]; window: WindowProxy | null }
-    | undefined;
+  private authBrandId: string | undefined;
+  private pendingSignIn: { kind: ProviderLoginOption["kind"]; handoff?: SignInHandoff } | undefined;
 
   constructor(private readonly options: WizardRunnerOptions) {}
 
-  prepareSignIn(kind: ProviderLoginOption["kind"] | "install" | "custom", label: string): void {
+  prepareSignIn(
+    kind: ProviderLoginOption["kind"] | "install" | "custom",
+    label: string,
+    brandId?: string,
+  ): void {
+    // A new attempt replaces a settled one's result or typed failure; a live session stays.
+    if (!this.session) {
+      this.clearSession();
+    }
     this.authLabel = label;
-    this.pendingSignIn?.window?.close();
+    this.authBrandId = brandId;
+    this.pendingSignIn?.handoff?.window?.close();
     const browser = kind === "oauth" || kind === "device-code";
     this.pendingSignIn = {
       kind: browser ? kind : "secret",
-      window: browser ? reserveExternalWindowForDeferredNavigation() : null,
+      handoff: browser ? reserveSignInHandoff(this.options.deferBrowserTab) : undefined,
     };
   }
 
@@ -113,6 +131,10 @@ export class ModelSetupWizardRunner {
     return this.session?.admitted === true;
   }
 
+  get isSuspended(): boolean {
+    return this.session?.suspended === true;
+  }
+
   suspend(notice?: string): void {
     const session = this.session;
     if (!session) {
@@ -122,8 +144,8 @@ export class ModelSetupWizardRunner {
     session.abortController.abort();
     // A suspended wizard cannot receive its sign-in URL; a resumed step still
     // offers that URL as an explicit link.
-    session.reservedWindow?.close();
-    session.reservedWindow = null;
+    session.handoff?.window?.close();
+    session.handoff = undefined;
     this.setState({
       phase: "starting",
       authChoice: session.authChoice,
@@ -131,19 +153,25 @@ export class ModelSetupWizardRunner {
     });
   }
 
-  restore(recovery: ModelSetupWizardRecovery, onTerminalResult: WizardTerminalObserver): void {
+  restore(
+    recovery: ModelSetupWizardRecovery,
+    onTerminalResult: WizardTerminalObserver,
+    startMethod: ModelSetupWizardStartMethod = "openclaw.setup.auth.start",
+    presentation: { label?: string; brandId?: string } = {},
+  ): void {
     const client = this.options.getClient();
     if (!client || this.session) {
       return;
     }
+    this.authLabel = presentation.label;
+    this.authBrandId = presentation.brandId;
     this.session = {
       ...recovery,
       client,
-      notes: [],
       admitted: true,
       retirementGeneration: this.retirementGeneration,
       abortController: new AbortController(),
-      startMethod: "openclaw.setup.auth.start",
+      startMethod,
       onTerminalResult,
     };
     this.setState({ phase: "starting", authChoice: recovery.authChoice });
@@ -187,9 +215,9 @@ export class ModelSetupWizardRunner {
     authChoice: string,
     startMethod: Exclude<
       ModelSetupWizardStartMethod,
-      "openclaw.setup.activate.start" | "mcp.authLogin"
+      "openclaw.setup.activate.start" | "openclaw.setup.runtime.start" | "mcp.authLogin"
     > = "openclaw.setup.auth.start",
-    preferences: Pick<SystemAgentSetupActivateParams, "nativeSessionCatalogsEnabled"> = {},
+    preferences: { selectModel?: true } = {},
     modelTarget?: "utility",
   ): Promise<ModelSetupWizardCompletion | null> {
     return this.startSession(authChoice, startMethod, {
@@ -202,41 +230,58 @@ export class ModelSetupWizardRunner {
   activate(
     params: SystemAgentSetupActivateParams,
     targetId: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     return this.startSession(
       params.authChoice ?? params.kind,
       "openclaw.setup.activate.start",
       params,
       targetId,
+      onAdmissionRefusal,
     );
   }
 
-  startMcpLogin(serverName: string): Promise<ModelSetupWizardCompletion | null> {
-    return this.startSession(serverName, "mcp.authLogin", { serverName });
+  startMcpLogin(
+    serverName: string,
+    origin?: McpCardOrigin,
+  ): Promise<ModelSetupWizardCompletion | null> {
+    return this.startSession(serverName, "mcp.authLogin", { serverName, ...origin });
+  }
+
+  startRuntime(
+    params: { agentId: string; runtimeId: string; configPatch: Record<string, unknown> },
+    label: string,
+  ): Promise<ModelSetupWizardCompletion | null> {
+    this.authLabel = label;
+    this.authBrandId = undefined;
+    return this.startSession(params.runtimeId, "openclaw.setup.runtime.start", params);
   }
 
   private async startSession(
     authChoice: string,
     startMethod: ModelSetupWizardStartMethod,
     params:
-      | { authChoice: string; modelTarget?: "utility" }
+      | { authChoice: string; modelTarget?: "utility"; selectModel?: true }
       | SystemAgentSetupActivateParams
-      | { serverName: string },
+      | { serverName: string; sessionKey?: string; agentId?: string }
+      | { agentId: string; runtimeId: string; configPatch: Record<string, unknown> },
     activationTargetId?: string,
+    onAdmissionRefusal?: (message: string) => void,
   ): Promise<ModelSetupWizardCompletion | null> {
     const client = this.options.getClient();
     if (!client || this.currentState.phase !== "idle") {
       return null;
     }
     const sessionId = generateUUID();
+    const wizard = { sessionId, authChoice, authKind: this.pendingSignIn?.kind };
     const session: WizardSession = {
       client,
       sessionId,
       retirementGeneration: this.retirementGeneration,
       authChoice,
       authKind: this.pendingSignIn?.kind,
-      notes: [],
-      reservedWindow: this.pendingSignIn?.window,
+      handoff: this.pendingSignIn?.handoff,
+      cardSignIn: startMethod === "mcp.authLogin" && "sessionKey" in params,
       abortController: new AbortController(),
       startMethod,
       activationTargetId,
@@ -245,19 +290,22 @@ export class ModelSetupWizardRunner {
         "kind" in params
           ? params
           : startMethod === "openclaw.setup.auth.start" && "authChoice" in params
-            ? {
-                ...params,
-                kind: "provider-auth",
-                wizard: { sessionId, authChoice, authKind: this.pendingSignIn?.kind },
-              }
-            : undefined,
+            ? { ...params, kind: "provider-auth", wizard }
+            : startMethod === "models.authLogin"
+              ? { kind: "provider-login", wizard }
+              : undefined,
       ),
     };
     this.pendingSignIn = undefined;
     this.session = session;
     this.setState({ phase: "starting", authChoice });
     try {
-      const agentId = startMethod === "mcp.authLogin" ? null : this.options.getAgentId();
+      const agentId =
+        "agentId" in params
+          ? params.agentId
+          : startMethod === "mcp.authLogin"
+            ? null
+            : this.options.getAgentId();
       const request = client
         .request<WizardStartResult>(
           startMethod,
@@ -281,16 +329,14 @@ export class ModelSetupWizardRunner {
           };
         });
       const started = await this.awaitWizardStart(session, request);
-      if (!started.done) {
-        session.admitted = true;
+      if (started.done) {
+        return this.applyResult(session, started, onAdmissionRefusal);
       }
-      if (session !== this.session && !started.done) {
+      session.admitted = true;
+      if (session !== this.session) {
         // Admission can finish after cancellation; release only its original session.
         await this.cancelSession(session);
         return null;
-      }
-      if (started.done) {
-        return this.applyResult(session, started);
       }
       return await this.requestNext(session);
     } catch (error) {
@@ -323,9 +369,19 @@ export class ModelSetupWizardRunner {
     }
   }
 
-  async cancel(options: { settleActiveRequest?: boolean } = {}): Promise<void> {
+  dispose(): void {
+    // After handing a card sign-in to the browser, leaving this chat only retires its UI.
+    // The Gateway still owns the callback, explicit cancellation and connection lifetime.
+    if (this.session?.cardSignIn && this.session.openedUrl) {
+      this.close();
+    } else {
+      void this.cancel();
+    }
+  }
+
+  async cancel(): Promise<void> {
     const session = this.session;
-    this.clearSession(!options.settleActiveRequest);
+    this.clearSession();
     if (session) {
       await this.cancelSession(session);
     }
@@ -338,11 +394,13 @@ export class ModelSetupWizardRunner {
       return "cancelled";
     }
     session.cancellationRequested = true;
+    const isCurrent = () =>
+      session === this.session && !this.isRetired(session) && !session.suspended;
     let result: WizardStatusResult | undefined;
     try {
       result = await this.sendCancellation(session);
     } catch (error) {
-      if (session !== this.session || this.isRetired(session) || session.suspended) {
+      if (!isCurrent()) {
         return undefined;
       }
       if (isWizardNotFoundError(error)) {
@@ -351,11 +409,15 @@ export class ModelSetupWizardRunner {
       }
       throw error;
     }
-    if (session !== this.session || this.isRetired(session) || session.suspended) {
+    if (!isCurrent()) {
       return undefined;
     }
     if (result?.status === "cancelled" || result?.status === "error") {
-      if (session.startMethod === "models.authLogin" || session.startMethod === "mcp.authLogin") {
+      if (
+        session.startMethod === "models.authLogin" ||
+        session.startMethod === "mcp.authLogin" ||
+        session.startMethod === "openclaw.setup.runtime.start"
+      ) {
         // Cancellation acknowledges the abort before provider teardown releases
         // admission. Status waits for that release; a purged session is settled.
         try {
@@ -368,14 +430,14 @@ export class ModelSetupWizardRunner {
             },
           );
         } catch (error) {
-          if (session !== this.session || this.isRetired(session) || session.suspended) {
+          if (!isCurrent()) {
             return undefined;
           }
           if (!isWizardNotFoundError(error)) {
             throw error;
           }
         }
-        if (session !== this.session || this.isRetired(session) || session.suspended) {
+        if (!isCurrent()) {
           return undefined;
         }
       }
@@ -400,23 +462,23 @@ export class ModelSetupWizardRunner {
     this.clearSession();
   }
 
-  private clearSession(abortRequest = true): void {
-    this.pendingSignIn?.window?.close();
+  private clearSession(): void {
+    this.pendingSignIn?.handoff?.window?.close();
     this.pendingSignIn = undefined;
-    this.session?.reservedWindow?.close();
+    this.session?.handoff?.window?.close();
     clearTimeout(this.session?.externalInputTimer);
-    if (abortRequest) {
-      this.session?.abortController.abort();
-    }
+    this.session?.abortController.abort();
     this.session = null;
     this.authLabel = undefined;
+    this.authBrandId = undefined;
     this.setState({ phase: "idle" });
   }
 
   fail(message: string): void {
-    const label = this.authLabel;
+    const { authLabel, authBrandId } = this;
     this.close();
-    this.authLabel = label;
+    this.authLabel = authLabel;
+    this.authBrandId = authBrandId;
     this.setState({ phase: "error", message });
   }
 
@@ -472,9 +534,6 @@ export class ModelSetupWizardRunner {
         result.step?.type === "note" &&
         (session.authKind === "oauth" || session.authKind === "device-code")
       ) {
-        if (result.step.message) {
-          session.notes.push(result.step.message);
-        }
         if (result.step.externalUrl || result.step.deviceCode) {
           // The next request can wait for the browser callback without another
           // step. Keep its recovery actions visible while acknowledging this note.
@@ -507,6 +566,7 @@ export class ModelSetupWizardRunner {
   private applyResult(
     session: WizardSession,
     result: ModelSetupWizardResult,
+    onAdmissionRefusal?: (message: string) => void,
   ): ModelSetupWizardCompletion | null {
     if (session === this.session && session.suspended && result.done) {
       session.terminalResult = result;
@@ -516,11 +576,10 @@ export class ModelSetupWizardRunner {
     if (session !== this.session || session.suspended) {
       return null;
     }
-    if (isCurrent?.() === false) {
-      this.close();
-      return null;
-    }
-    if (result.done && result.status === "cancelled" && session.cancellationRequested) {
+    if (
+      isCurrent?.() === false ||
+      (result.done && result.status === "cancelled" && session.cancellationRequested)
+    ) {
       this.close();
       return null;
     }
@@ -531,35 +590,37 @@ export class ModelSetupWizardRunner {
         ? this.options.cancelledMessage()
         : this.options.requestFailedMessage(),
     );
+    // A device-code sign-in falls back to this browser step when its provider has no device code;
+    // a native runtime's own sign-in asks for its code the same way during runtime setup.
     if (
       next.phase === "step" &&
-      session.authKind === "oauth" &&
+      (session.authKind === "oauth" ||
+        session.authKind === "device-code" ||
+        session.startMethod === "openclaw.setup.runtime.start") &&
       next.step.type === "text" &&
       next.step.externalUrl
     ) {
       next = { ...next, externalAuthInput: true };
     }
-    if (session.notes.length) {
-      if (next.phase === "error") {
-        next = { ...next, message: [next.message, ...session.notes].join("\n\n") };
-      } else if (
-        next.phase === "step" &&
-        next.step.executor !== "gateway" &&
-        !next.step.externalUrl
-      ) {
-        next = {
-          ...next,
-          step: {
-            ...next.step,
-            message: [next.step.message, ...session.notes].filter(Boolean).join("\n\n"),
-          },
-        };
-      }
+    // Only the reply to a rejected answer names its reason; the automatic callback read of the
+    // same step keeps it. A new answer clears it before its request.
+    const previous = this.currentState;
+    if (
+      next.phase === "step" &&
+      !next.validationError &&
+      previous.phase === "step" &&
+      previous.step.id === next.step.id
+    ) {
+      next = { ...next, validationError: previous.validationError };
     }
-    clearTimeout(session.externalInputTimer);
     if (result.done) {
-      session.reservedWindow?.close();
+      clearTimeout(session.externalInputTimer);
+      session.handoff?.window?.close();
       this.session = null;
+    }
+    if (result.status === "not-admitted" && onAdmissionRefusal && next.phase === "error") {
+      onAdmissionRefusal(next.message);
+      return null;
     }
     this.setState(next);
     if (next.phase === "step") {
@@ -567,8 +628,8 @@ export class ModelSetupWizardRunner {
       if (next.externalAuthInput) {
         this.watchExternalInput(session, next);
       } else if (next.step.executor !== "gateway") {
-        session.reservedWindow?.close();
-        session.reservedWindow = null;
+        session.handoff?.window?.close();
+        session.handoff = undefined;
       }
     }
     if (!result.done || result.status !== "done") {
@@ -591,12 +652,18 @@ export class ModelSetupWizardRunner {
     if (!safeUrl) {
       return;
     }
-    if (session.reservedWindow && !session.reservedWindow.closed) {
-      session.reservedWindow.location.replace(safeUrl);
-      session.reservedWindow = null;
-    } else {
+    const handoff = session.handoff;
+    if (handoff?.kind === "native") {
+      if (!isHttpUrl(url)) {
+        return;
+      }
+      postNativeExternalLink(safeUrl);
+    } else if (handoff?.window && !handoff.window.closed) {
+      handoff.window.location.replace(safeUrl);
+    } else if (!hasNativeExternalLink()) {
       openExternalUrlSafe(safeUrl);
     }
+    session.handoff = undefined;
     session.openedUrl = url;
   }
 
@@ -641,7 +708,7 @@ export class ModelSetupWizardRunner {
       return;
     }
     clearTimeout(session.externalInputTimer);
-    session.reservedWindow?.close();
+    session.handoff?.window?.close();
     this.session = null;
     session.abortController.abort();
     const sessionExpired = isWizardNotFoundError(error);
@@ -653,18 +720,19 @@ export class ModelSetupWizardRunner {
     const message = sessionExpired
       ? this.options.sessionExpiredMessage()
       : formatUiError(error, this.options.requestFailedMessage());
-    this.setState({ phase: "error", message: [message, ...session.notes].join("\n\n") });
+    this.setState({ phase: "error", message });
   }
 
-  private async cancelSession(session: WizardSession): Promise<WizardStatusResult | undefined> {
+  private async cancelSession(session: WizardSession): Promise<void> {
     try {
-      return await this.sendCancellation(
+      await this.sendCancellation(
         session,
-        session.startMethod === "models.authLogin" || session.startMethod === "mcp.authLogin",
+        session.startMethod === "models.authLogin" ||
+          session.startMethod === "mcp.authLogin" ||
+          session.startMethod === "openclaw.setup.runtime.start",
       );
     } catch {
       // Detached cleanup is best effort; explicit cancellation surfaces failures.
-      return undefined;
     }
   }
 
@@ -724,6 +792,9 @@ export class ModelSetupWizardRunner {
     clearTimeout(this.session?.externalInputTimer);
     if (this.authLabel) {
       state.authLabel = this.authLabel;
+    }
+    if (this.authBrandId) {
+      state.authBrandId = this.authBrandId;
     }
     this.currentState = state;
     this.options.onChange(state);

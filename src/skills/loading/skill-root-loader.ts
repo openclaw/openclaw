@@ -1,27 +1,16 @@
-import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isMissingPathError } from "../../infra/errors.js";
-import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
-import { getSkillRootDiscoveryEpoch } from "../runtime/refresh-state.js";
-import {
-  isSkillDiscoveryDependencyCurrent,
-  observeSkillDiscoveryPath,
-  readSkillRootDiscoveryToken,
-  type SkillDiscoveryDependency,
-} from "../runtime/refresh-watch-registry.js";
 import type { SkillEntry } from "../types.js";
 import {
   loadSingleSkillDirectory,
   type LoadedLocalSkill,
   type LocalSkillLoadDiagnostic,
 } from "./local-loader.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
-import { SKILL_SOURCE_ORIGIN_RELATIVE_PATH } from "./skill-entry-metadata-path.js";
+import { comparePluginSkillDirNames, type ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { createSkillEntry } from "./skill-entry-metadata.js";
 import { compactSkillPath } from "./skill-paths.js";
 import {
@@ -30,10 +19,9 @@ import {
   discoverSkillCandidates,
   resolveSkillDiscoveryLimits,
   type CandidateSkillDir,
-  type ResolvedSkillDiscoveryLimits,
 } from "./skill-root-discovery.js";
 import { resolveSkillTelemetrySourceValue } from "./source.js";
-import { resolveAllowedSkillSymlinkTargetRealPaths } from "./symlink-targets.js";
+import { resolveAllowedSkillSymlinkTargetRealPaths, tryRealpath } from "./symlink-targets.js";
 import { resolveWorkspaceSkillDirectories } from "./workspace-skill-roots.js";
 import type {
   WorkspaceSkillSourcePlan,
@@ -47,105 +35,67 @@ type LoadedSkillRecord = Pick<LoadedLocalSkill, "skill" | "frontmatter"> & {
   syncDirName?: string;
 };
 
-const skillRootRecordsCache = new Map<
-  string,
-  { key: string; dependencies: SkillDiscoveryDependency[]; records: LoadedSkillRecord[] }
->();
+type SourceEntry = WorkspaceSkillSources["entries"][number];
+type DeferredRecord = LoadedSkillRecord & { entry?: SourceEntry };
+type NameFilter = (name: string) => boolean;
+type DeferredSkill = {
+  dir: string;
+  sourceOrder?: number;
+  read: (accept: NameFilter) => DeferredRecord | null;
+};
 
-const MAX_DISCOVERY_LINK_HOPS = 40;
+type SkillSourceRead = {
+  entries: (SourceEntry & { publishedTarget?: string })[];
+  remaining?: DeferredSkill[];
+  confirmedLinks?: ReadonlyMap<string, number>;
+};
 
-// Resolve a path from the filesystem root, recording every link it passes through.
-function resolveRecordingLinks(
-  input: string,
-  links: Set<string>,
-  budget = { hops: MAX_DISCOVERY_LINK_HOPS },
-): string | undefined {
-  const absolute = path.resolve(input);
-  let current = path.parse(absolute).root;
-  const parts = absolute.slice(current.length).split(path.sep).filter(Boolean);
-  for (const [index, part] of parts.entries()) {
-    const next = path.join(current, part);
-    try {
-      if (!fs.lstatSync(next).isSymbolicLink()) {
-        current = next;
-        continue;
+/** Cache checked facts, including a failed read, for this source's scan batch. */
+function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
+  let record: DeferredRecord | null | undefined;
+  let name: string | undefined;
+  return {
+    dir,
+    sourceOrder,
+    read(accept) {
+      if (record !== undefined) {
+        return record;
       }
-      budget.hops -= 1;
-      links.add(next);
-      const resolved =
-        budget.hops >= 0
-          ? resolveRecordingLinks(
-              path.resolve(path.dirname(next), fs.readlinkSync(next)),
-              links,
-              budget,
-            )
-          : undefined;
-      if (!resolved) {
-        return undefined;
+      if (name !== undefined && !accept(name)) {
+        return null;
       }
-      current = resolved;
-    } catch (error) {
-      // A missing tail is observed through the watcher of its nearest ancestor.
-      return isMissingPathError(error) ? path.join(current, ...parts.slice(index)) : undefined;
-    }
-  }
-  return current;
+      let skipped = false;
+      const result = load((declaredName) => {
+        name = declaredName;
+        skipped = !accept(declaredName);
+        return !skipped;
+      });
+      if (!skipped) {
+        record = result;
+      }
+      return result;
+    },
+  };
 }
 
-/**
- * Watchers that observe every link discovery followed and every directory it
- * inspected. Undefined when any of them is unobserved, so the scan is not reused.
- */
-function collectDiscoveryDependencies(
-  inspectedPaths: readonly string[],
-  linkOnlyPaths: readonly string[],
-): SkillDiscoveryDependency[] | undefined {
-  const links = new Set<string>();
-  const observedPaths: string[] = [];
-  for (const entry of inspectedPaths) {
-    const realPath = resolveRecordingLinks(entry, links);
-    if (!realPath) {
-      return undefined;
-    }
-    observedPaths.push(realPath);
-  }
-  // Rejected candidates are never read; only links that could re-admit them matter.
-  for (const entry of linkOnlyPaths) {
-    if (!resolveRecordingLinks(entry, links)) {
-      return undefined;
-    }
-  }
-  const dependencies = new Map<string, SkillDiscoveryDependency>();
-  for (const observedPath of [...links, ...observedPaths]) {
-    const dependency = observeSkillDiscoveryPath(observedPath);
-    if (!dependency) {
-      return undefined;
-    }
-    dependencies.set(dependency.target, dependency);
-  }
-  return [...dependencies.values()];
-}
+/** Reads shared only within one synchronous discovery pass and environment. */
+export type SkillSourceReadBatch = Map<string, SkillSourceRead>;
 
-// The watcher classifies writes by path; an aliased discovery file (symlink or
-// extra hardlink) can change through a name it treats as a supporting file.
-function hasAliasedDiscoveryFile(skillDir: string): boolean {
-  for (const relative of ["SKILL.md", ".openclaw", SKILL_SOURCE_ORIGIN_RELATIVE_PATH]) {
-    try {
-      const stat = fs.lstatSync(path.join(skillDir, relative));
-      if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) {
-        return true;
-      }
-    } catch (error) {
-      if (!isMissingPathError(error)) {
-        return true;
-      }
-    }
+function readSource(
+  batch: SkillSourceReadBatch | undefined,
+  input: readonly unknown[],
+  read: () => SkillSourceRead,
+): SkillSourceRead {
+  if (!batch) {
+    return read();
   }
-  return false;
-}
-
-export function clearSkillRootRecordsCache(): void {
-  skillRootRecordsCache.clear();
+  const key = JSON.stringify(input);
+  let result = batch.get(key);
+  if (!result) {
+    result = read();
+    batch.set(key, result);
+  }
+  return result;
 }
 
 export function warnInvalidSkill(source: string, diagnostic: LocalSkillLoadDiagnostic): void {
@@ -170,7 +120,7 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
-  // Discovery selected one terminal SKILL.md; keep its parsed facts, not its content, in the cache.
+  // Discovery selected one terminal SKILL.md; retain its parsed facts.
   const record: LoadedSkillRecord = { skill: loaded.skill, frontmatter: loaded.frontmatter };
   if (!params.canonicalSkillDir) {
     return record;
@@ -200,15 +150,20 @@ function loadContainedSkillRecord(
 }
 
 /** Loads one skill root under the configured discovery limits and symlink/hardlink policy. */
-export function loadSkillRootRecords(params: {
-  dir: string;
-  source: string;
-  worktree?: boolean;
-  config?: OpenClawConfig;
-  rejectHardlinks?: boolean;
-  mode?: "audit";
-  onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
-}): LoadedSkillRecord[] {
+export function loadSkillRootRecords(
+  params: {
+    dir: string;
+    source: string;
+    worktree?: boolean;
+    config?: OpenClawConfig;
+    rejectHardlinks?: boolean;
+    mode?: "audit";
+    terminal?: true;
+    acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
+    onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
+  },
+  remaining?: DeferredSkill[],
+): LoadedSkillRecord[] {
   const discoveryRoot = {
     path: path.resolve(params.dir),
     worktree:
@@ -241,75 +196,21 @@ export function loadSkillRootRecords(params: {
       rootDir: params.dir,
     });
   const allowedSymlinkTargetRealPaths = resolveAllowedSkillSymlinkTargetRealPaths(params.config);
-  // The watcher owns freshness: reuse a root only while its planned targets and every
-  // watcher its discovery depended on stay verified and unchanged. Audit and
-  // diagnostic callers always need a live scan.
-  const token =
-    params.mode === "audit" || params.onDiagnostic
-      ? undefined
-      : readSkillRootDiscoveryToken(params.dir);
-  const cacheSlot = JSON.stringify([discoveryRoot.path, params.source]);
-  const cacheKey =
-    token === undefined
-      ? undefined
-      : JSON.stringify([
-          discoveryRoot.path,
-          params.source,
-          discoveryRoot.worktree,
-          limits,
-          allowedSymlinkTargetRealPaths,
-          rejectHardlinks,
-          getSkillRootDiscoveryEpoch(),
-          token,
-        ]);
-  const cached = skillRootRecordsCache.get(cacheSlot);
-  if (
-    cacheKey !== undefined &&
-    cached?.key === cacheKey &&
-    cached.dependencies.every(isSkillDiscoveryDependencyCurrent)
-  ) {
-    return cached.records.slice();
-  }
-  let unresolved = false;
-  const linkOnlyPaths: string[] = [];
-  const inspectedDirs = new Set<string>([discoveryRoot.path]);
   const discovered = discoverSkillCandidates({
     dir: params.dir,
     source: params.source,
     limits,
     allowedSymlinkTargetRealPaths,
-    onDiagnostic: (diagnostic) => {
-      // A dangling link's destination may appear later without any observed change.
-      unresolved ||= diagnostic.kind === "read";
-      if (diagnostic.kind === "invalid") {
-        linkOnlyPaths.push(diagnostic.path);
-      }
-      params.onDiagnostic?.(diagnostic);
-    },
-    onDirectory: (dir) => inspectedDirs.add(path.resolve(dir)),
-    onSymlink: (link) => linkOnlyPaths.push(link),
+    terminal: params.terminal,
+    acceptDirectChild: params.acceptDirectChild,
+    onDiagnostic: params.onDiagnostic,
   });
-  // Rejected and non-directory links count too: retargeting one can admit a skill.
-  const dependencies =
-    cacheKey === undefined ||
-    unresolved ||
-    [...discovered.candidates, discovered.configuredRootCandidate].some(
-      (candidate) => candidate && hasAliasedDiscoveryFile(candidate.skillDir),
-    )
-      ? undefined
-      : collectDiscoveryDependencies([...inspectedDirs], linkOnlyPaths);
-  const remember = (records: LoadedSkillRecord[]) => {
-    if (cacheKey !== undefined && dependencies) {
-      skillRootRecordsCache.set(cacheSlot, { key: cacheKey, dependencies, records });
-      pruneMapToMaxSize(skillRootRecordsCache, 256);
-    }
-    return records.slice();
-  };
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
-  const loadCandidate = (candidate: CandidateSkillDir) => {
+  const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       rootRealPath: candidate.skillDirRealPath,
+      nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
       maxBytes: limits.maxSkillFileBytes,
       canonicalSkillDir:
@@ -327,7 +228,7 @@ export function loadSkillRootRecords(params: {
   if (discovered.configuredRootCandidate) {
     const rootRecord = loadCandidate(discovered.configuredRootCandidate);
     if (rootRecord) {
-      return remember([rootRecord]);
+      return [rootRecord];
     }
   }
 
@@ -338,78 +239,255 @@ export function loadSkillRootRecords(params: {
       !discovered.rootIsSkill &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
-      break;
+      if (!remaining) {
+        break;
+      }
+      remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
+      continue;
     }
     const record = loadCandidate(candidate);
     if (record) {
       loadedSkills.push(record);
     }
   }
-  return remember(loadedSkills);
+  return loadedSkills;
 }
 
-function loadGeneratedPluginSkillRecords(params: {
-  pluginSkillsDir: string;
-  pluginSkillRoots: readonly PluginSkillRoot[];
-  source: string;
-  limits: ResolvedSkillDiscoveryLimits;
-}): LoadedSkillRecord[] {
-  const candidates = discoverPluginSkills(params);
-  const maxSkillsLoadedPerSource = Math.max(0, params.limits.maxSkillsLoadedPerSource);
-  const loadedSkills: LoadedSkillRecord[] = [];
-  for (const candidate of candidates) {
-    const record = loadContainedSkillRecord({
-      skillDir: candidate.skillDir,
-      rootRealPath: candidate.skillDirRealPath,
-      source: params.source,
-      maxBytes: params.limits.maxSkillFileBytes,
-      rejectHardlinks: candidate.rejectHardlinks,
-    });
-    if (record) {
-      record.skill.discoveryRoot = { path: path.resolve(params.pluginSkillsDir), worktree: false };
-      loadedSkills.push({
-        ...record,
-        syncSourceDir: candidate.skillDirRealPath,
-        syncDirName: path.basename(record.skill.baseDir),
-      });
-    }
-    if (loadedSkills.length >= maxSkillsLoadedPerSource) {
-      break;
+function loadPublishedPluginSkills(
+  input: Omit<Parameters<typeof discoverPluginSkills>[0], "pluginSkillRoots"> & {
+    pluginSkillRoots: readonly (ResolvedPluginSkillRoot & { sourceOrder: number })[];
+    uncoveredTargets: string[];
+  },
+): SkillSourceRead {
+  const publishers = new Map<string, { target: string; order: number }>();
+  for (const root of input.pluginSkillRoots) {
+    for (const target of root.linkTargets ?? []) {
+      publishers.set(path.basename(target), { target, order: root.sourceOrder });
     }
   }
-  return loadedSkills;
+  const entries: SkillSourceRead["entries"] = [];
+  const remaining: DeferredSkill[] = [];
+  const confirmedLinks = new Map<string, number>();
+  const uncovered = new Set(input.uncoveredTargets);
+  const coveredTarget = (name: string, rankOnly: boolean) =>
+    (rankOnly || entries.length >= input.limits.maxSkillsLoadedPerSource) && !uncovered.has(name)
+      ? publishers.get(name)?.target
+      : undefined;
+  for (const candidate of discoverPluginSkills(input, coveredTarget)) {
+    if ("coveredTarget" in candidate) {
+      const publisher = publishers.get(path.basename(candidate.coveredTarget));
+      if (publisher) {
+        confirmedLinks.set(candidate.coveredTarget, publisher.order);
+      }
+      continue;
+    }
+    const dirName = path.basename(candidate.skillDir);
+    const publisher = publishers.get(dirName);
+    // Containment determines file policy. Only the published target identifies its producer.
+    const published =
+      publisher &&
+      (publisher.target === candidate.skillDirRealPath ||
+        tryRealpath(publisher.target) === candidate.skillDirRealPath)
+        ? publisher
+        : undefined;
+    const sourceOrder = published?.order ?? -1;
+    if (published && (!candidate.rejectHardlinks || candidate.skillFileStat.nlink === 1)) {
+      confirmedLinks.set(published.target, sourceOrder);
+    }
+    if (candidate.rankOnly) {
+      continue;
+    }
+    const read = (accept?: NameFilter): LoadedSkillRecord | null => {
+      const record = loadContainedSkillRecord({
+        skillDir: candidate.skillDir,
+        rootRealPath: candidate.skillDirRealPath,
+        nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
+        source: input.source,
+        maxBytes: input.limits.maxSkillFileBytes,
+        rejectHardlinks: candidate.rejectHardlinks,
+      });
+      if (!record) {
+        return null;
+      }
+      record.skill.discoveryRoot = { path: path.resolve(input.pluginSkillsDir), worktree: false };
+      return { ...record, syncSourceDir: candidate.skillDirRealPath, syncDirName: dirName };
+    };
+    if (entries.length >= input.limits.maxSkillsLoadedPerSource) {
+      remaining.push(deferSkill(published?.target ?? candidate.skillDir, read, sourceOrder));
+    } else {
+      const record = read();
+      if (record) {
+        entries.push({
+          ...createSkillEntry({ ...record, sourceOrder }),
+          publishedTarget: published?.target,
+        });
+      }
+    }
+  }
+  return { entries, remaining, confirmedLinks };
+}
+
+type RankedPluginFile = {
+  dir: string;
+  sourceOrder: number;
+  published: boolean;
+  discoveryIndex: number;
+  linkName?: string;
+} & ({ entry: SourceEntry } | Pick<DeferredSkill, "read">);
+
+/** Budgets determine which names are visible. Resolve those names in one stable file order. */
+function selectPluginEntries(
+  files: RankedPluginFile[],
+  confirmedLinks?: ReadonlyMap<string, number>,
+): SourceEntry[] {
+  const unresolved = new Set<string>();
+  const knownNames = new Map<string, string>();
+  for (const file of files) {
+    if (file.published || confirmedLinks?.get(file.dir) === file.sourceOrder) {
+      file.linkName = path.basename(file.dir);
+    }
+    if ("entry" in file) {
+      unresolved.add(file.entry.skill.name);
+      knownNames.set(file.dir, file.entry.skill.name);
+    }
+  }
+  // Preserve the two source orders: generated links sort by basename, while grouped
+  // files keep their position in the direct scan. Last-wins applies within each order.
+  const strongestFirst = files.toSorted(
+    (a, b) =>
+      b.sourceOrder - a.sourceOrder ||
+      comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
+      (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
+      Number("entry" in b) - Number("entry" in a) ||
+      Number(b.published) - Number(a.published),
+  );
+  const entries: SourceEntry[] = [];
+  for (const file of strongestFirst) {
+    if ("entry" in file) {
+      // Other admitted copies still participate in the ordinary collision diagnostics.
+      unresolved.delete(file.entry.skill.name);
+      entries.push(file.entry);
+      continue;
+    }
+    const known = knownNames.get(file.dir);
+    if (!unresolved.size || (known !== undefined && !unresolved.has(known))) {
+      continue;
+    }
+    const record = file.read((name) => {
+      knownNames.set(file.dir, name);
+      return unresolved.has(name);
+    });
+    if (record) {
+      knownNames.set(file.dir, record.skill.name);
+      if (unresolved.delete(record.skill.name)) {
+        const entry = (record.entry ??= createSkillEntry(record));
+        entries.push({ ...entry, sourceOrder: file.sourceOrder });
+      }
+    }
+  }
+  return entries.toReversed();
 }
 
 /** Scan selected roots on their owning host, retaining native precedence and file rules. */
 export function loadWorkspaceSkillSourceEntries(
   plan: WorkspaceSkillSourcePlan,
   config?: OpenClawConfig,
+  batch?: SkillSourceReadBatch,
 ): WorkspaceSkillSources["entries"] {
-  const grouped = new Map<string, Array<LoadedSkillRecord & { sourceOrder?: number }>>();
-  for (const root of plan.roots) {
-    const records = grouped.get(root.tier) ?? [];
-    for (const record of loadSkillRootRecords({ ...root, config })) {
-      records.push({ ...record, sourceOrder: root.order });
-    }
-    grouped.set(root.tier, records);
-  }
-  const extra = grouped.get("extra") ?? [];
-  if (plan.pluginSkillsDir) {
-    for (const record of loadGeneratedPluginSkillRecords({
-      pluginSkillsDir: plan.pluginSkillsDir,
-      pluginSkillRoots: plan.pluginSkillRoots,
-      source: "openclaw-extra",
-      limits: resolveSkillDiscoveryLimits(config),
-    })) {
-      extra.push({
-        ...record,
-        sourceOrder:
-          (plan.roots.find((root) => root.tier !== "extra")?.order ??
-            Math.max(-1, ...plan.roots.map((root) => root.order ?? -1)) + 1) - 0.5,
+  const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
+  const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
+  const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
+  const pluginFiles: RankedPluginFile[] = [];
+  const addPluginRead = (result: SkillSourceRead, directOrder?: number) => {
+    const position = (dir: string, sourceOrder: number) => ({
+      dir,
+      sourceOrder,
+      published: directOrder === undefined,
+      discoveryIndex: pluginFiles.length,
+    });
+    for (const { publishedTarget, ...entry } of result.entries) {
+      const sourceOrder = directOrder ?? entry.sourceOrder ?? -1;
+      entry.sourceOrder = sourceOrder;
+      pluginFiles.push({
+        ...position(publishedTarget ?? entry.skill.baseDir, sourceOrder),
+        entry,
       });
     }
+    for (const candidate of result.remaining ?? []) {
+      pluginFiles.push({
+        ...position(candidate.dir, directOrder ?? candidate.sourceOrder ?? -1),
+        read: candidate.read,
+      });
+    }
+  };
+
+  for (const [index, root] of plan.roots.entries()) {
+    const { tier, order, ...policy } = root;
+    const input = { ...policy, config };
+    const plugin = tier === "extra" && pluginOrders.has(root.dir);
+    const sourceOrder = order ?? index;
+    const result = readSource(batch, [plugin ? "plugin" : "root", input], () => {
+      const remaining: DeferredSkill[] | undefined = plugin ? [] : undefined;
+      const entries = loadSkillRootRecords(input, remaining).map(createSkillEntry);
+      return { entries, remaining };
+    });
+    if (plugin) {
+      pluginOrders.set(root.dir, sourceOrder);
+      addPluginRead(result, sourceOrder);
+    } else {
+      const records = grouped.get(tier) ?? [];
+      const rank = tier === "extra" ? sourceOrder : order;
+      for (const entry of result.entries) {
+        records.push(rank === undefined ? entry : { ...entry, sourceOrder: rank });
+      }
+      grouped.set(tier, records);
+    }
   }
-  grouped.set("extra", extra);
+  let confirmedLinks: ReadonlyMap<string, number> | undefined;
+  if (plan.pluginSkillsDir && pluginOrders.size) {
+    const directTargets = new Map(pluginFiles.map((file) => [file.dir, file.sourceOrder]));
+    const sameHardlinkPolicy = roots.every(
+      (root) => root.rejectHardlinks === roots[0]?.rejectHardlinks,
+    );
+    const directLinkNames: string[] = [];
+    const uncoveredTargets: string[] = [];
+    const pluginSkillRoots: (ResolvedPluginSkillRoot & { sourceOrder: number })[] = [];
+    for (const root of roots) {
+      const sourceOrder = pluginOrders.get(root.dir) ?? -1;
+      for (const target of root.linkTargets ?? []) {
+        if (directTargets.has(target)) {
+          directLinkNames.push(path.basename(target));
+        }
+        if (directTargets.get(target) !== sourceOrder || !sameHardlinkPolicy) {
+          uncoveredTargets.push(path.basename(target));
+        }
+      }
+      pluginSkillRoots.push({ ...root, sourceOrder });
+    }
+    const input = {
+      pluginSkillsDir: plan.pluginSkillsDir,
+      pluginSkillRoots,
+      uncoveredTargets,
+      directLinkNames,
+      source: "openclaw-extra",
+      limits: resolveSkillDiscoveryLimits(config),
+    };
+    const generated = readSource(batch, ["generated", input], () =>
+      loadPublishedPluginSkills(input),
+    );
+    confirmedLinks = generated.confirmedLinks;
+    addPluginRead(generated);
+  }
+  if (pluginFiles.length) {
+    const plugins = selectPluginEntries(pluginFiles, confirmedLinks);
+    const extras = grouped.get("extra");
+    grouped.set(
+      "extra",
+      extras?.length
+        ? extras.concat(plugins).toSorted((a, b) => (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1))
+        : plugins,
+    );
+  }
   // Custodian and bundled records share a tier and deterministic collision order.
   grouped
     .get("bundled")
@@ -418,16 +496,20 @@ export function loadWorkspaceSkillSourceEntries(
         left.skill.name.localeCompare(right.skill.name, "en") ||
         left.skill.source.localeCompare(right.skill.source, "en"),
     );
-  return ["extra", "bundled", "workshop", "managed", "personal", "workspace"]
-    .flatMap((tier) => grouped.get(tier) ?? [])
-    .map(createSkillEntry);
+  return ["extra", "bundled", "workshop", "managed", "personal", "workspace"].flatMap(
+    (tier) => grouped.get(tier) ?? [],
+  );
 }
 
 export function loadExecutionSkillEntries(
   executionWorkspaceDir: string,
   config?: OpenClawConfig,
+  batch?: SkillSourceReadBatch,
 ): SkillEntry[] {
-  return resolveWorkspaceSkillDirectories(executionWorkspaceDir)
-    .flatMap((root) => loadSkillRootRecords({ ...root, config }))
-    .map(createSkillEntry);
+  return resolveWorkspaceSkillDirectories(executionWorkspaceDir).flatMap((root) => {
+    const input = { ...root, config };
+    return readSource(batch, ["root", input], () => ({
+      entries: loadSkillRootRecords(input).map(createSkillEntry),
+    })).entries;
+  });
 }

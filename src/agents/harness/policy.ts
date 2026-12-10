@@ -26,10 +26,16 @@ export function resolveAgentHarnessPolicy(
     requestTransportOverrides?: ProviderRouteOverridePresence;
     config?: OpenClawConfig;
     env?: NodeJS.ProcessEnv;
+    resolveOpenAIProviderRoutes?: Parameters<typeof resolveOpenAIImplicitAgentRuntime>[1];
   } & AgentRuntimePolicyScope,
   // Configured selectors can reuse a normalized lookup without losing their route input.
   configured = resolveModelRuntimePolicy(params),
 ): AgentHarnessPolicy {
+  // The required worker owns runtime selection, before implicit provider harness routing.
+  // Explicit session overrides are rejected at session mutation and run admission.
+  if (params.config?.cloudWorkers?.requiredProfile) {
+    return { runtime: "openclaw", runtimeSource: "implicit" };
+  }
   const configuredRuntime = normalizeOptionalAgentRuntimeId(configured.policy?.id);
   const runtime =
     configuredRuntime && configuredRuntime !== "default"
@@ -44,17 +50,17 @@ export function resolveAgentHarnessPolicy(
       ...(configured.forcedByEnvironment ? { forcedByEnvironment: true } : {}),
     };
   }
-  const openAIImplicitRuntime = resolveOpenAIImplicitAgentRuntime({
-    ...params,
-    runtimePolicy: configured,
-    api: params.modelApi,
-    baseUrl: params.modelBaseUrl,
-  });
-  if (openAIImplicitRuntime) {
-    return { runtime: openAIImplicitRuntime, runtimeSource };
-  }
+  const openAIImplicitRuntime = resolveOpenAIImplicitAgentRuntime(
+    {
+      ...params,
+      runtimePolicy: configured,
+      api: params.modelApi,
+      baseUrl: params.modelBaseUrl,
+    },
+    params.resolveOpenAIProviderRoutes,
+  );
   return {
-    runtime,
+    runtime: openAIImplicitRuntime || runtime,
     runtimeSource,
   };
 }

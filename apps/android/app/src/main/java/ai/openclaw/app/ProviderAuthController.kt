@@ -6,7 +6,9 @@ import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.NativeText
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,9 +21,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -30,13 +34,15 @@ import java.util.UUID
 internal data class ProviderAuthState(
   val authStatus: JsonObject? = null,
   val wizard: JsonObject? = null,
-  val signInActive: Boolean = false,
+  val activeAuthChoice: String? = null,
   val busy: Boolean = false,
   val cancelling: Boolean = false,
   val errorText: NativeText? = null,
   val noticeText: NativeText? = null,
   val apiKeySaveRevision: Long = 0L,
 ) {
+  val signInActive: Boolean get() = activeAuthChoice != null
+
   val apiKeyProviders: List<String>
     get() =
       (authStatus?.get("providerCapabilities") as? JsonArray)
@@ -97,7 +103,7 @@ internal class ProviderAuthController(
     val id = UUID.randomUUID().toString()
     sessionId = id
     cancelRequested = false
-    publish { it.copy(wizard = null, signInActive = true, noticeText = null) }
+    publish { it.copy(wizard = null, activeAuthChoice = authChoice, noticeText = null) }
     runRequest(id) {
       val started =
         try {
@@ -111,12 +117,10 @@ internal class ProviderAuthController(
           )
         } catch (err: GatewayRequestDefinitiveFailure) {
           if (sessionId == id) sessionId = null
-          publish { it.copy(signInActive = false) }
+          publish { it.copy(activeAuthChoice = null) }
           throw err
         }
-      if (closed) {
-        closeWizard(id)
-      } else if (sessionId == id && cancelRequested) {
+      if (closed || (sessionId == id && cancelRequested)) {
         val result = closeWizard(id)
         if (result != null) finish(id, terminalResult(result))
       } else if (sessionId == id) {
@@ -141,12 +145,18 @@ internal class ProviderAuthController(
             put("agentId", agentId)
           },
         )
+      val saved =
+        if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved")
+      // Billing-route notices come from the Gateway and describe a successful save.
+      val billingNotices =
+        (result["billingRouteWarnings"] as? JsonArray)
+          .orEmpty()
+          .mapNotNull { notice -> (notice as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let(::verbatimText) }
       publish {
         it.copy(
           wizard = null,
           apiKeySaveRevision = it.apiKeySaveRevision + 1,
-          noticeText =
-            if (result["warning"] != null) nativeText("API key saved. Tap Refresh to apply it.") else nativeText("API key saved"),
+          noticeText = if (billingNotices.isEmpty()) saved else joinedNativeText("\n", listOf(saved) + billingNotices),
         )
       }
       refreshPublishedAuthStatus()
@@ -174,6 +184,21 @@ internal class ProviderAuthController(
     }
   }
 
+  /** The redirect answers only the step whose page produced it. */
+  fun answerAppRedirect(
+    stepId: String,
+    redirect: String,
+  ) {
+    val current =
+      state.value.wizard
+        ?.get("step")
+        ?.jsonObject
+        ?.get("id")
+        ?.jsonPrimitive
+        ?.content
+    if (current == stepId) answer(JsonPrimitive(redirect))
+  }
+
   fun cancel() {
     val id = sessionId ?: return
     if (closed || state.value.cancelling) return
@@ -187,11 +212,10 @@ internal class ProviderAuthController(
           finish(id, terminalResult(result))
         } else if (sessionId == id && !state.value.busy) {
           sessionId = null
-          publish { it.copy(signInActive = false, errorText = nativeText("This sign-in session has ended. Refresh and start again.")) }
+          publish { it.copy(activeAuthChoice = null, errorText = nativeText("This sign-in session has ended. Refresh and start again.")) }
         }
-      } catch (err: CancellationException) {
-        throw err
-      } catch (_: Exception) {
+      } catch (err: Exception) {
+        if (err is CancellationException) throw err
         publish { it.copy(errorText = nativeText("Could not cancel sign-in. Check the connection and try again.")) }
       } finally {
         publish { it.copy(cancelling = false) }
@@ -206,9 +230,8 @@ internal class ProviderAuthController(
     scope.launch {
       try {
         closeWizard(id)
-      } catch (err: CancellationException) {
-        throw err
-      } catch (_: Exception) {
+      } catch (err: Exception) {
+        if (err is CancellationException) throw err
         Log.w("ProviderAuth", "Could not close provider sign-in; connection teardown also closes the session.")
       }
     }
@@ -222,9 +245,8 @@ internal class ProviderAuthController(
     scope.launch {
       try {
         block()
-      } catch (err: CancellationException) {
-        throw err
       } catch (err: Exception) {
+        if (err is CancellationException) throw err
         if (err is GatewayRequestRejected && err.gatewayError.details?.code == "WIZARD_NOT_FOUND" && sessionId != id) return@launch
         if (sessionId == id || sessionId == null) {
           publish {
@@ -247,8 +269,8 @@ internal class ProviderAuthController(
         finish(id, result)
         return
       }
-      publish { it.copy(wizard = result, errorText = resultError(result)) }
       val step = result["step"]?.jsonObject
+      publish { it.copy(wizard = result, errorText = resultError(result, step)) }
       if (step != null && step["executor"]?.jsonPrimitive?.content != "gateway") return
       // Only the server's gateway-executed progress advances without an answer.
       result = next(id)
@@ -264,7 +286,7 @@ internal class ProviderAuthController(
     publish {
       it.copy(
         wizard = result,
-        signInActive = false,
+        activeAuthChoice = null,
         errorText = resultError(result),
         noticeText = if (result["status"]?.jsonPrimitive?.content == "done") null else it.noticeText,
       )
@@ -344,11 +366,15 @@ internal class ProviderAuthController(
     lease.commitIfCurrent { if (!closed && isCurrent()) _state.update(update) }
   }
 
-  private fun resultError(result: JsonObject): NativeText? = if (result["error"] != null) nativeText("Sign-in could not finish. Review the sign-in step and try again.") else null
+  private fun resultError(
+    result: JsonObject,
+    pendingStep: JsonObject? = null,
+  ): NativeText? {
+    val error = result["error"]?.jsonPrimitive?.contentOrNull ?: return null
+    // The Google paste validator returns a user-facing recovery message on the still-open step.
+    if (pendingStep != null && providerLoopbackRedirect(state.value.activeAuthChoice, pendingStep) != null) return verbatimText(error)
+    return nativeText("Sign-in could not finish. Review the sign-in step and try again.")
+  }
 
-  private fun terminalResult(result: JsonObject): JsonObject =
-    buildJsonObject {
-      put("done", true)
-      result.forEach { (key, value) -> put(key, value) }
-    }
+  private fun terminalResult(result: JsonObject): JsonObject = JsonObject(mapOf("done" to JsonPrimitive(true)) + result)
 }

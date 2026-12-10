@@ -6,20 +6,13 @@ import type {
   SlackOptionsMiddlewareArgs,
 } from "@slack/bolt";
 import {
-  loadPreparedModelCatalog,
-  resolveAgentDir,
-  resolveDefaultModelForAgent,
-} from "openclaw/plugin-sdk/agent-runtime";
-import {
   buildCommandTextFromArgs,
   findCommandByNativeName,
   formatCommandArgMenuTitle,
   listNativeCommandSpecsForConfig,
-  listSkillCommandsForAgents,
+  prepareSkillCommandsForAgents,
   parseCommandArgs,
-  resolveCommandArgMenu,
-  resolveEffectiveAgentRuntime,
-  resolveStoredModelOverride,
+  resolveCommandArgMenuAsync,
   type CommandArgs,
   resolveNativeCommandSessionTargets,
 } from "openclaw/plugin-sdk/command-auth-native";
@@ -31,6 +24,7 @@ import {
   resolveNativeSkillsEnabled,
 } from "openclaw/plugin-sdk/native-command-config-runtime";
 import {
+  loadCommandArgMenuModelCatalog,
   mergeNativeCommandSpecs,
   type NativeCommandSpec,
 } from "openclaw/plugin-sdk/native-command-registry";
@@ -40,20 +34,22 @@ import type {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chunkItems } from "openclaw/plugin-sdk/text-chunking";
 import { resolveSlackAccount, type ResolvedSlackAccount } from "../accounts.js";
+import { buildSlackCompleteBlocksFallbackText } from "../blocks-fallback.js";
 import { SLACK_MAX_BLOCKS } from "../blocks-input.js";
 import { requireSlackPostMessageTimestamp } from "../client-delivery.js";
+import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
 import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
 import { resolveSlackCommandIngress, resolveSlackEffectiveAllowFrom } from "./auth.js";
 import { resolveSlackChannelConfig, type SlackChannelConfigResolved } from "./channel-config.js";
-import { buildSlackSlashCommandMatcher, resolveSlackSlashCommandConfig } from "./commands.js";
+import {
+  buildSlackSlashCommandMatcher,
+  resolveSlackSlashCommandConfig,
+  resolveSlackCommandSource,
+} from "./commands.js";
 import {
   normalizeSlackChannelType,
   resolveSlackChatType,
@@ -61,7 +57,7 @@ import {
 } from "./context.js";
 import { resolveSlackDeferredActionTarget } from "./deferred-action-routing.js";
 import { authorizeSlackDirectMessage } from "./dm-auth.js";
-import { resolveSlackListenerEventScope } from "./event-scope.js";
+import { resolveSlackMonitorEventScope } from "./event-scope.js";
 import {
   createSlackExternalArgMenuStore,
   SLACK_EXTERNAL_ARG_MENU_PREFIX,
@@ -76,6 +72,7 @@ import {
 } from "./response-url-budget.js";
 import { resolveSlackRoomContextHints } from "./room-context.js";
 import { captureSlackSessionTargetGuard } from "./session-run-targets.js";
+import { resolveSlackCommandMenuModelContext } from "./slash-menu-model-context.js";
 import type { SlackCommandInvocation } from "./types.js";
 
 const SLACK_COMMAND_ARG_ACTION_ID = "openclaw_cmdarg";
@@ -111,58 +108,6 @@ const loadSlashDispatchRuntime = createLazyRuntimeModule(
 const loadPluginCommandRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/plugin-command-runtime"),
 );
-
-function resolveSlackCommandMenuModelContext(params: {
-  cfg: SlackMonitorContext["cfg"];
-  agentId: string;
-  sessionKey: string;
-}): { provider?: string; model?: string; agentRuntime?: string } {
-  if (!params.sessionKey.trim()) {
-    return {};
-  }
-  try {
-    const defaultModel = resolveDefaultModelForAgent({
-      cfg: params.cfg,
-      agentId: params.agentId,
-    });
-    const storePath = resolveStorePath(params.cfg.session?.store, { agentId: params.agentId });
-    const entry = getSessionEntry({ storePath, sessionKey: params.sessionKey });
-    let provider: string | undefined;
-    let model: string | undefined;
-    if (entry?.modelOverrideSource === "auto" && normalizeOptionalString(entry.modelOverride)) {
-      provider = defaultModel.provider;
-      model = defaultModel.model;
-    } else {
-      const override = resolveStoredModelOverride({
-        sessionEntry: entry,
-        loadSessionEntry: (sessionKey) => getSessionEntry({ storePath, sessionKey }),
-        sessionKey: params.sessionKey,
-        defaultProvider: defaultModel.provider,
-      });
-      provider = override?.model
-        ? override.provider || defaultModel.provider
-        : (normalizeOptionalString(entry?.providerOverride) ??
-          normalizeOptionalString(entry?.modelProvider));
-      model = override?.model
-        ? override.model
-        : (normalizeOptionalString(entry?.modelOverride) ?? normalizeOptionalString(entry?.model));
-    }
-    return {
-      ...(provider ? { provider } : {}),
-      ...(model ? { model } : {}),
-      agentRuntime: resolveEffectiveAgentRuntime({
-        cfg: params.cfg,
-        provider: provider ?? defaultModel.provider,
-        modelId: model ?? defaultModel.model,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        sessionEntry: entry,
-      }),
-    };
-  } catch {
-    return {};
-  }
-}
 
 const slackExternalArgMenuStore = createSlackExternalArgMenuStore();
 
@@ -365,7 +310,6 @@ export function createSlackCommandHandler(params: {
 }) {
   const { ctx: monitor, account: startupAccount, trackEvent } = params;
   const runtime = monitor.runtime;
-  const supportsInteractiveArgMenus = typeof monitor.app.action === "function";
   const slashCommand = resolveSlackSlashCommandConfig(
     monitor.slashCommand ?? startupAccount.config.slashCommand,
   );
@@ -392,6 +336,7 @@ export function createSlackCommandHandler(params: {
     const respond = responseBudget.respond;
     const respondEphemeral = (text: string) => respond({ text, response_type: "ephemeral" });
     let cfg = monitor.cfg;
+    let releaseSessionTarget: (() => void) | undefined;
     try {
       if (monitor.shouldDropMismatchedSlackEvent?.(body)) {
         await ack();
@@ -489,7 +434,7 @@ export function createSlackCommandHandler(params: {
 
       const sender = await ctx.resolveUserName(command.user_id, eventScope);
       const senderName = sender?.name ?? command.user_name ?? command.user_id;
-      const slashIngress = await resolveSlackCommandIngress({
+      const slashIngressParams: Parameters<typeof resolveSlackCommandIngress>[0] = {
         ctx,
         teamId: eventScope?.teamId ?? ctx.teamId,
         senderId: command.user_id,
@@ -504,17 +449,17 @@ export function createSlackCommandHandler(params: {
         hasControlCommand: false,
         eventKind: "slash-command",
         modeWhenAccessGroupsOff: "configured",
-      });
-      const senderGate = slashIngress.senderAccess.gate;
-      if (isRoomish && senderGate?.allowed === false) {
+      };
+      // The sender gate runs before route planning, which reads session state (and Slack) for
+      // threads; the turn itself starts under the decision bound to it below.
+      const slashGate = await resolveSlackCommandIngress(slashIngressParams);
+      if (isRoomish && slashGate.senderAccess.gate?.allowed === false) {
         await respondEphemeral("You are not authorized to use this command here.");
         return false;
       }
-
       // DMs: allow chatting in dmPolicy=open, but keep privileged command gating intact by setting
       // CommandAuthorized based on allowlists/access-groups (downstream decides which commands need it).
-      const commandAuthorized = slashIngress.commandAccess.authorized;
-      if (isRoomish && ctx.useAccessGroups && !commandAuthorized) {
+      if (isRoomish && ctx.useAccessGroups && !slashGate.commandAccess.authorized) {
         await respondEphemeral("You are not authorized to use this command.");
         return false;
       }
@@ -525,21 +470,20 @@ export function createSlackCommandHandler(params: {
         id: isDirectMessage ? command.user_id : command.channel_id,
       });
       const routingTeamId = (eventScope?.teamId ?? ctx.teamId) || undefined;
-      let resolvedSlashRoute: ResolvedAgentRoute | undefined;
-      let isCurrentSession = p.isSessionTargetCurrent;
-      const resolveSlashRoute = async () => {
-        if (resolvedSlashRoute) {
-          return resolvedSlashRoute;
-        }
+      const sessionTarget: {
+        isCurrent?: Awaited<
+          ReturnType<typeof resolveSlackSessionEventRoutingContext>
+        >["isCurrentSession"];
+        source?: Awaited<ReturnType<typeof captureSlackSessionTargetGuard>>["source"];
+      } = {};
+      const resolveSlashRoute = async (): Promise<ResolvedAgentRoute> => {
         if (p.threadTs) {
           if (p.sessionTarget) {
-            resolvedSlashRoute = p.sessionTarget;
-            isCurrentSession = captureSlackSessionTargetGuard(
-              ctx,
-              p.sessionTarget,
-              p.isSessionTargetCurrent,
-            );
-            return resolvedSlashRoute;
+            const current = await captureSlackSessionTargetGuard(ctx, p.sessionTarget);
+            sessionTarget.isCurrent = current.isCurrent;
+            sessionTarget.source = current.source;
+            releaseSessionTarget = current.release;
+            return p.sessionTarget.route;
           }
           const routing = await resolveSlackSessionEventRoutingContext({
             intent: "stop",
@@ -556,13 +500,14 @@ export function createSlackCommandHandler(params: {
             channelConfig,
             eventScope,
           });
-          resolvedSlashRoute = routing.route;
-          isCurrentSession = routing.isCurrentSession;
-          return resolvedSlashRoute;
+          sessionTarget.isCurrent = routing.isCurrentSession;
+          sessionTarget.source = routing.sessionSource;
+          releaseSessionTarget = routing.release;
+          return routing.route;
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
-        resolvedSlashRoute = resolveAgentRoute({
-          cfg,
+        return resolveAgentRoute({
+          cfg: normalizeSlackRouteBindingConfig(cfg),
           channel: "slack",
           accountId: account.accountId,
           teamId: routingTeamId,
@@ -571,22 +516,49 @@ export function createSlackCommandHandler(params: {
             id: routeTarget.peerId,
           },
         });
-        return resolvedSlashRoute;
       };
 
-      if (commandDefinition && supportsInteractiveArgMenus) {
+      const route = await resolveSlashRoute();
+      const slashUserTarget = resolveSlackDeferredActionTarget({
+        eventScope,
+        kind: "user",
+        id: command.user_id,
+      });
+      const { sessionKey, commandTargetSessionKey } = resolveNativeCommandSessionTargets({
+        agentId: route.agentId,
+        sessionPrefix: slashCommand.sessionPrefix,
+        userId: slashUserTarget.peerId,
+        targetSessionKey: route.sessionKey,
+        sessionKeyCase: "lowercase",
+      });
+      const messageId = p.eventTs ?? command.trigger_id;
+      // As in message-handler/prepare.ts: the turn uses only this decision, bound to it.
+      const slashIngress = await resolveSlackCommandIngress({
+        ...slashIngressParams,
+        contextBinding: {
+          agentId: route.agentId,
+          sessionKey,
+          messageId,
+          inboundEventKind: "user_request",
+        },
+      });
+      const commandAuthorized = slashIngress.commandAccess.authorized;
+      if (slashIngress.ingress.admission !== "dispatch") {
+        await respondEphemeral("You are not authorized to use this command.");
+        return false;
+      }
+
+      if (commandDefinition) {
         const menuNeedsModelContext =
           !(commandArgs?.raw && !commandArgs.values) &&
           commandDefinition.args?.some(
             (arg) => typeof arg.choices === "function" && commandArgs?.values?.[arg.name] == null,
           );
         const menuRoute =
-          menuNeedsModelContext || commandDefinition.key === "verbose"
-            ? await resolveSlashRoute()
-            : undefined;
+          menuNeedsModelContext || commandDefinition.key === "verbose" ? route : undefined;
         const menuModelContext =
           menuNeedsModelContext && menuRoute
-            ? resolveSlackCommandMenuModelContext({
+            ? await resolveSlackCommandMenuModelContext({
                 cfg,
                 agentId: menuRoute.agentId,
                 sessionKey: menuRoute.sessionKey,
@@ -595,18 +567,12 @@ export function createSlackCommandHandler(params: {
         // Native /think must not wait on provider discovery; persisted rows retain its metadata.
         const menuModelCatalog =
           commandDefinition.key === "think" && menuNeedsModelContext
-            ? await loadPreparedModelCatalog({
-                config: cfg,
-                ...(menuRoute
-                  ? {
-                      agentId: menuRoute.agentId,
-                      agentDir: resolveAgentDir(cfg, menuRoute.agentId),
-                    }
-                  : {}),
-                readOnly: true,
+            ? await loadCommandArgMenuModelCatalog({
+                cfg,
+                ...(menuRoute ? { agentId: menuRoute.agentId } : {}),
               })
             : undefined;
-        const menu = resolveCommandArgMenu({
+        const menu = await resolveCommandArgMenuAsync({
           command: commandDefinition,
           args: commandArgs,
           cfg,
@@ -632,6 +598,23 @@ export function createSlackCommandHandler(params: {
             blocks,
             response_type: "ephemeral",
           });
+          const commandId = p.eventTs ?? command.trigger_id;
+          if (commandId) {
+            const { recordDeliveredCommandExchange } = await loadSlashDispatchRuntime();
+            await recordDeliveredCommandExchange({
+              config: cfg,
+              agentId: route.agentId,
+              sessionKey: route.sessionKey,
+              assertCurrent: sessionTarget.source,
+              commandText: prompt,
+              commandId: `slack:${account.accountId}:${routeTarget.peerId}:${commandId}`,
+              replyId: "argument-menu",
+              replyText: buildSlackCompleteBlocksFallbackText(blocks, {
+                includeSelectOptions: true,
+                nativeDataFormat: "plain",
+              }),
+            });
+          }
           return false;
         }
       }
@@ -641,15 +624,11 @@ export function createSlackCommandHandler(params: {
       const {
         deliverSlackSlashReplies,
         dispatchChannelInboundTurn,
-        finalizeInboundContext,
         isChannelPartialDeliveryError,
         resolveChunkMode,
-        resolveConversationLabel,
         resolveMarkdownTableMode,
         sanitizeSlackMonitorReplyPayload,
       } = await loadSlashDispatchRuntime();
-
-      const route = await resolveSlashRoute();
 
       const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
         isRoomish,
@@ -657,18 +636,6 @@ export function createSlackCommandHandler(params: {
         channelConfig,
       });
 
-      const slashUserTarget = resolveSlackDeferredActionTarget({
-        eventScope,
-        kind: "user",
-        id: command.user_id,
-      });
-      const { sessionKey, commandTargetSessionKey } = resolveNativeCommandSessionTargets({
-        agentId: route.agentId,
-        sessionPrefix: slashCommand.sessionPrefix,
-        userId: slashUserTarget.peerId,
-        targetSessionKey: route.sessionKey,
-        sessionKeyCase: "lowercase",
-      });
       const slashReplyTarget = resolveSlackDeferredActionTarget({
         eventScope,
         kind: !slashCommand.ephemeral && isRoomish ? "channel" : "user",
@@ -679,47 +646,51 @@ export function createSlackCommandHandler(params: {
         : isRoom
           ? `slack:channel:${routeTarget.peerId}`
           : `slack:group:${routeTarget.peerId}`;
-      const ctxPayload = finalizeInboundContext({
-        Body: prompt,
-        BodyForAgent: prompt,
-        RawBody: prompt,
-        CommandBody: prompt,
-        CommandArgs: commandArgs,
-        From: from,
-        To: `slash:${slashUserTarget.peerId}`,
-        ChatType: chatType,
-        ConversationLabel:
-          resolveConversationLabel({
-            ChatType: chatType,
-            SenderName: senderName,
-            GroupSubject: isRoomish ? roomLabel : undefined,
-            From: from,
-          }) ?? (isDirectMessage ? senderName : roomLabel),
-        GroupSubject: isRoomish ? roomLabel : undefined,
-        GroupSpace: routingTeamId,
-        GroupSystemPrompt: groupSystemPrompt,
-        ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
-        SenderName: senderName,
-        SenderId: command.user_id,
-        Provider: "slack" as const,
-        Surface: "slack" as const,
-        WasMentioned: true,
-        MessageSid: p.eventTs ?? command.trigger_id,
-        MessageThreadId: p.threadTs,
-        Timestamp: Date.now(),
-        SessionKey: sessionKey,
-        CommandTargetSessionKey: commandTargetSessionKey,
-        AccountId: route.accountId,
-        CommandSource: "native" as const,
-        CommandAuthorized: commandAuthorized,
-        OriginatingChannel: "slack" as const,
-        OriginatingTo: p.threadTs
-          ? resolveSlackDeferredActionTarget({
-              eventScope,
-              kind: "channel",
-              id: command.channel_id,
-            }).target
-          : slashReplyTarget,
+      const ctxPayload = ctx.buildContext({
+        channelIngress: slashIngress,
+        channel: "slack",
+        accountId: route.accountId,
+        messageId,
+        timestamp: Date.now(),
+        from,
+        sender: { id: command.user_id, name: senderName },
+        // Finalization derives the label from the sender (DM) or the room subject.
+        conversation: {
+          kind: chatType,
+          id: command.channel_id,
+          spaceId: routingTeamId,
+          threadId: p.threadTs,
+        },
+        route: {
+          agentId: route.agentId,
+          accountId: route.accountId,
+          routeSessionKey: commandTargetSessionKey,
+          dispatchSessionKey: sessionKey,
+        },
+        reply: {
+          to: `slash:${slashUserTarget.peerId}`,
+          originatingTo: p.threadTs
+            ? resolveSlackDeferredActionTarget({
+                eventScope,
+                kind: "channel",
+                id: command.channel_id,
+              }).target
+            : slashReplyTarget,
+        },
+        message: { body: prompt, bodyForAgent: prompt, rawBody: prompt, commandBody: prompt },
+        channelContext: {
+          chat: { commandSource: resolveSlackCommandSource(prompt), commandInvocationText: prompt },
+        },
+        access: { commands: { authorized: commandAuthorized } },
+        extra: {
+          CommandArgs: commandArgs,
+          GroupSubject: isRoomish ? roomLabel : undefined,
+          GroupSystemPrompt: groupSystemPrompt,
+          ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
+          WasMentioned: true,
+          CommandTargetSessionKey: commandTargetSessionKey,
+          CommandSource: "native" as const,
+        },
       });
 
       const messageSentHookTarget = ctxPayload.OriginatingTo ?? ctxPayload.To ?? slashReplyTarget;
@@ -760,7 +731,7 @@ export function createSlackCommandHandler(params: {
           }
         : undefined;
       if (commandAuthorized) {
-        if (isCurrentSession?.() === false || p.onAdmitted?.() === false) {
+        if ((await sessionTarget.isCurrent?.()) === false || p.onAdmitted?.() === false) {
           await respondEphemeral("The selected run has already finished.");
           return false;
         }
@@ -784,16 +755,14 @@ export function createSlackCommandHandler(params: {
               return;
             }
             const pending = pendingSlashReplies.splice(0);
-            const settled = new Set<number>();
             try {
               await deliverSlashPayloads(
                 pending.map((entry) => entry.payload),
                 ({ replyIndex, visibleReplySent, error }) => {
                   const entry = pending[replyIndex];
-                  if (!entry || settled.has(replyIndex)) {
+                  if (!entry) {
                     return;
                   }
-                  settled.add(replyIndex);
                   if (error !== undefined) {
                     entry.finalization.reject(error);
                     return;
@@ -805,10 +774,9 @@ export function createSlackCommandHandler(params: {
               const unsettledError = isChannelPartialDeliveryError(error)
                 ? (error.cause ?? error)
                 : error;
-              for (const [replyIndex, entry] of pending.entries()) {
-                if (!settled.has(replyIndex)) {
-                  entry.finalization.reject(unsettledError);
-                }
+              // Settled promises retain their outcome; reject the undispatched tail too.
+              for (const entry of pending) {
+                entry.finalization.reject(unsettledError);
               }
               throw error;
             }
@@ -841,7 +809,7 @@ export function createSlackCommandHandler(params: {
           },
         },
         replyOptions: {
-          isCommandTargetCurrent: isCurrentSession,
+          isCommandTargetCurrent: sessionTarget.isCurrent,
           skillFilter: channelConfig?.skills,
           ...pluginCommandReplyOptions,
           ...builtInDispatch,
@@ -853,6 +821,8 @@ export function createSlackCommandHandler(params: {
       if (!(err instanceof SlackResponseAlreadyReportedError) && responseBudget.remaining() !== 0) {
         await respondEphemeral("Sorry, something went wrong handling that command.");
       }
+    } finally {
+      releaseSessionTarget?.();
     }
     return false;
   };
@@ -866,32 +836,18 @@ export async function registerSlackMonitorSlashCommands(params: {
   const { ctx, account, trackEvent } = params;
   const startupCfg = ctx.cfg;
   const runtime = ctx.runtime;
-  const resolveEventScope = (args: {
-    body: unknown;
-    context: AllMiddlewareArgs["context"];
-    client: AllMiddlewareArgs["client"];
-  }) =>
-    resolveSlackListenerEventScope({
-      identity: ctx.installationIdentity,
-      body: args.body,
-      context: args.context,
-      client: args.client,
-      clientOptions: ctx.app.webClientOptions,
+  const resolveEventScope = (
+    args: { body: unknown } & Pick<AllMiddlewareArgs, "context" | "client">,
+  ) =>
+    resolveSlackMonitorEventScope({
+      ...args,
+      ctx,
       onDrop: (reason) => runtime.log?.(`slack: drop slash payload (${reason})`),
     });
-
-  const supportsInteractiveArgMenus = typeof ctx.app.action === "function";
-  let supportsExternalArgMenus = typeof ctx.app.options === "function";
-
+  let supportsExternalArgMenus = true;
   const slashCommand = resolveSlackSlashCommandConfig(
     ctx.slashCommand ?? account.config.slashCommand,
   );
-  // App Home and argument handlers must share the registered command mode;
-  // explicit single-command mode also avoids loading inactive native runtimes.
-  let registration: SlackCommandRegistration = slashCommand.enabled
-    ? { mode: "single", name: slashCommand.name }
-    : { mode: "disabled" };
-
   const handleSlashCommand = createSlackCommandHandler({
     ctx,
     account,
@@ -932,85 +888,78 @@ export async function registerSlackMonitorSlashCommands(params: {
     });
   };
 
-  let nativeCommands: SlackNativeCommandSpec[] = [];
-  let pluginCommandRuntimeModule:
-    | typeof import("openclaw/plugin-sdk/plugin-command-runtime")
-    | null = null;
+  // Explicit single-command mode avoids preparing inactive native runtimes.
+  if (slashCommand.enabled) {
+    registerCommand(buildSlackSlashCommandMatcher(slashCommand.name));
+    return { mode: "single", name: slashCommand.name };
+  }
   if (
-    registration.mode === "disabled" &&
-    resolveNativeCommandsEnabled({
+    !resolveNativeCommandsEnabled({
       providerId: "slack",
       providerSetting: account.config.commands?.native,
       globalSetting: startupCfg.commands?.native,
     })
   ) {
-    const skillCommands = resolveNativeSkillsEnabled({
-      providerId: "slack",
-      providerSetting: account.config.commands?.nativeSkills,
-      globalSetting: startupCfg.commands?.nativeSkills,
-    })
-      ? listSkillCommandsForAgents({ cfg: startupCfg })
-      : [];
-    nativeCommands = listNativeCommandSpecsForConfig(startupCfg, {
-      skillCommands,
-      provider: "slack",
-    });
-    pluginCommandRuntimeModule = await loadPluginCommandRuntime();
-    const pluginCommandRuntime = pluginCommandRuntimeModule.createPluginCommandRuntime();
-    nativeCommands = mergeNativeCommandSpecs({
-      primary: nativeCommands,
-      secondary: pluginCommandRuntime.listNativeCandidates("slack"),
-    });
-    registration = nativeCommands.length > 0 ? { mode: "native" } : { mode: "disabled" };
-  }
-
-  if (registration.mode === "single") {
-    registerCommand(buildSlackSlashCommandMatcher(registration.name));
-  } else if (registration.mode === "native") {
-    if (!pluginCommandRuntimeModule) {
-      throw new Error("Missing command runtimes for native Slack commands.");
-    }
-    for (const command of nativeCommands) {
-      const pluginCommandCandidate = "prepareDispatch" in command ? command : undefined;
-      registerCommand(`/${command.name}`, (cmd) => {
-        const commandDefinition = pluginCommandCandidate
-          ? undefined
-          : findCommandByNativeName(command.name, "slack");
-        const rawText = cmd.text?.trim() ?? "";
-        const pluginCommandDispatch =
-          pluginCommandCandidate?.prepareDispatch(rawText) ?? NON_PLUGIN_COMMAND_DISPATCH;
-        const commandArgs = commandDefinition
-          ? parseCommandArgs(commandDefinition, rawText)
-          : rawText
-            ? ({ raw: rawText } satisfies CommandArgs)
-            : undefined;
-        const prompt = commandDefinition
-          ? buildCommandTextFromArgs(commandDefinition, commandArgs)
-          : rawText
-            ? `/${command.name} ${rawText}`
-            : `/${command.name}`;
-        return {
-          prompt,
-          commandArgs,
-          commandDefinition: commandDefinition ?? undefined,
-          pluginCommandReplyOptions: {
-            [pluginCommandRuntimeModule.PLUGIN_COMMAND_DISPATCH]: pluginCommandDispatch,
-          },
-        };
-      });
-    }
-  } else {
     logVerbose("slack: slash commands disabled");
+    return { mode: "disabled" };
   }
 
-  if (registration.mode !== "native" || !supportsInteractiveArgMenus) {
-    return registration;
+  const skillCommands = resolveNativeSkillsEnabled({
+    providerId: "slack",
+    providerSetting: account.config.commands?.nativeSkills,
+    globalSetting: startupCfg.commands?.nativeSkills,
+  })
+    ? await prepareSkillCommandsForAgents({ cfg: startupCfg })
+    : [];
+  const coreCommands = listNativeCommandSpecsForConfig(startupCfg, {
+    skillCommands,
+    provider: "slack",
+  });
+  const pluginCommandRuntimeModule = await loadPluginCommandRuntime();
+  const pluginCommandRuntime = pluginCommandRuntimeModule.createPluginCommandRuntime();
+  const nativeCommands: SlackNativeCommandSpec[] = mergeNativeCommandSpecs({
+    primary: coreCommands,
+    secondary: pluginCommandRuntime.listNativeCandidates("slack"),
+  });
+  if (nativeCommands.length === 0) {
+    logVerbose("slack: slash commands disabled");
+    return { mode: "disabled" };
   }
 
-  const registerArgOptions = () => {
-    if (typeof ctx.app.options !== "function") {
-      return;
-    }
+  for (const command of nativeCommands) {
+    const pluginCommandCandidate = "prepareDispatch" in command ? command : undefined;
+    registerCommand(`/${command.name}`, (cmd) => {
+      const commandDefinition = pluginCommandCandidate
+        ? undefined
+        : findCommandByNativeName(command.name, "slack");
+      const rawText = cmd.text?.trim() ?? "";
+      const pluginCommandDispatch =
+        pluginCommandCandidate?.prepareDispatch(rawText) ?? NON_PLUGIN_COMMAND_DISPATCH;
+      const commandArgs = commandDefinition
+        ? parseCommandArgs(commandDefinition, rawText)
+        : rawText
+          ? ({ raw: rawText } satisfies CommandArgs)
+          : undefined;
+      const prompt = commandDefinition
+        ? buildCommandTextFromArgs(commandDefinition, commandArgs)
+        : rawText
+          ? `/${command.name} ${rawText}`
+          : `/${command.name}`;
+      return {
+        prompt,
+        commandArgs,
+        commandDefinition: commandDefinition ?? undefined,
+        pluginCommandReplyOptions: {
+          [pluginCommandRuntimeModule.PLUGIN_COMMAND_DISPATCH]: pluginCommandDispatch,
+        },
+      };
+    });
+  }
+
+  // Treat external arg-menu registration as best-effort: if Bolt's app.options()
+  // throws (e.g. from receiver init issues), disable external selects and fall back
+  // to static_select/button menus instead of crashing the entire provider startup.
+  try {
     ctx.app.options(SLACK_COMMAND_ARG_ACTION_ID, async (args: SlackArgOptionsHandlerArgs) => {
       const { ack, body } = args;
       if (resolveEventScope(args) === null) {
@@ -1055,12 +1004,6 @@ export async function registerSlackMonitorSlashCommands(params: {
       );
       await ack({ options });
     });
-  };
-  // Treat external arg-menu registration as best-effort: if Bolt's app.options()
-  // throws (e.g. from receiver init issues), disable external selects and fall back
-  // to static_select/button menus instead of crashing the entire provider startup.
-  try {
-    registerArgOptions();
   } catch (err) {
     supportsExternalArgMenus = false;
     runtime.log?.(
@@ -1153,12 +1096,12 @@ export async function registerSlackMonitorSlashCommands(params: {
       prompt,
       commandArgs,
       commandDefinition: commandDefinition ?? undefined,
-      pluginCommandReplyOptions: pluginCommandRuntimeModule
-        ? { [pluginCommandRuntimeModule.PLUGIN_COMMAND_DISPATCH]: NON_PLUGIN_COMMAND_DISPATCH }
-        : undefined,
+      pluginCommandReplyOptions: {
+        [pluginCommandRuntimeModule.PLUGIN_COMMAND_DISPATCH]: NON_PLUGIN_COMMAND_DISPATCH,
+      },
     });
   });
-  return registration;
+  return { mode: "native" };
 }
 
 function createSlackSlashResponderWithFallback(params: {
@@ -1226,4 +1169,3 @@ function isSlackBoltRespondError(error: unknown): boolean {
     (error as { code?: unknown }).code === "slack_bolt_respond_error"
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -4,12 +4,13 @@
  * This module turns normalized MCP server config into stdio, SSE, or
  * streamable-HTTP SDK transports with OpenClaw auth, redirect, and logging rules.
  */
-import { StringDecoder } from "node:string_decoder";
-import type { SSEClientTransportOptions } from "@modelcontextprotocol/sdk/client/sse.js";
-import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type {
+  ClientCapabilities,
+  SSEClientTransportOptions,
+  FetchLike,
+} from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
-import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
 import {
@@ -19,6 +20,7 @@ import {
   withSameOriginMcpHttpHeaders,
 } from "./mcp-http-fetch.js";
 import {
+  createMcpHttpErrorRedactor,
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
@@ -28,72 +30,32 @@ import { OpenClawStdioClientTransport } from "./mcp-stdio-transport.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 type ResolvedMcpTransport = {
-  transport: Transport;
   description: string;
-  transportType: "stdio" | "sse" | "streamable-http";
   connectionTimeoutMs: number;
   requestTimeoutMs: number;
   supportsParallelToolCalls: boolean;
   detachStderr?: () => void;
-};
-
-const MAX_MCP_STDERR_LINE_BYTES = 8 * 1024;
+} & (
+  | { transportType: "stdio"; transport: OpenClawStdioClientTransport }
+  | { transportType: "sse"; transport: OpenClawSSEClientTransport }
+  | { transportType: "streamable-http"; transport: OpenClawStreamableHTTPClientTransport }
+);
 
 function attachStderrLogging(serverName: string, transport: OpenClawStdioClientTransport) {
   const stderr = transport.stderr;
-  if (!stderr) {
-    return undefined;
-  }
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let truncated = false;
-  let progressTimer: ReturnType<typeof setTimeout> | undefined;
-  const emit = (text: string) => {
-    const tail = truncateUtf8Suffix(text, MAX_MCP_STDERR_LINE_BYTES);
-    const message = `${truncated || tail !== text ? "[stderr line truncated] " : ""}${tail}`.trim();
-    truncated = false;
-    if (message) {
-      logDebug(`bundle-mcp:${serverName}: ${message}`);
+  let reported = false;
+  const onData = () => {
+    if (!reported) {
+      reported = true;
+      // External server output can contain message text or tool arguments.
+      logDebug(`bundle-mcp:${serverName}: stderr output omitted`);
     }
   };
-  const flushProgress = () => {
-    progressTimer = undefined;
-    const text = pending;
-    pending = "";
-    emit(text);
-  };
-  const onData = (chunk: Buffer | string) => {
-    const decoded = decoder.write(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-    const lines = (pending + decoded).split(/[\r\n]/);
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
-      emit(line);
-    }
-    const tail = truncateUtf8Suffix(pending, MAX_MCP_STDERR_LINE_BYTES);
-    truncated ||= tail !== pending;
-    pending = tail;
-    // No-newline progress must stay visible even under continuous writes. Flush
-    // complete characters within 250ms; only finalization ends the UTF-8 decoder.
-    if (pending && !progressTimer) {
-      progressTimer = setTimeout(flushProgress, 250);
-      progressTimer.unref();
-    } else if (!pending) {
-      clearTimeout(progressTimer);
-      progressTimer = undefined;
-    }
-  };
-  const finalize = () => {
-    stderr.off("data", onData);
-    stderr.off("end", finalize);
-    stderr.off("close", finalize);
-    clearTimeout(progressTimer);
-    pending += decoder.end();
-    flushProgress();
-  };
+  // Keep consuming after the notice so stderr cannot block the server's shutdown.
   stderr.on("data", onData);
-  stderr.on("end", finalize);
-  stderr.on("close", finalize);
-  return finalize;
+  return () => {
+    stderr.off("data", onData);
+  };
 }
 
 type SseEventSourceFetch = NonNullable<
@@ -131,6 +93,11 @@ export function resolveMcpTransport(
     agentDir?: string;
     prepareDataDir?: string;
     requesterScope?: SessionMcpRequesterScope;
+    /** Protocol-owned headers for a single stateless request, not credential overrides. */
+    requestHeaders?: Record<string, string>;
+    modernClientCapabilities?: ClientCapabilities;
+    /** Recheck the owning operation after asynchronous auth and before HTTP effects. */
+    beforeRequest?: () => void;
   },
 ): ResolvedMcpTransport | null {
   const resolved = resolveMcpTransportConfig(serverName, rawServer);
@@ -139,7 +106,6 @@ export function resolveMcpTransport(
   }
   const metadata = {
     description: resolved.description,
-    transportType: resolved.transportType,
     connectionTimeoutMs: resolved.connectionTimeoutMs,
     requestTimeoutMs: resolved.requestTimeoutMs,
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
@@ -151,10 +117,10 @@ export function resolveMcpTransport(
       env: resolved.env,
       cwd: resolved.cwd,
       prepareDataDir: options?.prepareDataDir,
-      stderr: "pipe",
     });
     return {
       transport,
+      transportType: "stdio",
       ...metadata,
       detachStderr: attachStderrLogging(serverName, transport),
     };
@@ -168,20 +134,25 @@ export function resolveMcpTransport(
     }
     oauthIdentity = requesterMcpOAuthIdentity(serverName, resolved.url, requesterScope);
   } else {
-    oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url);
+    oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url, options?.cfg);
   }
   // The SDK reuses one fetch for OAuth and long-lived SSE/streamable bodies.
   // Per-RPC deadlines belong to client calls, not this transport fetch.
+  const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
+  const headers = dynamicAuthorization
+    ? withoutMcpAuthorizationHeader(resolved.headers)
+    : resolved.headers;
+  const endpoint = new URL(resolved.url);
+  const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
   const baseFetch = buildMcpHttpFetch({
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
+    requestTimeoutMs: resolved.requestTimeoutMs,
+    beforeRequest: options?.beforeRequest,
+    observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
   });
-  const headers =
-    resolved.auth === "oauth" || authProfileId
-      ? withoutMcpAuthorizationHeader(resolved.headers)
-      : resolved.headers;
   const resourceFetch = withSameOriginMcpHttpHeaders({
     fetchFn: baseFetch,
     headers,
@@ -210,6 +181,7 @@ export function resolveMcpTransport(
             clientKey: resolved.clientKey,
             resourceUrl: resolved.url,
             timeoutMs: resolved.requestTimeoutMs,
+            beforeRequest: options?.beforeRequest,
             headers,
           }),
           identity: oauthIdentity,
@@ -217,24 +189,41 @@ export function resolveMcpTransport(
         })
       : baseFetch;
   if (resolved.transportType === "streamable-http") {
+    let requestInit: RequestInit | undefined =
+      resolved.auth === "oauth" || !headers ? undefined : { headers };
+    if (options?.requestHeaders) {
+      const requestHeaders = new Headers(requestInit?.headers);
+      for (const [name, value] of Object.entries(options.requestHeaders)) {
+        requestHeaders.set(name, value);
+      }
+      requestInit = { headers: requestHeaders };
+    }
     return {
-      transport: new OpenClawStreamableHTTPClientTransport(new URL(resolved.url), {
-        requestInit: resolved.auth === "oauth" || !headers ? undefined : { headers },
-        fetch: httpFetch,
-      }),
+      transport: new OpenClawStreamableHTTPClientTransport(
+        endpoint,
+        { requestInit, fetch: httpFetch },
+        options?.modernClientCapabilities,
+        errorRedactor.redact,
+      ),
+      transportType: "streamable-http",
       ...metadata,
     };
   }
   const sseHeaders: Record<string, string> = { ...headers };
   const hasHeaders = Object.keys(sseHeaders).length > 0;
   return {
-    transport: new OpenClawSSEClientTransport(new URL(resolved.url), {
-      requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
-      fetch: httpFetch,
-      eventSourceInit: {
-        fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
+    transport: new OpenClawSSEClientTransport(
+      endpoint,
+      {
+        requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
+        fetch: httpFetch,
+        eventSourceInit: {
+          fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
+        },
       },
-    }),
+      errorRedactor.redact,
+    ),
+    transportType: "sse",
     ...metadata,
   };
 }

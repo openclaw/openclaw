@@ -1,134 +1,162 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
-  isCurrentWorkboardLoadGeneration,
-  nextWorkboardLoadGeneration,
+  notifyWorkboard,
   workboardHasActiveWrites,
-  type WorkboardHost,
-  type WorkboardLoadToken,
+  workboardMutationsReady,
+  type WorkboardClientContext,
 } from "./runtime.ts";
 import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
-type LoadWorkboardParams = {
-  host: WorkboardHost;
-  client: GatewayBrowserClient | null;
-  requestUpdate?: () => void;
+type LoadWorkboardParams = WorkboardClientContext & {
+  source?: WorkboardRefreshSource;
   force?: boolean;
+  more?: boolean;
   refreshDiagnostics?: boolean;
+  includeCardId?: string;
   preserveError?: boolean;
+  publishRefreshStatus?: (refreshed: boolean) => void;
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
-  return await loadWorkboardInternal(params);
+  return !getWorkboardState(params.host).dispatching && (await loadWorkboardCards(params));
 }
 
-export async function loadWorkboardCatalog(
-  params: Pick<LoadWorkboardParams, "host" | "client" | "requestUpdate">,
-): Promise<boolean> {
-  return await loadWorkboardInternal({ ...params, force: true }, undefined, true);
+export async function reloadDispatchedWorkboard(params: WorkboardClientContext): Promise<boolean> {
+  // A disconnect during dispatch leaves the next canonical load to the new connection.
+  return (
+    workboardMutationsReady(getWorkboardState(params.host)) &&
+    (await loadWorkboardCards({ ...params, force: true }))
+  );
 }
 
-async function loadWorkboardInternal(
-  params: LoadWorkboardParams,
-  queuedAfterGeneration?: number,
-  catalogOnly = false,
-): Promise<boolean> {
+async function loadWorkboardCards(params: LoadWorkboardParams): Promise<boolean> {
   const runtime = getWorkboardRuntime(params.host);
   const state = getWorkboardState(params.host);
   if (
     !params.client ||
-    state.dispatching ||
     workboardHasActiveWrites(state) ||
-    (!params.force && (state.loaded || state.loadAttempted))
+    (params.more && !state.nextCursor) ||
+    (!params.force && !params.more && (state.loaded || state.loadAttempted))
   ) {
     return false;
   }
   const client = params.client;
   const existingLoad = runtime.loadPromise;
   if (existingLoad) {
-    const existingGeneration = runtime.loadGeneration;
-    const requiresTaskLoad = !catalogOnly && runtime.loadToken?.catalogOnly;
     const result = await existingLoad;
-    const existingLoadIsCurrent =
-      existingGeneration !== undefined &&
-      isCurrentWorkboardLoadGeneration(params.host, existingGeneration);
-    const currentLoadMarker = runtime.loadToken;
-    // Only follow a replacement created by this load's forced-waiter queue.
-    // Fresh loads after teardown or writes must not revive stale callers.
-    const queuedLoadReplacedExisting =
-      existingGeneration !== undefined &&
-      currentLoadMarker?.queuedAfterGeneration === existingGeneration &&
-      Boolean(runtime.loadPromise);
     // Forced callers carry their own diagnostics/task-refresh contract, so a
     // weaker in-flight load cannot satisfy them.
-    return (params.force || requiresTaskLoad) &&
-      (existingLoadIsCurrent || queuedLoadReplacedExisting) &&
+    return params.force &&
+      runtime.loadClient === client &&
       !state.dispatching &&
       !workboardHasActiveWrites(state)
-      ? await loadWorkboardInternal(params, existingGeneration, catalogOnly)
+      ? await loadWorkboard(params)
       : result;
   }
-  const generation = nextWorkboardLoadGeneration(params.host);
-  const loadToken: WorkboardLoadToken = { queuedAfterGeneration, catalogOnly };
-  runtime.loadToken = loadToken;
-  if (!catalogOnly) {
-    state.loadAttempted = true;
-    state.loading = true;
-    if (!params.preserveError) {
-      delete runtime.loadError;
-      state.error = null;
-    }
-    state.lastRefreshError = null;
-    params.requestUpdate?.();
+  runtime.loadClient = client;
+  runtime.loadSource = params.source ?? (params.more ? "manual" : "initial");
+  state.loadAttempted = true;
+  state.loading = true;
+  if (!params.preserveError) {
+    delete runtime.loadError;
+    state.error = null;
   }
-  const loadPromise = (async () => {
+  state.lastRefreshError = null;
+  notifyWorkboard(params.host);
+  const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
     try {
       if (params.refreshDiagnostics) {
         try {
           await client.request("workboard.cards.diagnostics.refresh", {});
         } catch (error) {
-          if (isCurrentWorkboardLoadGeneration(params.host, generation)) {
+          if (runtime.loadPromise === loadPromise) {
             state.lastRefreshError = formatError(error);
           }
         }
       }
       const payload = await client.request(
         "workboard.cards.list",
-        runtime.cardsRevision ? { sinceRevision: runtime.cardsRevision } : {},
+        params.more
+          ? { after: state.nextCursor }
+          : runtime.cardsRevision
+            ? { sinceRevision: runtime.cardsRevision }
+            : {},
       );
-      if (!isCurrentWorkboardLoadGeneration(params.host, generation)) {
+      if (runtime.loadPromise !== loadPromise) {
         return false;
       }
       const unchanged = isRecord(payload) && payload.unchanged === true;
-      if (
-        catalogOnly &&
-        !unchanged &&
-        (!isRecord(payload) || !Array.isArray(payload.cards) || !Array.isArray(payload.boards))
-      ) {
+      const normalized = unchanged ? state : normalizeCardsPayload(payload);
+      if (!unchanged && !params.more) {
+        // Refresh the held window through bounded pages; do not collapse a reader
+        // back to the first page after every live write.
+        const windowSize =
+          state.cards.length -
+          Number(state.cards.some((card) => card.id === runtime.outsideWindowCardId));
+        while (normalized.nextCursor && normalized.cards.length < windowSize) {
+          const page = normalizeCardsPayload(
+            await client.request("workboard.cards.list", { after: normalized.nextCursor }),
+          );
+          if (runtime.loadPromise !== loadPromise) {
+            return false;
+          }
+          normalized.cards.push(...page.cards);
+          normalized.nextCursor = page.nextCursor;
+        }
+      }
+      if (params.preserveError && shouldDeferWorkboardLiveRefresh(state)) {
         return false;
       }
-      const normalized = unchanged ? state : normalizeCardsPayload(payload);
-      if (catalogOnly) {
-        state.boards = normalized.boards;
+      // A linked card may be beyond the held window. Read that one exact card and
+      // keep it available to its open drawer on refresh; never scan later pages.
+      const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
+      let outsideWindowCardId = runtime.outsideWindowCardId;
+      if (
+        !unchanged &&
+        (!params.more || normalized.cards.some((card) => card.id === runtime.outsideWindowCardId))
+      ) {
+        outsideWindowCardId = undefined;
       }
-      // Keep navigation current without replacing cards beneath an unfinished draft.
-      if ((catalogOnly || params.preserveError) && shouldDeferWorkboardLiveRefresh(state)) {
-        return catalogOnly;
+      let cards = normalized.cards;
+      if (
+        !params.more &&
+        normalized.nextCursor &&
+        includeId &&
+        !cards.some((card) => card.id === includeId)
+      ) {
+        const extra = normalizeCardPayload(
+          await client.request("workboard.cards.runs", { id: includeId }),
+        );
+        if (runtime.loadPromise !== loadPromise) {
+          return false;
+        }
+        if (extra?.id === includeId) {
+          cards = [...cards, extra];
+          outsideWindowCardId = extra.id;
+        }
       }
-      runtime.cardsRevision = normalizeWorkboardChange(isRecord(payload) ? payload.revision : null);
-      setWorkboardCards(state, normalized.cards);
+      if (!params.more) {
+        runtime.cardsRevision = normalizeWorkboardChange(
+          isRecord(payload) ? payload.revision : null,
+        );
+      }
+      runtime.outsideWindowCardId = outsideWindowCardId;
+      setWorkboardCards(
+        state,
+        params.more
+          ? [...new Map([...state.cards, ...cards].map((card) => [card.id, card])).values()]
+          : cards,
+      );
+      state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
       state.statuses = normalized.statuses;
-      // Catalog hydration never authorizes stale edits.
-      if (catalogOnly) {
-        return true;
-      }
       const recoveredLoadError = runtime.loadError;
       if (recoveredLoadError !== undefined && state.error === recoveredLoadError) {
         state.error = null;
@@ -138,9 +166,10 @@ async function loadWorkboardInternal(
       // save payload after canonical state may have changed.
       state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
       state.loaded = true;
+      params.publishRefreshStatus?.(true);
       return true;
     } catch (error) {
-      if (!catalogOnly && isCurrentWorkboardLoadGeneration(params.host, generation)) {
+      if (runtime.loadPromise === loadPromise) {
         const formattedError = formatError(error);
         if (params.preserveError) {
           state.lastRefreshError = formattedError;
@@ -148,62 +177,58 @@ async function loadWorkboardInternal(
           runtime.loadError = formattedError;
           state.error = formattedError;
         }
+        params.publishRefreshStatus?.(false);
       }
       return false;
     } finally {
-      const isCurrentGeneration = isCurrentWorkboardLoadGeneration(params.host, generation);
-      const ownsLoad = runtime.loadToken === loadToken;
-      if (!catalogOnly && !isCurrentGeneration && !state.loaded) {
-        state.loadAttempted = false;
-      }
-      if (!catalogOnly && (isCurrentGeneration || (ownsLoad && !state.draftSaving))) {
-        state.loading = false;
-      }
-      if (ownsLoad) {
+      if (runtime.loadPromise === loadPromise) {
+        if (!state.draftSaving) {
+          state.loading = false;
+        }
         delete runtime.loadPromise;
-        delete runtime.loadToken;
       }
-      params.requestUpdate?.();
+      notifyWorkboard(params.host);
     }
-  })();
+  });
   runtime.loadPromise = loadPromise;
   return await loadPromise;
 }
 
-export async function refreshWorkboard(params: {
-  host: WorkboardHost;
-  client: GatewayBrowserClient | null;
-  requestUpdate?: () => void;
-  source: WorkboardRefreshSource;
-  refreshDiagnostics?: boolean;
-}): Promise<boolean> {
+export async function refreshWorkboard(
+  params: WorkboardClientContext & {
+    source: WorkboardRefreshSource;
+    refreshDiagnostics?: boolean;
+    includeCardId?: string;
+  },
+): Promise<boolean> {
   const state = getWorkboardState(params.host);
   const passive = params.source === "live";
   if (state.dispatching || workboardHasActiveWrites(state)) {
     return false;
   }
   state.lastRefreshError = null;
-  params.requestUpdate?.();
+  notifyWorkboard(params.host);
   if (!params.client) {
-    state.lastRefreshError = "Gateway client unavailable";
-    params.requestUpdate?.();
+    state.lastRefreshError = t("workboard.gatewayUnavailable");
+    notifyWorkboard(params.host);
     return false;
   }
-  const refreshed = await loadWorkboard({
+  return await loadWorkboard({
     host: params.host,
     client: params.client,
-    requestUpdate: params.requestUpdate,
+    source: params.source,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
+    includeCardId: params.includeCardId,
     preserveError: passive,
+    publishRefreshStatus(refreshed) {
+      if (!passive && state.error) {
+        state.lastRefreshError = state.error;
+      } else if (refreshed) {
+        state.lastRefreshAt = Date.now();
+      }
+    },
   });
-  if (!passive && state.error) {
-    state.lastRefreshError = state.error;
-  } else if (refreshed) {
-    state.lastRefreshAt = Date.now();
-  }
-  params.requestUpdate?.();
-  return refreshed;
 }
 
 export function shouldDeferWorkboardLiveRefresh(state: WorkboardUiState): boolean {

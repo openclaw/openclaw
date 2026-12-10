@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
@@ -6,6 +7,7 @@ import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
+import { isRouteBaseUrl, withCacheRoute } from "./inference-cache-route.js";
 import { supportsInferenceEnvironment } from "./inference-environment.js";
 import {
   configuredProviders,
@@ -23,6 +25,13 @@ import { isJsonObject, type CodexConfigReadResponse, type JsonObject } from "./p
 import { CODEX_RESPONSES_OAUTH_PROVIDER, type CodexResponsesOAuth } from "./responses-oauth.js";
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
+
+const loadSsrfRuntime = createLazyRuntimeModule(() => import("openclaw/plugin-sdk/ssrf-runtime"));
+const loadInferenceProxy = createLazyRuntimeModule(() => import("./inference-proxy.js"));
+const loadNativeSubagentMonitor = createLazyRuntimeModule(
+  () => import("./native-subagent-monitor.js"),
+);
+const loadInferenceDispatch = createLazyRuntimeModule(() => import("./inference-dispatch.js"));
 
 export type CodexInferenceProviderRoutes = ReadonlyMap<string, CodexInferenceProxy>;
 type ThreadRoutes = {
@@ -93,12 +102,15 @@ export function ownCodexInferenceClient(
   };
   client.addCloseHandler(close);
   client.addNotificationHandler((notification) => {
+    // Unsubscribe releases the subscription, but native configuration stays loaded until teardown.
     if (
-      notification.method === "thread/closed" &&
+      (notification.method === "thread/closed" ||
+        notification.method === "thread/archived" ||
+        notification.method === "thread/deleted") &&
       isJsonObject(notification.params) &&
       typeof notification.params.threadId === "string"
     ) {
-      owner.threads.delete(notification.params.threadId);
+      forgetCodexInferenceThread(client, notification.params.threadId);
     }
     if (notification.method !== "account/updated" || !owner.authRoute) {
       return;
@@ -121,6 +133,8 @@ async function prepareCodexInferenceRoute(params: {
   client: CodexAppServerClient;
   cwd: string;
   modelProvider?: string;
+  /** Exact model for a bounded private native request. */
+  boundedModel?: string;
   config?: JsonObject;
   effectiveConfig?: CodexConfigReadResponse;
   modelPolicyEnforced?: boolean;
@@ -153,6 +167,10 @@ async function prepareCodexInferenceRoute(params: {
       ...(params.authority ? { withCurrent: params.authority.withCurrent } : {}),
     }));
   assertCurrent();
+  const feature = (name: string) =>
+    params.config?.[`features.${name}`] ??
+    (isJsonObject(params.config?.features) ? params.config.features[name] : undefined) ??
+    (isJsonObject(snapshot.config.features) ? snapshot.config.features[name] : undefined);
   const unsupported = () => {
     if (owner.oauth) {
       throw new Error(
@@ -201,14 +219,7 @@ async function prepareCodexInferenceRoute(params: {
   }
   // Native system-proxy routing owns its transport, including loopback bypass.
   // Leave that profile intact instead of proxying its private inference IPC.
-  const systemProxy =
-    params.config?.["features.respect_system_proxy"] ??
-    (isJsonObject(params.config?.features)
-      ? params.config.features.respect_system_proxy
-      : undefined) ??
-    (isJsonObject(snapshot.config.features)
-      ? snapshot.config.features.respect_system_proxy
-      : undefined);
+  const systemProxy = feature("respect_system_proxy");
   if (systemProxy === true) {
     return unsupported();
   }
@@ -285,7 +296,7 @@ async function prepareCodexInferenceRoute(params: {
     configured ||
       (type === "apiKey" ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex"),
   );
-  const { isBlockedHostnameOrIp } = await import("openclaw/plugin-sdk/ssrf-runtime");
+  const { isBlockedHostnameOrIp } = await loadSsrfRuntime();
   assertCurrent();
   if (isBlockedHostnameOrIp(target.hostname)) {
     return unsupported();
@@ -305,10 +316,7 @@ async function prepareCodexInferenceRoute(params: {
   const preserveCodexBackendRoutes =
     nativeProviderName === "OpenAI" &&
     (configured == null || configured.replace(/\/+$/, "").endsWith("/backend-api/codex"));
-  const memoryFeature =
-    params.config?.["features.memories"] ??
-    (isJsonObject(params.config?.features) ? params.config.features.memories : undefined) ??
-    (isJsonObject(snapshot.config.features) ? snapshot.config.features.memories : undefined);
+  const memoryFeature = feature("memories");
   const modelPolicyEnforced = params.modelPolicyEnforced !== false;
   const key = JSON.stringify([
     provider,
@@ -317,6 +325,7 @@ async function prepareCodexInferenceRoute(params: {
     preserveAzureUrlFeatures,
     preserveCodexBackendRoutes,
     modelPolicyEnforced,
+    params.boundedModel,
   ]);
   const prepareRoute = () => {
     assertCurrent();
@@ -340,28 +349,41 @@ async function prepareCodexInferenceRoute(params: {
         );
       }
       pending = Promise.all([
-        import("./inference-proxy.js"),
-        import("./native-subagent-monitor.js"),
-        import("./inference-dispatch.js"),
-      ]).then(([{ createCodexInferenceProxy }, native, { createCodexInferenceModelBinding }]) => {
-        assertClient();
-        return createCodexInferenceProxy({
-          upstream: target,
-          assertCurrent: assertClient,
-          oauth: owner.oauth,
-          preserveAzureUrlFeatures,
-          preserveCodexBackendRoutes,
-          bindModelExecution: createCodexInferenceModelBinding({
-            client,
-            provider,
-            modelPolicyEnforced,
+        loadInferenceProxy(),
+        loadNativeSubagentMonitor(),
+        loadInferenceDispatch(),
+      ]).then(
+        ([
+          { createCodexInferenceProxy },
+          native,
+          { createCodexInferenceModelBinding, createCodexBoundedInferenceModelBinding },
+        ]) => {
+          assertClient();
+          return createCodexInferenceProxy({
+            upstream: target,
+            configurationIdentity: key,
             assertCurrent: assertClient,
-            memoryConfigured: () => owner.memoryConfigured,
-            captureModelSource: native.codexNativeSubagentMonitorRuntime.captureModelSource,
-            resolveModelThreadId: native.codexNativeSubagentMonitorRuntime.resolveModelThreadId,
-          }),
-        });
-      });
+            oauth: owner.oauth,
+            preserveAzureUrlFeatures,
+            preserveCodexBackendRoutes,
+            bindModelExecution: params.boundedModel
+              ? createCodexBoundedInferenceModelBinding({
+                  model: params.boundedModel,
+                  assertCurrent,
+                })
+              : createCodexInferenceModelBinding({
+                  client,
+                  provider,
+                  modelPolicyEnforced,
+                  assertCurrent: assertClient,
+                  memoryConfigured: () => owner.memoryConfigured,
+                  captureModelSource: native.codexNativeSubagentMonitorRuntime.captureModelSource,
+                  resolveModelThreadId:
+                    native.codexNativeSubagentMonitorRuntime.resolveModelThreadId,
+                }),
+          });
+        },
+      );
       // Keep a failed route failed for this physical client; never fall back to unmodified inference.
       owner.routes.set(key, pending);
     }
@@ -395,11 +417,15 @@ export async function prepareCodexInferenceThreadConfig(params: {
   cwd: string;
   config?: JsonObject;
   modelProvider?: string;
+  /** Exact model for a bounded private native request. */
+  boundedModel?: string;
   effectiveConfig?: CodexConfigReadResponse;
   /** Captured from the issuing host, never from native request metadata. */
   operatorBacked?: boolean;
   /** Parent context still uses this transport when optional native model hooks are unavailable. */
   modelPolicyEnforced?: boolean;
+  /** The run's own prompt-cache key; its digest routes ChatGPT's cache (inference-proxy-http). */
+  cacheKey?: string;
   signal?: AbortSignal;
   assertCurrent: () => void;
   authority?: CodexBindingAuthority;
@@ -459,27 +485,6 @@ export async function prepareCodexInferenceThreadConfig(params: {
   if (!route) {
     return undefined;
   }
-  if (
-    binding?.clientId === params.clientId &&
-    !getCodexInferenceThread(params.client, binding.threadId)
-  ) {
-    const { thread } = await params.client.request(
-      "thread/read",
-      { threadId: binding.threadId, includeTurns: false },
-      {
-        signal: params.signal,
-        assertCurrent: params.assertCurrent,
-        withCurrent: params.authority?.withCurrent,
-      },
-    );
-    params.signal?.throwIfAborted();
-    params.assertCurrent();
-    if (thread.id !== binding.threadId || thread.status?.type !== "notLoaded") {
-      throw new Error(
-        "Codex loaded thread has no owned inference route; reconnect before retrying",
-      );
-    }
-  }
   const provider = owner.handles.get(route)?.provider;
   if (!provider) {
     throw new Error("Codex inference provider ownership changed");
@@ -494,8 +499,9 @@ export async function prepareCodexInferenceThreadConfig(params: {
       },
     };
   }
+  const baseUrl = withCacheRoute(route.baseUrl, params.cacheKey);
   if (!params.operatorBacked) {
-    return { route, config: withProviderBaseUrl(params.config, provider, route.baseUrl) };
+    return { route, config: withProviderBaseUrl(params.config, provider, baseUrl) };
   }
   const providers = new Map(retained?.providers ?? [[provider, route]]);
   // Restoring native work can select any stored provider from this parent configuration.
@@ -514,7 +520,8 @@ export async function prepareCodexInferenceThreadConfig(params: {
       providers.set(candidate, sibling);
     }
   }
-  return { route, config: projectProviderRoutes(params.config, providers), providers };
+  const config = projectProviderRoutes(params.config, providers);
+  return { route, config: withProviderBaseUrl(config, provider, baseUrl), providers };
 }
 
 function responsesOAuthProvider(route: CodexInferenceProxy): JsonObject {
@@ -551,7 +558,7 @@ export function assertCodexInferenceRouteConfig(
     !provider ||
     selectedProvider !== provider ||
     systemProxy === true ||
-    readProviderBaseUrl(config, provider) !== route.baseUrl
+    !isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)
   ) {
     throw new Error("Codex parent-local inference route was overridden; no turn was sent");
   }
@@ -576,7 +583,7 @@ export function assertCodexInferenceRouteConfig(
     const wireApi = readProviderField(config, candidate, "wire_api");
     if (
       siblingDefinition?.provider !== candidate ||
-      readProviderBaseUrl(config, candidate) !== sibling.baseUrl ||
+      !isRouteBaseUrl(readProviderBaseUrl(config, candidate), sibling.baseUrl) ||
       (candidate !== "openai" &&
         ((name !== undefined && providerKind(name) !== siblingDefinition.kind) ||
           (wireApi !== undefined && wireApi !== "responses") ||
@@ -602,7 +609,7 @@ export function bindCodexInferenceThread(
     throw new Error("Codex inference client is closed");
   }
   if (!route) {
-    owner.threads.delete(threadId);
+    forgetCodexInferenceThread(client, threadId);
     return;
   }
   route.assertCurrent();
@@ -643,7 +650,17 @@ export function bindCodexInferenceThread(
         },
       })
     : undefined;
+  const previous = owner.threads.get(threadId)?.route;
+  if (previous && previous !== route) {
+    previous.context.forget(threadId);
+  }
   owner.threads.set(threadId, { route, providers: projected, qualification });
+}
+
+function forgetCodexInferenceThread(client: CodexAppServerClient, threadId: string): void {
+  const owner = owners.get(client);
+  owner?.threads.get(threadId)?.route.context.forget(threadId);
+  owner?.threads.delete(threadId);
 }
 
 export function getCodexInferenceThread(

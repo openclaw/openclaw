@@ -1,133 +1,370 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   classifyAgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import { prepareCliHistoryBoundary } from "../agents/cli-runner/history-boundary.js";
+import { admitCliHistoryAccount } from "../agents/cli-runner/history-boundary.js";
 import { loadCliSessionPromptContext } from "../agents/cli-runner/session-history.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import { createAgentCommandLifecycle } from "../agents/command/lifecycle.js";
+import {
+  buildRunEntryTerminal,
+  resolveRunEntryTerminalOutcome,
+} from "../agents/embedded-agent-runner/run-entry-terminal.js";
+import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
+import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
+import { FailoverError } from "../agents/failover-error.js";
+import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { runWithCliHistoryWriter } from "../config/sessions/cli-history-boundary.js";
+import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import {
+  createAgentLifecycleTerminalBackstop,
+  resolveAgentLifecycleTerminalMetadata,
+} from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  readActiveTranscriptEntryAnchor,
   resolveSessionTranscriptRuntimeTarget,
-  replaceTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
-  runWithoutOwnedSessionTranscriptWrites,
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
-import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
-import { onAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import {
-  captureAgentRunTerminalWriteContext,
-  clearAgentRunTerminalWriteContext,
+  getAgentEventLifecycleGeneration,
+  onAgentEvent,
+  type AgentEventPayload,
+} from "../infra/agent-events.js";
+import {
+  captureAgentRunTerminalPersistence,
   drainAgentRunTerminalWrites,
 } from "../infra/agent-run-terminal-writes.js";
+import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createChatRunState } from "./server-chat-state.js";
+import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
+import { captureRpcTargetForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
-import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-
-const target = {
-  agentId: "main",
-  sessionId: "failed-turn-session",
-  sessionKey: "agent:main:main",
-};
-const runId = "failed-turn-run";
-const error = "Worker turn rejected: cloud worker unavailable";
-const event = {
-  sessionId: target.sessionId,
+import {
+  error,
+  event,
+  reports,
   runId,
-  ts: 2_000,
-  data: { phase: "error", startedAt: 1_000, endedAt: 2_000, error },
-};
+  seed,
+  target,
+} from "./session-lifecycle-run-failure.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "./session-transcript-readers.js";
+import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
-async function seed(assistantBranch?: "active" | "inactive" | "other-run") {
-  await upsertSessionEntryCore(target, {
-    sessionId: target.sessionId,
-    updatedAt: 1_000,
-    startedAt: 1_000,
-    lifecycleRunId: runId,
-    activeWriterRunId: runId,
-    goal: {
-      schemaVersion: 1,
-      id: "failure-goal",
-      objective: "Finish the requested work",
-      status: "active",
-      createdAt: 1_000,
-      updatedAt: 1_000,
-      tokenStart: 0,
-      tokensUsed: 0,
-      continuationTurns: 0,
-    },
+afterEach(() => clearRuntimeConfigSnapshot());
+
+function emitCommandResult(
+  result: EmbeddedAgentRunResult,
+  commandRunId: string,
+  onTerminalEvent: (event: Pick<AgentEventPayload, "stream" | "data">) => void,
+) {
+  const unsubscribe = onAgentEvent((terminalEvent) => {
+    if (terminalEvent.runId === commandRunId && terminalEvent.stream === "lifecycle") {
+      onTerminalEvent(terminalEvent);
+    }
   });
-  await replaceTranscriptEvents(target, [
-    { type: "session", id: target.sessionId, version: CURRENT_SESSION_VERSION },
-    {
-      type: "message",
-      id: "user-turn",
-      parentId: null,
-      message: { role: "user", content: "Please continue." },
-    },
-    ...(assistantBranch
-      ? [
-          {
-            type: "message",
-            id: "assistant-error",
-            parentId: "user-turn",
-            message: {
-              role: "assistant",
-              content: [],
-              stopReason: "error",
-              errorMessage: "Provider failed",
-              __openclaw: { runId: assistantBranch === "other-run" ? "previous-run" : runId },
-            },
-          },
-        ]
-      : []),
-    ...(assistantBranch === "inactive"
-      ? [
-          {
-            type: "leaf",
-            id: "selected-branch",
-            parentId: "assistant-error",
-            targetId: "user-turn",
-          },
-        ]
-      : []),
-  ]);
+  try {
+    const terminal = buildRunEntryTerminal({
+      result,
+      outcome: resolveRunEntryTerminalOutcome({
+        result,
+        fallbackExhausted: true,
+      }),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      runId: commandRunId,
+      sessionId: target.sessionId,
+      requested: { provider: "test-provider", model: "test-model" },
+    });
+    const lifecycle = createAgentCommandLifecycle({
+      runId: commandRunId,
+      lifecycleGeneration: getAgentEventLifecycleGeneration,
+      startedAt: 1_000,
+      state: {
+        lifecycleFinishing: false,
+        lifecycleEnded: false,
+      },
+    });
+    lifecycle.emitResultError(result, true, terminal);
+  } finally {
+    unsubscribe();
+  }
 }
 
-async function reports() {
-  return (await loadTranscriptEvents(target)).filter(
-    (entry) => isRecord(entry) && entry.customType === "run-failed-before-reply",
-  );
+function terminalHarness(id: string) {
+  let persistence: Promise<void> | undefined;
+  const h = createAgentEventTestHarness({
+    lifecycleErrorRetryGraceMs: 0,
+    persistGatewaySessionLifecycleEventForEvent: (params) =>
+      persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+    trackTrackedRunTerminalPersistence: (params) => {
+      persistence = params.persistence;
+    },
+  });
+  onTestFinished(() => h.handler.dispose());
+  h.register(id, target.sessionKey, id, { agentId: target.agentId });
+  const deliveries: Promise<void>[] = [];
+  function deliver({ stream, data }: Pick<AgentEventPayload, "stream" | "data">) {
+    deliveries.push(Promise.resolve(h.emit(id, stream, data, { ...target, seq: 2, ts: 2_000 })));
+  }
+  async function persisted() {
+    await Promise.all(deliveries);
+    assert(persistence);
+    await persistence;
+  }
+  return { h, deliver, persisted };
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const original = "Choose another model.";
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        event: {
+          ...event,
+          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+        },
+      });
+      const [before] = await reports();
+      assert(isRecord(before));
+      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      const notice = "Please try this request again later.";
+      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+      assert(input);
+      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          id: before.id,
+          content: notice,
+          details: { runId, error, summaryAsTitle: true },
+        }),
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        lastRunId: runId,
+        lastRunError: notice,
+        status: "failed",
+        endedAt: event.ts,
+        goal: { status: "paused" },
+      });
+    });
+  });
+
+  it.each(["embedded", "command-rpc"] as const)(
+    "keeps an internal missing result failed without blaming the prior successful user request through %s",
+    async (route) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed("success");
+        const previous = await loadTranscriptEvents(target);
+        for (const entry of previous) {
+          if (isRecord(entry) && isRecord(entry.message) && entry.message.role === "assistant") {
+            entry.message["__openclaw"] = { runId: "successful-user-run" };
+          }
+        }
+        await replaceTranscriptEvents(target, previous);
+        const attemptRunIds = route === "command-rpc" ? [runId, `${runId}:retry-1`] : [runId];
+        for (const [index, attemptRunId] of attemptRunIds.entries()) {
+          await patchSessionEntryCore(target, () => ({
+            lifecycleRunId: attemptRunId,
+            activeWriterRunId: attemptRunId,
+          }));
+          const input = makeTerminalInput({
+            runParams: {
+              ...target,
+              runId: attemptRunId,
+              messageChannel: "internal",
+              // Parent completion inputs are optional unless this turn owes a result.
+              terminalReplyExpectation: "result-required",
+              inputProvenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_settle",
+                sourceChannel: "internal",
+              },
+            },
+          });
+          expect(await resolveEmbeddedRunTerminal(input)).toEqual({ action: "retry" });
+          const resolved = await resolveEmbeddedRunTerminal(input);
+          assert(resolved.action === "complete");
+          expect(resolved.result.payloads ?? []).toEqual([]);
+          expect(resolved.result.meta).toMatchObject({
+            stopReason: "error",
+            terminalReplyExpectation: "result-required",
+            error: { kind: "incomplete_turn" },
+          });
+          const { h, deliver, persisted } = terminalHarness(attemptRunId);
+          const onTerminalEvent = (terminalEvent: Pick<AgentEventPayload, "stream" | "data">) => {
+            expect(
+              classifyAgentRunTerminalOutcome(
+                buildAgentRunTerminalOutcomeFromLifecycleEvent({
+                  phase: "error",
+                  data: terminalEvent.data,
+                }),
+              ),
+            ).toBe("failure");
+            deliver(terminalEvent);
+          };
+          if (route === "command-rpc") {
+            emitCommandResult(resolved.result, attemptRunId, onTerminalEvent);
+          } else {
+            const terminal = createAgentLifecycleTerminalBackstop({
+              runId: attemptRunId,
+              sessionKey: target.sessionKey,
+              startedAt: 1_000,
+              getLifecycleGeneration: () => "internal-result-generation",
+              resolveTerminationFields: () => ({}),
+              onTerminalEvent,
+            });
+            terminal.emit(
+              "error",
+              new Error(resolved.result.meta.error?.message),
+              resolveAgentLifecycleTerminalMetadata(resolved.result.meta),
+            );
+          }
+          await persisted();
+          expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+            { state: "error", suppressErrorNotice: true },
+          ]);
+          expect(await reports()).toMatchObject(
+            attemptRunIds
+              .slice(0, index + 1)
+              .map((id) => ({ display: false, details: { runId: id } })),
+          );
+          const history = projectChatDisplayMessages(
+            await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+          );
+          expect(JSON.stringify(history)).not.toContain("No answer was returned");
+          expect(JSON.stringify(history)).toContain("Running it now.");
+          expect(loadSessionEntry(target)).toMatchObject({
+            status: "failed",
+            lastRunId: attemptRunId,
+            suppressErrorNotice: true,
+          });
+          const stored = loadSessionEntry(target);
+          assert(stored);
+          expect(
+            buildGatewaySessionSnapshot({
+              sessionRow: {
+                key: target.sessionKey,
+                kind: "direct",
+                sessionId: stored.sessionId,
+                updatedAt: stored.updatedAt,
+                status: stored.status,
+                lastRunId: stored.lastRunId,
+                lastRunError: stored.lastRunError,
+                suppressErrorNotice: stored.suppressErrorNotice,
+              },
+            }),
+          ).toMatchObject({
+            status: "failed",
+            suppressErrorNotice: true,
+            session: { status: "failed", suppressErrorNotice: true },
+          });
+        }
+        expect((await loadTranscriptEvents(target)).slice(0, previous.length)).toEqual(previous);
+        await persistGatewaySessionLifecycleEvent({
+          ...target,
+          event: {
+            ...event,
+            runId: "next-user-run",
+            ts: 3_000,
+            data: { phase: "start", startedAt: 3_000 },
+          },
+        });
+        expect(loadSessionEntry(target)?.suppressErrorNotice).toBe(false);
+      });
+    },
+  );
+
+  it("publishes and persists one incomplete-turn notice after the model stops without an answer", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const assistant = buildEmbeddedRunnerAssistant({
+        content: [{ type: "thinking", thinking: "Still deciding." }],
+      });
+      await replaceTranscriptEvents(target, [
+        ...(await loadTranscriptEvents(target)),
+        {
+          type: "message",
+          id: "reasoning-only-assistant",
+          parentId: "user-turn",
+          message: { ...assistant, __openclaw: { runId } },
+        },
+      ]);
+      const resolved = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          runParams: { ...target, runId },
+          attemptAssistant: assistant,
+          retryState: { reasoningOnlyAttempts: 2 },
+        }),
+      );
+      assert(resolved.action === "complete");
+      const result = resolved.result;
+      const notice = "No answer was returned. Ask again if you still need one.";
+      const { h, deliver, persisted } = terminalHarness(runId);
+      emitCommandResult(result, runId, deliver);
+      await persisted();
+
+      expect(h.chat().map(([, payload]) => payload)).toEqual([
+        expect.objectContaining({ runId, state: "error", errorMessage: notice }),
+      ]);
+      expect(h.chat()[0]?.[1]).not.toHaveProperty("suppressErrorNotice");
+      expect(await reports()).toMatchObject([
+        {
+          content: notice,
+          display: true,
+          details: { runId, error: notice },
+        },
+      ]);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "missing reply notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: notice } });
+      expect(loadSessionEntry(target)).toMatchObject({
+        status: "failed",
+        abortedLastRun: false,
+        lastRunId: runId,
+      });
+    });
+  });
+
   it.each(["timeout", "rpc", "auth-revoked", undefined])(
     "preserves the active turn when a queued follow-up ends with %s",
     async (stopReason) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
         await seed();
         const before = structuredClone(loadSessionEntry(target));
         assert(before);
         const transcriptBefore = await loadTranscriptEvents(target);
         const chatRunState = createChatRunState();
         const ops: ChatAbortOps = {
-          chatAbortControllers: new Map(),
           chatRunState,
           removeChatRun: () => undefined,
           agentRunSeq: new Map(),
@@ -136,20 +373,26 @@ describe("durable pre-reply run failure", () => {
         };
         const active = registerChatAbortController({
           ...target,
-          chatAbortControllers: ops.chatAbortControllers,
+          target: captureRpcTargetForTest(target),
           runId,
           timeoutMs: 60_000,
           kind: "agent",
         });
-        active.markExecutionStarted();
+        if (!active.entry) {
+          throw new Error("Missing active source");
+        }
+        active.initializeTiming();
+        const releaseActive = await claimRpcSourceForTest(active.entry);
+        expect(active.markExecutionStarted()).toBe(true);
         const queuedRunId = "queued-follow-up";
         const queued = registerChatAbortController({
           ...target,
-          chatAbortControllers: ops.chatAbortControllers,
+          target: captureRpcTargetForTest(target),
           runId: queuedRunId,
           timeoutMs: 60_000,
           kind: "agent",
         });
+        queued.initializeTiming();
         const events: AgentEventPayload[] = [];
         const unsubscribe = onAgentEvent((queuedEvent) => {
           if (queuedEvent.runId === queuedRunId && queuedEvent.stream === "lifecycle") {
@@ -159,15 +402,16 @@ describe("durable pre-reply run failure", () => {
         try {
           expect(
             abortChatRunById(ops, {
+              diagnosticReason:
+                stopReason === "timeout" ? "timeout" : stopReason === "restart" ? "restart" : "rpc",
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });
           expect(queued.controller.signal.aborted).toBe(true);
-          expect(ops.chatAbortControllers.has(queuedRunId)).toBe(false);
+          expect(rpcSourceTesting.has(queuedRunId)).toBe(false);
           expect(active.controller.signal.aborted).toBe(false);
-          expect(ops.chatAbortControllers.get(runId)?.controller).toBe(active.controller);
+          expect(rpcSourceTesting.get(runId)?.input.abortSignal).toBe(active.controller.signal);
           expect(events).toHaveLength(1);
           for (const queuedEvent of events) {
             expect(
@@ -191,7 +435,6 @@ describe("durable pre-reply run failure", () => {
                 lifecycleRunId: runId,
                 activeRunState: { active: true, runIds: [runId] },
                 event: queuedEvent,
-                includeSession: true,
                 lifecycle: true,
               }),
             ).toMatchObject({
@@ -217,6 +460,7 @@ describe("durable pre-reply run failure", () => {
         } finally {
           unsubscribe();
           queued.cleanup();
+          releaseActive();
           active.cleanup();
           chatRunState.clear();
         }
@@ -226,6 +470,7 @@ describe("durable pre-reply run failure", () => {
 
   it("records one child failure outside its requester's ended turn and retains it after the next run", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
       const requester = await resolveSessionTranscriptRuntimeTarget({
         ...target,
@@ -247,13 +492,13 @@ describe("durable pre-reply run failure", () => {
         id: "failure-goal",
         status: "paused",
         pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. Resume to continue. ${error}`,
+        lastStatusNote: `Paused after an error. ${error}`,
       });
       expect(await reports()).toMatchObject([
         {
           type: "custom_message",
           customType: "run-failed-before-reply",
-          content: `Your request couldn't be completed: ${error}`,
+          content: "Your request couldn't be completed.",
           display: true,
           details: { runId, error },
         },
@@ -273,33 +518,147 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
-  it("records provider authentication failures as operator copy, not raw provider text", async () => {
+  it.each(["raw", "auth", "auth_permanent", "api_key_expired", "route_unavailable"] as const)(
+    "keeps %s provider guidance through terminal persistence and history",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const secret = "synthetic-provider-diagnostic-secret";
+        const reason = kind === "raw" || kind === "api_key_expired" ? "auth" : kind;
+        const code = kind === "api_key_expired" ? kind : undefined;
+        const providerError =
+          kind === "route_unavailable"
+            ? `400 Your credit balance is too low. Authorization: Bearer ${secret}`
+            : `unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401, Authorization: Bearer ${secret}`;
+        const failureCopy =
+          kind === "api_key_expired"
+            ? "⚠️ This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key."
+            : kind === "route_unavailable"
+              ? "⚠️ The provider cannot serve this model right now. Choose another model."
+              : kind === "auth_permanent"
+                ? "⚠️ The AI service isn't accepting your login. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
+                : "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+        const canonicalCopy = renderAssistantRequestFailureCopy({
+          reason,
+          code,
+        });
+        assert(canonicalCopy);
+        const terminalError =
+          kind === "raw"
+            ? new Error(providerError)
+            : new FailoverError(canonicalCopy, {
+                reason,
+                status: reason === "route_unavailable" ? 400 : reason === "auth" ? 401 : 403,
+                rawError: providerError,
+              });
+        let persistence: Promise<void> | undefined;
+        const terminal = createAgentLifecycleTerminalBackstop({
+          runId,
+          sessionKey: target.sessionKey,
+          getLifecycleGeneration: getAgentEventLifecycleGeneration,
+          resolveTerminationFields: () => ({}),
+          onTerminalEvent: (terminalEvent) => {
+            persistence = persistGatewaySessionLifecycleEvent({
+              ...target,
+              event: { ...terminalEvent, ts: Date.now() },
+            });
+          },
+        });
+        terminal.emit("error", terminalError);
+        await persistence;
+        const [report] = await reports();
+        expect(report).toMatchObject({ content: failureCopy, details: { runId } });
+        if (kind === "raw") {
+          expect(report).toMatchObject({
+            details: { error: expect.stringContaining("Missing bearer or basic authentication") },
+          });
+        }
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "full", reason: "failure presentation" }),
+        );
+        expect(visible.at(-1)).toMatchObject({
+          openclawRunError: { runId, summary: failureCopy },
+        });
+        expect(JSON.stringify(report)).not.toContain(secret);
+        expect(JSON.stringify(visible)).not.toContain(secret);
+      });
+    },
+  );
+
+  it.each(["full", "incomplete"])(
+    "presents a %s placeholder refusal through a goal failure",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const prefix =
+          "unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded.";
+        const full = kind === "full";
+        const raw = full
+          ? `${prefix} Remove the reference from conversation history or restore provider access; body credential rewriting is disabled., url: https://example.invalid/responses, request id: req_fixture`
+          : prefix;
+        const guidance =
+          "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output.";
+        const expected = full ? guidance : prefix;
+        const { h, deliver, persisted } = terminalHarness(runId);
+        deliver({ stream: "lifecycle", data: { ...event.data, error: raw } });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { state: "error", errorMessage: expected },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({
+          status: "failed",
+          lastRunError: expected,
+          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+        });
+        expect(await reports()).toMatchObject([
+          { content: full ? guidance : expect.not.stringContaining(guidance) },
+        ]);
+      });
+    },
+  );
+
+  it("keeps verbose provider format diagnostics out of normal notices", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
-      const providerError =
-        "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, request id: req_401";
+      const providerError = `400 ${JSON.stringify({
+        error: {
+          type: "invalid_request_error",
+          message: `${"PRIVATEPROVIDERDETAIL ".repeat(40)}Unsupported parameter`,
+        },
+      })}`;
       await persistGatewaySessionLifecycleEvent({
         ...target,
         event: { ...event, data: { ...event.data, error: providerError } },
       });
-      const [report] = await reports();
-      const failureCopy =
-        "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.";
-      expect(report).toMatchObject({
-        content: `Your request couldn't be completed: ${failureCopy}`,
-        details: { runId, error: failureCopy },
+      expect(await reports()).toMatchObject([
+        { details: { error: expect.stringContaining("Unsupported parameter") } },
+      ]);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "failure presentation" }),
+      );
+      expect(visible.at(-1)).toMatchObject({
+        openclawRunError: {
+          runId,
+          summary:
+            "⚠️ The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the OpenClaw app.",
+        },
       });
-      expect(JSON.stringify(report)).not.toContain("Missing bearer");
+      expect(JSON.stringify(visible)).not.toContain("PRIVATEPROVIDERDETAIL");
     });
   });
 
-  it.each(["active", "inactive", "other-run"] as const)(
-    "checks assistant output on the %s branch for this run",
+  it.each(["active", "inactive", "other-run", "commentary", "success"] as const)(
+    "persists one terminal receipt despite assistant output on the %s branch",
     async (branch) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
         await seed(branch);
         await persistGatewaySessionLifecycleEvent({ ...target, event });
-        expect(await reports()).toHaveLength(branch === "active" ? 0 : 1);
+        await persistGatewaySessionLifecycleEvent({ ...target, event });
+        expect(await reports()).toMatchObject([{ details: { runId, error } }]);
       });
     },
   );
@@ -318,6 +677,7 @@ describe("durable pre-reply run failure", () => {
     "records a run-timeout kill delivered as an aborted $phase event",
     async ({ phase, error: timeoutError, reason, ...timeoutFields }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
         await seed();
         await persistGatewaySessionLifecycleEvent({
           ...target,
@@ -337,7 +697,8 @@ describe("durable pre-reply run failure", () => {
           {
             type: "custom_message",
             customType: "run-failed-before-reply",
-            content: `Your request couldn't be completed: ${reason}`,
+            content:
+              "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
             details: { runId, error: reason },
           },
         ]);
@@ -353,6 +714,7 @@ describe("durable pre-reply run failure", () => {
     { phase: "completed" },
   ])("does not report $phase / $stopReason", async (data) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
       await persistGatewaySessionLifecycleEvent({ ...target, event: { ...event, data } });
       expect(await reports()).toEqual([]);
@@ -361,6 +723,7 @@ describe("durable pre-reply run failure", () => {
 
   it("sanitizes and bounds the stored error", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
       const secret = [
         String.fromCharCode(115, 107),
@@ -385,6 +748,7 @@ describe("durable pre-reply run failure", () => {
       const report = entries[0] as { details: { error: string } };
       expect(report.details.error.length).toBeLessThanOrEqual(512);
       expect(report.details.error).not.toContain("\n");
+      expect(report.details.error).toMatch(/upload failed$/);
       const lastRunError = loadSessionEntry(target)?.lastRunError;
       expect(lastRunError).not.toContain(secret);
       expect(lastRunError).not.toContain("abcdefghijklmnopqrstuvwxyz");
@@ -404,16 +768,24 @@ describe("durable pre-reply run failure", () => {
       prefix:
         "Cloud worker finished, but its workspace result could not be reconciled: workspace-transfer-failed: operation=upload stage=capture: ",
       context: "Cloud worker finished",
+      cause: "Cloud workspace reconciliation exceeds the 25000 entry limit.",
+    },
+    {
+      name: "warning-prefixed stderr",
+      prefix: `codex app-server exited: code=1 signal=null stderr="${"warning: ".repeat(50)}`,
+      context: "codex app-server exited:",
+      cause: 'fatal: startup owner unavailable"',
     },
     {
       name: "Unicode diagnostic context",
       prefix: `Worker: ${"🦞".repeat(200)}: `,
       context: "Worker:",
+      cause: "Cloud workspace reconciliation exceeds the 25000 entry limit.",
     },
-  ])("retains the terminal cause of a bounded $name", async ({ prefix, context }) => {
+  ])("retains the terminal cause of a bounded $name", async ({ prefix, context, cause }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
-      const cause = "Cloud workspace reconciliation exceeds the 25000 entry limit.";
       await persistGatewaySessionLifecycleEvent({
         ...target,
         event: { ...event, data: { ...event.data, error: `${prefix}${cause}` } },
@@ -424,11 +796,25 @@ describe("durable pre-reply run failure", () => {
       expect(failed?.lastRunError).toContain(cause);
       expect(failed?.lastRunError?.length).toBeLessThanOrEqual(160);
       expect(failed?.lastRunError).not.toMatch(/[\uD800-\uDFFF]/u);
+      const [report] = (await reports()) as Array<{ content: string; details: { error: string } }>;
+      expect(report?.details.error).toContain(context);
+      expect(report?.details.error).toContain(cause);
+      expect(report?.details.error.length).toBeLessThanOrEqual(512);
+      expect(report?.details.error).not.toMatch(/[\uD800-\uDFFF]/u);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "failure diagnostic" }),
+      );
+      expect(visible.at(-1)).toMatchObject({
+        openclawRunError: { runId, summary: "Your request couldn't be completed." },
+      });
+      expect(visible.at(-1)).not.toHaveProperty("details.error");
+      expect(report?.content).toBe("Your request couldn't be completed.");
     });
   });
 
   it.each(["session", "run"])("does not report a stale %s error", async (stale) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
       await persistGatewaySessionLifecycleEvent({
         ...target,
@@ -447,6 +833,7 @@ describe("durable pre-reply run failure", () => {
     "rejects authority revoked %s the lifecycle commit",
     async (when) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
         await seed();
         let current = when === "after";
         onTestFinished(
@@ -475,6 +862,7 @@ describe("durable pre-reply run failure", () => {
 
   it("refuses a receipt after another writer claims the accepted terminal's session", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       await seed();
       let replacement: Promise<unknown> | undefined;
       const unsubscribe = sessionChanges.subscribe((change) => {
@@ -528,19 +916,14 @@ async function createCliHistoryFixture() {
     timeoutMs: 1_000,
   };
   const credential = { type: "token" as const, provider: "test-cli", token: "account-a" };
-  const writer = await prepareCliHistoryBoundary(params, { credential });
-  expect(writer).toBeDefined();
-  runWithCliHistoryWriter(writer, () => {
-    SessionManager.open(scope).appendMessage({
-      role: "user",
-      content: "Prior account-owned request",
-      timestamp: 1_000,
-    });
+  expect((await admitCliHistoryAccount(params, { credential }))?.replaysHistory).toBe(true);
+  SessionManager.open(scope).appendMessage({
+    role: "user",
+    content: "Prior account-owned request",
+    timestamp: 1_000,
   });
-  const scheduler = createTestGatewayScheduler();
-  onTestFinished(() => scheduler.stop());
-  const owner = createSessionLifecyclePersistenceOwner(scheduler);
-  const captured = captureAgentRunTerminalWriteContext(cliRunId);
+  const owner = createSessionLifecyclePersistenceOwner();
+  const captured = captureAgentRunTerminalPersistence(cliRunId).writeContext;
   if (!captured) {
     throw new Error("Expected the admitted runtime's terminal write context");
   }
@@ -570,13 +953,13 @@ async function createCliHistoryFixture() {
         runId: "next-cli-run",
         admittedRunContext: await next.admit("embedded"),
       };
-      const nextWriter = await prepareCliHistoryBoundary(nextParams, {
+      const admitted = await admitCliHistoryAccount(nextParams, {
         credential: { ...credential, token },
       });
       return await loadCliSessionPromptContext({
         ...nextParams,
         allowRawTranscriptReseed: true,
-        rawTranscriptReseedReason: nextWriter ? "missing-transcript" : "auth-unknown",
+        rawTranscriptReseedReason: admitted?.replaysHistory ? "missing-transcript" : "auth-unknown",
       });
     } finally {
       next.close();
@@ -590,6 +973,7 @@ describe("CLI history through Gateway terminal persistence", () => {
     "retains same-account context after %s outside the CLI stack",
     async (phase) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
         const f = await createCliHistoryFixture();
         try {
           await f.persist(phase);
@@ -599,13 +983,20 @@ describe("CLI history through Gateway terminal persistence", () => {
         }
         const context = await f.laterContext("account-a");
         expect(JSON.stringify(context.reseedMessages)).toContain("Prior account-owned request");
-        expect(context.durableContext).toContain(
-          "Your request couldn't be completed: Run timed out",
-        );
+        expect(context.durableContext).toBeUndefined();
         const transcript = await loadTranscriptEvents(f.cliTarget);
         expect(
           transcript.filter((entry) => isRecord(entry) && entry.type === "custom_message"),
-        ).toHaveLength(1);
+        ).toEqual([
+          expect.objectContaining({
+            customType: "run-failed-before-reply",
+            content:
+              "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
+            display: true,
+            excludeFromContext: true,
+            details: { runId: "cli-timeout-run", error: "Run timed out" },
+          }),
+        ]);
         const otherAccount = await f.laterContext("account-b");
         expect(otherAccount.reseedMessages).toEqual([]);
         expect(otherAccount.durableContext).toBeUndefined();
@@ -615,6 +1006,7 @@ describe("CLI history through Gateway terminal persistence", () => {
 
   it("keeps normal completion pending until its accepted write finishes", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
       const f = await createCliHistoryFixture();
       const release = createDeferred();
       const pending = release.promise.then(() => f.persist("end"));
@@ -628,29 +1020,34 @@ describe("CLI history through Gateway terminal persistence", () => {
       expect(completed).toBe(false);
       release.resolve();
       await finish;
-      expect((await f.laterContext("account-a")).durableContext).toContain("Run timed out");
+      expect(await loadTranscriptEvents(f.cliTarget)).toContainEqual(
+        expect.objectContaining({
+          type: "custom_message",
+          customType: "run-failed-before-reply",
+          content:
+            "⚠️ The request took too long. Check the conversation for any completed work before trying again.",
+          display: true,
+          excludeFromContext: true,
+          details: { runId: "cli-timeout-run", error: "Run timed out" },
+        }),
+      );
     });
   });
 
-  it.each(["close", "fallback"] as const)(
-    "rejects a captured writer after %s without changing history",
-    async (revoke) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const f = await createCliHistoryFixture();
-        const before = await loadTranscriptEvents(f.cliTarget);
-        const pending = f.persist("end");
-        if (revoke === "close") {
-          f.admission.close();
-        } else {
-          clearAgentRunTerminalWriteContext(f.admission.operationalRunInstance);
-        }
-        try {
-          await expect(pending).rejects.toThrow("Terminal write owner changed");
-          expect(await loadTranscriptEvents(f.cliTarget)).toEqual(before);
-        } finally {
-          f.admission.close();
-        }
-      });
-    },
-  );
+  it("settles a closed writer", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = await createCliHistoryFixture();
+      const before = await loadTranscriptEvents(f.cliTarget);
+      const pending = f.persist("end");
+      f.admission.close();
+      await pending;
+      await f.persist("error");
+      expect(loadSessionEntry(f.cliTarget)?.status).toBe("timeout");
+      expect(await loadTranscriptEvents(f.cliTarget)).toHaveLength(before.length + 1);
+      expect((await f.laterContext("account-a")).reseedMessages).toContainEqual(
+        expect.objectContaining({ role: "user", content: "Prior account-owned request" }),
+      );
+    });
+  });
 });

@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { logWarn } from "../../logger.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
-import { registerListener } from "../../shared/listeners.js";
+import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { WorkerCredentialRecord } from "./credential.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerEnvironmentAttachmentRecord } from "./session-attachment.js";
@@ -15,8 +17,15 @@ import {
   digestWorkerCredentialAuthority,
   encodeWorkerEnvironmentTransferAuthority,
 } from "./store-commit-authority.js";
-import { assertShape } from "./store-validation.js";
-import type { WorkerEnvironmentCommitAdmission, WorkerEnvironmentFacts } from "./store.types.js";
+import {
+  WorkerEnvironmentInventoryClosedError,
+  unreadableWorkerEnvironmentMessage,
+} from "./store-errors.js";
+import type {
+  UnreadableWorkerEnvironment,
+  WorkerEnvironmentCommitAdmission,
+  WorkerEnvironmentFacts,
+} from "./store.types.js";
 
 export type WorkerEnvironmentNativePatch = Partial<
   Pick<
@@ -51,25 +60,13 @@ function applyNativeOverlay(
   });
 }
 
-function assertEnvironmentShape(record: WorkerEnvironmentRecord): void {
-  assertShape(
-    record.state,
-    record.leaseId,
-    record.nodeDeviceId,
-    record.sshEndpoint,
-    record.desktop,
-    record.bootstrapReceipt,
-    record.attachedSessionIds,
-  );
-}
-
 const ownAdmission = new AsyncLocalStorage<object>();
-function createWorkerEnvironmentProjection() {
+function createWorkerEnvironmentProjection(revocationListeners = new Set<(id: string) => void>()) {
   const environments = new Map<string, WorkerEnvironmentRecord>();
+  const unreadable = new Map<string, UnreadableWorkerEnvironment>();
   const credentials = new Map<string, WorkerCredentialRecord>();
   const attachments = new Map<string, WorkerEnvironmentAttachmentRecord>();
   const attachmentAuthorities = new Map<string, string>();
-  const revisions = new Map<string, number>();
   const nativeOverlays = new Map<string, NativeOverlay>();
   const pending = new Map<
     string,
@@ -79,13 +76,9 @@ function createWorkerEnvironmentProjection() {
       credentialAuthorityUnchanged: boolean;
       transferAuthorityUnchanged: boolean;
       attachmentAuthorityUnchanged: boolean;
+      attachmentBindingAuthorityUnchanged: boolean;
     }
   >();
-  const reconciliations = new Map<
-    object,
-    { ids: string[]; error: unknown; revocationId?: string }
-  >();
-  const revocationListeners = new Set<(environmentId: string) => void>();
   let sequence = 0;
   let version = 0;
   let active = true;
@@ -95,14 +88,24 @@ function createWorkerEnvironmentProjection() {
   let reconcilable: WorkerEnvironmentRecord[] | undefined;
   const assertActive = () => {
     if (!active) {
-      throw new Error("Worker environment inventory has closed");
+      throw new WorkerEnvironmentInventoryClosedError();
+    }
+  };
+  const assertComplete = () => {
+    const row = unreadable.values().next().value;
+    if (row) {
+      throw new Error(unreadableWorkerEnvironmentMessage(row));
     }
   };
   const assertReadable = (
     id: string,
-    authority: "environment" | "credential" | "transfer" | "attachment",
+    authority: "environment" | "credential" | "transfer" | "attachment" | "attachmentBinding",
   ) => {
     assertActive();
+    const row = unreadable.get(id);
+    if (row) {
+      throw new Error(unreadableWorkerEnvironmentMessage(row));
+    }
     const mutation = pending.get(id);
     const unchanged = mutation?.[`${authority}AuthorityUnchanged`];
     if (mutation && mutation.token !== ownAdmission.getStore() && !unchanged) {
@@ -117,18 +120,19 @@ function createWorkerEnvironmentProjection() {
   const close = () => {
     active = false;
     environments.clear();
+    unreadable.clear();
     credentials.clear();
     attachments.clear();
     attachmentAuthorities.clear();
-    revisions.clear();
     nativeOverlays.clear();
     pending.clear();
-    reconciliations.clear();
-    revocationListeners.clear();
     sorted = undefined;
     reconcilable = undefined;
   };
   return {
+    incarnation: randomUUID(),
+    // Subscriptions belong to live store facades, across database generations.
+    revocationListeners,
     get active() {
       return active;
     },
@@ -160,20 +164,14 @@ function createWorkerEnvironmentProjection() {
       return result;
     },
     async ready() {
-      for (;;) {
-        const current = tail;
-        await current;
-        assertActive();
-        if (current === tail) {
-          return;
-        }
-      }
+      await tail;
+      assertActive();
     },
     nextSequence: () => ++sequence,
     withAdmission<T>(token: object, callback: () => T): T {
       return ownAdmission.run(token, callback);
     },
-    fence(facts: WorkerEnvironmentCommitAdmission, token: object) {
+    fence(facts: WorkerEnvironmentCommitAdmission, token: object, attachmentActivityOnly = false) {
       assertActive();
       for (const {
         environmentId,
@@ -186,12 +184,16 @@ function createWorkerEnvironmentProjection() {
         if (previous && previous.token !== token) {
           throw new Error("Worker inventory mutation ordering was lost");
         }
+        const attachmentAuthorityUnchanged =
+          attachmentAuthority ===
+          (attachmentAuthorities.get(environmentId) ??
+            digestWorkerEnvironmentAttachmentAuthority(undefined));
         pending.set(environmentId, {
           token,
-          attachmentAuthorityUnchanged:
-            attachmentAuthority ===
-            (attachmentAuthorities.get(environmentId) ??
-              digestWorkerEnvironmentAttachmentAuthority(undefined)),
+          attachmentAuthorityUnchanged,
+          // The touch command changes only activity. Cleanup still needs the timestamp fence.
+          attachmentBindingAuthorityUnchanged:
+            attachmentActivityOnly || attachmentAuthorityUnchanged,
           environmentAuthorityUnchanged:
             environmentAuthority ===
             digestWorkerEnvironmentAuthority(environments.get(environmentId)),
@@ -206,27 +208,12 @@ function createWorkerEnvironmentProjection() {
         });
       }
     },
-    retainReconciliation(
-      token: object,
-      ids: readonly string[],
-      error: unknown,
-      revocationId?: string,
-    ) {
-      assertActive();
-      reconciliations.set(token, { ids: [...ids], error, revocationId });
-    },
-    pendingReconciliations() {
-      assertActive();
-      return [...reconciliations].map(([token, recovery]) => Object.assign({ token }, recovery));
-    },
-    hasPendingReconciliation: () => reconciliations.size !== 0,
     release(token: object) {
       for (const [id, value] of pending) {
         if (value.token === token) {
           pending.delete(id);
         }
       }
-      reconciliations.delete(token);
     },
     onCredentialRevoked(listener: (environmentId: string) => void) {
       assertActive();
@@ -234,14 +221,16 @@ function createWorkerEnvironmentProjection() {
     },
     publishCredentialRevoked(environmentId: string) {
       assertActive();
-      for (const listener of revocationListeners) {
-        listener(environmentId);
+      const failures: unknown[] = [];
+      notifyListeners(revocationListeners, environmentId, (error) => failures.push(error));
+      if (failures.length) {
+        throw new AggregateError(failures, "Worker environment revocation publication failed");
       }
     },
     install(facts: WorkerEnvironmentFacts, revision: number, notify = true) {
       assertActive();
       // Worker replies already own their rows; freeze each published revision for shared reads.
-      const changed = new Set(facts.ids.filter((id) => revision >= (revisions.get(id) ?? -1)));
+      const changed = new Set(facts.ids);
       const retainedSessions = new Set(
         facts.attachments
           .filter((row) => changed.has(row.environmentId))
@@ -249,9 +238,15 @@ function createWorkerEnvironmentProjection() {
       );
       for (const id of changed) {
         environments.delete(id);
+        unreadable.delete(id);
         credentials.delete(id);
         attachmentAuthorities.delete(id);
-        revisions.set(id, revision);
+      }
+      for (const row of facts.unreadable ?? []) {
+        if (changed.has(row.environmentId)) {
+          unreadable.set(row.environmentId, Object.freeze(row));
+          logWarn(unreadableWorkerEnvironmentMessage(row));
+        }
       }
       for (const [session, attachment] of attachments) {
         if (changed.has(attachment.environmentId) && !retainedSessions.has(session)) {
@@ -307,9 +302,6 @@ function createWorkerEnvironmentProjection() {
     },
     publishPatch(id: string, patch: WorkerEnvironmentNativePatch, revision: number) {
       assertActive();
-      if (revision <= (revisions.get(id) ?? -1)) {
-        return;
-      }
       const captured = freezeJsonSnapshot(structuredClone(patch));
       const previous = nativeOverlays.get(id);
       const overlay: NativeOverlay = {
@@ -333,10 +325,15 @@ function createWorkerEnvironmentProjection() {
     },
     preparedRecords() {
       assertActive();
+      assertComplete();
       return [...environments.values()].filter((row) => row.preparation !== null);
     },
     hasNodeEnrollmentOwner(nodeId: string) {
       assertActive();
+      // An unreadable row may own this node; do not retire or reuse its pairing role.
+      if (unreadable.size) {
+        return true;
+      }
       for (const row of environments.values()) {
         if (
           row.nodeDeviceId === nodeId &&
@@ -351,6 +348,7 @@ function createWorkerEnvironmentProjection() {
     },
     hasPendingNodeEnrollmentSetup(setup: string, device: string) {
       assertActive();
+      assertComplete();
       const setupId = setup.trim();
       const deviceId = device.trim();
       if (!setupId || !deviceId) {
@@ -376,11 +374,7 @@ function createWorkerEnvironmentProjection() {
     },
     get(id: string) {
       assertReadable(id, "environment");
-      const record = environments.get(id);
-      if (record) {
-        assertEnvironmentShape(record);
-      }
-      return record;
+      return environments.get(id);
     },
     transferOwner(id: string) {
       assertReadable(id, "transfer");
@@ -392,6 +386,8 @@ function createWorkerEnvironmentProjection() {
       return {
         environment: {
           ownerEpoch: row.ownerEpoch,
+          provisionOperationId: row.provisionOperationId,
+          preparation: row.preparation,
           attachedSessionIds: row.attachedSessionIds,
           destroyRequestedAtMs: row.destroyRequestedAtMs,
           state: row.state,
@@ -421,9 +417,9 @@ function createWorkerEnvironmentProjection() {
     },
     list(reconcile = false) {
       assertActive();
+      assertComplete();
       sorted ??= freezeJsonSnapshot([...environments.values()].toSorted(compare));
       if (!reconcile) {
-        sorted.forEach(assertEnvironmentShape);
         return sorted;
       }
       reconcilable ??= freezeJsonSnapshot(
@@ -434,8 +430,12 @@ function createWorkerEnvironmentProjection() {
               Buffer.compare(Buffer.from(a.providerId), Buffer.from(b.providerId)) || compare(a, b),
           ),
       );
-      reconcilable.forEach(assertEnvironmentShape);
       return reconcilable;
+    },
+    listForDisplay() {
+      assertActive();
+      sorted ??= freezeJsonSnapshot([...environments.values()].toSorted(compare));
+      return { environments: sorted, unreadable: [...unreadable.values()] };
     },
     hasSessionAttachment(environmentId: string) {
       assertReadable(environmentId, "attachment");
@@ -446,16 +446,17 @@ function createWorkerEnvironmentProjection() {
       }
       return false;
     },
-    attachment(sessionId: string) {
+    attachment(sessionId: string, authority: "attachment" | "attachmentBinding" = "attachment") {
       assertActive();
       const row = attachments.get(sessionId);
       if (row) {
-        assertReadable(row.environmentId, "attachment");
+        assertReadable(row.environmentId, authority);
       }
       return row;
     },
     attachments() {
       assertActive();
+      assertComplete();
       return [...attachments.values()];
     },
     close,
@@ -465,7 +466,7 @@ function createWorkerEnvironmentProjection() {
 function createWorkerEnvironmentProjectionRegistry() {
   type Owner = ReturnType<typeof createWorkerEnvironmentProjection>;
   const owners = new Map<string, { owner: Owner; identity: () => DatabasePathIdentity }>();
-  const get = (identity: DatabasePathIdentity): Owner | undefined => {
+  const get = (identity: DatabasePathIdentity, includeRetired = false): Owner | undefined => {
     for (const [key, entry] of owners) {
       const current = entry.identity();
       if (
@@ -475,8 +476,7 @@ function createWorkerEnvironmentProjectionRegistry() {
       ) {
         continue;
       }
-      if (!entry.owner.active) {
-        owners.delete(key);
+      if (!entry.owner.active && !includeRetired) {
         return undefined;
       }
       // First creation promotes the existing admission even through another filesystem alias.
@@ -490,7 +490,7 @@ function createWorkerEnvironmentProjectionRegistry() {
   };
   const remove = (owner: Owner) => {
     for (const [key, entry] of owners) {
-      if (entry.owner === owner) {
+      if (entry.owner === owner && owner.revocationListeners.size === 0) {
         owners.delete(key);
       }
     }
@@ -499,11 +499,11 @@ function createWorkerEnvironmentProjectionRegistry() {
     get,
     acquire(identity: () => DatabasePathIdentity): Owner {
       const current = identity();
-      const existing = get(current);
-      if (existing) {
+      const existing = get(current, true);
+      if (existing?.active) {
         return existing;
       }
-      const owner = createWorkerEnvironmentProjection();
+      const owner = createWorkerEnvironmentProjection(existing?.revocationListeners);
       owners.set(current.key, { owner, identity });
       return owner;
     },
@@ -514,11 +514,11 @@ function createWorkerEnvironmentProjectionRegistry() {
         return;
       }
       owner.close();
-      remove(owner);
     },
     close() {
       for (const { owner } of owners.values()) {
         owner.close();
+        owner.revocationListeners.clear();
       }
       owners.clear();
     },

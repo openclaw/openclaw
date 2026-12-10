@@ -45,6 +45,8 @@ export type ChannelPresentationCapabilities = {
   charts?: boolean;
   /** Whether the channel can render table blocks natively. */
   tables?: boolean;
+  /** Whether the channel renders `titleUrl` as a linked title; otherwise the URL follows the blocks. */
+  titleLinks?: boolean;
   /** Per-channel limits used to adapt portable presentation blocks before rendering. */
   limits?: {
     actions?: {
@@ -172,6 +174,9 @@ export type ChannelOutboundAdapter = {
   shouldSuppressLocalPayloadPrompt?: (
     params: ChannelOutboundNormalizePayloadParams & { hint?: ChannelOutboundPayloadHint },
   ) => boolean;
+  shouldSuppressLocalPayloadPromptAsync?: (
+    params: ChannelOutboundNormalizePayloadParams & { hint?: ChannelOutboundPayloadHint },
+  ) => Promise<boolean>;
   beforeDeliverPayload?: (params: {
     cfg: OpenClawConfig;
     target: ChannelOutboundTargetRef;
@@ -230,6 +235,9 @@ export type ChannelOutboundAdapter = {
     text?: string;
   }) => boolean;
   preferFinalAssistantVisibleText?: boolean;
+  /**
+   * @deprecated Core compares routes through `messaging.resolveInboundConversation`.
+   */
   targetsMatchForReplySuppression?: (params: {
     originTarget: string;
     targetKey: string;

@@ -10,16 +10,16 @@ import { collectProviderApiKeys } from "../src/agents/live-auth-keys.js";
 import { isLiveProfileKeyModeEnabled, isLiveTestEnabled } from "../src/agents/live-test-helpers.js";
 import { resolveApiKeyForProviderCore } from "../src/agents/model-auth.js";
 import { loadConfig, type OpenClawConfig } from "../src/config/config.js";
-import {
-  DEFAULT_LIVE_IMAGE_MODELS,
-  parseCaseFilter,
-  parseImageProviderFilter,
-  parseProviderModelMap,
-  resolveConfiguredLiveImageModels,
-  resolveLiveImageAuthStore,
-} from "../src/image-generation/live-test-helpers.js";
+import { DEFAULT_LIVE_IMAGE_MODELS } from "../src/image-generation/live-test-helpers.js";
+import { resolveImageGenerationModelCapabilities } from "../src/image-generation/runtime.js";
 import { isTruthyEnvValue } from "../src/infra/env.js";
 import { getShellEnvAppliedKeys } from "../src/infra/shell-env.js";
+import {
+  parseLiveCsvFilter,
+  parseProviderModelMap,
+  resolveConfiguredLiveProviderModels,
+  resolveLiveAuthStore,
+} from "../src/media-generation/live-test-helpers.js";
 import { encodePngRgba, fillPixel } from "../src/media/png-encode.js";
 import { maybeLoadShellEnvForGenerationProviders } from "../src/test-utils/generation-live-test-helpers.js";
 import { loadBundledProviderPlugin as loadBundledProviderPluginFromTestHelper } from "./helpers/media-generation/bundled-provider-builders.js";
@@ -28,10 +28,11 @@ const LIVE = isLiveTestEnabled();
 const REQUIRE_PROFILE_KEYS =
   isLiveProfileKeyModeEnabled() || isTruthyEnvValue(process.env.OPENCLAW_LIVE_REQUIRE_PROFILE_KEYS);
 const describeLive = LIVE ? describe : describe.skip;
-const providerFilter = parseImageProviderFilter(
-  process.env.OPENCLAW_LIVE_IMAGE_GENERATION_PROVIDERS,
-);
-const caseFilter = parseCaseFilter(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_CASES);
+const providerFilter = parseLiveCsvFilter(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_PROVIDERS, {
+  lowercase: false,
+});
+// Case labels are lowercased; provider ids retain their original casing.
+const caseFilter = parseLiveCsvFilter(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_CASES);
 const envModelMap = parseProviderModelMap(process.env.OPENCLAW_LIVE_IMAGE_GENERATION_MODELS);
 const DEFAULT_LIVE_IMAGE_GENERATION_TIMEOUT_MS = 120_000;
 const LIVE_IMAGE_GENERATION_TIMEOUT_MS = resolvePositiveIntegerEnv(
@@ -192,6 +193,7 @@ function buildLiveCases(params: {
   providerId: string;
   modelRef: string;
   editEnabled: boolean;
+  editResolution?: LiveImageCase["resolution"];
 }): LiveImageCase[] {
   const generatePrompt =
     "Create a minimal flat illustration of an orange cat face sticker on a white background.";
@@ -207,16 +209,12 @@ function buildLiveCases(params: {
     },
   ];
   if (params.editEnabled) {
-    const providerModel = resolveProviderModelForLiveTest(params.providerId, params.modelRef);
-    const useReferenceResolution = !(
-      params.providerId === "fal" && providerModel.startsWith("krea/v2/")
-    );
     cases.push({
       id: `${params.providerId}:edit`,
       providerId: params.providerId,
       modelRef: params.modelRef,
       prompt: editPrompt,
-      ...(useReferenceResolution ? { resolution: "1K" as const } : {}),
+      resolution: params.editResolution,
       inputImages: [
         {
           buffer: createEditReferencePng(),
@@ -234,7 +232,9 @@ describeLive("image generation live (provider sweep)", () => {
     "generates images for every configured image-generation variant with available auth",
     async () => {
       const cfg = withPluginsEnabled(loadConfig());
-      const configuredModels = resolveConfiguredLiveImageModels(cfg);
+      const configuredModels = resolveConfiguredLiveProviderModels(
+        cfg.agents?.defaults?.mediaModels?.image,
+      );
       const agentDir = resolveDefaultAgentDir(cfg);
       const attempted: string[] = [];
       const skipped: string[] = [];
@@ -253,7 +253,7 @@ describeLive("image generation live (provider sweep)", () => {
         }
 
         const hasLiveKeys = collectProviderApiKeys(providerCase.providerId).length > 0;
-        const authStore = resolveLiveImageAuthStore({
+        const authStore = resolveLiveAuthStore({
           requireProfileKeys: REQUIRE_PROFILE_KEYS,
           hasLiveKeys,
         });
@@ -282,11 +282,16 @@ describeLive("image generation live (provider sweep)", () => {
           "image provider",
         );
         const providerModel = resolveProviderModelForLiveTest(providerCase.providerId, modelRef);
+        const { edit } = resolveImageGenerationModelCapabilities(provider, providerModel);
         const liveCases = buildLiveCases({
           providerId: providerCase.providerId,
           modelRef,
-          editEnabled:
-            providerCase.defaultEditEnabled ?? provider.capabilities.edit?.enabled ?? false,
+          editEnabled: providerCase.defaultEditEnabled ?? edit.enabled,
+          editResolution:
+            edit.supportsGeometryByModel?.[providerModel] === false ||
+            (providerCase.providerId === "fal" && providerModel.startsWith("krea/v2/"))
+              ? undefined
+              : "1K",
         }).filter((entry) => (caseFilter ? caseFilter.has(entry.id.toLowerCase()) : true));
 
         for (const testCase of liveCases) {

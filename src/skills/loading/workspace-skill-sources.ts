@@ -7,10 +7,18 @@ import { isPathInside } from "../../infra/path-guards.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
-import { resolveWorkshopSkillsDir } from "../workshop/skills-root.js";
 import { resolveBundledSkillsDir } from "./bundled-dir.js";
-import { resolvePluginSkillRoots, resolvePluginSkillRootsFromMetadata } from "./plugin-skills.js";
-import { resolvePluginSkillsDir, resolveSkillsUserHomeDir } from "./skill-paths.js";
+import {
+  capturePluginAgentSkillsDirs,
+  resolvePluginAgentSkillsDirs,
+  resolvePluginSkillRoots,
+  resolvePluginSkillRootsFromMetadata,
+} from "./plugin-skills.js";
+import {
+  resolveAgentSkillsRoot,
+  resolvePluginSkillsDir,
+  resolveSkillsUserHomeDir,
+} from "./skill-paths.js";
 import {
   resolveWorkspaceSkillDirectories,
   type ExecutionSkillWorkspace,
@@ -36,7 +44,7 @@ export function splitSkillSourcePlan(
     ((root.tier === "managed" || root.tier === "extra") &&
       !plan.pluginSkillRoots.some((plugin) => plugin.dir === root.dir) &&
       isPathInside(plan.workspaceDir, root.dir));
-  const roots = plan.roots.map((root, order) => ({ ...root, order }));
+  const roots = plan.roots.map((root, index) => ({ ...root, order: root.order ?? index }));
   const gatewayRoots = roots.filter((root) => !isWorkspaceOwned(root));
   const workspaceRoots = roots.filter(isWorkspaceOwned);
   return {
@@ -48,7 +56,6 @@ export function splitSkillSourcePlan(
       execution.executionWorkspaceFileHost === "gateway"
         ? undefined
         : execution.executionWorkspaceDir,
-    gatewayRoots,
     gatewayPlan: { ...plan, roots: gatewayRoots },
     workspacePlan: {
       ...plan,
@@ -77,18 +84,24 @@ export function resolveCustodianSkillAgentId(
     : undefined;
 }
 
+export type WorkspaceSkillSourcePlanOptions = {
+  config?: OpenClawConfig;
+  agentId?: string;
+  workspaceOnly?: boolean;
+  managedSkillsDir?: string;
+  bundledSkillsDir?: string;
+  pluginSkillsDir?: string;
+  pluginMetadataSnapshot?: PluginMetadataSnapshot;
+  /** Prepared on the discovery worker when the caller only needs root composition. */
+  pluginSkillRoots?: ReturnType<typeof resolvePluginSkillRoots>;
+  /** Plugin-declared per-agent learned skill folder names, captured with the plugin roots. */
+  agentSkillsDirs?: string[];
+};
+
 /** Source selection and precedence are shared by local discovery and provisioned remote discovery. */
 export function resolveWorkspaceSkillSourcePlan(
   workspaceDir: string,
-  opts?: {
-    config?: OpenClawConfig;
-    agentId?: string;
-    workspaceOnly?: boolean;
-    managedSkillsDir?: string;
-    bundledSkillsDir?: string;
-    pluginSkillsDir?: string;
-    pluginMetadataSnapshot?: PluginMetadataSnapshot;
-  },
+  opts?: WorkspaceSkillSourcePlanOptions,
 ): WorkspaceSkillSourcePlan {
   const workspaceOnly = opts?.workspaceOnly === true;
   const userHomeDir = resolveSkillsUserHomeDir();
@@ -100,12 +113,23 @@ export function resolveWorkspaceSkillSourcePlan(
   const pluginParams = { workspaceDir, config: opts?.config, pluginSkillsDir };
   const pluginSkillRoots = workspaceOnly
     ? []
-    : opts?.pluginMetadataSnapshot
-      ? resolvePluginSkillRootsFromMetadata({
-          ...pluginParams,
-          metadataSnapshot: opts.pluginMetadataSnapshot,
-        })
-      : resolvePluginSkillRoots(pluginParams);
+    : (opts?.pluginSkillRoots ??
+      (opts?.pluginMetadataSnapshot
+        ? resolvePluginSkillRootsFromMetadata({
+            ...pluginParams,
+            metadataSnapshot: opts.pluginMetadataSnapshot,
+          })
+        : resolvePluginSkillRoots(pluginParams)));
+  const agentSkillsDirs =
+    workspaceOnly || !opts?.config || !opts.agentId
+      ? []
+      : (opts.agentSkillsDirs ??
+        (opts.pluginMetadataSnapshot
+          ? capturePluginAgentSkillsDirs({
+              config: opts.config,
+              metadataSnapshot: opts.pluginMetadataSnapshot,
+            })
+          : resolvePluginAgentSkillsDirs(pluginParams)));
   const roots: WorkspaceSkillSource[] = [];
   if (!workspaceOnly) {
     roots.push(
@@ -115,13 +139,18 @@ export function resolveWorkspaceSkillSourcePlan(
         tier: "extra" as const,
       })),
     );
-    roots.push(
-      ...pluginSkillRoots.map((root) => ({
-        ...root,
-        source: "openclaw-extra",
-        tier: "extra" as const,
-      })),
-    );
+    // The first declared root has priority. Its Agent Plugin children are scanned
+    // individually for visibility, but confirmed SDK links break ties between siblings.
+    let order = roots.length + pluginSkillRoots.length;
+    let previousContainer: string | undefined;
+    for (const { linkTargets: _linkTargets, ...root } of pluginSkillRoots) {
+      const container = root.terminal ? path.dirname(root.dir) : undefined;
+      if (container === undefined || container !== previousContainer) {
+        order -= 1;
+      }
+      previousContainer = container;
+      roots.push({ ...root, source: "openclaw-extra", tier: "extra", order });
+    }
     if (bundledSkillsDir) {
       roots.push({ dir: bundledSkillsDir, source: "openclaw-bundled", tier: "bundled" });
       if (resolveCustodianSkillAgentId(opts?.config, opts?.agentId)) {
@@ -133,11 +162,13 @@ export function resolveWorkspaceSkillSourcePlan(
       }
     }
     if (opts?.config && opts.agentId) {
-      roots.push({
-        dir: resolveWorkshopSkillsDir(opts.config, opts.agentId),
-        source: "openclaw-workshop",
-        tier: "workshop",
-      });
+      for (const dirName of agentSkillsDirs) {
+        roots.push({
+          dir: resolveAgentSkillsRoot({ config: opts.config, agentId: opts.agentId, dirName }),
+          source: "openclaw-workshop",
+          tier: "workshop",
+        });
+      }
     }
     roots.push({ dir: managedSkillsDir, source: "openclaw-managed", tier: "managed" });
     if (isDefaultStateDir()) {

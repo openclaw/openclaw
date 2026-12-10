@@ -1,24 +1,38 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
+import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
-import { waitForAgentRunReply } from "../run-wait.js";
+import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
+import {
+  getGatewayToolCallerIdentity,
+  readRetainedRequesterToolCaller,
+  resolveGatewayToolOperatorSelection,
+} from "./gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
   runWithGatewayToolContinuationContext,
 } from "./in-process-gateway.js";
+import { recordSessionToolActionFact } from "./sessions-access.js";
+import { resolveSessionsSendReply, sendReplyResult } from "./sessions-send-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
+import type { SessionsSendStart } from "./sessions-send-tool.delivery.js";
+import { jsonResult } from "./tool-results.js";
 const log = createSubsystemLogger("agents/sessions-send");
 
 /** Await custody transfer before returning the tool; result observation stays detached. */
@@ -33,20 +47,28 @@ export function startSessionsSendReplyFlow(
   }
   const { completion } = params;
   const continueOwned = async <T>(run: () => Promise<T>) =>
-    completion ? completion.request.custody.run(run) : runWithGatewayToolContinuationContext(run);
+    params.replyMode === "self"
+      ? runWithGatewayToolContinuationContext(run, {
+          retainRequester: true,
+          agentId: params.requesterAgentId,
+        })
+      : completion
+        ? completion.request.custody.runWithRequester(run)
+        : runWithGatewayToolContinuationContext(run, { agentId: params.requesterAgentId });
   const run = async () => {
     const settledReply = params.reply ?? (await completion?.take());
+    const requesterCompletion = params.replyMode === "self" ? undefined : completion;
     const deliverRequesterReply: Parameters<
       typeof runSessionsSendA2AFlow
-    >[0]["deliverRequesterReply"] = completion
+    >[0]["deliverRequesterReply"] = requesterCompletion
       ? async ({ message, extraSystemPrompt }) => {
           const {
             runAnnounceAgentCall,
             isGatewayAgentRunPending,
             resolvePrivateCompletionDeliveryResult,
           } = await import("../subagents/announce/subagent-announce-completion-delivery.js");
-          completion.assertCurrent();
-          const request = completion.request;
+          requesterCompletion.assertCurrent();
+          const request = requesterCompletion.request;
           const idempotencyKey = `announce:sessions-send:${request.runId}:completion`;
           const timeoutMs = resolveSubagentAnnounceTimeoutMs(getRuntimeConfig());
           let accepted = false;
@@ -68,7 +90,7 @@ export function startSessionsSendReplyFlow(
             runAnnounceAgentCall({
               agentParams: {
                 message: annotateInterSessionPromptText(message, inputProvenance),
-                extraSystemPrompt,
+                ...(extraSystemPrompt !== undefined && { extraSystemPrompt }),
                 agentId: request.requesterAgentId,
                 sessionKey: request.requesterSessionKey,
                 expectedExistingSessionId: request.requesterSessionId,
@@ -84,6 +106,7 @@ export function startSessionsSendReplyFlow(
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
+              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
@@ -117,7 +140,8 @@ export function startSessionsSendReplyFlow(
               }
               return receipt;
             };
-            if (responseLost || isGatewayAgentRunPending(readReceipt())) {
+            let receipt = responseLost ? undefined : readReceipt();
+            if (responseLost || isGatewayAgentRunPending(receipt)) {
               const result = await waitForAgentRunReply({
                 runId: idempotencyKey,
                 timeoutMs,
@@ -143,8 +167,9 @@ export function startSessionsSendReplyFlow(
               // A successful run permits receipt-only replay of this exact
               // input. Failed or timed-out processing must never execute again here.
               response = await dispatch();
+              receipt = readReceipt();
             }
-            const delivery = resolvePrivateCompletionDeliveryResult(readReceipt());
+            const delivery = resolvePrivateCompletionDeliveryResult(receipt);
             if (!delivery.delivered) {
               throw new Error(delivery.error ?? "Private requester input was not processed.");
             }
@@ -193,4 +218,284 @@ export function startSessionsSendReplyFlow(
       });
     });
   return admitted.promise;
+}
+
+type SessionsSendReplyContext = Omit<
+  Parameters<typeof startSessionsSendReplyFlow>[0],
+  "runId" | "skip" | "completion" | "reply"
+>;
+
+/** Bind result routing to the captured requester and select its single completion owner. */
+export function prepareSessionsSendReplyContext(params: {
+  callerOwnsCompletion: boolean;
+  requesterIsSubagent: boolean;
+  ownedTask: boolean;
+  isIsolatedCronRequester: boolean;
+  targetIsSubagent: boolean;
+  targetAcpMode?: SessionAcpMeta["mode"];
+  requesterSessionKey: string;
+  sameSession: boolean;
+  targetSession: Pick<SessionEntry, "spawnedBy" | "parentSessionKey"> | undefined;
+  requesterTarget: GatewaySessionStoreTargetWithStore;
+  requesterSessionId?: string;
+  context: Omit<
+    SessionsSendReplyContext,
+    "replyMode" | "requesterSession" | "requesterDeliveryGeneration"
+  >;
+}): SessionsSendReplyContext {
+  const caller = getGatewayToolCallerIdentity();
+  const { requesterOrigin } = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
+  const requester =
+    caller && requesterOrigin
+      ? {
+          agentId: caller.agentId,
+          sessionKey: caller.sessionKey,
+          runtimePolicySessionKey: caller.runtimePolicySessionKey,
+          requesterOrigin,
+        }
+      : undefined;
+  const requesterSessionEntry = params.requesterTarget.store[params.requesterTarget.canonicalKey];
+  const requesterSessionId = params.requesterSessionId ?? requesterSessionEntry?.sessionId;
+  const requesterSession = requesterSessionId
+    ? {
+        sessionId: requesterSessionId,
+        lifecycleRevision: requesterSessionEntry?.lifecycleRevision,
+      }
+    : undefined;
+  const requesterDeliveryGeneration =
+    requesterSessionEntry && requesterSession
+      ? chatRef({
+          agentId: params.requesterTarget.agentId,
+          storePath: params.requesterTarget.storePath,
+          sessionKey: params.requesterTarget.canonicalKey,
+        })
+      : undefined;
+  const persistentParent =
+    params.targetAcpMode === "persistent" &&
+    (params.targetSession?.spawnedBy === params.requesterSessionKey ||
+      params.targetSession?.parentSessionKey === params.requesterSessionKey);
+  const taskOwned =
+    params.callerOwnsCompletion ||
+    params.requesterIsSubagent ||
+    params.ownedTask ||
+    params.isIsolatedCronRequester ||
+    persistentParent;
+  return {
+    ...params.context,
+    requester,
+    requesterSession,
+    requesterDeliveryGeneration,
+    // Peer replies are not copied back: the sender reads them inline or with sessions_history.
+    replyMode: taskOwned
+      ? undefined
+      : params.targetIsSubagent
+        ? "one-way"
+        : params.sameSession
+          ? "self"
+          : undefined,
+  };
+}
+
+/** Resolve one accepted send inline or transfer its existing result custody before returning. */
+export async function finishSessionsSendReply(params: {
+  start: SessionsSendStart;
+  completion?: FollowupCompletionOwner;
+  registryCompletion: boolean;
+  requesterTurnRunId?: string;
+  replyContext: SessionsSendReplyContext;
+  targetSession: GatewaySessionStoreTargetWithStore;
+  cfg: OpenClawConfig;
+  requesterAgentId: string;
+  promptedAt: number;
+  timeoutSeconds: number;
+  deadlineAtMs: number;
+  signal?: AbortSignal;
+  targetIsSubagent: boolean;
+  isIsolatedCronRequester: boolean;
+}) {
+  const {
+    start,
+    completion,
+    registryCompletion,
+    replyContext,
+    targetSession,
+    cfg,
+    requesterAgentId,
+    promptedAt,
+    timeoutSeconds,
+    targetIsSubagent,
+    isIsolatedCronRequester,
+  } = params;
+  if (!start.ok) {
+    return start.result;
+  }
+  const acceptedTargetSessionKey = start.a2aSessionKey ?? replyContext.targetSessionKey;
+  // Pending only while an owner will deliver: a registered completion, a self-send's own
+  // chat post, or a child's requester completion. Anything else is read with sessions_history.
+  const delayedDelivery = {
+    status:
+      registryCompletion ||
+      (start.targetDisposition === "queued" &&
+        (replyContext.replyMode === "self" || (replyContext.replyMode && completion)))
+        ? "pending"
+        : "skipped",
+  } as const;
+  recordSessionToolActionFact({
+    operation: "send",
+    fact: "committed",
+    targetAgentId: replyContext.targetAgentId,
+    targetSessionKey: acceptedTargetSessionKey,
+  });
+  try {
+    const acceptedTarget = start.a2aSessionKey
+      ? await resolveGatewaySessionStoreTargetInWorker({
+          cfg,
+          key: acceptedTargetSessionKey,
+          agentId: replyContext.targetAgentId,
+          projection: "full",
+        })
+      : targetSession;
+    if (start.a2aSessionKey && !acceptedTarget.store[acceptedTarget.canonicalKey]) {
+      throw new Error("Accepted Cron parent has no stored session entry.");
+    }
+    recordSessionParticipantBestEffort({
+      identity: { type: "agent", id: requesterAgentId },
+      promptedAt,
+      agentId: acceptedTarget.agentId,
+      sessionKey: acceptedTarget.canonicalKey,
+      storePath: acceptedTarget.storePath,
+      onError: (error) => log.warn("failed to record session participant", { error }),
+    });
+  } catch (error) {
+    log.warn("failed to record session participant", { error });
+  }
+  const runId = start.runId;
+  const accepted = () =>
+    jsonResult({
+      runId,
+      status: "accepted",
+      sessionKey: replyContext.displayKey,
+      targetDisposition: start.targetDisposition,
+      delivery: delayedDelivery,
+    });
+  const startReplyFlow = (
+    notifyRequesterOnWaitFailure: boolean,
+    reply?: Parameters<typeof startSessionsSendReplyFlow>[0]["reply"],
+  ) =>
+    startSessionsSendReplyFlow({
+      ...replyContext,
+      runId,
+      completion,
+      reply,
+      skip: registryCompletion || delayedDelivery.status === "skipped",
+      targetSessionKey: acceptedTargetSessionKey,
+      displayKey: start.a2aSessionKey ?? replyContext.displayKey,
+      notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
+    });
+  const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
+  const result =
+    // An active turn has no final-response identity correlated to this accepted input.
+    timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0
+      ? undefined
+      : completion
+        ? await completion.take(remainingMs)
+        : await waitForAgentRunReply({
+            runId,
+            timeoutMs: remainingMs,
+            callGateway: replyContext.callGateway,
+          });
+  if (!result || result.yielded === true || result.status === "pending") {
+    await startReplyFlow(true);
+    return accepted();
+  }
+  const finishInline = async (
+    response: ReturnType<typeof jsonResult>,
+    reply: NonNullable<typeof result> = result,
+  ) => {
+    // A deadline can win during reply materialization; the accepted result still needs a consumer.
+    if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
+      await startReplyFlow(true, reply);
+    } else {
+      completion?.close();
+    }
+    return response;
+  };
+
+  if (result.status === "timeout") {
+    if (result.pendingError === true && result.error?.trim()) {
+      completion?.close();
+      await startReplyFlow(targetIsSubagent);
+      return jsonResult({
+        runId,
+        status: "timeout",
+        error: result.error,
+        sentBeforeError: true,
+        sessionKey: replyContext.displayKey,
+        delivery: delayedDelivery,
+      });
+    }
+    if (!isTerminalAgentWaitTimeout(result)) {
+      completion?.close();
+      await startReplyFlow(true);
+      return accepted();
+    }
+  }
+  if (
+    registryCompletion &&
+    params.requesterTurnRunId &&
+    (result.status === "ok" ||
+      isTerminalAgentWaitTimeout(result) ||
+      (result.status === "error" && result.endedAt !== undefined))
+  ) {
+    if (!replyContext.requesterSessionKey) {
+      throw new Error("Inline child result is missing its requester session.");
+    }
+    const { acknowledgeSubagentResultForRequesterTurn } =
+      await import("../subagents/registry/subagent-registry-requester-claim.js");
+    await acknowledgeSubagentResultForRequesterTurn({
+      runId,
+      requesterSessionKey: replyContext.requesterSessionKey,
+      requesterAgentId,
+      requesterTurnRunId: params.requesterTurnRunId,
+    });
+  }
+  if (result.missingScope) {
+    // The target accepted the message; only observing its run is out of this caller's reach.
+    return finishInline(
+      jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: replyContext.displayKey,
+        targetDisposition: start.targetDisposition,
+        delivery: { status: "skipped" },
+        replyWait: {
+          status: "unavailable",
+          reason:
+            "The message was delivered, but this session cannot wait for the target's reply. Do not send it again; read the reply later with sessions_history for this sessionKey.",
+        },
+      }),
+    );
+  }
+  if (result.status === "timeout" || result.status === "error") {
+    return finishInline(
+      jsonResult({
+        runId,
+        status: result.status,
+        error:
+          result.error ?? (result.status === "timeout" ? "agent run timed out" : "agent error"),
+        sentBeforeError: true,
+        sessionKey: replyContext.displayKey,
+      }),
+    );
+  }
+  const reply = await resolveSessionsSendReply(result, {
+    runId,
+    sessionKey: acceptedTargetSessionKey,
+    agentId: replyContext.targetAgentId,
+    callGateway: replyContext.callGateway,
+  });
+  return finishInline(
+    sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply }),
+    { ...result, ...reply },
+  );
 }

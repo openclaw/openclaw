@@ -13,6 +13,7 @@ import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import type { RuntimeConfigCapability } from "../../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatTimeMs } from "../../../lib/format.ts";
 import {
   canCallGatewayMethod,
   isGatewayMethodAdvertised,
@@ -27,45 +28,41 @@ const MEMORY_WIKI_PLUGIN_ID = "memory-wiki";
 type DreamingStatus = NonNullable<DoctorMemoryStatusPayload["dreaming"]>;
 export type DreamingEntry = DreamingStatus["shortTermEntries"][number];
 
-type WikiImportInsightItem = {
-  pagePath: string;
-  title: string;
-  riskLevel: "low" | "medium" | "high" | "unknown";
-  riskReasons: string[];
-  labels: string[];
-  topicKey: string;
-  topicLabel: string;
-  digestStatus: "available" | "withheld";
-  activeBranchMessages: number;
-  userMessageCount: number;
-  assistantMessageCount: number;
-  firstUserLine?: string;
-  lastUserLine?: string;
-  assistantOpener?: string;
-  summary: string;
-  candidateSignals: string[];
-  correctionSignals: string[];
-  preferenceSignals: string[];
-  createdAt?: string;
-  updatedAt?: string;
-};
-
-type WikiImportInsightCluster = {
-  key: string;
-  label: string;
-  itemCount: number;
-  highRiskCount: number;
-  withheldCount: number;
-  preferenceSignalCount: number;
-  updatedAt?: string;
-  items: WikiImportInsightItem[];
-};
-
 export type WikiImportInsights = {
   sourceType: "chatgpt";
   totalItems: number;
   totalClusters: number;
-  clusters: WikiImportInsightCluster[];
+  clusters: {
+    key: string;
+    label: string;
+    itemCount: number;
+    highRiskCount: number;
+    withheldCount: number;
+    preferenceSignalCount: number;
+    updatedAt?: string;
+    items: {
+      pagePath: string;
+      title: string;
+      riskLevel: "low" | "medium" | "high" | "unknown";
+      riskReasons: string[];
+      labels: string[];
+      topicKey: string;
+      topicLabel: string;
+      digestStatus: "available" | "withheld";
+      activeBranchMessages: number;
+      userMessageCount: number;
+      assistantMessageCount: number;
+      firstUserLine?: string;
+      lastUserLine?: string;
+      assistantOpener?: string;
+      summary: string;
+      candidateSignals: string[];
+      correctionSignals: string[];
+      preferenceSignals: string[];
+      createdAt?: string;
+      updatedAt?: string;
+    }[];
+  }[];
   truncated: boolean;
 };
 
@@ -85,27 +82,23 @@ type WikiOverviewItem = {
   snippet?: string;
 };
 
-type WikiOverviewCluster = {
-  key: WikiOverviewItem["kind"];
-  label: string;
-  itemCount: number;
-  claimCount: number;
-  questionCount: number;
-  contradictionCount: number;
-  updatedAt?: string;
-  items: WikiOverviewItem[];
-};
-
-type WikiOverviewPageCounts = Record<WikiOverviewItem["kind"], number>;
-
 export type WikiOverview = {
   totalItems: number;
   totalPages: number;
-  pageCounts: WikiOverviewPageCounts;
+  pageCounts: Record<WikiOverviewItem["kind"], number>;
   totalClaims: number;
   totalQuestions: number;
   totalContradictions: number;
-  clusters: WikiOverviewCluster[];
+  clusters: {
+    key: WikiOverviewItem["kind"];
+    label: string;
+    itemCount: number;
+    claimCount: number;
+    questionCount: number;
+    contradictionCount: number;
+    updatedAt?: string;
+    items: WikiOverviewItem[];
+  }[];
   truncated: boolean;
 };
 
@@ -118,40 +111,76 @@ export type WikiPagePreview = {
   updatedAt?: string;
 };
 
+export type DreamingReviewPanel = "waiting" | "promotions" | "dailyLog" | "insights" | "wiki";
+
+export type DreamingViewState = {
+  dreamIndex: number;
+  dreamLastSwap: number;
+  /** Only one review list stays open, so the page stays short enough to scan. */
+  openReviewPanel: DreamingReviewPanel | null;
+  advancedWaitingSort: "recent" | "signals";
+  expandedInsightCards: Record<string, boolean>;
+  expandedWikiCards: Record<string, boolean>;
+  diaryPage: number;
+};
+
+export const DREAM_PHRASE_KEYS = [
+  "dreaming.phrases.consolidatingMemories",
+  "dreaming.phrases.tidyingKnowledgeGraph",
+  "dreaming.phrases.replayingConversations",
+  "dreaming.phrases.weavingShortTerm",
+  "dreaming.phrases.defragmentingMemoryLane",
+  "dreaming.phrases.filingLooseThoughts",
+  "dreaming.phrases.connectingDots",
+  "dreaming.phrases.compostingContext",
+  "dreaming.phrases.alphabetizingSubconscious",
+  "dreaming.phrases.promotingHunches",
+  "dreaming.phrases.forgettingNoise",
+  "dreaming.phrases.dreamingEmbeddings",
+  "dreaming.phrases.reorganizingAttic",
+  "dreaming.phrases.indexingDay",
+  "dreaming.phrases.nurturingInsights",
+  "dreaming.phrases.simmeringIdeas",
+  "dreaming.phrases.whisperingVectorStore",
+] as const;
+
+export function createDreamingViewState(): DreamingViewState {
+  return {
+    dreamIndex: Math.floor(Math.random() * DREAM_PHRASE_KEYS.length),
+    dreamLastSwap: 0,
+    openReviewPanel: null,
+    advancedWaitingSort: "recent",
+    expandedInsightCards: {},
+    expandedWikiCards: {},
+    diaryPage: 0,
+  };
+}
+
 export type DreamingResourceKey =
   | "dreamingStatus"
   | "dreamDiary"
   | "wikiImportInsights"
   | "wikiOverview";
-type DreamingResourceRequest = { agentId: string };
+
+type DreamingResourceRead = { promise: Promise<void>; pending: boolean };
 
 export type DreamingState = {
+  resourceReads: Partial<Record<DreamingResourceKey, DreamingResourceRead>>;
   client: GatewayBrowserClient | null;
   connected: boolean;
   hello: GatewayHelloOk | null;
   configSnapshot: ConfigSnapshot | null;
   selectedAgentId: string | null;
-  resourceRequests: Partial<Record<DreamingResourceKey, DreamingResourceRequest>>;
-  dreamingStatusAgentId?: string | null;
-  dreamingStatusLoading: boolean;
+  // Mutation/config outcome; read failures stay on the issued promise.
   dreamingStatusError: string | null;
   dreamingStatus: DreamingStatus | null;
   dreamingModeSaving: boolean;
-  dreamDiaryAgentId?: string | null;
-  dreamDiaryLoading: boolean;
   dreamDiaryActionLoading: boolean;
   dreamDiaryActionMessage: { kind: "success" | "error"; text: string } | null;
   dreamDiaryActionArchivePath: string | null;
-  dreamDiaryError: string | null;
   dreamDiaryPath: string | null;
   dreamDiaryContent: string | null;
-  wikiImportInsightsAgentId?: string | null;
-  wikiImportInsightsLoading: boolean;
-  wikiImportInsightsError: string | null;
   wikiImportInsights: WikiImportInsights | null;
-  wikiOverviewAgentId?: string | null;
-  wikiOverviewLoading: boolean;
-  wikiOverviewError: string | null;
   wikiOverview: WikiOverview | null;
   lastError: string | null;
 };
@@ -162,31 +191,33 @@ export function createDreamingState(
   > = {},
 ): DreamingState {
   return {
+    resourceReads: {},
     client: initial.client ?? null,
     connected: initial.connected ?? false,
     hello: initial.hello ?? null,
     configSnapshot: initial.configSnapshot ?? null,
     selectedAgentId: initial.selectedAgentId ?? null,
-    resourceRequests: {},
-    dreamingStatusLoading: false,
     dreamingStatusError: null,
     dreamingStatus: null,
     dreamingModeSaving: false,
-    dreamDiaryLoading: false,
     dreamDiaryActionLoading: false,
     dreamDiaryActionMessage: null,
     dreamDiaryActionArchivePath: null,
-    dreamDiaryError: null,
     dreamDiaryPath: null,
     dreamDiaryContent: null,
-    wikiImportInsightsLoading: false,
-    wikiImportInsightsError: null,
     wikiImportInsights: null,
-    wikiOverviewLoading: false,
-    wikiOverviewError: null,
     wikiOverview: null,
     lastError: null,
   };
+}
+
+export function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
+  const nextRunAtMs = Object.values(status?.phases ?? {})
+    .flatMap((phase) =>
+      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
+    )
+    .toSorted((a, b) => a - b)[0];
+  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
 }
 
 type DreamingConfigCapability = Pick<
@@ -236,31 +267,22 @@ function buildDreamDiaryActionSuccessMessage(
     case "doctor.memory.dedupeDreamDiary": {
       const removed = payload?.dedupedEntries ?? payload?.removedEntries ?? 0;
       const kept = payload?.keptEntries;
-      if (kept !== undefined) {
-        return t(
-          removed === 1
-            ? "dreaming.actions.dedupeRemovedOneAndKept"
-            : "dreaming.actions.dedupeRemovedManyAndKept",
-          { removed: String(removed), kept: String(kept) },
-        );
-      }
       return t(
-        removed === 1 ? "dreaming.actions.dedupeRemovedOne" : "dreaming.actions.dedupeRemovedMany",
-        { removed: String(removed) },
+        `dreaming.actions.dedupeRemoved${removed === 1 ? "One" : "Many"}${kept === undefined ? "" : "AndKept"}`,
+        { removed: String(removed), ...(kept === undefined ? {} : { kept: String(kept) }) },
       );
     }
     case "doctor.memory.repairDreamingArtifacts": {
-      const actions: string[] = [];
       const archiveDir = normalizeTrimmedString(payload?.archiveDir);
-      if (payload?.archivedSessionCorpus === true) {
-        actions.push(t("dreaming.actions.repairArchivedThreadCorpus"));
-      }
-      if (payload?.archivedSessionIngestion === true) {
-        actions.push(t("dreaming.actions.repairArchivedIngestionState"));
-      }
-      if (payload?.archivedDreamsDiary === true) {
-        actions.push(t("dreaming.actions.repairArchivedDreamDiary"));
-      }
+      const actions = (
+        [
+          [payload?.archivedSessionCorpus, "dreaming.actions.repairArchivedThreadCorpus"],
+          [payload?.archivedSessionIngestion, "dreaming.actions.repairArchivedIngestionState"],
+          [payload?.archivedDreamsDiary, "dreaming.actions.repairArchivedDreamDiary"],
+        ] as const
+      )
+        .filter(([archived]) => archived === true)
+        .map(([, label]) => t(label));
       if (actions.length === 0) {
         return t("dreaming.actions.repairNoChanges");
       }
@@ -321,132 +343,115 @@ type DreamingResourcePayloads = {
   wikiOverview: WikiOverview;
 };
 
-type DreamingResourceSpec<Key extends DreamingResourceKey> = {
-  method: string;
-  clear: (state: DreamingState) => void;
-  apply: (state: DreamingState, payload: DreamingResourcePayloads[Key]) => void;
-};
-
-const DREAMING_RESOURCE_LOADERS: Record<
-  DreamingResourceKey,
-  (state: DreamingState) => Promise<void>
-> = {
-  dreamingStatus: createDreamingResourceLoader("dreamingStatus", {
+const DREAMING_RESOURCES: {
+  [Key in DreamingResourceKey]: {
+    method: string;
+    apply: (state: DreamingState, payload: DreamingResourcePayloads[Key]) => void;
+  };
+} = {
+  dreamingStatus: {
     method: "doctor.memory.status",
-    clear: (state) => {
-      state.dreamingStatus = null;
-    },
     apply: (state, payload) => {
       state.dreamingStatus = payload.dreaming ?? null;
     },
-  }),
-  dreamDiary: createDreamingResourceLoader("dreamDiary", {
+  },
+  dreamDiary: {
     method: "doctor.memory.dreamDiary",
-    clear: (state) => {
-      state.dreamDiaryPath = null;
-      state.dreamDiaryContent = null;
-    },
     apply: (state, payload) => {
       state.dreamDiaryPath = payload.path;
       state.dreamDiaryContent = payload.found ? (payload.content ?? "") : null;
     },
-  }),
-  wikiImportInsights: createDreamingResourceLoader("wikiImportInsights", {
+  },
+  wikiImportInsights: {
     method: "wiki.importInsights",
-    clear: (state) => {
-      state.wikiImportInsights = null;
-    },
     apply: (state, payload) => {
       state.wikiImportInsights = payload;
     },
-  }),
-  wikiOverview: createDreamingResourceLoader("wikiOverview", {
+  },
+  wikiOverview: {
     method: "wiki.overview",
-    clear: (state) => {
-      state.wikiOverview = null;
-    },
     apply: (state, payload) => {
       state.wikiOverview = payload;
     },
-  }),
+  },
 };
-
-function createDreamingResourceLoader<Key extends DreamingResourceKey>(
-  key: Key,
-  spec: DreamingResourceSpec<Key>,
-): (state: DreamingState) => Promise<void> {
-  return async (state) => {
-    const agentId = resolveSelectedAgentId(state);
-    const loadingKey: `${Key}Loading` = `${key}Loading`;
-    const errorKey: `${Key}Error` = `${key}Error`;
-    const agentKey: `${Key}AgentId` = `${key}AgentId`;
-    if (!agentId) {
-      return;
-    }
-    const client = state.client;
-    if (!client || !state.connected) {
-      return;
-    }
-    if (state[agentKey] !== agentId) {
-      spec.clear(state);
-    }
-    if (
-      (key === "wikiImportInsights" || key === "wikiOverview") &&
-      !canCallMemoryWikiMethod(state, spec.method)
-    ) {
-      delete state.resourceRequests[key];
-      state[loadingKey] = false;
-      state[errorKey] = null;
-      spec.clear(state);
-      return;
-    }
-
-    const active = state.resourceRequests[key];
-    if (active?.agentId === agentId && state[loadingKey]) {
-      return;
-    }
-
-    // Request identity, not agent identity, rejects stale A -> B -> A completions.
-    const request: DreamingResourceRequest = { agentId };
-    state.resourceRequests[key] = request;
-    state[loadingKey] = true;
-    state[errorKey] = null;
-    try {
-      const payload = await client.request<DreamingResourcePayloads[Key]>(spec.method, { agentId });
-      if (state.resourceRequests[key] !== request || resolveSelectedAgentId(state) !== agentId) {
-        return;
-      }
-      spec.apply(state, payload);
-      state[agentKey] = agentId;
-    } catch (error) {
-      if (state.resourceRequests[key] === request && resolveSelectedAgentId(state) === agentId) {
-        state[errorKey] = formatUiError(error);
-      }
-    } finally {
-      if (state.resourceRequests[key] === request) {
-        delete state.resourceRequests[key];
-        state[loadingKey] = false;
-      }
-    }
-  };
-}
 
 export function loadDreamingResource(
   state: DreamingState,
   key: DreamingResourceKey,
 ): Promise<void> {
-  return DREAMING_RESOURCE_LOADERS[key](state);
+  return loadDreamingResourceSpec(state, key, DREAMING_RESOURCES[key]);
+}
+
+async function loadDreamingResourceSpec<Key extends DreamingResourceKey>(
+  state: DreamingState,
+  key: Key,
+  spec: (typeof DREAMING_RESOURCES)[Key],
+): Promise<void> {
+  const agentId = resolveSelectedAgentId(state);
+  if (!agentId) {
+    return;
+  }
+  const client = state.client;
+  if (!client || !state.connected) {
+    return;
+  }
+  if (
+    (key === "wikiImportInsights" || key === "wikiOverview") &&
+    !canCallMemoryWikiMethod(state, spec.method)
+  ) {
+    delete state.resourceReads[key];
+    if (key === "wikiImportInsights") {
+      state.wikiImportInsights = null;
+    } else {
+      state.wikiOverview = null;
+    }
+    return;
+  }
+
+  if (state.resourceReads[key]?.pending) {
+    return;
+  }
+
+  if (key === "dreamingStatus") {
+    state.dreamingStatusError = null;
+  }
+  // The Memory owner replaces this state when its agent or connection epoch changes.
+  const promise = client
+    .request<DreamingResourcePayloads[Key]>(spec.method, { agentId })
+    .then((payload) => {
+      if (state.resourceReads[key]?.promise === promise) {
+        spec.apply(state, payload);
+      }
+    });
+  const issued = { promise, pending: true };
+  state.resourceReads[key] = issued;
+  try {
+    await promise;
+  } catch {
+    // Rendering consumes the rejected read; actions keep their own confirmed outcome.
+  } finally {
+    issued.pending = false;
+  }
+}
+
+export function clearSettledDreamingRead(state: DreamingState, key: DreamingResourceKey) {
+  if (!state.resourceReads[key]?.pending) {
+    delete state.resourceReads[key];
+  }
 }
 
 export async function runDreamDiaryAction(
   state: DreamingState,
   method: DreamDiaryActionMethod,
+  isCurrent: () => boolean = () => true,
 ): Promise<boolean> {
   const client = state.client;
   const agentId = resolveSelectedAgentId(state);
   if (
     !client ||
     !agentId ||
+    !isCurrent() ||
     !canCallDreamingMethod(state, method, "operator.write") ||
     state.dreamDiaryActionLoading
   ) {
@@ -454,18 +459,16 @@ export async function runDreamDiaryAction(
   }
   state.dreamDiaryActionLoading = true;
   state.dreamingStatusError = null;
-  state.dreamDiaryError = null;
   state.dreamDiaryActionMessage = null;
   state.dreamDiaryActionArchivePath = null;
   try {
     const payload = await client.request<DoctorMemoryDreamActionPayload>(method, { agentId });
-    if (
-      method !== "doctor.memory.resetGroundedShortTerm" &&
-      method !== "doctor.memory.repairDreamingArtifacts"
-    ) {
-      await loadDreamingResource(state, "dreamDiary");
+    if (!isCurrent()) {
+      return false;
     }
-    await loadDreamingResource(state, "dreamingStatus");
+    // Reads issued before this write cannot satisfy its refresh or publish stale data.
+    delete state.resourceReads.dreamingStatus;
+    // Keep the confirmed receipt if a follow-up read is interrupted.
     state.dreamDiaryActionArchivePath =
       method === "doctor.memory.repairDreamingArtifacts"
         ? (normalizeTrimmedString(payload?.archiveDir) ?? null)
@@ -474,8 +477,25 @@ export async function runDreamDiaryAction(
       kind: "success",
       text: buildDreamDiaryActionSuccessMessage(method, payload),
     };
+    if (
+      method !== "doctor.memory.resetGroundedShortTerm" &&
+      method !== "doctor.memory.repairDreamingArtifacts"
+    ) {
+      delete state.resourceReads.dreamDiary;
+      await loadDreamingResource(state, "dreamDiary");
+    }
+    if (!isCurrent()) {
+      return false;
+    }
+    await loadDreamingResource(state, "dreamingStatus");
+    if (!isCurrent()) {
+      return false;
+    }
     return true;
   } catch (err) {
+    if (!isCurrent()) {
+      return false;
+    }
     const message = formatUiError(err);
     state.dreamingStatusError = message;
     state.lastError = message;
@@ -483,23 +503,30 @@ export async function runDreamDiaryAction(
     state.dreamDiaryActionMessage = { kind: "error", text: message };
     return false;
   } finally {
-    state.dreamDiaryActionLoading = false;
+    if (isCurrent()) {
+      state.dreamDiaryActionLoading = false;
+    }
   }
 }
 
-export async function copyDreamingArchivePath(state: DreamingState): Promise<boolean> {
+export async function copyDreamingArchivePath(
+  state: DreamingState,
+  isCurrent: () => boolean = () => true,
+  onFailure?: () => void,
+): Promise<boolean> {
   const path = state.dreamDiaryActionArchivePath;
   if (!path) {
     return false;
   }
-  const copied = await copyToClipboard(path);
+  const isCurrentArchive = () => isCurrent() && state.dreamDiaryActionArchivePath === path;
+  if (!(await copyToClipboard(path, isCurrentArchive, onFailure)) || !isCurrentArchive()) {
+    return false;
+  }
   state.dreamDiaryActionMessage = {
-    kind: copied ? "success" : "error",
-    text: t(
-      copied ? "dreaming.actions.archivePathCopied" : "dreaming.actions.archivePathCopyFailed",
-    ),
+    kind: "success",
+    text: t("dreaming.actions.archivePathCopied"),
   };
-  return copied;
+  return true;
 }
 
 export type DreamingConfigPathSupport = "supported" | "unsupported" | "unknown";
@@ -536,13 +563,13 @@ export async function updateDreamingEnabled(
   config: DreamingConfigCapability,
   enabled: boolean,
   canDispatch: () => boolean = () => true,
-): Promise<boolean> {
+): Promise<"updated" | "validation-rejected" | "not-updated"> {
   if (state.dreamingModeSaving || !canDispatch()) {
-    return false;
+    return "not-updated";
   }
   if (!config.state.configSnapshot?.hash) {
     state.dreamingStatusError = t("dreaming.actions.configHashMissing");
-    return false;
+    return "not-updated";
   }
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
@@ -552,18 +579,20 @@ export async function updateDreamingEnabled(
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
-    return false;
+    return "not-updated";
   }
   if (
     state.dreamingModeSaving ||
     !canDispatch() ||
     !canCallDreamingMethod(state, "config.patch", "operator.admin")
   ) {
-    return false;
+    return "not-updated";
   }
   state.dreamingModeSaving = true;
   state.dreamingStatusError = null;
+  clearSettledDreamingRead(state, "dreamingStatus");
   let updated: boolean;
+  let validationRejected = false;
   try {
     updated = await config.patch({
       raw: {
@@ -581,13 +610,24 @@ export async function updateDreamingEnabled(
       },
       note: "Dreaming settings updated from the Dreaming tab.",
       canDispatch,
+      onValidationRejected: () => {
+        validationRejected = true;
+      },
     });
+    if (!canDispatch()) {
+      return "not-updated";
+    }
+    if (validationRejected) {
+      return "validation-rejected";
+    }
     if (!updated) {
       state.dreamingStatusError =
         config.state.lastError ?? state.lastError ?? t("dreaming.actions.updateFailed");
     }
   } finally {
-    state.dreamingModeSaving = false;
+    if (canDispatch()) {
+      state.dreamingModeSaving = false;
+    }
   }
   if (updated && state.dreamingStatus) {
     state.dreamingStatus = {
@@ -595,5 +635,5 @@ export async function updateDreamingEnabled(
       enabled,
     };
   }
-  return updated;
+  return updated ? "updated" : "not-updated";
 }

@@ -20,6 +20,11 @@ export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   );
 }
 
+/** Epoch ms ceiling of one whole compaction whose requests each get `timeoutMs` of silence. */
+export function compactionDeadlineAt(timeoutMs: number): number {
+  return Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+}
+
 export async function compactWithSafetyTimeout<T>(
   compact: (abortSignal: AbortSignal | undefined, resetTimeout: () => void) => Promise<T>,
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
@@ -30,7 +35,7 @@ export async function compactWithSafetyTimeout<T>(
     deadlineAt?: number;
   },
 ): Promise<T> {
-  const deadlineAt = opts?.deadlineAt ?? Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = opts?.deadlineAt ?? compactionDeadlineAt(timeoutMs);
   let canceled = false;
   const cancel = () => {
     if (canceled) {
@@ -73,6 +78,9 @@ export async function compactWithSafetyTimeout<T>(
     },
     timeoutMs,
     "Compaction",
+    // The ceiling stays epoch-valued for callers (the host watchdog and the delegated
+    // summary share it); convert it once here into the elapsed budget the helper
+    // enforces on the monotonic clock.
     deadlineAt - Date.now(),
   );
 }
@@ -80,10 +88,8 @@ export async function compactWithSafetyTimeout<T>(
 type ContextEngineCompactParams = Parameters<ContextEngine["compact"]>[0];
 
 /**
- * Every engine is bounded by one host window and receives the composed
- * timeout/caller cancellation signal. Only the built-in runtime delegate, reached
- * with that signal, refreshes the window while its model requests make progress,
- * up to the operation ceiling it also receives.
+ * Built-in delegation and engines declaring onProgress may refresh the host
+ * window. Both share the composed cancellation signal and finite ceiling.
  */
 export function compactContextEngineWithSafetyTimeout(
   contextEngine: Pick<ContextEngine, "compact" | "info">,
@@ -91,14 +97,20 @@ export function compactContextEngineWithSafetyTimeout(
   timeoutMs: number = EMBEDDED_COMPACTION_TIMEOUT_MS,
   abortSignal?: AbortSignal,
 ): Promise<CompactResult> {
-  const deadlineAt = Date.now() + timeoutMs * COMPACTION_CEILING_WINDOWS;
+  const deadlineAt = compactionDeadlineAt(timeoutMs);
   return compactWithSafetyTimeout(
     (compactionAbortSignal, resetTimeout) => {
       if (!compactionAbortSignal) {
         return contextEngine.compact(params);
       }
       compactionWatchdogs.set(compactionAbortSignal, { reset: resetTimeout, deadlineAt });
-      return contextEngine.compact({ ...params, abortSignal: compactionAbortSignal });
+      return contextEngine.compact({
+        ...params,
+        abortSignal: compactionAbortSignal,
+        ...(contextEngine.info.acceptedHostParams?.includes("onProgress")
+          ? { onProgress: resetTimeout }
+          : {}),
+      });
     },
     timeoutMs,
     abortSignal ? { abortSignal, deadlineAt } : { deadlineAt },

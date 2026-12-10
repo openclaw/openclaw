@@ -2,6 +2,7 @@ import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protoco
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type {
   WorkerLease,
+  WorkerLeaseStatus,
   WorkerNodeEnrollment,
   WorkerNodeRuntimeIdentity,
   WorkerNodeRuntimePreparation,
@@ -10,21 +11,28 @@ import type {
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerCredentialBroker } from "./credential-broker.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
-import { readWorkerProjectPreparation } from "./preparation-identity.js";
-import type { createWorkerProjectPreparation } from "./project-preparation.js";
+import {
+  readWorkerPreparation,
+  readWorkerProjectPreparation,
+} from "./preparation-identity.schema.js";
+import {
+  readWorkerProjectSnapshot,
+  type createWorkerProjectPreparation,
+} from "./project-preparation.js";
+import { ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { createWorkerProvisionCancellation } from "./provider-provisioning-cancellation.js";
-import type { WorkerEnvironmentRecord } from "./store.js";
+import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
 type NodeLease = Extract<WorkerLease, { node: { deviceId: string } }>;
 
 type WorkerNodeProvisioningOptions = Pick<
   WorkerProviderLifecycleOptions,
-  | "store"
   | "now"
   | "isStopping"
+  | "checkNodeRuntimeTarget"
   | "prepareNodeBootstrap"
   | "prepareInstallation"
   | "prepareNodeRuntime"
@@ -37,11 +45,18 @@ type WorkerNodeProvisioningOptions = Pick<
   | "saveError"
 > &
   Pick<ReturnType<typeof createWorkerProviderOwnerLifecycle>, "failBootstrap"> & {
+    store: Pick<WorkerEnvironmentStore, "get" | "hasSessionAttachment">;
+    ownerSignal: AbortSignal;
     commitReady: WorkerCredentialBroker["commitReady"];
+    inspectLease: (
+      record: WorkerEnvironmentRecord,
+      provider: WorkerProvider,
+      leaseId: string,
+      signal: AbortSignal,
+    ) => Promise<WorkerLeaseStatus | undefined>;
   };
 
 export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOptions) {
-  const now = options.now ?? Date.now;
   const prepareBundle = async (
     preparedInstallation?: WorkerInstallationArtifact,
     signal?: AbortSignal,
@@ -73,6 +88,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     let installation: Awaited<ReturnType<typeof prepareBundle>>;
     // Replay also identifies the requested bytes; it must not relabel a previously enrolled node.
     try {
+      await options.checkNodeRuntimeTarget?.(record, signal);
       const [bootstrapResult, installationResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
           Promise.resolve().then(() => prepareNodeBootstrap(record, signal)),
@@ -89,13 +105,13 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       }
       const nodeBootstrapSha256 = bootstrapResult.value;
       installation = installationResult.value;
-      const preparation = readWorkerProjectPreparation(record.profileSnapshot.project);
+      const preparation = readWorkerPreparation(record.profileSnapshot);
       if (
         preparation &&
         (preparation.artifacts.nodeBootstrapSha256 !== nodeBootstrapSha256 ||
           preparation.artifacts.workerArchiveSha256 !== installation.tarballSha256)
       ) {
-        throw new Error("Prepared project runtime artifacts changed after admission");
+        throw new Error("Prepared worker runtime artifacts changed after admission");
       }
       identity = {
         nodeBootstrapSha256,
@@ -194,17 +210,10 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         current?.state !== "provisioning" ||
         current.destroyRequestedAtMs !== null ||
         current.provisionOperationId !== record.provisionOperationId ||
-        current.ownerEpoch !== record.ownerEpoch ||
-        (current.preparation?.consumedAtMs === null && current.preparation.expiresAtMs <= now())
+        current.ownerEpoch !== record.ownerEpoch
       ) {
         controller.abort();
         throw new DOMException("Worker provisioning operation is closed", "AbortError");
-      }
-    };
-    const assertRuntimeCurrent = () => {
-      assertCurrent();
-      if (pending) {
-        throw new Error("Worker node enrollment has already begun");
       }
     };
     const assertRuntimeIdentity = (
@@ -224,18 +233,26 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       get installation() {
         return pendingInstallation ?? preparedInstallation;
       },
+      get setupId() {
+        return enrollment?.mode === "connect" ? enrollment.setupId : undefined;
+      },
       prepareRuntime: prepareNodeRuntime
         ? async () => {
-            assertRuntimeCurrent();
+            assertCurrent();
+            if (enrollment) {
+              options.closeNodeEnrollment?.(enrollment);
+              enrollment = undefined;
+              pending = undefined;
+            }
             pendingRuntime ??= (async () => {
               const artifact = await racePromiseWithAbortSignal(
                 prepareInstallation(),
                 controller.signal,
               );
-              assertRuntimeCurrent();
+              assertCurrent();
               const prepared = await prepareNodeRuntime(record, artifact, controller.signal);
               try {
-                assertRuntimeCurrent();
+                assertCurrent();
                 assertRuntimeIdentity(prepared);
               } catch (error) {
                 options.closeNodeRuntime?.(prepared);
@@ -252,6 +269,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         if (runtime) {
           options.closeNodeRuntime?.(runtime);
           runtime = undefined;
+          pendingRuntime = undefined;
         }
         pending ??= prepareNodeEnrollment(record, controller.signal).then((prepared) => {
           // A provider timeout can close this operation during artifact preparation.
@@ -277,6 +295,7 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
     record: WorkerEnvironmentRecord,
     lease: NodeLease,
     provider: WorkerProvider,
+    workSignal: AbortSignal,
     patch: { leaseId: string; sharedHost: boolean; desktop: WorkerLease["desktop"] | null },
     preparedInstallation?: WorkerInstallationArtifact | Promise<WorkerInstallationArtifact>,
     cancellation?: ReturnType<typeof createWorkerProvisionCancellation>,
@@ -290,7 +309,8 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
       nodeDeviceId: lease.node.deviceId,
       sshEndpoint: null,
     };
-    const preparation = readWorkerProjectPreparation(record.profileSnapshot.project);
+    const preparation = readWorkerPreparation(record.profileSnapshot);
+    const projectPreparation = readWorkerProjectPreparation(record.profileSnapshot.project);
     const enrollmentOwner = options.store.get(record.environmentId);
     const assertCurrent = () => {
       cancellation?.assertActive();
@@ -302,8 +322,6 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         current.state !== record.state ||
         current.provisionOperationId !== record.provisionOperationId ||
         current.ownerEpoch !== record.ownerEpoch ||
-        (current.preparation?.consumedAtMs === null && current.preparation.expiresAtMs <= now()) ||
-        (current.preparation !== null && current.preparation.consumedAtMs !== null) ||
         (preparation !== undefined &&
           (!enrollmentOwner?.nodeSetupId ||
             current.nodeSetupId !== enrollmentOwner.nodeSetupId ||
@@ -313,13 +331,24 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         throw new Error("Prepared worker provisioning owner is no longer current");
       }
     };
+    const inspectionLifetime = new AbortController();
+    const inspectionSignal = AbortSignal.any([workSignal, inspectionLifetime.signal]);
+    let reconnectInspection: Promise<void> | undefined;
+    const onDisconnect = () =>
+      (reconnectInspection ??= options
+        .inspectLease(enrollmentOwner ?? record, provider, lease.leaseId, inspectionSignal)
+        .then((inspection) => {
+          if (inspection?.status === "destroyed" || inspection?.status === "unknown") {
+            throw new Error(ORPHANED_LEASE_ERROR);
+          }
+        }));
     let nodeBuild: WorkerAdmissionHandshake;
     try {
       assertCurrent();
       if (!options.ensureNodeWorkerBundle) {
         throw new Error("Device worker bundle installer is unavailable");
       }
-      const artifact = await prepareBundle(await preparedInstallation, cancellation?.signal);
+      const artifact = await prepareBundle(await preparedInstallation, workSignal);
       assertCurrent();
       if (preparation && artifact.tarballSha256 !== preparation.artifacts.workerArchiveSha256) {
         throw new Error("Worker bundle differs from its admitted preparation");
@@ -329,38 +358,69 @@ export function createWorkerNodeProvisioning(options: WorkerNodeProvisioningOpti
         record.profileSnapshot.executionMode !== "remote-exec" &&
         !(await options.store.hasSessionAttachment(record.environmentId));
       assertCurrent();
-      nodeBuild = await options.ensureNodeWorkerBundle({
-        reason: "provision",
-        environmentId: record.environmentId,
-        deviceId: lease.node.deviceId,
-        artifact,
-        prewarm,
-        signal: cancellation?.signal,
-        assertCurrent,
-      });
-      assertCurrent();
-      if (preparation) {
-        if (
-          lease.sharedHost !== false ||
-          !preparedWorkspace ||
-          preparedWorkspace.preparationKey !== preparation.key ||
-          preparedWorkspace.cacheKey !== preparation.cacheKey ||
-          !options.registerPreparedWorkspace
-        ) {
-          throw new Error("Prepared worker requires its dedicated registered workspace");
-        }
-        await options.registerPreparedWorkspace({
-          record: options.store.get(record.environmentId)!,
-          deviceId: lease.node.deviceId,
-          workspace: preparedWorkspace,
-          assertCurrent,
-          signal: cancellation?.signal,
-        });
-        assertCurrent();
+      if (preparation && lease.sharedHost !== false) {
+        throw new Error("Prepared worker requires a dedicated environment");
       }
+      // The enrolled node owns workspace capture independently of the agent bundle.
+      // Join both before READY or teardown so neither loses its transfer/lease owner.
+      const [installed, registered] = await Promise.allSettled([
+        options.ensureNodeWorkerBundle({
+          reason: "provision",
+          environmentId: record.environmentId,
+          deviceId: lease.node.deviceId,
+          artifact,
+          prewarm,
+          signal: workSignal,
+          onDisconnect,
+          assertCurrent,
+        }),
+        (async () => {
+          if (!projectPreparation) {
+            return;
+          }
+          if (
+            !preparedWorkspace ||
+            preparedWorkspace.preparationKey !== projectPreparation.key ||
+            preparedWorkspace.cacheKey !== projectPreparation.cacheKey ||
+            !options.registerPreparedWorkspace
+          ) {
+            throw new Error("Prepared worker requires its dedicated registered workspace");
+          }
+          const project = readWorkerProjectSnapshot(record.profileSnapshot.project);
+          const snapshotId = project
+            ? await provider.resolvePreparedRepositorySnapshot?.(lease.leaseId, project.baseCommit)
+            : undefined;
+          assertCurrent();
+          await options.registerPreparedWorkspace({
+            ...(snapshotId
+              ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } }
+              : {}),
+            record: options.store.get(record.environmentId)!,
+            deviceId: lease.node.deviceId,
+            workspace: preparedWorkspace,
+            assertCurrent,
+            signal: workSignal,
+            onDisconnect,
+          });
+        })(),
+      ]);
+      if (installed.status === "rejected") {
+        throw installed.reason;
+      }
+      if (registered.status === "rejected") {
+        throw registered.reason;
+      }
+      nodeBuild = installed.value;
+      assertCurrent();
     } catch (error) {
       await cancellation?.settleStopIntent();
+      if (options.ownerSignal.aborted) {
+        // Owner shutdown leaves this allocation for restart recovery.
+        throw error;
+      }
       return await options.failBootstrap(record, lease.leaseId, provider, error, nodePatch);
+    } finally {
+      inspectionLifetime.abort();
     }
     return options.commitReady(
       record,

@@ -1,22 +1,28 @@
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import {
+  createQueueTestRun,
+  toolAuthorityOverlay,
+} from "../../auto-reply/reply/reply-tool-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   replaceSessionEntry,
+  updateSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { assertNoRetainedSessionSharingReads } from "../../config/sessions/session-accessor.sqlite-diagnostics.test-support.js";
 import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
-import { createGatewayMethodRegistry } from "../../gateway/methods/registry.js";
+import {
+  createCoreGatewayMethodDescriptors,
+  createGatewayMethodRegistry,
+} from "../../gateway/methods/registry.js";
 import { QuestionManager } from "../../gateway/question-manager.js";
 import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import { createQuestionHandlers } from "../../gateway/server-methods/question.js";
 import { createSecretStoreWriteService } from "../../gateway/server-methods/secrets.js";
+import { resolveQuestionOverGateway } from "../../infra/question-gateway-resolver.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
@@ -33,12 +39,132 @@ import {
 } from "./gateway-question.js";
 import {
   createAgentQuestionAnswerAuthority,
+  bindReplyInputChannel,
   bindWorkerToolPreparation,
   prepareReplyToolAuthorityCallerRead,
   withAgentQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each(["strict", "collaborative", "gateway-client", "legacy-operator"] as const)(
+  "admits native question answers using the %s turn's prepared authority",
+  async (mode) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const sessionKey = "agent:main:slack:channel:question";
+      const id = "ask_0123456789abcdef0123456789abcdef";
+      const config = {
+        messages: { queue: { allowCollaborativeSteering: mode === "collaborative" } },
+      };
+      setRuntimeConfigSnapshot(config);
+      const run = createQueueTestRun({ prompt: "question" });
+      Object.assign(run.run, {
+        sessionKey,
+        messageProvider: "slack",
+        agentAccountId: "default",
+        senderId: "owner",
+        config,
+      });
+      bindReplyInputChannel(run.run, mode === "gateway-client" ? "webchat" : "slack");
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: run.run.sessionId, updatedAt: 1 },
+      );
+      const snapshot = prepareReplyToolAuthority(run);
+      const authority = createAgentQuestionAnswerAuthority({
+        sessionKey,
+        questionAnswerPrincipalKey: snapshot.questionAnswerPrincipalKey,
+        fingerprint: undefined,
+        project: () => undefined,
+        assertActive: () => {},
+      });
+      const scheduler = createTestGatewayScheduler();
+      const manager = new QuestionManager(scheduler);
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => config,
+        questionManager: manager,
+      });
+      context.resolveGatewayContext = () => context;
+      const handlers = createQuestionHandlers(
+        manager,
+        createSecretStoreWriteService({ reloadSecrets: async () => ({ warningCount: 0 }) }),
+        scheduler,
+      );
+      context.getGatewayMethodRegistry = () =>
+        createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(handlers));
+      const question = {
+        questionId: "target",
+        header: "Target",
+        question: "Where?",
+        options: [{ label: "Production" }],
+        isOther: true,
+      };
+      manager.request({ id, sessionKey, timeoutMs: 60_000, questions: [question] });
+      const { questionId, ...questionInput } = question;
+      const registered = withAgentQuestionAnswerAuthority(authority, () =>
+        registerPendingAgentQuestion({
+          questionId: id,
+          sessionKey,
+          questions: [{ ...questionInput, id: questionId }],
+          answer: manager.waitAnswer(id, undefined, true),
+        }),
+      );
+      registered.attachRegistration(Promise.resolve());
+      const native = {
+        cfg: config,
+        version: 2 as const,
+        questionId: id,
+        optionIndex: 0,
+        caller: { channelId: "slack", accountId: "default", senderId: "guest" },
+      };
+      try {
+        await withGatewayToolCallerIdentity(
+          { agentId: "main", sessionKey, gatewayContextResolver: () => context },
+          async () => {
+            if (mode === "strict") {
+              await expect(resolveQuestionOverGateway(native)).resolves.toEqual({
+                status: "denied",
+              });
+              await expect(
+                resolveQuestionOverGateway({
+                  cfg: config,
+                  version: 2,
+                  questionId: id,
+                  caller: native.caller,
+                  customInput: true,
+                }),
+              ).resolves.toEqual({ status: "denied" });
+              expect(manager.get(id)?.status).toBe("pending");
+            }
+            const senderId = mode === "strict" ? "owner" : "guest";
+            const result =
+              mode === "legacy-operator"
+                ? await resolveQuestionOverGateway({
+                    cfg: config,
+                    questionId: id,
+                    optionIndex: 0,
+                    senderId,
+                  })
+                : await resolveQuestionOverGateway({
+                    ...native,
+                    caller: { ...native.caller, senderId },
+                  });
+            expect(result).toEqual({
+              status: "answered",
+              questionId: "target",
+              optionValue: "Production",
+            });
+            expect(manager.get(id)).toMatchObject({ status: "answered", resolvedBy: senderId });
+          },
+        );
+      } finally {
+        registered.dispose();
+        snapshot.close();
+        manager.close();
+      }
+    });
+  },
+);
 
 it("leaves image steering with its owner when there is no pending question", async () => {
   const compatibility = vi.fn(() => {
@@ -56,7 +182,7 @@ it("leaves image steering with its owner when there is no pending question", asy
 
 it.each([
   ...(["caller", "prepared-claim", "prepared-cancel"] as const).flatMap((path) =>
-    (["current", "foreign-policy", "creator-closed"] as const).map((change) => ({ path, change })),
+    (["current", "policy", "creator-closed"] as const).map((change) => ({ path, change })),
   ),
   ...(["legacy-run", "custom-run"] as const).flatMap((path) =>
     (["current", "persist-policy", "persist-generation"] as const).map((change) => ({
@@ -65,9 +191,24 @@ it.each([
     })),
   ),
 ])("rechecks $change authority for $path at the question effect", async ({ path, change }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:question-execution";
-    const policyKey = "agent:policy:question-policy";
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const sessionKey = "agent:main:question";
+    const policyKey = "agent:policy:question";
+    const id = "caller-policy-question";
+    const policyTarget = { agentId: "policy", sessionKey: policyKey };
+    const policyEntry = {
+      sessionId: "policy-session",
+      lifecycleRevision: "policy-generation",
+      updatedAt: 1,
+      sandboxMode: "off" as const,
+    };
+    const questionItem = {
+      id: "answer",
+      header: "Answer",
+      question: "Continue?",
+      options: [],
+      isOther: true,
+    };
     const run = createQueueTestRun({ prompt: "question" });
     const config = {
       agents: {
@@ -81,15 +222,7 @@ it.each([
       { agentId: "main", sessionKey },
       { sessionId: run.run.sessionId, updatedAt: 1 },
     );
-    await upsertSessionEntryCore(
-      { agentId: "policy", sessionKey: policyKey },
-      {
-        sessionId: "policy-session",
-        lifecycleRevision: "policy-generation",
-        updatedAt: 1,
-        sandboxMode: "off",
-      },
-    );
+    await upsertSessionEntryCore(policyTarget, policyEntry);
     Object.assign(run.run, {
       sessionKey,
       runtimePolicySessionKey: policyKey,
@@ -101,18 +234,19 @@ it.each([
     const fingerprint = await snapshot.fingerprintAsync(run.run);
     const controller = new AbortController();
     const assertCurrent = () => controller.signal.throwIfAborted();
+    const prepareCaller = (caller: Parameters<typeof prepareReplyToolAuthorityCallerRead>[1]) =>
+      prepareReplyToolAuthorityCallerRead(
+        snapshot.projectAsync,
+        caller,
+        fingerprint,
+        run.run,
+        assertCurrent,
+      );
     const authority = createAgentQuestionAnswerAuthority({
       sessionKey,
       fingerprint,
       project: (caller) => snapshot.project(caller, run.run),
-      prepareCaller: async (caller) =>
-        prepareReplyToolAuthorityCallerRead(
-          snapshot.projectAsync,
-          caller,
-          fingerprint,
-          run.run,
-          assertCurrent,
-        ),
+      prepareCaller,
       assertActive: assertCurrent,
     });
     const scheduler = createTestGatewayScheduler();
@@ -130,36 +264,20 @@ it.each([
     const resolveQuestion = vi.fn(handlers["question.resolve"]!);
     handlers["question.resolve"] = resolveQuestion;
     context.getGatewayMethodRegistry = () =>
-      createGatewayMethodRegistry(
-        Object.entries(handlers).map(([name, handler]) => ({
-          name,
-          handler,
-          scope: "operator.questions",
-          owner: { kind: "core", area: "questions" },
-        })),
-      );
+      createGatewayMethodRegistry(createCoreGatewayMethodDescriptors(handlers));
+    const { id: questionId, ...wireQuestion } = questionItem;
     manager.request({
-      id: "caller-policy-question",
+      id,
       sessionKey,
       timeoutMs: 60_000,
-      questions: [
-        {
-          questionId: "answer",
-          header: "Answer",
-          question: "Continue?",
-          options: [],
-          isOther: true,
-        },
-      ],
+      questions: [{ ...wireQuestion, questionId }],
     });
     const compatibility = path === "legacy-run" || path === "custom-run";
     const question = withAgentQuestionAnswerAuthority(authority, () =>
       registerPendingAgentQuestion({
-        questionId: "caller-policy-question",
+        questionId: id,
         sessionKey,
-        questions: [
-          { id: "answer", header: "Answer", question: "Continue?", options: [], isOther: true },
-        ],
+        questions: [questionItem],
         gatewayCall:
           path === "legacy-run"
             ? callGatewayTool
@@ -170,7 +288,7 @@ it.each([
                     callGatewayTool(request.method, request.options, request.params),
                 }
               : undefined,
-        answer: manager.waitAnswer("caller-policy-question", undefined, true),
+        answer: manager.waitAnswer(id, undefined, true),
       }),
     );
     question.attachRegistration(Promise.resolve());
@@ -178,9 +296,8 @@ it.each([
     const resume = createDeferredCore();
     const originalRead = sessionReads.withSessionEntriesFromStoresInWorker;
     let hold = true;
-    const readBatches = vi
-      .spyOn(sessionReads, "withSessionEntriesFromStoresInWorker")
-      .mockImplementation(async (inputs, consume, options) => {
+    vi.spyOn(sessionReads, "withSessionEntriesFromStoresInWorker").mockImplementation(
+      async (inputs, consume, options) => {
         if (
           hold &&
           !compatibility &&
@@ -192,23 +309,14 @@ it.each([
           await resume.promise;
         }
         return originalRead(inputs, consume, options);
-      });
-    const caller = {
-      senderIsOwner: run.run.senderIsOwner === true,
-      disableTools: run.disableTools === true,
-      traceAuthorized: run.run.traceAuthorized === true,
-    };
+      },
+    );
+    const caller = toolAuthorityOverlay(run);
     const preparation = bindWorkerToolPreparation({
       assertCurrent,
       compatAssertCurrent: () => authority.assertCaller(caller),
       prepareCurrent: async () => {
-        const read = await prepareReplyToolAuthorityCallerRead(
-          snapshot.projectAsync,
-          caller,
-          fingerprint,
-          run.run,
-          assertCurrent,
-        );
+        const read = await prepareCaller(caller);
         await read!.prepareCurrent();
       },
     });
@@ -216,20 +324,6 @@ it.each([
       kind: compatibility ? ("run" as const) : ("source-bound" as const),
       assertCurrent,
       toolAuthorityPreparation: preparation,
-    };
-    const revokePolicy = () => {
-      const peer = new DatabaseSync(
-        resolveOpenClawAgentSqlitePath({ agentId: "policy", env: state.env }),
-      );
-      try {
-        peer
-          .prepare(
-            "UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.sandboxMode') WHERE session_key = ?",
-          )
-          .run(policyKey);
-      } finally {
-        peer.close();
-      }
     };
     const pending = withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, gatewayContextResolver: () => context },
@@ -248,23 +342,12 @@ it.each([
                 authority: inputAuthority,
                 persist: change.startsWith("persist-")
                   ? async () => {
-                      await replaceSessionEntry(
-                        { agentId: "policy", sessionKey: policyKey },
-                        {
-                          sessionId: "policy-session",
-                          lifecycleRevision:
-                            change === "persist-generation"
-                              ? "replacement-generation"
-                              : "policy-generation",
-                          updatedAt: 1,
-                          sandboxMode: change === "persist-generation" ? "off" : undefined,
-                        },
-                      );
-                      if (change === "persist-generation") {
-                        expect(snapshot.project(caller, run.run)).toBe(fingerprint);
-                      } else {
-                        expect(snapshot.project(caller, run.run)).not.toBe(fingerprint);
-                      }
+                      await replaceSessionEntry(policyTarget, {
+                        ...policyEntry,
+                        ...(change === "persist-generation"
+                          ? { lifecycleRevision: "replacement-generation" }
+                          : { sandboxMode: undefined }),
+                      });
                     }
                   : undefined,
               })
@@ -279,51 +362,31 @@ it.each([
       if (!compatibility) {
         await awaitGateBeforeSettlement(
           entered.promise,
-          pending.then((accepted) => {
-            throw new Error(
-              `question claim settled before final read: ${JSON.stringify({ accepted, status: manager.observe("caller-policy-question")?.record.status, handlerCalls: resolveQuestion.mock.calls.length, readKeys: readBatches.mock.calls.map(([inputs]) => inputs.map((input) => input.sessionKeys)) })}`,
-            );
-          }),
-          "question did not reach its final session read",
+          pending,
+          "question claim settled before its final session read",
         );
       }
-      if (change === "foreign-policy") {
-        revokePolicy();
+      if (change === "policy") {
+        await updateSessionEntry(policyTarget, () => ({ sandboxMode: undefined }));
       } else if (change === "creator-closed") {
         controller.abort(new Error("question creator closed during final read"));
       }
-      const sql = observeHostDataSql();
-      try {
-        resume.resolve();
-        const result = await settled;
-        if (change === "current") {
-          expect(result).toBe(true);
-        } else {
-          expect(result).toBeInstanceOf(QuestionDispatchRefusedError);
-        }
-        expect(manager.get("caller-policy-question")?.status).toBe(
-          change === "current"
-            ? path === "prepared-cancel"
-              ? "cancelled"
-              : "answered"
-            : "pending",
-        );
-        if (compatibility) {
-          expect(resolveQuestion).toHaveBeenCalledTimes(change === "current" ? 1 : 0);
-        } else {
-          expect(
-            sql.queries.filter((query) => /\bsession_(?:nodes|participants|windows)\b/.test(query)),
-          ).toEqual([]);
-        }
-      } finally {
-        sql.restore();
-      }
+      resume.resolve();
+      expect(await settled).toEqual(
+        change === "current" ? true : expect.any(QuestionDispatchRefusedError),
+      );
+      expect(manager.get(id)?.status).toBe(
+        change === "current" ? (path === "prepared-cancel" ? "cancelled" : "answered") : "pending",
+      );
     } finally {
       resume.resolve();
       await settled;
       question.dispose();
+      snapshot.close();
       manager.close();
       await manager.drain();
     }
+    // Non-isolated workers share retained sharing facts with the next test file.
+    assertNoRetainedSessionSharingReads();
   });
 });

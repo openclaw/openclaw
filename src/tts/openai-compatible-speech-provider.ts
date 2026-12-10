@@ -7,11 +7,8 @@ import {
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
-import type {
-  SpeechDirectiveTokenParseContext,
-  SpeechProviderConfig,
-  SpeechProviderOverrides,
-} from "./provider-types.js";
+import { createSpeechDirectiveParser } from "./directive-parser.js";
+import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 
 type OpenAiCompatibleSpeechProviderBaseConfig = {
   apiKey?: string;
@@ -52,12 +49,14 @@ export type OpenAiCompatibleSpeechProviderOptions<
   defaultModel: string;
   defaultVoice: string;
   defaultBaseUrl: string;
+  defaultTimeoutMs?: number;
   envKey: string;
   responseFormats: readonly string[];
   defaultResponseFormat: string;
   voiceCompatibleResponseFormats: readonly string[];
   baseUrlPolicy?: OpenAiCompatibleSpeechProviderBaseUrlPolicy;
   normalizeModel?: (value: string | undefined, fallback: string) => string;
+  normalizeSpeed?: (speed: number, model: string) => number;
   configKey?: string;
   extraHeaders?: Record<string, string>;
   readExtraConfig?: (raw: Record<string, unknown> | undefined) => ExtraConfig;
@@ -96,35 +95,6 @@ function readModelProviderConfig(
   return asOptionalRecord(providers?.[providerConfigKey]);
 }
 
-function parseDirectiveToken(
-  ctx: SpeechDirectiveTokenParseContext,
-  providerConfigKey: string,
-): { handled: boolean; overrides?: SpeechProviderOverrides } {
-  const compactProviderKey = providerConfigKey.replace(/[^a-z0-9]+/giu, "").toLowerCase();
-  switch (ctx.key) {
-    case "voice":
-    case "voice_id":
-    case "voiceid":
-    case `${providerConfigKey}_voice`:
-    case `${compactProviderKey}voice`:
-      if (!ctx.policy.allowVoice) {
-        return { handled: true };
-      }
-      return { handled: true, overrides: { voice: ctx.value } };
-    case "model":
-    case "model_id":
-    case "modelid":
-    case `${providerConfigKey}_model`:
-    case `${compactProviderKey}model`:
-      if (!ctx.policy.allowModelId) {
-        return { handled: true };
-      }
-      return { handled: true, overrides: { model: ctx.value } };
-    default:
-      return { handled: false };
-  }
-}
-
 function buildExtraJsonBodyFields<ExtraConfig extends Record<string, unknown>>(
   config: OpenAiCompatibleSpeechProviderConfig<ExtraConfig>,
   fields: readonly OpenAiCompatibleSpeechProviderExtraJsonBodyField<ExtraConfig>[] | undefined,
@@ -144,6 +114,17 @@ export function createOpenAiCompatibleSpeechProvider<
   ExtraConfig extends Record<string, unknown> = Record<string, never>,
 >(options: OpenAiCompatibleSpeechProviderOptions<ExtraConfig>): SpeechProviderPlugin {
   const providerConfigKey = options.configKey ?? options.id;
+  const compactProviderKey = providerConfigKey.replace(/[^a-z0-9]+/giu, "").toLowerCase();
+  const parseDirectiveToken = createSpeechDirectiveParser({
+    voice: [
+      "allowVoice",
+      ["voice", "voice_id", "voiceid", `${providerConfigKey}_voice`, `${compactProviderKey}voice`],
+    ],
+    model: [
+      "allowModelId",
+      ["model", "model_id", "modelid", `${providerConfigKey}_model`, `${compactProviderKey}model`],
+    ],
+  });
   const normalizeModel =
     options.normalizeModel ?? ((value, fallback) => trimToUndefined(value) ?? fallback);
   const readExtraConfig = options.readExtraConfig ?? (() => ({}) as ExtraConfig);
@@ -220,19 +201,22 @@ export function createOpenAiCompatibleSpeechProvider<
     );
   }
 
+  const isConfigured: SpeechProviderPlugin["isConfigured"] = ({ cfg, providerConfig }) =>
+    Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) }));
+
   return {
     id: options.id,
     label: options.label,
     autoSelectOrder: options.autoSelectOrder,
     defaultModel: options.defaultModel,
+    defaultTimeoutMs: options.defaultTimeoutMs,
     models: [...options.models],
     voices: [...options.voices],
     resolveConfig: ({ rawConfig }) => normalizeConfig(rawConfig),
-    parseDirectiveToken: (ctx) => parseDirectiveToken(ctx, providerConfigKey),
+    parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
-      const base = normalizeConfig(baseTtsConfig);
+      const next = normalizeConfig(baseTtsConfig);
       const responseFormat = normalizeResponseFormat(talkProviderConfig.responseFormat);
-      const next: OpenAiCompatibleSpeechProviderConfig<ExtraConfig> = { ...base };
       if (talkProviderConfig.apiKey !== undefined) {
         next.apiKey = normalizeResolvedSecretInputString({
           value: talkProviderConfig.apiKey,
@@ -247,7 +231,7 @@ export function createOpenAiCompatibleSpeechProvider<
       if (modelId !== undefined) {
         next.model = normalizeModel(modelId, options.defaultModel);
       }
-      next.voice = resolveConfiguredSpeechVoice(talkProviderConfig) ?? base.voice;
+      next.voice = resolveConfiguredSpeechVoice(talkProviderConfig) ?? next.voice;
       const speed = asFiniteNumber(talkProviderConfig.speed);
       if (speed !== undefined) {
         next.speed = speed;
@@ -267,12 +251,15 @@ export function createOpenAiCompatibleSpeechProvider<
       ...(asFiniteNumber(params.speed) == null ? {} : { speed: asFiniteNumber(params.speed) }),
     }),
     listVoices: async () => options.voices.map((voice) => ({ id: voice, name: voice })),
-    isConfigured: ({ cfg, providerConfig }) =>
-      Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) })),
+    isConfigured,
+    isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
-      const model = trimToUndefined(overrides?.model ?? overrides?.modelId);
+      const model = normalizeModel(
+        trimToUndefined(overrides?.model ?? overrides?.modelId) ?? config.model,
+        options.defaultModel,
+      );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
       const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
       const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
@@ -310,11 +297,11 @@ export function createOpenAiCompatibleSpeechProvider<
         url: `${baseUrl}/audio/speech`,
         headers,
         body: {
-          model: normalizeModel(model ?? config.model, options.defaultModel),
+          model,
           input: req.text,
           voice: voice ?? config.voice,
           response_format: responseFormat,
-          ...(speed == null ? {} : { speed }),
+          ...(speed == null ? {} : { speed: options.normalizeSpeed?.(speed, model) ?? speed }),
           ...buildExtraJsonBodyFields(config, options.extraJsonBodyFields),
         },
         timeoutMs: req.timeoutMs,

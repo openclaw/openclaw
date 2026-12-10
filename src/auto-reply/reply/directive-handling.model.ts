@@ -1,13 +1,12 @@
 import {
-  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles.js";
+import { resolveAuthStorePathForDisplayAsync } from "../../agents/auth-profiles/paths.js";
 import { resolveConfiguredModelEntries } from "../../agents/configured-model-entries.js";
 import { dedupeModelCatalogEntries } from "../../agents/model-selection-shared.js";
 import {
   type ModelAliasIndex,
-  buildConfiguredModelCatalog,
   modelKey,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -19,7 +18,7 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { readSessionFallbackModel } from "../../status/session-fallback-model.js";
+import { readSessionFallbackModelAsync } from "../../status/session-fallback-model.js";
 import { shortenHomePath } from "../../utils.js";
 import { resolveSelectedAndActiveModel } from "../model-runtime.js";
 import { resolveSupportedThinkingLevel } from "../thinking.js";
@@ -31,15 +30,49 @@ import type { ThinkLevel } from "./directives.js";
 
 type ModelPickerCatalogEntry = { provider: string; id: string; name?: string };
 
+async function describeCurrentModel(params: {
+  cfg: OpenClawConfig;
+  activeAgentId: string;
+  provider: string;
+  model: string;
+  sessionKey?: string;
+  storePath?: string;
+  sessionEntry?: InternalSessionEntry;
+}): Promise<string[]> {
+  const modelParams = {
+    selectedProvider: params.provider,
+    selectedModel: params.model,
+    sessionEntry: params.sessionEntry,
+  };
+  const completedModel = await readSessionFallbackModelAsync({
+    ...modelParams,
+    config: params.cfg,
+    sessionScope: {
+      agentId: params.activeAgentId,
+      sessionKey: params.sessionKey,
+      storePath: params.storePath,
+    },
+  });
+  const modelRefs = resolveSelectedAndActiveModel({
+    ...modelParams,
+    sessionEntry: completedModel ?? params.sessionEntry,
+  });
+  return [
+    `Current: ${modelRefs.selected.label}${modelRefs.activeDiffers ? " (selected)" : ""}`,
+    modelRefs.activeDiffers ? `Active: ${modelRefs.active.label} (runtime)` : null,
+  ].filter((line): line is string => Boolean(line));
+}
+
 export async function maybeHandleModelDirectiveInfo(params: {
   directives: InlineDirectives;
   cfg: OpenClawConfig;
   agentDir: string;
   activeAgentId: string;
   provider: string;
-  model: string;
+  /** Undefined when nothing configured or selected a model. */
+  model: string | undefined;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelCatalog: Array<{ provider: string; id?: string; name?: string }>;
   currentThinkLevel: ThinkLevel;
@@ -56,11 +89,10 @@ export async function maybeHandleModelDirectiveInfo(params: {
     return undefined;
   }
 
-  const rawDirective = normalizeOptionalString(params.directives.rawModelDirective);
-  const directive = rawDirective ? normalizeLowercaseStringOrEmpty(rawDirective) : undefined;
+  const directive = normalizeOptionalLowercaseString(params.directives.rawModelDirective);
   const isLiteralModelDirective = params.directives.modelDirectiveSource !== "alias";
   const wantsStatus = isLiteralModelDirective && directive === "status";
-  const wantsSummary = isLiteralModelDirective && !rawDirective;
+  const wantsSummary = isLiteralModelDirective && !directive;
   const wantsLegacyList = isLiteralModelDirective && directive === "list";
   if (!wantsSummary && !wantsStatus && !wantsLegacyList) {
     return undefined;
@@ -90,7 +122,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
       cfg: params.cfg,
       commandBodyNormalized: "/models",
       surface: params.surface,
-      currentModel: `${params.provider}/${params.model}`,
+      currentModel: params.model ? `${params.provider}/${params.model}` : undefined,
       agentId: params.activeAgentId,
       agentDir: params.agentDir,
       workspaceDir: params.workspaceDir,
@@ -99,45 +131,26 @@ export async function maybeHandleModelDirectiveInfo(params: {
     return reply ?? { text: "No models available." };
   }
 
-  const modelParams = {
-    selectedProvider: params.provider,
-    selectedModel: params.model,
-    sessionEntry: params.sessionEntry,
-  };
-  const completedModel = readSessionFallbackModel({
-    ...modelParams,
-    config: params.cfg,
-    sessionScope: {
-      agentId: params.activeAgentId,
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
-    },
-  });
-  const modelRefs = resolveSelectedAndActiveModel({
-    ...modelParams,
-    sessionEntry: completedModel ?? params.sessionEntry,
-  });
-  if (wantsSummary) {
-    const current = modelRefs.selected.label;
+  const selectedModel = params.model;
+  const lines = selectedModel
+    ? await describeCurrentModel({ ...params, model: selectedModel })
+    : ["Current: not configured"];
+  if (wantsSummary && selectedModel) {
     const thinkingRuntime = resolveEffectiveAgentRuntime({
       cfg: params.cfg,
       provider: params.provider,
-      modelId: params.model,
+      modelId: selectedModel,
       agentId: params.activeAgentId,
       sessionKey: params.runtimePolicySessionKey,
       sessionEntry: params.sessionEntry,
     });
     const effectiveThinkLevel = resolveSupportedThinkingLevel({
       provider: params.provider,
-      model: params.model,
+      model: selectedModel,
       level: params.currentThinkLevel,
       catalog: params.thinkingCatalog,
       agentRuntime: thinkingRuntime,
     });
-    const thinkingLine = `Think: ${effectiveThinkLevel} (change with /think <level>)`;
-    const activeRuntimeLine = modelRefs.activeDiffers
-      ? `Active: ${modelRefs.active.label} (runtime)`
-      : null;
     const commandPlugin = params.surface ? getChannelPlugin(params.surface) : null;
     const channelData = commandPlugin?.commands?.buildModelBrowseChannelData?.();
     const instructions = channelData
@@ -159,14 +172,10 @@ export async function maybeHandleModelDirectiveInfo(params: {
         ];
     return {
       text: [
-        `Current: ${current}${modelRefs.activeDiffers ? " (selected)" : ""}`,
-        activeRuntimeLine,
-        thinkingLine,
-        "",
+        ...lines,
+        `Think: ${effectiveThinkLevel} (change with /think <level>)`,
         ...instructions,
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      ].join("\n"),
       ...(channelData ? { channelData } : {}),
     };
   }
@@ -213,51 +222,36 @@ export async function maybeHandleModelDirectiveInfo(params: {
     entries: pickerCatalog,
     sessionEntry: params.sessionEntry,
   });
-  const authByProvider = prepared.providerAuthLabels;
 
-  const current = modelRefs.selected.label;
-  const defaultLabel = `${params.defaultProvider}/${params.defaultModel}`;
-  const lines = [
-    `Current: ${current}${modelRefs.activeDiffers ? " (selected)" : ""}`,
-    modelRefs.activeDiffers ? `Active: ${modelRefs.active.label} (runtime)` : null,
-    `Default: ${defaultLabel}`,
+  lines.push(
+    `Default: ${params.defaultModel ? `${params.defaultProvider}/${params.defaultModel}` : "not configured"}`,
     `Agent: ${params.activeAgentId}`,
-    `Auth store: ${shortenHomePath(resolveAuthStorePathForDisplay(params.agentDir))}`,
-  ].filter((line): line is string => Boolean(line));
+    `Auth store: ${shortenHomePath(await resolveAuthStorePathForDisplayAsync(params.agentDir))}`,
+  );
   if (params.resetModelOverride) {
     lines.push(`(previous selection reset to default)`);
   }
 
-  const configuredKeys = new Set(
-    buildConfiguredModelCatalog({ cfg: params.cfg }).map((entry) =>
-      modelKey(entry.provider, entry.id),
-    ),
+  const wrapperKeys = new Set(
+    pickerCatalog.flatMap((entry) => {
+      const id = normalizeOptionalString(entry.id) ?? "";
+      const slash = id.indexOf("/");
+      if (slash <= 0) {
+        return [];
+      }
+      const nestedProvider = normalizeProviderId(id.slice(0, slash));
+      const nestedModel = normalizeOptionalString(id.slice(slash + 1));
+      return nestedProvider && nestedModel && nestedProvider !== normalizeProviderId(entry.provider)
+        ? [modelKey(nestedProvider, nestedModel)]
+        : [];
+    }),
   );
-  const wrapperKeys = new Set<string>();
-  for (const entry of pickerCatalog) {
-    const id = normalizeOptionalString(entry.id) ?? "";
-    const slash = id.indexOf("/");
-    if (slash <= 0) {
-      continue;
-    }
-    const nestedProvider = normalizeProviderId(id.slice(0, slash));
-    const nestedModel = normalizeOptionalString(id.slice(slash + 1)) ?? "";
-    const wrapperProvider = normalizeProviderId(entry.provider);
-    if (!nestedProvider || !nestedModel || nestedProvider === wrapperProvider) {
-      continue;
-    }
-    wrapperKeys.add(modelKey(nestedProvider, nestedModel));
-  }
   const byProvider = new Map<string, ModelPickerCatalogEntry[]>();
   for (const entry of pickerCatalog) {
     const provider = normalizeProviderId(entry.provider);
     if (wrapperKeys.size > 0) {
       const key = modelKey(provider, normalizeOptionalString(entry.id) ?? "");
-      if (
-        !configuredKeys.has(key) &&
-        authByProvider.get(provider) === "missing" &&
-        wrapperKeys.has(key)
-      ) {
+      if (wrapperKeys.has(key) && prepared.isUnconfiguredShadow(provider, key)) {
         continue;
       }
     }
@@ -267,7 +261,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
   }
 
   for (const [provider, models] of byProvider) {
-    const authLabel = authByProvider.get(provider) ?? "missing";
+    const authLabel = prepared.authLabelFor(provider, models);
     const endpoint = prepared.providerEndpoints.get(provider);
     const endpointSuffix = endpoint?.endpoint
       ? ` endpoint: ${endpoint?.endpoint}`

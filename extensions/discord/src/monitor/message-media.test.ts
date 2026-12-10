@@ -11,6 +11,8 @@ import type { Message } from "../internal/discord.js";
 
 const readRemoteMediaBuffer = vi.fn();
 const saveMediaBuffer = vi.fn();
+const logVerboseMock = vi.hoisted(() => vi.fn());
+const mediaWarn = vi.hoisted(() => vi.fn());
 
 vi.mock("openclaw/plugin-sdk/media-runtime", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/media-runtime")>(
@@ -43,16 +45,17 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async () => {
   );
   return {
     ...actual,
-    logVerbose: () => {},
+    logVerbose: logVerboseMock,
+    getChildLogger: () => ({ warn: mediaWarn }),
   };
 });
 
-let resolveForwardedMediaList: typeof import("./message-media.js").resolveForwardedMediaList;
+let resolveDiscordMessageBatchMedia: typeof import("./message-media.js").resolveDiscordMessageBatchMedia;
 let resolveMediaList: typeof import("./message-media.js").resolveMediaList;
 const DISCORD_API_URL_ENV = "DISCORD_API_URL";
 
 beforeAll(async () => {
-  ({ resolveForwardedMediaList, resolveMediaList } = await import("./message-media.js"));
+  ({ resolveDiscordMessageBatchMedia, resolveMediaList } = await import("./message-media.js"));
 });
 
 afterEach(() => {
@@ -80,6 +83,11 @@ function attachmentFixture(
     content_type: "image/png",
     ...overrides,
   };
+}
+
+function resolveBlockedAttachmentMedia(attachment: AttachmentFixture) {
+  readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
+  return resolveMediaList(asMessage({ attachments: [attachment] }), 512);
 }
 
 function stickerFixture(id: string, name: string): APIStickerItem {
@@ -178,15 +186,15 @@ function asReferencedForwardMessage(attachments: AttachmentFixture[]) {
   });
 }
 
-describe("resolveForwardedMediaList", () => {
+describe("resolveDiscordMessageBatchMedia forwarded media", () => {
   it("downloads forwarded attachments", async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const attachment = attachmentFixture("att-1", "image.png");
     mockDownload("/tmp/image.png");
     const snapshot = { message: { attachments: [attachment] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { fetchImpl, readIdleTimeoutMs: 60_000 },
     );
@@ -206,8 +214,8 @@ describe("resolveForwardedMediaList", () => {
     mockDownload("/tmp/sticker.png", { buffer: "sticker" });
     const snapshot = { message: { sticker_items: [sticker] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { readIdleTimeoutMs: 60_000 },
     );
@@ -223,7 +231,7 @@ describe("resolveForwardedMediaList", () => {
   });
 
   it("returns empty when no snapshots are present", async () => {
-    const result = await resolveForwardedMediaList(asMessage({}), 512);
+    const result = await resolveDiscordMessageBatchMedia([asMessage({})], 512, {});
 
     expect(result).toStrictEqual([]);
     expect(readRemoteMediaBuffer).not.toHaveBeenCalled();
@@ -233,7 +241,11 @@ describe("resolveForwardedMediaList", () => {
     const attachment = attachmentFixture("att-ref-1", "ref-image.png");
     mockDownload("/tmp/ref-image.png");
 
-    const result = await resolveForwardedMediaList(asReferencedForwardMessage([attachment]), 512);
+    const result = await resolveDiscordMessageBatchMedia(
+      [asReferencedForwardMessage([attachment])],
+      512,
+      {},
+    );
 
     expectSinglePngDownload({
       result,
@@ -245,9 +257,10 @@ describe("resolveForwardedMediaList", () => {
 
   it("skips snapshots without attachments", async () => {
     const snapshot = { message: { content: "hello" } };
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
+      {},
     );
 
     expect(result).toStrictEqual([]);
@@ -337,237 +350,210 @@ describe("resolveMediaList", () => {
     });
   });
 
-  it("keeps type-only facts for attachments without a usable URL", async () => {
-    const { url: _url, ...attachment } = attachmentFixture("att-missing-url", "voice.ogg", {
-      content_type: "audio/ogg",
-    });
-    const message = asMessage({ attachments: [attachment] });
-    const result = await resolveMediaList(message, 512);
-
-    expect(readRemoteMediaBuffer).not.toHaveBeenCalled();
-    expect(saveMediaBuffer).not.toHaveBeenCalled();
-    expect(result).toStrictEqual([{ contentType: "audio/ogg", kind: "audio" }]);
-  });
-
-  it("classifies audio attachments by filename when content type is missing", async () => {
-    const attachment = attachmentFixture("att-audio-fallback", "voice.ogg", {
-      content_type: undefined,
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-    const message = asMessage({ attachments: [attachment] });
-
-    const result = await resolveMediaList(message, 512);
-
-    expect(result).toEqual([
-      {
-        contentType: undefined,
-        kind: "audio",
-      },
-    ]);
-  });
-
-  it("classifies Discord voice attachments by waveform metadata", async () => {
-    const attachment = attachmentFixture("att-voice-metadata", "voice", {
-      content_type: undefined,
-      duration_secs: 1.5,
-      waveform: "AAAA",
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-    const message = asMessage({ attachments: [attachment] });
-
-    const result = await resolveMediaList(message, 512);
-
-    expect(result).toEqual([
-      {
-        contentType: undefined,
-        kind: "audio",
-      },
-    ]);
-  });
-
-  it("lets native Discord voice metadata override a conflicting definitive MIME", async () => {
-    const attachment = attachmentFixture("att-voice-conflicting-mime", "voice", {
-      content_type: "video/ogg",
-      duration_secs: 1.5,
-      waveform: "AAAA",
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([{ contentType: undefined, kind: "audio" }]);
-  });
-
-  it.each(["application/octet-stream", "application/ogg"])(
-    "prefers the structured audio kind over non-audio MIME %s",
-    async (contentType) => {
-      const attachment = attachmentFixture("att-audio-conflicting-mime", "voice.ogg", {
-        content_type: contentType,
+  it.each([
+    { withId: true, correlation: "att-missing-url" },
+    { withId: false, correlation: "attachment" },
+  ])(
+    "keeps type-only facts without logging missing-URL filenames (withId=$withId)",
+    async ({ withId, correlation }) => {
+      const filename = "z22-private-voice-caption.ogg";
+      const {
+        url: _url,
+        id,
+        ...fields
+      } = attachmentFixture("att-missing-url", filename, {
+        content_type: "audio/ogg",
       });
-      mockDownload("/tmp/voice.ogg", { buffer: "audio", contentType });
+      const attachment = { ...fields, ...(withId ? { id } : {}) };
+      const message = asMessage({ attachments: [attachment] });
+      const result = await resolveMediaList(message, 512);
+
+      expect(readRemoteMediaBuffer).not.toHaveBeenCalled();
+      expect(saveMediaBuffer).not.toHaveBeenCalled();
+      expect(result).toStrictEqual([{ contentType: "audio/ogg", kind: "audio" }]);
+      expect(logVerboseMock).toHaveBeenCalledExactlyOnceWith(
+        `discord: failed to download attachment ${correlation}: missing url`,
+      );
+      expect(logVerboseMock.mock.calls.flat().join(" ")).not.toContain(filename);
+    },
+  );
+
+  it.each(
+    [
+      { contentType: "video/mp4", fileName: "clip.mp4" },
+      { contentType: "video/quicktime", fileName: "clip.mov" },
+      { contentType: "image/png", fileName: "photo.png" },
+      { contentType: "image/webp", fileName: "photo.webp" },
+    ].flatMap(({ contentType, fileName }) =>
+      ["declared", "fetched", "blocked"].flatMap((source) =>
+        [undefined, 0, 11.262232780456543].flatMap((duration) =>
+          [false, true].map((waveform) => ({ contentType, fileName, source, duration, waveform })),
+        ),
+      ),
+    ),
+  )(
+    "resolves media facts: $contentType/$source/duration=$duration/waveform=$waveform",
+    async ({ contentType, fileName, source, duration, waveform }) => {
+      const attachment = attachmentFixture("visual", fileName, {
+        content_type: source === "fetched" ? "application/octet-stream" : contentType,
+        ...(duration === undefined ? {} : { duration_secs: duration }),
+        ...(waveform ? { waveform: "AAAA" } : {}),
+      });
+      const downloadPath = `/tmp/${fileName}`;
+      if (source === "blocked") {
+        readRemoteMediaBuffer.mockRejectedValueOnce(new Error("download failed"));
+      } else {
+        mockDownload(downloadPath, {
+          contentType: source === "declared" ? "application/octet-stream" : contentType,
+        });
+      }
 
       const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
 
       expect(result).toEqual([
         {
-          path: "/tmp/voice.ogg",
-          contentType: undefined,
-          fileName: "voice.ogg",
-          kind: "audio",
+          ...(source === "blocked" ? {} : { path: downloadPath, fileName }),
+          ...(waveform ? { contentType: undefined, kind: "audio" } : { contentType }),
         },
       ]);
     },
   );
 
-  it("normalizes MIME case before classifying audio", async () => {
-    const attachment = attachmentFixture("att-audio-mime-case", "voice.bin", {
-      content_type: "Audio/OGG",
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
+  it.each([undefined, "application/octet-stream", "binary/octet-stream", "application/ogg"])(
+    "retains duration-only audio for non-definitive MIME %s",
+    async (contentType) => {
+      const result = await resolveBlockedAttachmentMedia(
+        attachmentFixture("generic-duration", "voice", {
+          content_type: contentType,
+          duration_secs: 0,
+        }),
+      );
+      expect(result).toEqual([{ contentType: undefined, kind: "audio" }]);
+    },
+  );
 
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
+  it.each([
+    [
+      "classifies audio attachments by filename when content type is missing",
+      attachmentFixture("att-audio-fallback", "voice.ogg", {
+        content_type: undefined,
+      }),
+      {
+        contentType: undefined,
+        kind: "audio",
+      },
+    ],
+    [
+      "classifies Discord voice attachments by waveform metadata",
+      attachmentFixture("att-voice-metadata", "voice", {
+        content_type: undefined,
+        duration_secs: 1.5,
+        waveform: "AAAA",
+      }),
+      {
+        contentType: undefined,
+        kind: "audio",
+      },
+    ],
+    [
+      "lets native Discord voice metadata override a conflicting definitive MIME",
+      attachmentFixture("att-voice-conflicting-mime", "voice", {
+        content_type: "video/ogg",
+        duration_secs: 1.5,
+        waveform: "AAAA",
+      }),
+      { contentType: undefined, kind: "audio" },
+    ],
+    [
+      "normalizes MIME case before classifying audio",
+      attachmentFixture("att-audio-mime-case", "voice.bin", {
+        content_type: "Audio/OGG",
+      }),
       {
         contentType: "Audio/OGG",
         kind: "audio",
       },
-    ]);
-  });
-
-  it("does not let an audio-looking filename override video MIME", async () => {
-    const attachment = attachmentFixture("att-video-audio-extension", "clip.ogg", {
-      content_type: "video/ogg",
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
+    ],
+    [
+      "does not let an audio-looking filename override video MIME",
+      attachmentFixture("att-video-audio-extension", "clip.ogg", {
+        content_type: "video/ogg",
+      }),
       {
         contentType: "video/ogg",
       },
-    ]);
+    ],
+  ] as const)("%s", async (_name, attachment, expected) => {
+    const result = await resolveBlockedAttachmentMedia(attachment);
+
+    expect(result).toEqual([expected]);
   });
 
-  it("does not let an audio-looking filename override fetched image MIME", async () => {
-    const attachment = attachmentFixture("att-image-audio-extension", "image.ogg", {
-      content_type: undefined,
-    });
-    mockDownload("/tmp/image.png");
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
+  it.each([
+    [
+      "prefers the structured audio kind over non-audio MIME application/octet-stream",
+      attachmentFixture("att-audio-conflicting-mime", "voice.ogg", {
+        content_type: "application/octet-stream",
+      }),
+      "/tmp/voice.ogg",
+      { buffer: "audio", contentType: "application/octet-stream" },
+      { path: "/tmp/voice.ogg", contentType: undefined, fileName: "voice.ogg", kind: "audio" },
+    ],
+    [
+      "prefers the structured audio kind over non-audio MIME application/ogg",
+      attachmentFixture("att-audio-conflicting-mime", "voice.ogg", {
+        content_type: "application/ogg",
+      }),
+      "/tmp/voice.ogg",
+      { buffer: "audio", contentType: "application/ogg" },
+      { path: "/tmp/voice.ogg", contentType: undefined, fileName: "voice.ogg", kind: "audio" },
+    ],
+    [
+      "does not let an audio-looking filename override fetched image MIME",
+      attachmentFixture("att-image-audio-extension", "image.ogg", {
+        content_type: undefined,
+      }),
+      "/tmp/image.png",
+      {},
       {
         path: "/tmp/image.png",
         contentType: "image/png",
         fileName: "image.ogg",
       },
-    ]);
-  });
-
-  it("keeps declared audio when the fetched MIME is generic", async () => {
-    const attachment = attachmentFixture("att-declared-audio-fetched-generic", "voice", {
-      content_type: "audio/ogg",
-    });
-    mockDownload("/tmp/voice", { buffer: "audio", contentType: "application/octet-stream" });
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
+    ],
+    [
+      "keeps declared audio when the fetched MIME is generic",
+      attachmentFixture("att-declared-audio-fetched-generic", "voice", {
+        content_type: "audio/ogg",
+      }),
+      "/tmp/voice",
+      { buffer: "audio", contentType: "application/octet-stream" },
       {
         path: "/tmp/voice",
         contentType: "audio/ogg",
         fileName: "voice",
         kind: "audio",
       },
-    ]);
-  });
-
-  it.each(["application/pdf", "text/plain"])(
-    "does not infer audio from an .ogg filename with definitive MIME %s",
-    async (contentType) => {
-      const attachment = attachmentFixture(`att-definitive-${contentType}`, "document.ogg", {
-        content_type: contentType,
-      });
-      readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-
-      const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-      expect(result).toEqual([
-        {
-          contentType,
-        },
-      ]);
-    },
-  );
-
-  it("uses fetched image MIME over declared audio", async () => {
-    const attachment = attachmentFixture("att-declared-audio-fetched-image", "voice.ogg", {
-      content_type: "audio/ogg",
-    });
-    mockDownload("/tmp/image.png");
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
+    ],
+    [
+      "uses fetched image MIME over declared audio",
+      attachmentFixture("att-declared-audio-fetched-image", "voice.ogg", {
+        content_type: "audio/ogg",
+      }),
+      "/tmp/image.png",
+      {},
       {
         path: "/tmp/image.png",
         contentType: "image/png",
         fileName: "voice.ogg",
       },
-    ]);
-  });
-
-  it("does not classify a duration-bearing video attachment as audio", async () => {
-    const attachment = attachmentFixture("att-video-duration", "PXL_2024.mp4", {
-      content_type: "video/mp4",
-      duration_secs: 11.262232780456543,
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
+    ],
+  ] as const)("%s", async (_name, attachment, downloadPath, downloadOptions, expected) => {
+    mockDownload(downloadPath, downloadOptions);
 
     const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
 
-    expect(result).toEqual([
-      {
-        contentType: "video/mp4",
-      },
-    ]);
-  });
-
-  it("keeps a fetched video MIME over a declared duration-only attachment", async () => {
-    const attachment = attachmentFixture("att-video-duration-fetched", "PXL_2024.mov", {
-      content_type: "video/quicktime",
-      duration_secs: 5.5,
-    });
-    mockDownload("/tmp/PXL_2024.mov", { buffer: "video", contentType: "video/quicktime" });
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
-      {
-        path: "/tmp/PXL_2024.mov",
-        contentType: "video/quicktime",
-        fileName: "PXL_2024.mov",
-      },
-    ]);
-  });
-
-  it("keeps an image with a duration field as an image, not audio", async () => {
-    const attachment = attachmentFixture("att-image-duration", "photo.png", {
-      content_type: "image/png",
-      duration_secs: 0.5,
-    });
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
-
-    const result = await resolveMediaList(asMessage({ attachments: [attachment] }), 512);
-
-    expect(result).toEqual([
-      {
-        contentType: "image/png",
-      },
-    ]);
+    expect(result).toEqual([expected]);
   });
 
   it("keeps a type-only fact when saveMediaBuffer fails", async () => {
@@ -597,12 +583,15 @@ describe("resolveMediaList", () => {
     });
 
     mockDownload("/tmp/good.png");
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("network timeout"));
+    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("private-download-response-body"));
     const message = asMessage({ attachments: [goodAttachment, badAttachment] });
 
     const result = await resolveMediaList(message, 512, { readIdleTimeoutMs: 60_000 });
 
     expect(fetchParams().readIdleTimeoutMs).toBe(60_000);
+    expect(mediaWarn).toHaveBeenCalledExactlyOnceWith(
+      "discord: failed to download attachment att-bad",
+    );
     expect(result).toEqual([
       {
         path: "/tmp/good.png",
@@ -617,12 +606,15 @@ describe("resolveMediaList", () => {
 
   it("keeps sticker metadata when sticker download fails", async () => {
     const sticker = stickerFixture("sticker-fallback", "fallback");
-    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("blocked by ssrf guard"));
+    readRemoteMediaBuffer.mockRejectedValueOnce(new Error("private-sticker-response-body"));
     const message = asMessage({ stickers: [sticker] });
 
     const result = await resolveMediaList(message, 512);
 
     expect(saveMediaBuffer).not.toHaveBeenCalled();
+    expect(mediaWarn).toHaveBeenCalledExactlyOnceWith(
+      "discord: failed to download sticker sticker-fallback",
+    );
     expect(result).toEqual([
       {
         contentType: "image/png",

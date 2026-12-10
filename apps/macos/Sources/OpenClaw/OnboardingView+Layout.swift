@@ -6,10 +6,12 @@ extension OnboardingView {
         GeometryReader { windowGeometry in
             let contentHeight = Self.contentHeight(for: windowGeometry.size.height)
             VStack(spacing: 0) {
+                // Setup shows plain dark eyes; the teal highlights glare at this size.
                 GlowingOpenClawIcon(
                     size: 130,
                     mood: self.mascotMood,
-                    accessory: self.mascotAccessory)
+                    accessory: self.mascotAccessory,
+                    eyeGlow: false)
                     .offset(y: 10)
                     .frame(height: 145)
 
@@ -40,17 +42,24 @@ extension OnboardingView {
             minHeight: Self.minimumWindowHeight,
             maxHeight: .infinity)
         .background(Color(NSColor.windowBackgroundColor))
+        .sheet(isPresented: self.$showOpenClawID) {
+            OnboardingOpenClawIDView(model: self.openClawID)
+        }
         .onAppear {
             self.onboardingDidAppear()
         }
         .onChange(of: currentPage) { _, newValue in
             self.updateMonitoring(for: self.activePageIndex(for: newValue))
         }
+        .onChange(of: showRemoteChoices) { _, _ in
+            self.updateDiscoveryMonitoring(for: self.activePageIndex)
+        }
         .onChange(of: state.connectionMode) { _, _ in
             self.handleConnectionModeChange()
         }
-        .onChange(of: cliInstalled) { _, installed in
+        .onChange(of: cliInstalled) { previous, installed in
             guard installed else { return }
+            self.preservePageAfterCLIReadiness(wasInstalled: previous)
             self.updateMonitoring(for: self.activePageIndex)
         }
         .onChange(of: GatewayProcessManager.shared.status) { _, status in
@@ -72,8 +81,8 @@ extension OnboardingView {
     @discardableResult
     func onboardingDidAppear() -> Task<Void, Never>? {
         onboardingVisible = true
-        currentPage = 0
-        updateMonitoring(for: 0)
+        currentPage = pageOrder.firstIndex(of: initialPage.rawValue) ?? 0
+        updateMonitoring(for: self.activePageIndex)
         // App launch may have connected and emitted its snapshot before this
         // view subscribed. Always inspect the selected route once on appear.
         return self.probeConfiguredGatewayForDashboard(intent: self.aiSetup.automaticSetupIntent, knownVisible: true)
@@ -81,16 +90,13 @@ extension OnboardingView {
 
     func onboardingDidDisappear() {
         onboardingVisible = false
-        configuredGatewayProbe.invalidate()
-        // Queued detection can otherwise proceed into a mutating activation
-        // after the window or its selected route has gone away.
-        aiSetup.resetForGatewayChange(clearPendingHandoff: false)
+        self.resetGatewayBoundAIState()
         stopDiscovery()
     }
 
     func activePageIndex(for pageCursor: Int) -> Int {
         guard !pageOrder.isEmpty else { return 0 }
-        let clamped = min(max(0, pageCursor), pageOrder.count - 1)
+        let clamped = Self.visiblePageCursor(pageCursor, pageCount: pageOrder.count)
         return pageOrder[clamped]
     }
 
@@ -109,16 +115,14 @@ extension OnboardingView {
         self.reconcilePageForModeChange(previousActivePageIndex: oldActive)
         Task { await self.refreshCLIStatus() }
         self.returnToInferenceSetupIfNeeded()
-        if let updatePageMonitoring {
-            updatePageMonitoring(self.activePageIndex)
-        } else {
-            // A mode swap can keep the same page cursor, so its onChange hook may not restart AI setup.
-            updateMonitoring(for: self.activePageIndex)
-        }
+        // A mode swap can keep the same page cursor, so its onChange hook may not restart AI setup.
+        (updatePageMonitoring ?? self.updateMonitoring(for:))(self.activePageIndex)
         self.probeConfiguredGatewayForDashboard(intent: self.aiSetup.automaticSetupIntent)
     }
 
     func resetGatewayBoundAIState() {
+        self.openClawID.cancel()
+        self.showOpenClawID = false
         configuredGatewayProbe.invalidate()
         // The UI attempt belongs to one route, but its durable activation lease
         // must survive A -> B -> A while the old Gateway can still be mutating.
@@ -313,25 +317,20 @@ extension OnboardingView {
         pageOrder: [Int],
         aiPageIndex: Int) -> Int
     {
-        guard let aiPageCursor = pageOrder.firstIndex(of: aiPageIndex),
-              currentPage >= aiPageCursor
-        else {
-            return currentPage
-        }
-        return aiPageCursor
+        let aiPageCursor = pageOrder.firstIndex(of: aiPageIndex) ?? currentPage
+        return min(currentPage, aiPageCursor)
     }
 
     var navigationBar: some View {
-        let connectionLockIndex = pageOrder.firstIndex(of: connectionPageIndex)
+        let connectionLockIndex = pageOrder.firstIndex(of: welcomePageIndex)
+        let findLockIndex = pageOrder.firstIndex(of: findPageIndex)
         let cliLockIndex = pageOrder.firstIndex(of: cliPageIndex)
         let aiLockIndex = pageOrder.firstIndex(of: aiPageIndex)
-        let remoteGatewayDecision = Self.remoteGatewayAdvanceDecision(
-            connectionMode: state.connectionMode,
-            activePageIndex: self.activePageIndex,
-            connectionPageIndex: connectionPageIndex,
-            authIssue: remoteAuthIssue,
-            probeState: remoteProbeState,
-            input: remoteGatewayProbeInput)
+        let remoteGatewayDecision = self.findPageAdvanceDecision
+        // A provider wizard can wait for input without being busy.
+        let isProviderSetupOpen = self.aiSetup.activeAuthOption != nil
+        let isNavigationLocked = self.installingCLI || self.updatingGatewayHosting ||
+            self.aiSetup.isBusy || isProviderSetupOpen
         return HStack(spacing: 20) {
             ZStack(alignment: .leading) {
                 Color.clear
@@ -348,7 +347,7 @@ extension OnboardingView {
                     .buttonStyle(.plain)
                     .foregroundColor(.secondary)
                     .opacity(0.8)
-                    .disabled(self.installingCLI || self.updatingGatewayHosting || self.aiSetup.isBusy)
+                    .disabled(isNavigationLocked)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
@@ -358,11 +357,8 @@ extension OnboardingView {
 
             HStack(spacing: 0) {
                 ForEach(0..<self.pageCount, id: \.self) { index in
-                    let isInstallLocked = (self.installingCLI || self.updatingGatewayHosting || self.aiSetup.isBusy) &&
-                        index != self.currentPage
+                    let isPageJumpLocked = isNavigationLocked && index != self.currentPage
                     let isConnectionLocked = self.isConnectionSelectionBlocking &&
-                        index > (connectionLockIndex ?? 0)
-                    let isRemoteGatewayLocked = !remoteGatewayDecision.canAdvance &&
                         index > (connectionLockIndex ?? 0)
                     let isCLILocked = cliLockIndex != nil && !self.cliInstalled && index > (cliLockIndex ?? 0)
                     // Dots must honor the same setup gate as Next: no jumping
@@ -371,8 +367,10 @@ extension OnboardingView {
                         self.state.connectionMode != .unconfigured &&
                         !self.aiSetup.connected &&
                         index > (aiLockIndex ?? 0)
-                    let isLocked = isInstallLocked || isConnectionLocked || isRemoteGatewayLocked || isCLILocked ||
-                        isAILocked
+                    let isFindLocked = findLockIndex != nil &&
+                        (!self.canAdvanceFromFind || !remoteGatewayDecision.canAdvance) &&
+                        index > (findLockIndex ?? 0)
+                    let isLocked = isPageJumpLocked || isConnectionLocked || isFindLocked || isCLILocked || isAILocked
                     Button {
                         withAnimation { self.currentPage = index }
                     } label: {
@@ -400,7 +398,7 @@ extension OnboardingView {
             // KeyEquivalent.return defaults to Command-Return; defaultAction is plain Return.
             .keyboardShortcut(.defaultAction)
             .buttonStyle(.borderedProminent)
-            .disabled(!self.canAdvance)
+            .disabled(!self.canAdvance || isProviderSetupOpen)
         }
         .padding(.horizontal, 28)
         .padding(.bottom, 13)
@@ -409,7 +407,8 @@ extension OnboardingView {
 
     private func navigationTitle(for pageIndex: Int) -> LocalizedStringKey {
         switch pageIndex {
-        case self.connectionPageIndex: "Where should your assistant live?"
+        case self.findPageIndex: "Find your OpenClaw"
+        case self.reachabilityPageIndex: "Reach it from anywhere?"
         case self.cliPageIndex: "Getting things ready"
         case self.aiPageIndex: self.aiSetup.configuredGatewayAuthIssue == nil
             ? "Connect your AI" : "Authenticate with your Gateway"
@@ -451,13 +450,7 @@ extension OnboardingView {
                 .shadow(color: .black.opacity(0.06), radius: 8, y: 3))
     }
 
-    func featureRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        buttonTitle: String? = nil,
-        action: (() -> Void)? = nil) -> some View
-    {
+    func featureRow(title: String, subtitle: String, systemImage: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)
                 .font(.title3.weight(.semibold))
@@ -468,11 +461,6 @@ extension OnboardingView {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if let buttonTitle, let action {
-                    Button(buttonTitle, action: action)
-                        .buttonStyle(.link)
-                        .padding(.top, 2)
-                }
             }
             Spacer(minLength: 0)
         }

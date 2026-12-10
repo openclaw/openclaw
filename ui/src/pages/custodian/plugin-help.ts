@@ -3,6 +3,7 @@ import {
   type SystemAgentPluginReference,
 } from "@openclaw/gateway-protocol/system-agent-context";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
@@ -32,7 +33,7 @@ export function publishPluginHelpContext(
   context: PluginHelpContext,
   owner: object,
   plugin: PluginHelpReference,
-  options: { overview: boolean; installed: boolean },
+  options: { installed: boolean },
 ): () => void {
   const state = pluginHelpState(context);
   const previous = state.publication;
@@ -43,14 +44,17 @@ export function publishPluginHelpContext(
     setting: previous?.reference.id === plugin.id ? previous.reference.setting : undefined,
   });
   if (!reference) {
-    clearPluginHelpContext(context, owner);
+    if (state.publication?.owner === owner) {
+      state.publication = undefined;
+      state.selectionEpoch += 1;
+      notifyPluginHelp(state);
+    }
     return () => undefined;
   }
   const publication: Publication = {
     owner,
     reference,
     pathname: pluginHelpPathname(context),
-    ...options,
   };
   state.publication = publication;
   const changedSelection =
@@ -60,12 +64,7 @@ export function publishPluginHelpContext(
   if (changedSelection) {
     state.selectionEpoch += 1;
   }
-  if (
-    changedSelection ||
-    previous?.overview !== options.overview ||
-    previous?.installed !== options.installed ||
-    JSON.stringify(previous?.reference) !== JSON.stringify(reference)
-  ) {
+  if (changedSelection || JSON.stringify(previous?.reference) !== JSON.stringify(reference)) {
     notifyPluginHelp(state);
   }
   return () => {
@@ -75,15 +74,6 @@ export function publishPluginHelpContext(
       notifyPluginHelp(state);
     }
   };
-}
-
-function clearPluginHelpContext(context: PluginHelpContext, owner: object): void {
-  const state = pluginHelpState(context);
-  if (state.publication?.owner === owner) {
-    state.publication = undefined;
-    state.selectionEpoch += 1;
-    notifyPluginHelp(state);
-  }
 }
 
 export function createPluginHelpRequest(
@@ -107,10 +97,12 @@ export function createPluginHelpRequest(
       // replacement Gateway or a newer page selection.
       let formatPluginHelpValue: typeof import("./plugin-help-value.ts").formatPluginHelpValue;
       try {
-        ({ formatPluginHelpValue } = await import("./plugin-help-value.ts"));
+        ({ formatPluginHelpValue } = await retryControlUiImport(
+          () => import("./plugin-help-value.ts"),
+        ));
       } catch {
         if (pluginHelpState(context).scope === scope && state.selectionEpoch === selectionEpoch) {
-          showToast({ message: t("custodian.pluginHelpFailed") });
+          showToast({ severity: "error", message: t("custodian.pluginHelpFailed") });
         }
         return;
       }

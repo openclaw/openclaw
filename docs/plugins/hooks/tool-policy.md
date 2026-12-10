@@ -2,6 +2,7 @@
 summary: "Gate, rewrite, and approve tool calls, and rewrite tool results before persistence"
 read_when:
   - You need to block a tool call or require approval from a plugin
+  - You need to observe what a tool call did after it ran
   - You are writing sender-aware tool policy in a standalone plugin file
   - You are contributing environment variables to the exec tool
   - You are rewriting or blocking a transcript write
@@ -28,6 +29,7 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
   example, with malformed or partial inputs)
 - optional `event.runId`
 - optional `event.toolCallId`
+- optional `event.attemptId` when a plugin subscribes to `exec_audit`. A blocked hook can receive this ID before the tool runs.
 - context fields such as `ctx.agentId`, `ctx.sessionKey`, `ctx.sessionId`,
   `ctx.runId`, `ctx.toolKind`, `ctx.toolInputKind`, and diagnostic `ctx.trace`
 - optional `ctx.abortSignal`, which aborts when the owning tool call is
@@ -35,8 +37,17 @@ contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/h
   listeners they register
 - optional `ctx.requester`, the host-derived requester that initiated the current
   message run. It can include `channel`, `accountId`, `senderId`,
-  `senderIsOwner`, and provider-native `roleIds`. Missing fields are unproven,
-  not false assurances; fail closed when policy requires them.
+  `senderIsOwner`, provider-native `roleIds`, and `deviceId`, the paired device
+  of the Gateway connection that sent the turn after the Gateway verified its
+  signature (never a request parameter or client name). `deviceId` is dropped
+  once another device or a device-less source steers input into the run. Missing
+  fields are unproven, not false assurances; deny the action if policy requires
+  those fields.
+- optional `ctx.trigger`, the run origin when its producer supplies one, such as
+  `"user"`, `"cron"`, or `"memory"`. Memory flushes retain the originating turn's
+  requester. This field is metadata, not authorization: it never grants owner
+  identity or overrides requester checks. It is absent when the producer does
+  not supply a trigger; other tool hooks do not gain this field automatically.
 
 It can return:
 
@@ -70,8 +81,10 @@ Guard behavior for typed lifecycle hooks:
 - The first `requireApproval` wins, and its plugin id is stamped by the host.
   It freezes the selected parameter snapshot: later handlers can block but
   cannot change the approved parameters.
-- Native tool relays can have narrower contracts. Codex native tools support
-  blocking and observation, but parameter rewrites are rejected; see
+- Native tool relays can have narrower contracts. Codex native tools apply
+  rewrites only to the shell or `apply_patch` `command` and to MCP arguments
+  within size, depth, and number-precision limits, and block on any other
+  rewrite; see
   [Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries).
 - `requireApproval` pauses the agent run and asks the user through plugin
   approvals. `/approve` can approve both exec and plugin approvals. In Codex
@@ -100,6 +113,38 @@ api.on(
   { matcher: ["exec"], priority: 50 },
 );
 ```
+
+### Device-aware policy
+
+`ctx.requester.deviceId` lets a policy tell two paired devices apart even when
+they run the same app. This file lets one device run tools and blocks every
+other source, including device-less clients and steered runs:
+
+```typescript
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+
+// Paired device ids from `openclaw devices list`.
+const ALLOWED_DEVICES = new Set(["<paired-device-id>"]);
+
+export default definePluginEntry({
+  id: "device-allowlist",
+  name: "Device allowlist",
+  description: "Let only approved paired devices run tools.",
+  register(api) {
+    api.on("before_tool_call", (event, ctx) => {
+      // Absent means unproven: a device-less client, a system run, or a run that
+      // another device has steered.
+      const deviceId = ctx.requester?.deviceId;
+      if (deviceId && ALLOWED_DEVICES.has(deviceId)) {
+        return;
+      }
+      return { block: true, blockReason: `This device may not run ${event.toolName}.` };
+    });
+  },
+});
+```
+
+Load it the same way as the sender-aware file below.
 
 ### Sender-aware policy in one file
 
@@ -180,8 +225,10 @@ export default definePluginEntry({
 });
 ```
 
-Add the file to `plugins.load.paths`; the default hybrid reload mode applies
-the change:
+Add the file to `plugins.load.paths` and enable it; the default hybrid reload
+mode applies the change. A standalone file uses its file name as the plugin id
+(`maintenance-access.ts` is `maintenance-access`), so keep it equal to the
+`id` passed to `definePluginEntry`:
 
 ```json5
 {
@@ -204,6 +251,7 @@ the change:
   ],
   plugins: {
     load: { paths: ["~/.openclaw/policies/maintenance-access.ts"] },
+    entries: { "maintenance-access": { enabled: true } },
   },
 }
 ```
@@ -243,8 +291,120 @@ plugin, so different plugins may reuse the same local id. Use this tier only
 for host-trusted gates such as workspace policy, budget enforcement, or
 reserved workflow safety.
 
-Trusted policies may set `matcher` to the same canonical tool-id list accepted
+Trusted policies may set `matcher` to the same standard tool-id list accepted
 by `before_tool_call`. Omit the matcher to retain match-all behavior.
+
+When trusted-policy approval completes inline, ordinary `before_tool_call`
+hooks receive an isolated copy of the approved parameters. Calls with unchanged
+parameters remain allowed, subject to ordinary vetoes and later execution
+checks. An ordinary hook that transforms those parameters must return
+`requireApproval` with its final `params` so the replacement receives separate
+approval. Without that approval request, the changed call is blocked with
+`Tool call parameters changed after trusted approval`.
+
+When upgrading plugins that combine trusted approval with ordinary parameter
+rewrites, update the transforming hook to request separate approval. The first
+approval does not authorize the replacement arguments. This inline boundary
+does not change the narrower native-relay contracts described above.
+
+### Worker placement tools
+
+When a trusted policy or a `before_tool_call` hook matches a tool that runs
+on a worker, the worker asks the Gateway for a decision before starting that
+call. The Gateway runs the policy and approval flow for the originating turn.
+For an allowed call, the worker uses the arguments the Gateway returns. It
+reuses its prepared input only when the arguments stay unchanged. A cancelled
+call or a lost connection invalidates its pending admission. The worker cannot
+reuse that decision after reconnecting.
+
+Use an updated worker with `worker-tool-admission-v1` (and
+`worker-tool-admission-interactive-v1` for interactive approvals, cancellation,
+and parameter rewrites) for these turns. When a worker advertises only
+`worker-tool-admission-v1`, the Gateway falls back to deny-only mode and
+refuses interactive approval requests and parameter rewrites cleanly so rolling
+upgrades do not interrupt worker connections. The Gateway checks compatibility
+before running prompt hooks so a worker refresh does not repeat those hooks. An
+older worker can therefore need an update even if a later prompt restriction
+would have removed the matching tool.
+
+This check includes inner placement tool calls invoked from Code Mode. The
+outer Code Mode control tools and placement `after_tool_call` behavior remain
+unchanged. This check relies on the worker to request and honor the decision;
+keep worker hosts inside the trusted execution boundary.
+
+### Tool call observation
+
+`after_tool_call` observes a tool call that has already run. It is the other
+half of `before_tool_call` for plugins that record what a gated call did. It
+receives the same context type as `before_tool_call` (`PluginHookToolContext`);
+available context fields depend on the emitting harness. Its event contains:
+
+- `event.toolName`: the tool name.
+- `event.params`: the tool arguments, including adjustments from `before_tool_call`.
+- optional `event.runId`: the owning run identifier.
+- optional `event.toolCallId`: the tool invocation identifier.
+- optional `event.result`: the tool outcome supplied by the harness.
+- optional `event.error`: an error message supplied or extracted by the harness.
+- optional `event.durationMs`: elapsed milliseconds when the start time is known.
+
+```typescript
+type AfterToolCallEvent = {
+  toolName: string;
+  params: Record<string, unknown>;
+  runId?: string;
+  toolCallId?: string;
+  result?: unknown;
+  error?: string;
+  durationMs?: number;
+};
+```
+
+It is an observation hook, so it cannot change what already happened:
+
+- Handlers run concurrently and their return values are ignored.
+- A thrown or timed-out handler is logged, and execution continues.
+- `matcher` accepts the same standard tool-id list as `before_tool_call`.
+
+Both `result` and `error` are optional, so an event carrying neither is not
+evidence that the tool succeeded. A handler that infers success from the
+absence of `error` can record a failed call as a successful one; treat an
+unreadable outcome as unknown rather than as either result. What `result`
+carries for exec and bash-family tools is tracked separately in
+[#102961](https://github.com/openclaw/openclaw/issues/102961).
+
+Do not use this hook to enforce policy. As the
+[hook reference](/plugins/hooks/reference) puts it, use a gate that blocks the operation on error
+rather than assuming an observation or delivery hook will reject the operation
+on failure.
+
+### Tool attempts and automatic reviews
+
+To receive tool observations, include `exec_audit` in your agent event
+subscription’s `streams`. These events use a separate per-run sequence.
+
+With `payload: "metadata"`, `exec_audit` keeps the original `toolCallId` up to
+the worker limit of 256 Unicode code points when the event has no own `data.pluginId`
+field. Longer call IDs are omitted. The hook keeps the original ID. All other
+strings in `data`, including call IDs on plugin-tagged events, keep the general
+limit of 256 UTF-16 code units. Newly generated attempt and review IDs fit that limit.
+
+- `attempt_started` and `attempt_completed` share an `attemptId`. A repeat of the
+  same tool call gets a new attempt ID. A veto before tool execution produces
+  no start event. Completion reports `succeeded`, `failed`, `cancelled`,
+  `blocked` (including automatic review denials), or `unknown` (including
+  timeouts, indeterminate outcomes, pending approvals, and backgrounded commands).
+- `review` identifies the rule that started an automatic command review
+  (`reviewTrigger`), the review (`reviewId`), and the decision (`allow-once`,
+  `deny`, or `ask`). An `ask` decision sends the command to a human for approval.
+  Match `reviewId` to the saved tool result to read the rationale, if available.
+  When observation is enabled as a review starts, repeated calls get distinct
+  review IDs. Older workers reuse `guardian:<toolCallId>`, so metadata omits
+  their `reviewId` when the call ID exceeds 247 UTF-16 code units. The event
+  excludes the command, arguments, and rationale in both payload modes.
+
+The Gateway requests worker attempts only from workers that support this
+feature. A busy or disconnected worker can drop observations. Retries inside
+the tool or its network client are outside this scope.
 
 ### Exec environment hook
 

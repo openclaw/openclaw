@@ -1,8 +1,4 @@
-import {
-  readDeferredPluginMigrations,
-  readDeferredPluginMigrationsAsync,
-  type DeferredPluginMigration,
-} from "../infra/deferred-plugin-migrations.js";
+import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import {
   loadShellEnvFallback,
   resolveShellEnvFallbackTimeoutMs,
@@ -13,7 +9,10 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
-import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
+import {
+  isArtifactPreservingStateRead,
+  withSynchronousArtifactPreservingStateSnapshot,
+} from "../state/openclaw-state-db-readonly.js";
 import { DuplicateAgentDirError, findDuplicateAgentDirs } from "./agent-dirs.js";
 import { applyConfigEnvVars, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { applyImplicitAgentRosterDefaults } from "./implicit-agent-roster.js";
@@ -67,38 +66,13 @@ export function createConfigIoContext(
   options: ConfigIoFactoryOptions = {},
   transformRecoveryCandidate?: ConfigRecoveryCandidateTransform,
 ) {
-  const deps = normalizeConfigIoDeps(options);
+  const deps = normalizeConfigIoDeps(
+    isArtifactPreservingStateRead("agent") ? { ...options, observe: false } : options,
+  );
   const configPath = resolveConfigPathForDeps(deps);
   // The normalized default homedir already applies OPENCLAW_HOME. Path
   // resolvers need the original OS-home fallback or relative overrides expand twice.
   const pathResolution = { env: deps.env, homedir: options.homedir };
-
-  function resolveDeferredPluginMigrations(): readonly DeferredPluginMigration[] {
-    // Core-only admission cannot inspect plugin state before database readiness is known.
-    return (
-      options.deferredPluginMigrations ??
-      (options.pluginValidation === "core-only"
-        ? []
-        : readDeferredPluginMigrations({
-            env: deps.env,
-            artifactPreservingReadOnly: !deps.observe,
-          }))
-    );
-  }
-
-  async function resolveDeferredPluginMigrationsAsync(): Promise<
-    readonly DeferredPluginMigration[]
-  > {
-    return (
-      options.deferredPluginMigrations ??
-      (options.pluginValidation === "core-only"
-        ? []
-        : readDeferredPluginMigrationsAsync({
-            env: deps.env,
-            artifactPreservingReadOnly: !deps.observe,
-          }))
-    );
-  }
 
   function observeLoadConfigSnapshot(snapshot: ConfigFileSnapshot): ConfigFileSnapshot {
     if (deps.observe) {
@@ -155,7 +129,6 @@ export function createConfigIoContext(
     applyConfigEnvVars(cfg, deps.env);
     if (shouldLoadShellEnv(cfg, deps.env)) {
       loadShellEnvFallback({
-        enabled: true,
         env: deps.env,
         expectedKeys: resolveShellEnvExpectedKeys(deps.env, cfg),
         logger: deps.logger,
@@ -244,16 +217,17 @@ export function createConfigIoContext(
         originalEnv,
         deps.lowerPrecedenceEnv,
       );
-      const prepareValidation = (pending: readonly DeferredPluginMigration[]) => {
-        const authoredCandidate = transformRecoveryCandidate
-          ? transformRecoveryCandidate({
-              candidate,
-              configPath,
-              includeProvenance,
-              resolvedConfig: originalResolution.resolvedConfigRaw,
-              deferredPluginMigrations: pending,
-            })
-          : candidate.parsed;
+      const pending = options.deferredPluginMigrations;
+      const transformParams = transformRecoveryCandidate
+        ? {
+            candidate,
+            configPath,
+            includeProvenance,
+            resolvedConfig: originalResolution.resolvedConfigRaw,
+            deferredPluginMigrations: pending ?? [],
+          }
+        : undefined;
+      const prepareValidation = (authoredCandidate: unknown) => {
         const candidateEnv = cloneEnvWithPlatformSemantics(deps.env);
         const resolved = resolveConfigIncludesForRead(authoredCandidate, configPath, {
           ...deps,
@@ -280,7 +254,11 @@ export function createConfigIoContext(
       const { authoredCandidate: preparedRawConfig, validated } = yield* resolveConfigIoEffect({
         sync: () =>
           withSynchronousArtifactPreservingStateSnapshot(() => {
-            const prepared = prepareValidation(resolveDeferredPluginMigrations());
+            const prepared = prepareValidation(
+              transformParams && transformRecoveryCandidate
+                ? transformRecoveryCandidate(transformParams)
+                : candidate.parsed,
+            );
             return {
               authoredCandidate: prepared.authoredCandidate,
               validated: validateConfigObjectWithPlugins(prepared.effectiveConfigRaw, {
@@ -290,7 +268,11 @@ export function createConfigIoContext(
             };
           }),
         async: async () => {
-          const prepared = prepareValidation(await resolveDeferredPluginMigrationsAsync());
+          const prepared = prepareValidation(
+            transformParams && transformRecoveryCandidate
+              ? await transformRecoveryCandidate(transformParams)
+              : candidate.parsed,
+          );
           return {
             authoredCandidate: prepared.authoredCandidate,
             validated: await validateConfigObjectWithPluginsAsync(prepared.effectiveConfigRaw, {
@@ -337,8 +319,6 @@ export function createConfigIoContext(
     configPath,
     options,
     ...(transformRecoveryCandidate ? { transformRecoveryCandidate } : {}),
-    resolveDeferredPluginMigrations,
-    resolveDeferredPluginMigrationsAsync,
     observeLoadConfigSnapshot,
     observeLoadConfigSnapshotAsync,
     finalizeLoadedRuntimeConfig,

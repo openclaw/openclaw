@@ -6,11 +6,17 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionEntryBookkeepingReducer } from "../config/sessions/session-entry-patch-operation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+  OPENCLAW_AGENT_RUNTIME_ID,
+} from "./agent-runtime-id.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import type { LiveSessionModelSelection } from "./live-model-switch-error.js";
 import {
   normalizeStoredOverrideModel,
@@ -36,12 +42,11 @@ function resolveSelectionFromSessionEntry(params: {
 }): LiveSessionModelSelection {
   const { cfg, entry } = params;
   const agentId = normalizeOptionalString(params.agentId);
-  const defaultModelRef = agentId
-    ? resolveDefaultModelForAgent({
-        cfg,
-        agentId,
-      })
-    : { provider: params.defaultProvider, model: params.defaultModel };
+  // Without a configured model, the caller's run model is the session default.
+  const defaultModelRef = (agentId && resolveDefaultModelForAgent({ cfg, agentId })) || {
+    provider: params.defaultProvider,
+    model: params.defaultModel,
+  };
   const normalizedSelection = normalizeStoredOverrideModel({
     providerOverride: entry?.providerOverride,
     modelOverride: entry?.modelOverride,
@@ -87,21 +92,162 @@ function isAlreadyAppliedOpenAICodexRuntimePromotion(
   );
 }
 
-function hasDifferentLiveSessionModelSelection(
-  current: Omit<LiveSessionModelSelection, "authProfileIdSource"> & {
-    authProfileIdSource?: string;
-  },
+/** The completion actor consumes this exact selection, never a later /model request. */
+export function prepareLiveModelSwitchAfterRun(params: {
+  cfg: OpenClawConfig;
+  sessionKey: string;
+  agentId?: string;
+  providerUsed?: string;
+  modelUsed?: string;
+  entry: SessionEntry;
+}): Extract<SessionEntryBookkeepingReducer, { kind: "live-model" }> | undefined {
+  const provider = normalizeOptionalString(params.providerUsed);
+  const model = normalizeOptionalString(params.modelUsed);
+  const entry = params.entry;
+  if (!entry.liveModelSwitchPending || !provider || !model) {
+    return undefined;
+  }
+  const persisted = resolveSelectionFromSessionEntry({
+    cfg: params.cfg,
+    entry,
+    agentId: resolveSessionAgentId({
+      sessionKey: params.sessionKey,
+      config: params.cfg,
+      agentId: params.agentId,
+    }),
+    defaultProvider: provider,
+    defaultModel: model,
+  });
+  if (
+    !(provider === persisted.provider && model === persisted.model) &&
+    !isAlreadyAppliedOpenAICodexRuntimePromotion({ provider, model }, persisted)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "live-model",
+    expected: {
+      modelProvider: entry.modelProvider,
+      model: entry.model,
+      agentHarnessId: entry.agentHarnessId,
+      providerOverride: entry.providerOverride,
+      modelOverride: entry.modelOverride,
+      agentRuntimeOverride: entry.agentRuntimeOverride,
+      authProfileOverride: entry.authProfileOverride,
+      authProfileOverrideSource: entry.authProfileOverrideSource,
+      liveModelSwitchPending: entry.liveModelSwitchPending,
+    },
+    next: {
+      modelProvider: entry.modelProvider,
+      model: entry.model,
+      agentHarnessId: entry.agentHarnessId,
+    },
+    clearPending: true,
+  };
+}
+
+function hasDifferentLiveSessionModelRef(
+  current: { provider: string; model: string },
   next: LiveSessionModelSelection,
 ): boolean {
-  const modelSelectionDiffers =
-    (current.provider !== next.provider || current.model !== next.model) &&
-    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next);
   return (
-    modelSelectionDiffers ||
+    (current.provider !== next.provider || current.model !== next.model) &&
+    !isAlreadyAppliedOpenAICodexRuntimePromotion(current, next)
+  );
+}
+
+function hasDifferentPersistedLiveSessionModelSelection(
+  current: LiveSessionModelSelection,
+  next: LiveSessionModelSelection,
+): boolean {
+  return (
+    hasDifferentLiveSessionModelRef(current, next) ||
     normalizeOptionalString(current.agentRuntimeOverride) !== next.agentRuntimeOverride ||
     normalizeOptionalString(current.authProfileId) !== next.authProfileId ||
     (normalizeOptionalString(current.authProfileId) ? current.authProfileIdSource : undefined) !==
       next.authProfileIdSource
+  );
+}
+
+function normalizeLiveSessionRuntimeOverride(runtime: string | undefined): string | undefined {
+  const normalized = normalizeOptionalAgentRuntimeId(runtime);
+  return normalized && !isDefaultAgentRuntimeId(normalized) ? normalized : undefined;
+}
+
+function hasDifferentLiveSessionRuntime(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+  sessionKey?: string;
+  currentRuntimeOverride?: string;
+  currentAgentRuntime?: string;
+  next: LiveSessionModelSelection;
+}): boolean {
+  const currentOverride = normalizeLiveSessionRuntimeOverride(params.currentRuntimeOverride);
+  const nextOverride = normalizeLiveSessionRuntimeOverride(params.next.agentRuntimeOverride);
+  if (currentOverride === nextOverride) {
+    return false;
+  }
+  if (currentOverride && nextOverride) {
+    return true;
+  }
+  const resolveDefaultRuntime = () => {
+    const runtime = resolveAgentHarnessPolicy({
+      config: params.cfg,
+      provider: params.next.provider,
+      modelId: params.next.model,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+    }).runtime;
+    return runtime === "auto" ? OPENCLAW_AGENT_RUNTIME_ID : runtime;
+  };
+  if (nextOverride) {
+    const currentEffective =
+      normalizeLiveSessionRuntimeOverride(params.currentAgentRuntime) ?? resolveDefaultRuntime();
+    return currentEffective !== nextOverride;
+  }
+  return currentOverride !== resolveDefaultRuntime();
+}
+
+function hasDifferentLiveSessionAuthProfile(
+  current: { authProfileId?: string; authProfileIdSource?: string },
+  next: Pick<LiveSessionModelSelection, "authProfileId" | "authProfileIdSource">,
+): boolean {
+  const currentAuthProfileId = normalizeOptionalString(current.authProfileId);
+  const nextAuthProfileId = normalizeOptionalString(next.authProfileId);
+  if (currentAuthProfileId === nextAuthProfileId) {
+    return false;
+  }
+  if (nextAuthProfileId && next.authProfileIdSource === "user") {
+    return true;
+  }
+  const currentSource = normalizeOptionalString(current.authProfileIdSource);
+  return Boolean(
+    currentAuthProfileId && (currentSource === "user" || currentSource === "user-link"),
+  );
+}
+
+function hasDifferentLiveSessionModelSelection(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+  sessionKey?: string;
+  current: Omit<LiveSessionModelSelection, "authProfileIdSource"> & {
+    agentRuntime?: string;
+    authProfileIdSource?: string;
+  };
+  next: LiveSessionModelSelection;
+}): boolean {
+  const { current, next } = params;
+  return (
+    hasDifferentLiveSessionModelRef(current, next) ||
+    hasDifferentLiveSessionRuntime({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      currentRuntimeOverride: current.agentRuntimeOverride,
+      currentAgentRuntime: current.agentRuntime,
+      next,
+    }) ||
+    hasDifferentLiveSessionAuthProfile(current, next)
   );
 }
 
@@ -120,6 +266,7 @@ export async function shouldSwitchToLiveModel(params: {
   currentProvider: string;
   currentModel: string;
   currentAgentRuntimeOverride?: string;
+  currentAgentRuntime?: string;
   currentAuthProfileId?: string;
   currentAuthProfileIdSource?: string;
 }): Promise<LiveSessionModelSelection | undefined> {
@@ -135,7 +282,7 @@ export async function shouldSwitchToLiveModel(params: {
   const entry = await readSessionEntryReadOnlyInWorker({
     storePath,
     sessionKey,
-    hydrateSkillPromptRefs: false,
+    projection: "list",
     clone: false,
     readConsistency: "latest",
   });
@@ -150,16 +297,20 @@ export async function shouldSwitchToLiveModel(params: {
     defaultModel: params.defaultModel,
   });
   if (
-    !hasDifferentLiveSessionModelSelection(
-      {
+    !hasDifferentLiveSessionModelSelection({
+      cfg,
+      agentId: params.agentId,
+      sessionKey,
+      current: {
         provider: params.currentProvider,
         model: params.currentModel,
         agentRuntimeOverride: params.currentAgentRuntimeOverride,
+        agentRuntime: params.currentAgentRuntime,
         authProfileId: params.currentAuthProfileId,
         authProfileIdSource: params.currentAuthProfileIdSource,
       },
-      persisted,
-    )
+      next: persisted,
+    })
   ) {
     // Current model already matches the persisted selection — the switch has
     // effectively been applied.  Clear the stale flag so subsequent fallback
@@ -180,65 +331,6 @@ export async function shouldSwitchToLiveModel(params: {
 }
 
 /**
- * Completed runs, including CLI harness runs, consume their applied switch
- * regardless of runtime/auth drift. Compare and clear atomically so a concurrent
- * /model request cannot lose its newer selection.
- */
-export async function consolidateLiveModelSwitchAfterRun(params: {
-  cfg?: OpenClawConfig | undefined;
-  sessionKey?: string;
-  agentId?: string;
-  providerUsed?: string;
-  modelUsed?: string;
-}): Promise<void> {
-  const sessionKey = normalizeOptionalString(params.sessionKey);
-  const cfg = params.cfg;
-  const providerUsed = normalizeOptionalString(params.providerUsed);
-  const modelUsed = normalizeOptionalString(params.modelUsed);
-  if (!cfg || !sessionKey || !providerUsed || !modelUsed) {
-    return;
-  }
-  // Store selection and default-model resolution both need the owning agent;
-  // derive it from the session key when the caller has none, so agent-scoped
-  // stores are targeted correctly and a completed /model default still
-  // consolidates when config overrides the library-wide defaults.
-  const agentId = resolveSessionAgentId({
-    sessionKey,
-    config: cfg,
-    agentId: params.agentId,
-  });
-  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  await patchSessionEntryCore(
-    { storePath, sessionKey },
-    (entry) => {
-      if (!entry.liveModelSwitchPending) {
-        return null;
-      }
-      const persisted = resolveSelectionFromSessionEntry({
-        cfg,
-        entry,
-        agentId,
-        defaultProvider: DEFAULT_PROVIDER,
-        defaultModel: DEFAULT_MODEL,
-      });
-      const selectionApplied =
-        (providerUsed === persisted.provider && modelUsed === persisted.model) ||
-        isAlreadyAppliedOpenAICodexRuntimePromotion(
-          { provider: providerUsed, model: modelUsed },
-          persisted,
-        );
-      if (!selectionApplied) {
-        return null;
-      }
-      const next = { ...entry };
-      delete next.liveModelSwitchPending;
-      return next;
-    },
-    { replaceEntry: true, workerGuard: {} },
-  );
-}
-
-/**
  * Consume only the observed selection; a newer request may commit while this clear queues.
  */
 export async function clearLiveModelSwitchPending(params: {
@@ -254,24 +346,28 @@ export async function clearLiveModelSwitchPending(params: {
   if (!cfg || !sessionKey) {
     return;
   }
-  const storePath = resolveSessionStorePathCore(cfg.session?.store, {
-    agentId: params.agentId?.trim(),
-  });
+  const agentId = params.agentId?.trim();
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+  await clearMatchingLiveModelSwitch(
+    { ...params, cfg, sessionKey, storePath, agentId },
+    (persisted) =>
+      !hasDifferentPersistedLiveSessionModelSelection(params.expectedSelection, persisted),
+  );
+}
+
+async function clearMatchingLiveModelSwitch(
+  params: Omit<Parameters<typeof resolveSelectionFromSessionEntry>[0], "entry"> & {
+    sessionKey: string;
+    storePath: string;
+  },
+  matches: (selection: LiveSessionModelSelection) => boolean,
+): Promise<void> {
   await patchSessionEntryCore(
-    { storePath, sessionKey },
+    { storePath: params.storePath, sessionKey: params.sessionKey },
     (entry) => {
       if (
         !entry.liveModelSwitchPending ||
-        hasDifferentLiveSessionModelSelection(
-          params.expectedSelection,
-          resolveSelectionFromSessionEntry({
-            cfg,
-            entry,
-            agentId: params.agentId,
-            defaultProvider: params.defaultProvider,
-            defaultModel: params.defaultModel,
-          }),
-        )
+        !matches(resolveSelectionFromSessionEntry({ ...params, entry }))
       ) {
         return null;
       }
@@ -279,6 +375,10 @@ export async function clearLiveModelSwitchPending(params: {
       delete next.liveModelSwitchPending;
       return next;
     },
-    { replaceEntry: true, workerGuard: {} },
+    {
+      replaceEntry: true,
+      workerGuard: {},
+      prepareIf: { kind: "live-model-switch-pending" },
+    },
   );
 }

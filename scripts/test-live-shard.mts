@@ -18,6 +18,8 @@ import {
 const LIVE_TEST_SUFFIX = ".live.test.ts";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
+  ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -57,6 +59,7 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_OPENAI_COMPACTION"],
   ],
   ["src/agents/subagents/announce/subagent-announce.live.test.ts", ["OPENCLAW_LIVE_SUBAGENT_E2E"]],
+  ["test/gateway-agentsapi.live.test.ts", ["OPENCLAW_LIVE_AGENTS_API"]],
   [
     "src/agents/subagents/announce/subagent-continuation.live.test.ts",
     ["OPENCLAW_LIVE_SUBAGENT_E2E"],
@@ -87,7 +90,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ],
   ["extensions/openai/realtime-quicksilver.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
   ["extensions/openai/realtime-talk-defaults.live.test.ts", ["OPENCLAW_LIVE_GPT_LIVE"]],
-  ["src/skills/workshop/experience-review.live.test.ts", ["OPENCLAW_LIVE_SKILL_EXPERIENCE_REVIEW"]],
   ["src/system-agent/rescue-channel.live.test.ts", ["OPENCLAW_LIVE_SYSTEM_AGENT_RESCUE_CHANNEL"]],
   ["src/gateway/android-node.capabilities.live.test.ts", ["OPENCLAW_LIVE_ANDROID_NODE"]],
   ["src/gateway/gateway-acp-bind.live.test.ts", ["OPENCLAW_LIVE_ACP_BIND"]],
@@ -95,7 +97,11 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/gateway/gateway-cli-backend.live.test.ts", ["OPENCLAW_LIVE_CLI_BACKEND"]],
   ["src/gateway/gateway-codex-bind.live.test.ts", ["OPENCLAW_LIVE_CODEX_BIND"]],
   ["src/gateway/gateway-codex-harness.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
-  ["src/gateway/gateway-openai-long-context.live.test.ts", ["OPENCLAW_LIVE_OPENAI_LONG_CONTEXT"]],
+  ["src/gateway/gateway-codex-subagent-shell.live.test.ts", ["OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"]],
+  [
+    "src/gateway/gateway-personal-native-child-abort.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
+  ],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
@@ -176,14 +182,18 @@ function walkFiles(rootDir: string) {
  */
 export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
   const externalFiles = listExternalLiveTestFiles(repoRoot);
-  if (externalFiles) {
-    return externalFiles;
-  }
-  return ["src", "test", "extensions"]
-    .flatMap((dir) => walkFiles(path.join(repoRoot, dir)))
-    .map((file) => path.relative(repoRoot, file).split(path.sep).join("/"))
-    .filter((file) => file.endsWith(LIVE_TEST_SUFFIX))
-    .toSorted((a, b) => a.localeCompare(b));
+  const files =
+    externalFiles ??
+    ["src", "test", "extensions"]
+      .flatMap((dir) => walkFiles(path.join(repoRoot, dir)))
+      .map((file) => path.relative(repoRoot, file).split(path.sep).join("/"))
+      .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
+  return (
+    files
+      // This operator-selected catalog probe explicitly refuses CI.
+      .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
+      .toSorted((a, b) => a.localeCompare(b))
+  );
 }
 
 function listExternalLiveTestFiles(repoRoot: string) {
@@ -283,10 +293,7 @@ function isGatewayBackendLiveTest(file: string) {
 }
 
 function isGatewayProfilesLiveTest(file: string) {
-  return (
-    file === "src/gateway/gateway-models.profiles.live.test.ts" ||
-    file === "src/gateway/gateway-openai-long-context.live.test.ts"
-  );
+  return file === "src/gateway/gateway-models.profiles.live.test.ts";
 }
 
 function isExtensionMediaLiveTest(file: string) {
@@ -325,40 +332,6 @@ function isMoonshotLiveTest(file: string) {
   return file.startsWith("extensions/moonshot/");
 }
 
-// The frozen 2026.9.8 and 2026.9.9 candidates retain three intentionally skipped single-case
-// live files. The trusted tooling checkout owns shard selection, so omit those
-// candidate files here rather than weakening the per-file passing-assertion guard.
-const RELEASE_2026_9_8_AND_9_WAIVED_LIVE_FILES = new Set([
-  "src/gateway/gateway-progress-refresh.live.test.ts",
-  "src/agents/embedded-agent-runner.responses-output-limit.live.test.ts",
-  "test/gateway-subagent-restart.live.test.ts",
-]);
-const RELEASE_WAIVED_LIVE_FILES = new Map<string, ReadonlySet<string>>([
-  ["2026.9.8", RELEASE_2026_9_8_AND_9_WAIVED_LIVE_FILES],
-  ["2026.9.9", RELEASE_2026_9_8_AND_9_WAIVED_LIVE_FILES],
-]);
-
-export function withoutReleaseWaivedLiveFiles(
-  files: string[],
-  candidateVersion: string | undefined,
-) {
-  const waived = candidateVersion ? RELEASE_WAIVED_LIVE_FILES.get(candidateVersion) : undefined;
-  return waived ? files.filter((file) => !waived.has(file)) : files;
-}
-
-function readCandidateVersion(repoRoot = process.cwd()) {
-  try {
-    const manifest: unknown = JSON.parse(
-      fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"),
-    );
-    return isUnknownRecord(manifest) && typeof manifest.version === "string"
-      ? manifest.version
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Selects the live test files belonging to one shard name.
  */
@@ -368,6 +341,8 @@ export function selectLiveShardFiles(shard: string, files = collectAllLiveTestFi
       return files.filter(
         (file) =>
           file.startsWith("src/agents/") ||
+          file.startsWith("src/auto-reply/") ||
+          file.startsWith("src/decisions/") ||
           file.startsWith("src/llm/") ||
           file.startsWith("src/skills/"),
       );
@@ -493,7 +468,7 @@ export function resolveLiveShardPreparation(files: string[]): LiveShardPreparati
   if (
     files.some(isSourceGatewayLiveTest) ||
     files.some((file) => file.startsWith("test/e2e/qa-lab/runtime/")) ||
-    files.includes("src/infra/heartbeat-runner.live.test.ts") ||
+    files.includes("src/infra/session-event-wake.live.test.ts") ||
     files.includes("src/agents/tools/image-tool.providers.live.test.ts") ||
     files.includes("extensions/openai/openai.live.test.ts")
   ) {
@@ -823,7 +798,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 
   let files;
   try {
-    files = withoutReleaseWaivedLiveFiles(selectLiveShardFiles(shard), readCandidateVersion());
+    files = selectLiveShardFiles(shard);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     usage();

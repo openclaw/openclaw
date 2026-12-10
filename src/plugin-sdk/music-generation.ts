@@ -1,13 +1,14 @@
-// Public music-generation helpers and types for provider plugins.
-
+export type {
+  MusicGenerationProvider,
+  MusicGenerationRequest,
+} from "../music-generation/provider-types.js";
 export type {
   GeneratedMusicAsset,
   MusicGenerationModeCapabilities,
-  MusicGenerationProvider,
   MusicGenerationProviderCapabilities,
-  MusicGenerationRequest,
   MusicGenerationSourceImage,
 } from "../music-generation/types.js";
+export { validateMusicGenerationDuration } from "../music-generation/capabilities.js";
 export {
   downloadGeneratedMusicAsset,
   extractGeneratedMusicFileCandidates,

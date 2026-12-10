@@ -52,7 +52,7 @@ Live tests discover credentials the same way the CLI does. Practical implication
 - Per-agent auth profiles: SQLite credential rows in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (this is what "profile keys" means in the live tests)
 - Config: `~/.openclaw/openclaw.json` (or `OPENCLAW_CONFIG_PATH`)
 - Legacy OAuth dir: `~/.openclaw/credentials/` (copied into the staged live home when present, but not the main profile-key store)
-- Local live runs copy the active config (with `agents.*.workspace` / `agentDir` overrides stripped) and stage each agent's canonical SQLite auth credential/state rows through the auth-store reader/writer APIs, not by copying its database or the rest of its directory. Agent sessions, `workspace/`, and `sandboxes/` data are not staged. The runner also copies the legacy `credentials/` dir and supported external CLI auth files/dirs (`.claude.json`, `.claude/.credentials.json`, `.claude/settings*.json`, `.claude/backups`, `.codex/auth.json`, `.codex/config.toml`, `.gemini`, `.minimax`) into a temp test home.
+- Local live runs copy the active config (with `agents.*.workspace` / `agentDir` overrides stripped) and stage each agent's stored SQLite auth credential/state rows through the auth-store reader/writer APIs, not by copying its database or the rest of its directory. Agent sessions, `workspace/`, and `sandboxes/` data are not staged. The runner also copies the legacy `credentials/` dir and supported external CLI auth files/dirs (`.claude.json`, `.claude/.credentials.json`, `.claude/settings*.json`, `.claude/backups`, `.codex/auth.json`, `.codex/config.toml`, `.gemini`, `.minimax`) into a temp test home.
 
 If you want to rely on env keys, export them before local tests or use the
 Docker runners on the lane pages listed above with an explicit
@@ -74,7 +74,6 @@ entry points at the page that now holds the content.
 - <a id="live%3A-apns-http%2F2-proxy-reachability" /><a id="live-apns-http/2-proxy-reachability" />[Live: APNs HTTP/2 proxy reachability](/help/testing-live/cli-backends#live-apns-http/2-proxy-reachability)
 - <a id="live%3A-acp-bind-smoke-(%2Facp-spawn-...---bind-here)" /><a id="live-acp-bind-smoke-/acp-spawn-bind-here" />[Live: ACP bind smoke](/help/testing-live/acp-and-codex#live-acp-bind-smoke-/acp-spawn-bind-here)
 - <a id="live%3A-codex-app-server-harness-smoke" /><a id="live-codex-app-server-harness-smoke" />[Live: Codex app-server harness smoke](/help/testing-live/acp-and-codex#live-codex-app-server-harness-smoke)
-- <a id="live%3A-openai-long-context" /><a id="live-openai-long-context" />[Live: OpenAI long context](/help/testing-live/long-context-and-matrix#live-openai-long-context)
 - <a id="long-context-hard-oracles" />[Long-context hard oracles](/help/testing-live/long-context-and-matrix#long-context-hard-oracles)
 - <a id="recommended-live-recipes" />[Recommended live recipes](/help/testing-live/long-context-and-matrix#recommended-live-recipes)
 - <a id="live%3A-model-matrix-(what-we-cover)" /><a id="live-model-matrix-what-we-cover" />[Live: model matrix (what we cover)](/help/testing-live/long-context-and-matrix#live-model-matrix-what-we-cover)

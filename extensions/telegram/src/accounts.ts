@@ -12,11 +12,12 @@ import type {
 import { formatSetExplicitDefaultInstruction } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
 import {
   listTelegramAccountIds,
-  resolveDefaultTelegramAccountSelection,
-} from "./account-selection.js";
+  mergeTelegramAccountConfig,
+  resolveTelegramAccountConfig,
+} from "./account-config.js";
+import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
 import type { TelegramTransport } from "./fetch.js";
 import { resolveTelegramToken } from "./token.js";
 
@@ -25,7 +26,7 @@ type CredentialUnavailableDiagnostic = NonNullable<
 >[number];
 
 export { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
-export { listTelegramAccountIds } from "./account-selection.js";
+export { listTelegramAccountIds } from "./account-config.js";
 
 const log = createSubsystemLogger("telegram/accounts");
 
@@ -66,9 +67,7 @@ export function createTelegramActionGate(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
 }): (key: keyof TelegramActionConfig, defaultValue?: boolean) => boolean {
-  const accountId = normalizeAccountId(
-    params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
-  );
+  const accountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
   return createAccountActionGate({
     baseActions: params.cfg.channels?.telegram?.actions,
     accountActions: resolveTelegramAccountConfig(params.cfg, accountId)?.actions,
@@ -112,6 +111,19 @@ export function resolveTelegramPollActionGateState(
   };
 }
 
+export function resolveTelegramAccountFallback<T extends { tokenSource: string }>(
+  params: { cfg: OpenClawConfig; accountId?: string | null },
+  resolvePrimary: (accountId: string) => T,
+): T {
+  return resolveAccountWithDefaultFallback({
+    accountId: params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+    normalizeAccountId,
+    resolvePrimary,
+    hasCredential: (account) => account.tokenSource !== "none",
+    resolveDefaultAccountId: () => resolveDefaultTelegramAccountId(params.cfg),
+  });
+}
+
 export function resolveTelegramAccount(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
@@ -141,14 +153,7 @@ export function resolveTelegramAccount(params: {
     } satisfies ResolvedTelegramAccount;
   };
 
-  const resolvedAccountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
-  return resolveAccountWithDefaultFallback({
-    accountId: resolvedAccountId,
-    normalizeAccountId,
-    resolvePrimary: resolve,
-    hasCredential: (account) => account.tokenSource !== "none",
-    resolveDefaultAccountId: () => resolveDefaultTelegramAccountId(params.cfg),
-  });
+  return resolveTelegramAccountFallback(params, resolve);
 }
 
 export function listEnabledTelegramAccounts(cfg: OpenClawConfig): ResolvedTelegramAccount[] {

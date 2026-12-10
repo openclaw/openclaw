@@ -34,8 +34,10 @@ vi.mock("./config-model-validation.js", async (importOriginal) => {
             },
             agentId: ref.agentId,
             defaultProvider: "anthropic",
-            defaultModel: "",
           });
+          if (!primary) {
+            return "Unknown fixture model";
+          }
           const resolved = ref.fallback
             ? resolveModelRefFromString({
                 cfg: config,
@@ -60,20 +62,10 @@ vi.mock("./config-model-validation.js", async (importOriginal) => {
   };
 });
 
-const {
-  registeredRuntimeLogs: logs,
-  registeredRuntimeErrors: errors,
-  runRegisteredConfigCommand: invoke,
-  withConfigFileHarness: withFile,
-} = useConfigCliIntegrationHarness();
+const { logs, errors, set, reject, withConfig } = useConfigCliIntegrationHarness();
 
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const readJson = (file: string) => JSON.parse(read(file));
-const set = (...args: string[]) => invoke(["config", "set", ...args]);
-const reject = (result: Promise<unknown>) =>
-  expect(result).rejects.toMatchObject({ name: "ExitError", code: 1 });
-const withConfig = (raw: string, visit: Parameters<typeof withFile>[2]) =>
-  withFile("config-cli-", raw, visit);
 
 function withModelConfig(
   raw: string,

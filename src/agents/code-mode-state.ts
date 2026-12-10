@@ -3,14 +3,26 @@ import {
   isFutureDateTimestampMs,
   resolveExpiresAtMsFromDurationSeconds,
 } from "@openclaw/normalization-core/number-coercion";
+import {
+  createDiagnosticToolExecutionLiveness,
+  captureDiagnosticToolExecutionAwaiting,
+  recordDiagnosticToolExecutionDeadline,
+  type DiagnosticToolExecutionLiveness,
+} from "../infra/diagnostic-tool-execution-liveness.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { PluginRuntimeCloseRetainedError } from "../plugins/runtime-close-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { observeAgentRunApprovalWait } from "./agent-run-approval-wait.js";
-import { raceWithAbortSignal } from "./agent-tools.abort.js";
-import { runBridgeRequest } from "./code-mode-bridge.js";
+import {
+  raceWithAbortSignal,
+  readToolTurnHandoff,
+  type ToolTurnHandoffRow,
+} from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "./code-mode-control-tools.js";
 import type {
@@ -20,31 +32,34 @@ import type {
 import type { CodeModeOutputState } from "./code-mode-json.js";
 import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CodeModeProgramDataInbox, type CodeModeReplyLease } from "./code-mode-program-data.js";
-import { createCodeModeResultsAccess, type CodeModeResultsAccess } from "./code-mode-results.js";
+import { createCodeModeResultsAccess } from "./code-mode-results.js";
 import type {
   CodeModeConfig,
   CodeModeSettlementMode,
   PendingBridgeRequest,
   SettledBridgeRequest,
 } from "./code-mode-runtime.js";
-import {
-  createCodeModeSessionStoreAccess,
-  type CodeModeSessionStoreAccess,
-} from "./code-mode-session-store.js";
-import { recordCodeModeToolOutcome } from "./code-mode-tool-outcome.js";
+import { createCodeModeSessionStoreAccess } from "./code-mode-session-store.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
+const loadCodeModeBridge = createLazyRuntimeModule(() => import("./code-mode-bridge.js"));
+type RunBridgeRequest = typeof import("./code-mode-bridge.js").runBridgeRequest;
+
 export type CodeModeBridgeDispatchState = {
   started: boolean;
+  catalogCalls?: number;
+  workerId?: string;
 };
 
 export type PendingBridgeState = PendingBridgeRequest & {
+  startedAtMs: number;
+  liveness: DiagnosticToolExecutionLiveness;
   reply: CodeModeReplyLease;
   onSettlement?: () => void;
+  onDelivery?: (reply: SettledBridgeRequest) => void;
   settled?: boolean;
   settledSequence?: number;
   cancel?: () => void;
@@ -59,10 +74,9 @@ type CodeModeRunState = {
   continuation: CodeModeExecutorContinuation;
   pending: PendingBridgeState[];
   settlementMode: CodeModeSettlementMode;
-  // True only when every future bridge call is enforced read-only before execution.
-  replaySafe: boolean;
   output: CodeModeOutputState;
   expiresAt: number;
+  remainingRequiredBudgetMs?: number;
   agentWaitRetainUntil?: number;
   runtime: ToolSearchRuntime;
   catalogProjection: CodeModeCatalogProjection;
@@ -98,6 +112,7 @@ export function createCodeModeRunOwner(
   // for its final exec/wait result rather than stranding or replaying that work.
   const releaseRuntimeRefresh = captureAgentPluginRuntimeRefresh().hold();
   const runId = `cm_${randomUUID()}`;
+  const handoffRow: ToolTurnHandoffRow = {};
   const closed = new AbortController();
   // Observe approvals for the entire cell, including parked gaps.
   const approvalWait = observeAgentRunApprovalWait(ctx);
@@ -111,9 +126,11 @@ export function createCodeModeRunOwner(
     ? (ctx.catalogRef.onDispose ??= new Set<() => void>())
     : undefined;
   let releaseCall = () => {};
+  let registerAwaiting = captureDiagnosticToolExecutionAwaiting();
   let continuation: CodeModeExecutorContinuation | undefined;
   let closing: Promise<void> | undefined;
   const executions = new Set<Promise<CodeModeWorkerResult>>();
+  const trackExecution = createPendingPromiseTracker(executions);
   const disposals = new Map<CodeModeExecutorContinuation, Promise<void>>();
   const cleanupFailures = new Map<CodeModeExecutorContinuation, unknown>();
   const disposeContinuation = (value: CodeModeExecutorContinuation): Promise<void> => {
@@ -146,12 +163,7 @@ export function createCodeModeRunOwner(
       retired.push(disposeContinuation(next));
     }
     const results = await Promise.allSettled(retired);
-    const failures = results.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-    if (failures.length) {
-      throw new AggregateError(failures, "Code Mode continuation cleanup failed");
-    }
+    throwSettledAggregate(results, "Code Mode continuation cleanup failed");
   };
   const close = (reason?: unknown): Promise<void> => {
     if (closing) {
@@ -177,7 +189,11 @@ export function createCodeModeRunOwner(
       sessionStore?.close();
       const parked = activeRuns.get(runId);
       if (parked?.owner === owner) {
-        activeRuns.delete(runId);
+        // A handoff accepted between observers closes its worker and tools now,
+        // but its authenticated receipt still belongs to the next wait.
+        if (readToolTurnHandoff(reason)?.row !== handoffRow || resumingRunIds.has(runId)) {
+          activeRuns.delete(runId);
+        }
         cancelPendingBridgeStates(parked.pending);
       }
       scheduleActiveRunExpiry();
@@ -227,11 +243,22 @@ export function createCodeModeRunOwner(
       required = true;
     },
     runId,
+    handoffRow,
     signal,
     inbox,
     results: createCodeModeResultsAccess(ctx, config),
     sessionStore,
     close,
+    takeHandoff(toolCallId: string) {
+      const handoff = readToolTurnHandoff(signal.reason);
+      if (handoff?.row !== handoffRow) {
+        return undefined;
+      }
+      handoff.toolCallId = toolCallId;
+      activeRuns.delete(runId);
+      scheduleActiveRunExpiry();
+      return handoff;
+    },
     retainContinuation,
     runExecution(operation: () => Promise<CodeModeWorkerResult>): Promise<CodeModeWorkerResult> {
       const execution = Promise.resolve()
@@ -243,16 +270,18 @@ export function createCodeModeRunOwner(
           await retainContinuation(result.status === "waiting" ? result.continuation : undefined);
           return result;
         });
-      executions.add(execution);
-      void execution.then(
-        () => executions.delete(execution),
-        () => executions.delete(execution),
-      );
-      return execution;
+      return trackExecution(execution);
     },
     approvalWait,
+    get registerAwaiting() {
+      return registerAwaiting;
+    },
+    releaseCall() {
+      releaseCall();
+    },
     bindCall(callSignal?: AbortSignal): AbortSignal {
       releaseCall();
+      registerAwaiting = captureDiagnosticToolExecutionAwaiting();
       if (signal.aborted) {
         return signal;
       }
@@ -303,13 +332,13 @@ function scheduleActiveRunExpiry(): void {
         removeExpiredRuns();
         scheduleActiveRunExpiry();
       },
-      Math.max(1, nextExpiresAt - Date.now()),
+      Math.max(1, nextExpiresAt - performance.now()),
     ),
   );
-  activeRunExpiryTimer.unref?.();
+  activeRunExpiryTimer.unref();
 }
 
-export function removeExpiredRuns(now = Date.now()): void {
+export function removeExpiredRuns(now = Math.floor(performance.now())): void {
   for (const [runId, state] of activeRuns) {
     if (!isFutureDateTimestampMs(state.expiresAt, { nowMs: now })) {
       // Parked collectors extend idle TTL, bounded so a lost terminal event cannot pin all slots.
@@ -347,12 +376,7 @@ export async function disposeAllCodeModeRuns(): Promise<void> {
   resumingRunIds.clear();
   scheduleActiveRunExpiry();
   const results = await Promise.allSettled(closing);
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length) {
-    throw new AggregateError(failures, "Code Mode runs failed to close");
-  }
+  throwSettledAggregate(results, "Code Mode runs failed to close");
 }
 
 /** Abort each bridge call whose result has not already reached its guest. */
@@ -387,10 +411,10 @@ export function cancelPendingBridgeStatesById(
 
 /** Deliver bridge responses in actual settlement order, not request order. */
 export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]) {
-  const leases = pending
+  const settled = pending
     .filter((entry) => entry.settled)
-    .toSorted((left, right) => (left.settledSequence ?? 0) - (right.settledSequence ?? 0))
-    .map((entry) => entry.reply);
+    .toSorted((left, right) => (left.settledSequence ?? 0) - (right.settledSequence ?? 0));
+  const leases = settled.map((entry) => entry.reply);
   const requests: SettledBridgeRequest[] = [];
   const release = () => {
     for (const lease of leases) {
@@ -400,8 +424,11 @@ export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]
     requests.length = 0;
   };
   try {
-    for (const lease of leases) {
-      requests.push(lease.take());
+    for (const entry of settled) {
+      const reply = entry.reply.take();
+      requests.push(reply);
+      entry.onDelivery?.(reply);
+      entry.onDelivery = undefined;
     }
     return { requests, release };
   } catch (error) {
@@ -427,6 +454,7 @@ export function waitForPendingBridgeSettlement(
   pending: readonly PendingBridgeState[],
   settlementMode: CodeModeSettlementMode,
   signal?: AbortSignal,
+  registerAwaiting?: ReturnType<typeof captureDiagnosticToolExecutionAwaiting>,
 ): Promise<void> {
   const required = pendingBridgeStatesForSettlement(pending, settlementMode);
   const outstanding = required.filter((entry) => !entry.settled);
@@ -442,7 +470,20 @@ export function waitForPendingBridgeSettlement(
   // A cell serializes guest frontiers and rejects concurrent waits. Retain only
   // its current observer: Promise.race retains a reaction per losing frontier.
   return new Promise<void>((resolve) => {
+    const releaseAwaiting = registerAwaiting?.(() => {
+      const now = Date.now();
+      return outstanding
+        .filter((entry) => !entry.settled)
+        .slice(0, 3)
+        .map((entry) => ({
+          kind: "bridge" as const,
+          method: entry.method,
+          deadlineAtMs: entry.liveness.deadlineAtMs ?? null,
+          elapsedMs: Math.max(0, now - entry.startedAtMs),
+        }));
+    });
     const finish = () => {
+      releaseAwaiting?.();
       for (const entry of outstanding) {
         entry.onSettlement = undefined;
       }
@@ -461,11 +502,17 @@ export function waitForPendingBridgeSettlement(
   });
 }
 
+export function hasAvailableCodeModeRunSlot(): boolean {
+  removeExpiredRuns();
+  return activeRuns.size + activeRunReservations < MAX_ACTIVE_CODE_MODE_RUNS;
+}
+
 export function reserveActiveRunSlot(ownedRunId?: string): () => void {
   if (ownedRunId === undefined) {
-    removeExpiredRuns();
-    if (activeRuns.size + activeRunReservations >= MAX_ACTIVE_CODE_MODE_RUNS) {
-      throw new ToolInputError("too many suspended code mode runs.");
+    if (!hasAvailableCodeModeRunSlot()) {
+      throw new ToolInputError(
+        "too many suspended code mode runs. Resume an existing run with wait, or use exec with awaitResults:true to collect an existing tool result without suspending. Do not repeat already-dispatched work.",
+      );
     }
   } else {
     const state = activeRuns.get(ownedRunId);
@@ -488,71 +535,17 @@ export function reserveActiveRunSlot(ownedRunId?: string): () => void {
   };
 }
 
-export function pendingBridgeRequestsReplaySafe(
-  pending: readonly PendingBridgeRequest[],
-  runtime: ToolSearchRuntime,
-  catalogProjection: CodeModeCatalogProjection,
-): boolean {
-  return pending.every((request) =>
-    isPendingBridgeRequestReplaySafe(request, runtime, catalogProjection),
-  );
-}
-
-function isPendingBridgeRequestReplaySafe(
-  request: PendingBridgeRequest,
-  runtime: ToolSearchRuntime,
-  catalogProjection: CodeModeCatalogProjection,
-): boolean {
-  if (
-    request.method === "search" ||
-    request.method === "describe" ||
-    request.method === "yield" ||
-    request.method === "agentSpawn" ||
-    request.method === "agentWait" ||
-    request.method === "skillsList" ||
-    request.method === "skillsSearch" ||
-    request.method === "skillsRead" ||
-    request.method === "sleep"
-  ) {
-    return true;
-  }
-  if (request.method === "nodes") {
-    return request.args[0] === "list" || request.args[0] === "get";
-  }
-  // Saved references are transient, and deletion cannot be replayed safely.
-  // Result operations intentionally stay outside restart-safe execution.
-  if (request.method !== "callValue") {
-    return false;
-  }
-  const callableName = Array.isArray(request.args) ? request.args[0] : undefined;
-  if (typeof callableName !== "string") {
-    return false;
-  }
-  const binding = catalogProjection.byCallableName.get(callableName);
-  return binding ? runtime.isReplaySafeExactId(binding.id) : false;
-}
-
 export function createPendingBridgeStates(
   pendingRequests: PendingBridgeRequest[],
-  params: {
-    config: CodeModeConfig;
+  params: Omit<Parameters<RunBridgeRequest>[0], "request" | "reply" | "signal"> & {
     inbox: CodeModeProgramDataInbox;
-    results: CodeModeResultsAccess;
-    sessionStore?: CodeModeSessionStoreAccess;
-    runtime: ToolSearchRuntime;
-    catalogProjection: CodeModeCatalogProjection;
-    namespaceRuntime: CodeModeNamespaceRuntime;
-    parentToolCallId: string;
-    codeModeRunId: string;
-    remainingMs: number;
-    completionRequired?: boolean;
     activeRunId?: string;
-    ctx: ToolSearchToolContext;
     signal: AbortSignal;
-    onUpdate?: AgentToolUpdateCallback;
     bridgeDispatch: CodeModeBridgeDispatchState;
   },
 ): PendingBridgeState[] {
+  const deadline = performance.now() + params.remainingMs;
+  const recordSearchDiscovery = params.ctx.catalogRef?.recordSearchDiscovery;
   // Pending siblings retain dispatch context, never the original request batch.
   return pendingRequests.map((request) => {
     // Bridge calls start while the guest is parked. The wait tool delivers
@@ -570,10 +563,20 @@ export function createPendingBridgeStates(
     if (params.signal.aborted) {
       onAbort();
     }
+    if (params.bridgeDispatch.catalogCalls !== undefined) {
+      // Each of these dispatches is owned by exactly one nested tool lifecycle.
+      if (["callValue", "skillsRead", "skillsSearch"].includes(request.method)) {
+        params.bridgeDispatch.catalogCalls++;
+      } else {
+        params.bridgeDispatch.catalogCalls = undefined;
+      }
+    }
     if (request.method !== "sleep") {
       params.bridgeDispatch.started = true;
     }
-    const bridgeCall = runBridgeRequest({
+    const bridgeParams = {
+      activeRunId: params.activeRunId,
+      workerId: params.bridgeDispatch.workerId,
       runtime: params.runtime,
       results: params.results,
       sessionStore: params.sessionStore,
@@ -582,26 +585,70 @@ export function createPendingBridgeStates(
       parentToolCallId: params.parentToolCallId,
       codeModeRunId: params.codeModeRunId,
       reply,
-      remainingMs: Math.max(1, params.remainingMs),
       completionRequired: params.completionRequired,
       ctx: params.ctx,
       request,
       signal,
       onUpdate: params.onUpdate,
+      onDeadline: (deadlineAtMs: number) =>
+        liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
+    };
+    // Observe nested execution deadlines without publishing a new watchdog allowance.
+    const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
+      state.liveness = view;
     });
+    const bridgeCall = liveness.run(() =>
+      loadCodeModeBridge().then(({ runBridgeRequest }) => {
+        // Cold loading consumes the existing call budget rather than extending it.
+        const remainingMs = deadline - performance.now();
+        if (remainingMs <= 0) {
+          throw new Error("interrupted");
+        }
+        return runBridgeRequest({ ...bridgeParams, remainingMs });
+      }),
+    );
     const completion = raceWithAbortSignal(bridgeCall, signal).catch(() => {
       // Canceled leases are fenced; this cannot retain an arbitrary abort reason.
       reply.settle(false, BRIDGE_CLOSED_MESSAGE);
     });
     const state: PendingBridgeState = {
       ...request,
+      startedAtMs: Date.now(),
+      liveness: liveness.view,
       reply,
+      onDelivery:
+        request.method === "search" && recordSearchDiscovery
+          ? (delivered) => {
+              if (!delivered.ok) {
+                return;
+              }
+              try {
+                const result: unknown = JSON.parse(delivered.json);
+                if (!Array.isArray(result)) {
+                  return;
+                }
+                recordSearchDiscovery({
+                  parentToolCallId: params.parentToolCallId,
+                  toolIds: result.flatMap((name) => {
+                    const binding =
+                      typeof name === "string"
+                        ? params.catalogProjection.byCallableName.get(name)
+                        : undefined;
+                    return binding ? [binding.id] : [];
+                  }),
+                });
+              } catch {
+                log.debug("Code Mode search evidence could not be recorded.");
+              }
+            }
+          : undefined,
       cancel: () => {
         reply.cancel();
         abortController.abort(new Error(BRIDGE_CLOSED_MESSAGE));
       },
     };
     void completion.then(() => {
+      liveness.close();
       params.signal.removeEventListener("abort", onAbort);
       state.settledSequence = ++nextPendingBridgeSettlementSequence;
       state.settled = true;
@@ -612,7 +659,7 @@ export function createPendingBridgeStates(
         const active = activeRuns.get(params.activeRunId);
         if (active?.pending.includes(state)) {
           const renewed = resolveExpiresAtMsFromDurationSeconds(active.config.snapshotTtlSeconds, {
-            nowMs: Date.now(),
+            nowMs: Math.floor(performance.now()),
           });
           if (renewed !== undefined) {
             active.expiresAt = renewed;
@@ -629,16 +676,17 @@ export function createPendingBridgeStates(
 
 export function storeSuspendedRun(
   params: Omit<CodeModeRunState, "runId" | "expiresAt" | "agentWaitRetainUntil">,
+  remainingRequiredBudgetMs?: number,
 ) {
   const runId = params.owner.runId;
-  if (params.owner.completionRequired) {
+  if (params.owner.completionRequired && remainingRequiredBudgetMs === undefined) {
     throw new ToolInputError("Required Code Mode work cannot publish an unfinished continuation.");
   }
   if (params.owner.signal.aborted) {
     cancelPendingBridgeStates(params.pending);
     return codeModeAbortedResult(params);
   }
-  const now = Date.now();
+  const now = Math.floor(performance.now());
   const expiresAt = resolveExpiresAtMsFromDurationSeconds(params.config.snapshotTtlSeconds, {
     nowMs: now,
   });
@@ -654,15 +702,22 @@ export function storeSuspendedRun(
         { nowMs: now },
       )
     : undefined;
-  const state: CodeModeRunState = { ...params, runId, expiresAt, agentWaitRetainUntil };
+  const state: CodeModeRunState = {
+    ...params,
+    runId,
+    expiresAt,
+    agentWaitRetainUntil,
+    remainingRequiredBudgetMs,
+  };
   const result = params.output.takeResult(
     {
       status: "waiting" as const,
       runId,
-      reason: codeModeWaitingReason(params.pending),
+      reason:
+        remainingRequiredBudgetMs === undefined
+          ? codeModeWaitingReason(params.pending)
+          : "steering",
       pendingToolCalls: pendingToolCalls(params.pending),
-      replaySafe: params.replaySafe,
-      telemetry: telemetry(params.runtime),
     },
     {},
     params.runtime.hasNetworkContent(),
@@ -670,13 +725,15 @@ export function storeSuspendedRun(
   // A result that cannot expose its continuation must not leave an unreachable parked cell.
   activeRuns.set(runId, state);
   scheduleActiveRunExpiry();
-  return recordCodeModeToolOutcome(result, result, params.pending);
+  // Successful observers can close before the next wait. Parked work remains
+  // owned by the parent run, catalog and expiry, not that completed call.
+  params.owner.releaseCall();
+  return result;
 }
 
 export function codeModeAbortedResult(params: {
   bridgeDispatch: CodeModeBridgeDispatchState;
   output: CodeModeOutputState;
-  replaySafe: boolean;
   runtime: ToolSearchRuntime;
 }) {
   return params.output.takeResult(
@@ -685,8 +742,6 @@ export function codeModeAbortedResult(params: {
       code: "aborted" as const,
       failurePhase: params.bridgeDispatch.started ? ("bridge" as const) : ("host" as const),
       bridgeDispatchStarted: params.bridgeDispatch.started,
-      replaySafe: params.replaySafe,
-      telemetry: telemetry(params.runtime),
     },
     { error: "code mode execution aborted" },
     params.runtime.hasNetworkContent(),

@@ -1,15 +1,13 @@
+import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveEffectiveAgentSkillsLimits } from "../discovery/agent-filter.js";
-import { isSkillPromptVisible } from "../discovery/skill-index.js";
-import { resolveSkillFileHost } from "../skill-file-host.js";
+import { projectSkillSnapshot } from "../runtime/refresh.js";
+import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEligibilityContext, SkillEntry, SkillSnapshot } from "../types.js";
 import { WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION } from "../types.js";
 import { hasUnavailableSkillSecretOwners, isSkillSecretOwnerUnavailable } from "./config.js";
-import { resolveSkillKey } from "./frontmatter.js";
-import { compactSkillsPromptForContext, escapeSkillXml } from "./skill-contract.js";
-import { compactPromptSkills } from "./skill-paths.js";
-import { prepareSkillsForPrompt } from "./skill-prompt-limits.js";
+import { compactSkillsPromptForContext } from "./skill-contract.js";
+import { mapSkillsPromptCatalog } from "./skill-prompt-catalog.js";
 import { resolveWorkspaceSkillPromptEntries } from "./workspace-skill-loader.js";
 
 const skillsLogger = createSubsystemLogger("skills");
@@ -25,43 +23,40 @@ export async function buildSkillSnapshot(
   opts?: WorkspaceSkillBuildOptions & { snapshotVersion?: number },
 ): Promise<SkillSnapshot> {
   const { eligible, skillFilter } = await resolveWorkspaceSkillPromptEntries(workspaceDir, opts);
-  const promptEntries = eligible.filter(isSkillPromptVisible);
-  const remoteNote = opts?.eligibility?.remote?.note?.trim();
-  const resolvedSkills = promptEntries.map((entry) => entry.skill);
-  const limits = opts?.config?.skills?.limits;
-  const agentLimits = resolveEffectiveAgentSkillsLimits(opts?.config, opts?.agentId);
-  const prepared = prepareSkillsForPrompt({
-    skills: compactPromptSkills(resolvedSkills, {
-      config: opts?.config,
-      agentId: opts?.agentId,
-    }),
-    maxSkillsInPrompt: limits?.maxSkillsInPrompt,
-    maxSkillsPromptChars: agentLimits?.maxSkillsPromptChars ?? limits?.maxSkillsPromptChars,
-    remoteNote,
-    preserveOrder: opts?.preserveEntryOrder,
+  const agent =
+    opts?.config && opts.agentId ? resolveAgentEntry(opts.config, opts.agentId) : undefined;
+  const snapshot = await projectSkillSnapshot({
+    workspaceDir,
+    eligible,
+    skillFilter,
+    // Eligibility is already selected. Rendering needs no channel, provider, or plugin config.
+    config: opts?.config
+      ? {
+          skills: { limits: opts.config.skills?.limits },
+          ...(agent
+            ? {
+                agents: {
+                  entries: {
+                    [agent.id]: { agentDir: agent.agentDir, skillsLimits: agent.skillsLimits },
+                  },
+                },
+              }
+            : {}),
+        }
+      : undefined,
+    agentId: opts?.agentId,
+    skillOverrides: opts?.skillOverrides,
+    eligibility: opts?.eligibility
+      ? {
+          nodeSkills: opts.eligibility.nodeSkills,
+          remote: opts.eligibility.remote ? { note: opts.eligibility.remote.note } : undefined,
+        }
+      : undefined,
+    preserveEntryOrder: opts?.preserveEntryOrder,
+    snapshotVersion: opts?.snapshotVersion,
   });
-  const byName = new Map(resolvedSkills.map((skill) => [skill.name, skill]));
-  return {
-    prompt: prepared.prompt,
-    skills: eligible.map((entry) => ({
-      name: entry.skill.name,
-      source: { filePath: entry.skill.filePath, fileHost: resolveSkillFileHost(entry.skill) },
-      gatewayFilePath:
-        resolveSkillFileHost(entry.skill) === "gateway" ? entry.skill.filePath : undefined,
-      skillKey: resolveSkillKey(entry.skill, entry),
-      primaryEnv: entry.metadata?.primaryEnv,
-      requiredEnv: entry.metadata?.requires?.env?.slice(),
-    })),
-    ...(skillFilter === undefined ? {} : { skillFilter }),
-    ...(opts?.skillOverrides ? { skillOverrides: opts.skillOverrides } : {}),
-    ...(opts?.eligibility?.nodeSkills
-      ? { nodeSkillsEligibility: opts.eligibility.nodeSkills }
-      : {}),
-    resolvedSkills: prepared.skills.map((skill) => byName.get(skill.name)!),
-    discoverySkills: resolvedSkills,
-    version: opts?.snapshotVersion,
-    promptFormatVersion: WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION,
-  };
+  opts?.assertCurrent?.();
+  return snapshot;
 }
 
 type ResolveSkillsPromptParams = {
@@ -85,12 +80,8 @@ async function buildSkillsPromptFromEntries(
     return "";
   }
   const { prompt } = await buildSkillSnapshot(params.workspaceDir, {
+    ...params,
     entries,
-    config: params.config,
-    agentId: params.agentId,
-    eligibility: params.eligibility,
-    preserveEntryOrder: params.preserveEntryOrder,
-    assertCurrent: params.assertCurrent,
   });
   return prompt.trim() ? prompt : "";
 }
@@ -105,7 +96,7 @@ async function rebuildAfterUnsafeSnapshot(
   );
   const sourceEntries = params.entries ?? (await params.loadEntries?.());
   const entries = sourceEntries?.filter(
-    (entry) => !isSkillSecretOwnerUnavailable(resolveSkillKey(entry.skill, entry)),
+    (entry) => !isSkillSecretOwnerUnavailable(resolveSkillKey(entry)),
   );
   return buildSkillsPromptFromEntries(params, entries);
 }
@@ -138,46 +129,15 @@ async function resolveSkillsPromptCatalog(params: ResolveSkillsPromptParams): Pr
         .filter(
           (skill) => skill.skillKey !== undefined && isSkillSecretOwnerUnavailable(skill.skillKey),
         )
-        .map((skill) => escapeSkillXml(skill.name)),
+        .map((skill) => skill.name),
     );
     if (unavailableNames.size === 0) {
       return snapshotPrompt;
     }
-    const catalogOpen = "<available_skills>";
-    const catalogClose = "</available_skills>";
-    const catalogStart = snapshotPrompt.indexOf(catalogOpen);
-    const catalogEnd = snapshotPrompt.indexOf(catalogClose, catalogStart + catalogOpen.length);
-    if (
-      catalogStart < 0 ||
-      catalogEnd < 0 ||
-      snapshotPrompt.includes(catalogOpen, catalogStart + catalogOpen.length) ||
-      snapshotPrompt.includes(catalogClose, catalogEnd + catalogClose.length)
-    ) {
-      return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-    }
-    const bodyStart = catalogStart + catalogOpen.length;
-    const catalogBody = snapshotPrompt.slice(bodyStart, catalogEnd);
-    const blockPattern = /\n[ ]{2}<skill>\n[\s\S]*?\n[ ]{2}<\/skill>/g;
-    let cursor = 0;
-    let filteredBody = "";
-    for (const match of catalogBody.matchAll(blockPattern)) {
-      const gap = catalogBody.slice(cursor, match.index);
-      const block = match[0];
-      const name = /^[ ]{4}<name>(.*)<\/name>$/m.exec(block)?.[1];
-      if (gap.trim() || !name) {
-        return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-      }
-      filteredBody += gap;
-      if (!unavailableNames.has(name)) {
-        filteredBody += block;
-      }
-      cursor = (match.index ?? 0) + block.length;
-    }
-    const tail = catalogBody.slice(cursor);
-    if (tail.trim()) {
-      return rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
-    }
-    return `${snapshotPrompt.slice(0, bodyStart)}${filteredBody}${tail}${snapshotPrompt.slice(catalogEnd)}`.trim();
+    const filtered = mapSkillsPromptCatalog(snapshotPrompt, (name) =>
+      unavailableNames.has(name) ? null : undefined,
+    );
+    return filtered?.trim() ?? rebuildAfterUnsafeSnapshot(params, "invalid-catalog-structure");
   }
   return buildSkillsPromptFromEntries(params, params.entries);
 }

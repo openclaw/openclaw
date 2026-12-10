@@ -1,12 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import {
   handleAbortChat,
   hasAbortableSessionRun,
@@ -23,7 +26,7 @@ function makeSessionsResult(rows: (Pick<GatewaySessionRow, "key"> & Partial<Gate
 }
 
 describe("hasAbortableSessionRun", () => {
-  it("reads the target once and visits each row once per abortability check", () => {
+  it("only resolves keys for rows with abortable work", () => {
     const target = vi.fn(() => "Agent:Main:Target");
     const keys = ["agent:main:other", "agent:main:target"].map((key) => vi.fn(() => key));
     const host = {
@@ -46,7 +49,10 @@ describe("hasAbortableSessionRun", () => {
       expect(hasAbortableSessionRun(host)).toBe(true);
     }
     expect(target).toHaveBeenCalledTimes(3);
-    keys.forEach((key) => expect(key).toHaveBeenCalledTimes(3));
+    expect(keys[0]).not.toHaveBeenCalled();
+    expect(keys[1]).toHaveBeenCalledTimes(3);
+    expect(hasDirectSessionRun(host)).toBe(false);
+    expect(keys[1]).toHaveBeenCalledTimes(3);
   });
 
   it("recognizes the canonical main row while chat uses its main alias", () => {
@@ -71,14 +77,14 @@ function makeAbortHost(over: Partial<AbortHost> = {}): AbortHost {
     connected: true,
     sessionKey: "agent:main",
     chatRunId: null,
+    chatStreamSegments: [],
+    chatToolMessages: [],
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
     chatLoading: false,
     chatMessage: "",
     chatMessages: [],
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     hello: sessionMutationGatewayHello(),
     ...over,
   };
@@ -100,70 +106,26 @@ describe("handleAbortChat", () => {
     expect(hasAbortableSessionRun(host)).toBe(true);
     await handleAbortChat(host, { preserveDraft: false });
     expect(request).toHaveBeenCalledWith("sessions.abort", {
+      userInitiated: true,
       key: "agent:main",
-      clearQueued: true,
     });
     expect(host.chatMessage).toBe("");
     expect(host.chatMentions).toEqual([]);
     expect(host.chatReplyTarget).toBeNull();
   });
 
-  it.each([false, true])(
-    "keeps a replayed warning with its terminal run (replacement pending: %s)",
-    async (replacementPending) => {
-      const response = createDeferred<unknown>();
-      const host = makeAbortHost({
-        client: createTestGatewayClient(vi.fn(() => response.promise)),
-        connected: false,
-        chatRunId: "stopped-run",
-        requestUpdate: vi.fn(),
-      });
-      await handleAbortChat(host, { preserveDraft: true });
-      host.connected = true;
-      const stopped = replayPendingChatAbort(host);
-      reconcileChatRunLifecycle(host, {
-        outcome: "interrupted",
-        runId: "stopped-run",
-        clearLocalRun: true,
-        armLocalTerminalReconcile: true,
-        publishRunStatus: false,
-      });
-      if (replacementPending) {
-        host.chatQueue = [
-          {
-            id: "replacement",
-            text: "Next turn",
-            createdAt: 0,
-            sendState: "sending",
-            sendRunId: "replacement-run",
-          },
-        ];
-      }
-      vi.mocked(host.requestUpdate!).mockClear();
-      const warning = "The stopped reply could not be saved to history.";
-      response.resolve({ aborted: true, warning });
-      await stopped;
-      expect(host.chatRunError?.summary).toBe(replacementPending ? undefined : warning);
-      expect(host.requestUpdate).toHaveBeenCalledTimes(replacementPending ? 0 : 1);
-    },
-  );
-
-  it("refreshes an exact session Stop when no active run remains", async () => {
-    const request = vi.fn(async () => ({
-      ok: true,
-      abortedRunId: null,
-      status: "no-active-run",
-    }));
+  it("refreshes an exact Stop when no active run remains", async () => {
+    const request = vi.fn(async () => ({ ok: true, aborted: false, runIds: [] }));
     const refreshCurrentChat = vi.fn(async () => {});
     const host = makeAbortHost({
       client: createTestGatewayClient(request),
       chatRunId: "run-embedded-finished",
-      chatRunSessionAbortable: true,
       refreshCurrentChat,
     });
     await handleAbortChat(host, { preserveDraft: true });
-    expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
-      key: "agent:main",
+    expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+      userInitiated: true,
+      sessionKey: "agent:main",
       runId: "run-embedded-finished",
     });
     expect(refreshCurrentChat).toHaveBeenCalledOnce();
@@ -216,6 +178,7 @@ describe("handleAbortChat", () => {
           operation = handleAbortChat(host, { preserveDraft: true });
         }
         expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+          userInitiated: true,
           sessionKey: "main",
           ...(mainSessionKey === "global" ? { agentId: "work" } : {}),
           runId: "finished-run",
@@ -258,6 +221,7 @@ describe("handleAbortChat", () => {
     });
     const stopped = handleAbortChat(host, { preserveDraft: true });
     expect(request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+      userInitiated: true,
       key: "global",
       agentId: "main",
     });
@@ -285,7 +249,7 @@ describe("handleAbortChat", () => {
     expect(hasAbortableSessionRun(host)).toBe(true);
     await handleAbortChat(host, { preserveDraft: true });
 
-    expect(host.chatError).toBe("Not connected. Try again after reconnecting.");
+    expect(host.chatError).toBe("Reconnect to try again.");
     expect(host.lastError).toBe(host.chatError);
     expect(host.chatMessage).toBe("keep this draft");
     expect(host.pendingAbort).toBeUndefined();
@@ -305,12 +269,7 @@ describe("replayPendingChatAbort", () => {
       chatRunId: "run-main",
       chatError: "Current scope warning",
       lastError: "Current scope warning",
-      hello: {
-        type: "hello-ok",
-        protocol: 4,
-        auth: { role: "operator", scopes: ["operator.read"] },
-        features: { methods: ["chat.abort"] },
-      },
+      hello: gatewayHelloForMethods(["chat.abort"], ["operator.read"]),
       pendingAbort: {
         sourceClient: client,
         recoveryScope: client.recoveryScope,
@@ -323,7 +282,7 @@ describe("replayPendingChatAbort", () => {
     await expect(replayPendingChatAbort(host)).resolves.toBe(false);
     expect(request).not.toHaveBeenCalled();
     expect(host.pendingAbort).toBeNull();
-    expect(host.chatError).toContain("operator.sessions.write");
+    expect(host.chatError).toBe("You don’t have permission to do this.");
     expect(host.lastError).toBe(host.chatError);
   });
 
@@ -375,6 +334,7 @@ describe("abort rejection publication ownership", () => {
       try {
         expect(host.pendingAbort).toBeNull();
         expect(request).toHaveBeenCalledExactlyOnceWith("chat.abort", {
+          userInitiated: true,
           sessionKey: "global",
           agentId: "main",
           runId: "original-run",
@@ -439,6 +399,7 @@ it.each([false, true])(
     await operation;
     expect(request).toHaveBeenCalledOnce();
     expect(request).toHaveBeenCalledWith("chat.abort", {
+      userInitiated: true,
       sessionKey: "agent:main:main",
       runId: "run-1",
     });

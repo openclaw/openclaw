@@ -85,7 +85,7 @@ function buildGenericNativeExecApprovalFallbackText(params?: {
 }): string {
   const clients = formatHumanList(listNativeExecApprovalClientLabels(params));
   let manualRecovery =
-    "Print the Control UI URL with `openclaw dashboard --no-open`, open it in a browser, then use the approval inbox.";
+    "Print the web app URL with `openclaw dashboard --no-open`, open it in a browser, then use the approval inbox.";
   if (params?.host === "node") {
     const nodeId = normalizeOptionalString(params.nodeId) ?? "<id|name|ip>";
     manualRecovery += ` Inspect the node's effective exec policy with \`openclaw approvals get --node ${nodeId}\`.`;
@@ -400,6 +400,13 @@ export function buildExecApprovalUnavailableReplyPayload(
     };
   }
 
+  const fallbackText = (extra?: { excludeChannel: string | undefined }) =>
+    buildGenericNativeExecApprovalFallbackText({
+      ...extra,
+      host: params.host,
+      nodeId: params.nodeId,
+    });
+
   if (params.reason === "initiating-platform-disabled") {
     lines.push(
       `Exec approval is required, but native chat exec approvals are not configured on ${params.channelLabel ?? "this platform"}.`,
@@ -416,33 +423,19 @@ export function buildExecApprovalUnavailableReplyPayload(
     if (setupText) {
       lines.push(setupText);
     } else {
-      lines.push(
-        buildGenericNativeExecApprovalFallbackText({
-          host: params.host,
-          nodeId: params.nodeId,
-        }),
-      );
+      lines.push(fallbackText());
     }
   } else if (params.reason === "initiating-platform-unsupported") {
     lines.push(
       `Exec approval is required, but ${params.channelLabel ?? "this platform"} does not support chat exec approvals.`,
     );
-    lines.push(
-      buildGenericNativeExecApprovalFallbackText({
-        excludeChannel: params.channel,
-        host: params.host,
-        nodeId: params.nodeId,
-      }),
-    );
+    lines.push(fallbackText({ excludeChannel: params.channel }));
   } else {
     lines.push(
       "Exec approval is required, but no interactive approval client is currently available.",
     );
     lines.push(
-      `${buildGenericNativeExecApprovalFallbackText({
-        host: params.host,
-        nodeId: params.nodeId,
-      })} Then retry the command. You can usually leave execApprovals.approvers unset when owner config already identifies the approvers.`,
+      `${fallbackText()} Then retry the command. You can usually leave execApprovals.approvers unset when owner config already identifies the approvers.`,
     );
   }
 
