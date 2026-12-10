@@ -68,7 +68,7 @@ describe("mailbox reader callbacks", () => {
         baseUrl: "https://discovery.example.test",
         signer: await generateEd25519Signer(),
         fetchImpl: async (input) => {
-          const url = new URL(String(input));
+          const url = new URL(input instanceof Request ? input.url : input);
           if (url.pathname.endsWith("/ack")) {
             ack.resolve(url.searchParams);
             return new Response(null, { status: 204 });
