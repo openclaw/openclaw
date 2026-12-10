@@ -171,7 +171,7 @@ export function hasLlamaCppDraftOverride(
     if (name === "*" || own) {
       const marked = own && section.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER);
       for (const [, key = "", , value = ""] of section.matchAll(PRESET_SETTING_PATTERN)) {
-        if (!marked || !isManagedDraftSetting(key, value)) {
+        if (!marked || !isManagedDraftSetting(section, key, value)) {
           keys.add(PRESET_KEY_ALIASES[key] ?? key);
         }
       }
@@ -208,14 +208,17 @@ function resolveModelSectionName(sections: Map<string, string>, id: string): str
   );
 }
 
-function isManagedDraftSetting(key: string, value: string): boolean {
-  const setting = key === "spec-draft-model" ? path.basename(value.trim()) : value.trim();
+function isManagedDraftSetting(section: string, key: string, value: string): boolean {
+  const model = [...section.matchAll(PRESET_SETTING_PATTERN)]
+    .find(([, name]) => name === "model")?.[3]
+    ?.trim();
+  const setting = key === "spec-draft-model" ? path.resolve(value.trim()) : value.trim();
   return LLAMA_CPP_MODEL_RECIPES.some(
     ({ draft }) =>
       draft &&
       Object.entries({
         "spec-type": draft.type,
-        "spec-draft-model": draft.artifact.fileName,
+        "spec-draft-model": model && path.resolve(path.dirname(model), draft.artifact.fileName),
         "spec-draft-n-max": String(draft.maxTokens),
         "spec-draft-ngl": "99",
         "n-gpu-layers": "all",
@@ -227,7 +230,7 @@ function removeManagedDraft(section: string): string {
   return section
     .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
     .replace(PRESET_SETTING_PATTERN, (line, key: string, _separator: string, value: string) =>
-      isManagedDraftSetting(key, value) ? "" : line,
+      isManagedDraftSetting(section, key, value) ? "" : line,
     );
 }
 

@@ -485,16 +485,16 @@ async function updatePreset(
     if (chatModel.mode !== "configure" || !hasManagedLlamaCppDraft(next, chatModel.id)) {
       return updated;
     }
-    updated.disableDraft = async () => {
-      if (!(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))) {
-        return false;
-      }
-      return runPresetTransition(async () => {
+    updated.disableDraft = () =>
+      runPresetTransition(async () => {
         const changed = removeManagedLlamaCppDraft(
           await fsp.readFile(presetPath, "utf8"),
           chatModel.id,
         );
         if (changed === undefined) {
+          return true;
+        }
+        if (!(await hasLlamaServerModelLoadFailed(reconcileOrigin, chatModel.id, params.signal))) {
           return false;
         }
         await writePreset(presetPath, changed);
@@ -506,7 +506,6 @@ async function updatePreset(
         );
         return true;
       });
-    };
     return updated;
   });
 }

@@ -383,11 +383,11 @@ describe("llama.cpp provider plugin", () => {
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
 
-  it.each(["target loads", "target also fails", "other model failed"])(
+  it.each(["target loads", "target also fails", "other model failed", "two requests at once"])(
     "turns a managed draft off for good after it fails to load: %s",
     async (scenario) => {
       const loadFailed = scenario !== "other model failed";
-      const targetLoads = scenario === "target loads";
+      const targetLoads = scenario === "target loads" || scenario === "two requests at once";
       const { config, model, providerConfig } = fixture;
       const root = tempDirs.make("llama-draft-load-");
       const target = path.join(root, "target.gguf");
@@ -398,7 +398,7 @@ describe("llama.cpp provider plugin", () => {
       await fs.writeFile(companion, "GGUF");
       await fs.writeFile(
         preset,
-        `version = 1\n[${model.id}]\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
+        `version = 1\n[${model.id}]\nmodel = ${target}\n; OpenClaw managed draft companion\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
       );
       model.params = { modelPath: target, contextSize: 4096 };
       providerConfig.params = { modelCacheDir: root };
@@ -447,6 +447,13 @@ describe("llama.cpp provider plugin", () => {
         },
         async (origin) => {
           providerConfig.baseUrl = `${origin}/v1`;
+          if (scenario === "two requests at once") {
+            const replies = await Promise.all(
+              [0, 1].map(async () => (await wrapped(model, { messages: [] }, {})).result()),
+            );
+            expect(replies.map((reply) => reply.stopReason)).toEqual(["stop", "stop"]);
+            return;
+          }
           for (const expected of loadFailed ? [[true, false], [false]] : [[true]]) {
             attempts.length = 0;
             const reply = await (await wrapped(model, { messages: [] }, {})).result();
