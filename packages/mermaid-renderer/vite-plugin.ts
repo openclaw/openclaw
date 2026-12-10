@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
@@ -5,6 +6,7 @@ import { build } from "vite";
 
 const PELE_SCRIPT_URL_SUFFIX = "/mermaid-renderer/src/pele-script-url.ts";
 const DEV_PELE_SCRIPT_PATH = "/@openclaw/pele.min.js";
+const RENDERER_MODULE_SUFFIX = "/mermaid-renderer/src/renderer.ts";
 
 function resolvePeleScriptEntry(): string {
   return fileURLToPath(new URL("./src/pele.min.ts", import.meta.url));
@@ -40,15 +42,16 @@ async function buildDevPeleScript(): Promise<string> {
 export function peleClassicBundlePlugin(): Plugin {
   let command: "build" | "serve";
   let devScript: Promise<string> | undefined;
-  let emitBrowserNotices = false;
+  let appBuild = false;
   return {
     name: "openclaw-pele-classic-bundle",
     enforce: "pre",
     configResolved(config) {
       command = config.command;
       // Native builds copy this same canonical notice into their offline document.
-      // Worker/lib builds emit only the classic script, not another notice copy.
-      emitBrowserNotices = command === "build" && !config.isWorker && !config.build.lib;
+      // Worker/lib builds emit only the classic script, not another notice copy,
+      // and load it by URL rather than inline.
+      appBuild = command === "build" && !config.isWorker && !config.build.lib;
     },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
@@ -67,8 +70,39 @@ export function peleClassicBundlePlugin(): Plugin {
           .catch(next);
       });
     },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { bundle }) {
+        if (!appBuild || !bundle) {
+          return html;
+        }
+        const scripts = Object.values(bundle).flatMap((chunk) =>
+          chunk.type === "chunk" &&
+          chunk.moduleIds.some((id) => id.replaceAll("\\", "/").endsWith(RENDERER_MODULE_SUFFIX))
+            ? [...(chunk.viteMetadata?.importedAssets ?? [])].filter((file) => file.endsWith(".js"))
+            : [],
+        );
+        const hashes = scripts.map((file) => {
+          const asset = bundle[file];
+          if (asset?.type !== "asset") {
+            throw new Error(`Mermaid renderer script ${file} was not emitted.`);
+          }
+          return `sha256-${createHash("sha256").update(asset.source).digest("base64")}`;
+        });
+        if (hashes.length !== 2) {
+          throw new Error(`Expected two Mermaid renderer scripts, found ${hashes.length}.`);
+        }
+        return [
+          {
+            tag: "meta",
+            attrs: { name: "openclaw-sandbox-script-hashes", content: hashes.join(" ") },
+            injectTo: "head",
+          },
+        ];
+      },
+    },
     async generateBundle() {
-      if (emitBrowserNotices) {
+      if (appBuild) {
         this.emitFile({
           type: "asset",
           fileName: "diagram-NOTICE.txt",
