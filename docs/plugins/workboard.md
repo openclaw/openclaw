@@ -304,7 +304,10 @@ columns, rules, scope, or pins using these tools:
 
 These three tools are available to every agent once the plugin is enabled; unlike
 the card tools they need no `tools.allow` entry, so the Board agent works out of
-the box. Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
+the box. Read and move follow the calling agent's [session-tool visibility](/concepts/session-tool),
+including `tools.sessions.visibility` and `tools.agentToAgent`. Sessions outside
+that scope cannot be read or pinned, including by the Board agent.
+Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
 context to the conversation, but plugin tools do not receive that context as a
 structured argument. With several Sessions boards, the agent must pass the board
 id from that context or from `workboard_boards`.

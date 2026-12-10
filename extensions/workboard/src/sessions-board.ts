@@ -13,11 +13,13 @@ import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 import {
+  filterReadableSessionFacts,
   presentWorkboardBoard,
   requireReadableSessionReferences,
   SESSION_REFERENCE_FIELDS,
   sessionReferenceKeys,
   type SessionReferenceEdits,
+  type SessionReferenceReader,
 } from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
 
@@ -60,7 +62,10 @@ type SessionsBoardServiceParams = {
   store: WorkboardBoardStore;
   gateway: Gateway;
 };
-type CallerAuthority = { assertCurrent: () => void };
+type CallerAuthority = {
+  assertCurrent: () => void;
+  canRead?: SessionReferenceReader;
+};
 type Operations = {
   read: (
     boardId: string,
@@ -393,12 +398,19 @@ function createOwner(
     }
     const board = await boardRead;
     assertReadCurrent();
-    return params.gateway.withSessionFacts(sessionSelection(board, view), async (source) => {
+    return params.gateway.withSessionFacts(sessionSelection(board, view), async (selected) => {
       assertReadCurrent();
+      const source = caller?.canRead
+        ? {
+            ...selected,
+            sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead),
+          }
+        : selected;
       scheduleRetryWake(source.retryAt);
       const key = JSON.stringify([id, view, source.scope ?? source.revision]);
       const admittedAt = Date.now();
-      const previous = projections.get(key);
+      // Tool callers have an additional session policy. Their projections are private.
+      const previous = caller?.canRead ? undefined : projections.get(key);
       let projection = previous;
       if (
         projection &&
@@ -447,21 +459,25 @@ function createOwner(
             return { snapshot, complete };
           }),
         };
-        if (projections.size >= 64) {
-          projections.delete(projections.keys().next().value!);
+        if (!caller?.canRead) {
+          if (projections.size >= 64) {
+            projections.delete(projections.keys().next().value!);
+          }
+          projections.set(key, prepared);
         }
-        projections.set(key, prepared);
         projection = prepared;
       }
       try {
         const { snapshot, complete } = await projection.read;
         assertReadCurrent();
-        if (!complete || params.store.sessionsRevision !== admittedRevision) {
+        if (!caller?.canRead && (!complete || params.store.sessionsRevision !== admittedRevision)) {
           projections.delete(key);
         }
         return snapshot;
       } catch (error) {
-        projections.delete(key);
+        if (!caller?.canRead) {
+          projections.delete(key);
+        }
         assertReadCurrent();
         throw error;
       }
@@ -622,7 +638,7 @@ export function createWorkboardSessionsBoardService(
     result: Result,
     caller?: CallerAuthority,
   ) => {
-    const board = await presentWorkboardBoard(params.gateway, result.board);
+    const board = await presentWorkboardBoard(params.gateway, result.board, caller?.canRead);
     caller?.assertCurrent();
     const revision = result.revision;
     if (board === result.board) {
@@ -662,6 +678,7 @@ export function createWorkboardSessionsBoardService(
       const board = await presentWorkboardBoard(
         params.gateway,
         await current().update(id, patch, caller),
+        caller?.canRead,
       );
       caller?.assertCurrent();
       return board;

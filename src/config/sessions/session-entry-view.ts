@@ -37,6 +37,14 @@ export function sessionEntryViewPrecondition(
   };
 }
 
+/** Resolve a scoped read grant against the detached row selected by its reader. */
+export function sessionEntryMatchesScopedAccess(
+  entry: Pick<SessionEntry, "sessionId">,
+  access: { expectedSessionId?: string },
+): boolean {
+  return access.expectedSessionId === undefined || entry.sessionId === access.expectedSessionId;
+}
+
 /** Select a held failure only for the transcript it belongs to. Detached history reads use
  * the event itself as their view token and compare it again before publishing. */
 export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
