@@ -23,9 +23,11 @@ import {
   isSameOpenClawAgentDatabasePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
+import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import type {
-  OpenClawAgentDatabaseExecution,
+  AgentDatabaseExecutionFileIdentity,
   AgentDatabaseExecutionState,
+  OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseExecution } from "./openclaw-agent-execution-owner.js";
 import {
@@ -88,30 +90,38 @@ export async function captureAgentDeletionDatabaseExecution(
   return captureOpenClawAgentDatabaseExecutionAsync(options);
 }
 
-/** Finish native initialization before publishing a newly available agent to readers. */
-export async function prepareOpenClawAgentDatabaseExecution(
+/** Finish native initialization and return its admitted physical identity. */
+export async function prepareOpenClawAgentDatabaseIdentity(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
   signal?: AbortSignal,
-): Promise<void> {
-  assertCurrent();
+  onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"],
+): Promise<AgentDatabaseExecutionFileIdentity | undefined> {
+  const assertPrepared = () => {
+    signal?.throwIfAborted();
+    assertCurrent();
+  };
+  assertPrepared();
   let execution: OpenClawAgentDatabaseExecution | undefined;
   try {
-    await runOpenClawAgentWorkerWrite(
+    return await runOpenClawAgentWorkerWrite(
       options,
       async () => {
-        assertCurrent();
+        assertPrepared();
         // Preparation joins the retained creator only after its writer turn begins.
         // Ordinary borrowers cannot initialize that creator's unpublished target.
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
-        assertCurrent();
-        return execution.prepare(
-          createSessionWorkerExecutionSource(
-            assertCurrent,
-            `Agent ${options.agentId} database preparation admission expired`,
-          ),
+        assertPrepared();
+        const source = createSessionWorkerExecutionSource(
+          assertPrepared,
+          `Agent ${options.agentId} database preparation admission expired`,
+        );
+        await execution.prepare(
+          onRegistryChange ? { ...source, onRegistryChange } : source,
           signal,
         );
+        assertPrepared();
+        return execution.fileIdentity;
       },
       undefined,
       signal,
@@ -119,6 +129,15 @@ export async function prepareOpenClawAgentDatabaseExecution(
   } finally {
     await execution?.release();
   }
+}
+
+/** Finish native initialization before publishing a newly available agent to readers. */
+export async function prepareOpenClawAgentDatabaseExecution(
+  options: OpenClawAgentDatabaseOptions,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  await prepareOpenClawAgentDatabaseIdentity(options, assertCurrent, signal);
 }
 
 /** Borrow before callers yield; native opening stays lazy and release joins owned work. */
@@ -178,6 +197,7 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
   const creationClaim = creationClaims.captureAgentCreationClaim(options);
   const cleanup = getAgentDeletionDatabaseCleanup(options);
   const cleanupOwner = cleanup?.ownsDatabase ? cleanup : undefined;
+  let releaseRetained: (() => Promise<void>) | undefined;
   let retired = false;
   const unregister = registerOpenClawAgentDatabaseAsyncResource(
     {
@@ -191,6 +211,7 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     options,
   );
   try {
+    releaseRetained = previous?.retain();
     const observed = await readDatabasePathIdentity(pathname);
     state.admission.assertCurrent();
     (cleanupOwner?.assertCurrentHost ?? assertAgentCurrent)();
@@ -209,6 +230,7 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     return capture(observed);
   } finally {
     unregister();
+    await releaseRetained?.();
   }
 }
 

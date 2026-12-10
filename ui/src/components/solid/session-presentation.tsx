@@ -21,6 +21,7 @@ import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
 } from "../session-attention-presentation.ts";
+import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
@@ -91,7 +92,6 @@ export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;
   queued?: boolean;
-  background?: boolean;
   runningLabel?: string;
   circular?: boolean;
   badge?: JSX.Element;
@@ -99,14 +99,7 @@ export function SessionGlyph(props: {
   runVisibility?: SessionRunVisibility;
 }) {
   const label = () =>
-    props.runningLabel ??
-    t(
-      props.background
-        ? "sessionsView.backgroundWorkRunning"
-        : props.queued
-          ? "sessionsView.statusQueued"
-          : "sessionsView.activeRun",
-    );
+    props.runningLabel ?? t(props.queued ? "sessionsView.statusQueued" : "sessionsView.activeRun");
   const glyph = () => (
     <span
       class={[
@@ -135,7 +128,6 @@ export function SessionGlyph(props: {
                     "session-glyph__ring",
                     {
                       "session-glyph__ring--queued": props.queued,
-                      "session-glyph__ring--background": props.background,
                       "session-run-indicator--offscreen": offscreen(),
                     },
                   ]}
@@ -145,13 +137,7 @@ export function SessionGlyph(props: {
               }
             >
               <svg
-                class={[
-                  "session-glyph__trace",
-                  {
-                    "session-glyph__trace--queued": props.queued,
-                    "session-glyph__trace--background": props.background,
-                  },
-                ]}
+                class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
                 viewBox="-16 -11 32 22"
                 role="img"
                 aria-label={label()}
@@ -180,6 +166,14 @@ export function SessionGlyph(props: {
         {glyph()}
       </openclaw-tooltip>
     </Show>
+  );
+}
+
+export function SessionMessageWaitIcon() {
+  return (
+    <span role="img" aria-label={t("chat.waitingForMessage")}>
+      {sessionIcon("pause", 15, 1.75)}
+    </span>
   );
 }
 
@@ -404,7 +398,7 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
   );
 }
 
-function SessionIcon(props: { icon: string }) {
+export function SessionIcon(props: { icon: string; inlineGlyph?: boolean }) {
   const glyph = createMemo(() => SESSION_ICON_GLYPH_IDS.find((id) => id === props.icon));
   const image = createMemo(() => props.icon.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX));
   return (
@@ -417,13 +411,17 @@ function SessionIcon(props: { icon: string }) {
           <img src={props.icon} alt="" aria-hidden="true" />
         </Match>
         <Match when={glyph()}>
-          {(name) => (
-            <i
-              class="session-css-icon"
-              aria-hidden="true"
-              style={{ "mask-image": sessionIconMask(name(), 1.75) }}
-            />
-          )}
+          {(name) =>
+            props.inlineGlyph ? (
+              <Icon name={name()} />
+            ) : (
+              <i
+                class="session-css-icon"
+                aria-hidden="true"
+                style={{ "mask-image": sessionIconMask(name(), 1.75) }}
+              />
+            )
+          }
         </Match>
       </Switch>
     </span>
@@ -447,23 +445,34 @@ export function renderSessionLeadingState(props: {
       (session().subagentSummary?.runningChildCount ?? session().runningChildCount) > 0,
   );
   const ownRunActive = () => session().isRunVisuallyActive ?? session().hasActiveRun;
-  const background = () =>
-    !ownRunActive() && !subagentsWorking() && (session().backgroundProcessCount ?? 0) > 0;
-  const running = createMemo(() => ownRunActive() || subagentsWorking() || background());
+  const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(session().yieldWaitReasons));
+  const pausedForMessage = () =>
+    !ownRunActive() &&
+    !props.trailingState &&
+    session().attention.kind === "none" &&
+    session().yieldWaitReasons?.includes("message");
+  const running = createMemo(
+    () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
+  );
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
   );
-  const runningLabel = createMemo(() =>
-    subagentsWorking() && (!ownRunActive() || ownRunQueued())
-      ? t("sessionsView.subagentsWorking")
-      : undefined,
-  );
+  const runningLabel = createMemo(() => {
+    const label = waitLabel();
+    return !ownRunActive() && label
+      ? t(label)
+      : subagentsWorking() && (!ownRunActive() || ownRunQueued())
+        ? t("sessionsView.subagentsWorking")
+        : undefined;
+  });
   const icon = createMemo(() => session().icon);
   const attentionIcon = createMemo(
     () => session().attention.kind !== "none" && !props.trailingState,
   );
-  const hasIcon = createMemo(() => attentionIcon() || props.icon != null || Boolean(icon()));
+  const hasIcon = createMemo(
+    () => attentionIcon() || pausedForMessage() || props.icon != null || Boolean(icon()),
+  );
   const hasOwner = createMemo(() => Boolean(props.ownerActor?.id?.trim()));
   const OwnerChip = () => (
     <Show when={hasOwner()}>
@@ -503,6 +512,9 @@ export function renderSessionLeadingState(props: {
       <Match when={attentionIcon()}>
         <SessionAttentionIcon attention={session().attention} size={15} />
       </Match>
+      <Match when={pausedForMessage()}>
+        <SessionMessageWaitIcon />
+      </Match>
       <Match when={props.icon != null}>{props.icon}</Match>
       <Match when={Boolean(icon())}>
         <SessionIcon icon={icon()!} />
@@ -534,7 +546,6 @@ export function renderSessionLeadingState(props: {
         running={showRun()}
         queued={ownRunQueued() && !subagentsWorking()}
         runningLabel={runningLabel()}
-        background={background()}
         runVisibility={props.runVisibility}
         circular={!hasIcon() && Boolean(channelAvatarUrl() || hasOwner())}
         ring={

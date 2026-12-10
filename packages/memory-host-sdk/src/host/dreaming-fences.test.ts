@@ -82,3 +82,51 @@ describe("blankDreamingFencedRanges", () => {
     expect(blankDreamingFencedRanges(content)).toBe("real\r\n\n\n\nkept\r\n");
   });
 });
+
+describe("overlap and blanking share one fence policy", () => {
+  it.each([
+    ["closed fence", NOTE_LINES],
+    ["unclosed fence", ["real", "<!-- openclaw:dreaming:rem:start -->", "scratch", "tail"]],
+    ["marker only", ["real", "<!-- openclaw:dreaming:light:start -->"]],
+    ["stray end marker", ["real", "<!-- openclaw:dreaming:light:end -->", "kept"]],
+    [
+      "back to back fences",
+      [
+        "<!-- openclaw:dreaming:light:start -->",
+        "one",
+        "<!-- openclaw:dreaming:light:end -->",
+        "kept",
+        "<!-- openclaw:dreaming:rem:start -->",
+        "two",
+      ],
+    ],
+  ] as const)("agrees line by line for a %s", (_name, lines) => {
+    const blanked = blankDreamingFencedRanges(lines.join("\n")).split("\n");
+    lines.forEach((line, index) => {
+      expect(lineRangeOverlapsDreamingFence([...lines], index + 1, index + 1)).toBe(
+        blanked[index] !== line,
+      );
+    });
+  });
+
+  it("stops at the candidate end line instead of scanning the whole note", () => {
+    const lines = Array.from({ length: 30_000 }, (_, index) => `ordinary line ${index + 1}`);
+    lines[29_999] = "<!-- openclaw:dreaming:light:start -->";
+    const visited = new Set<number>();
+    const counted = new Proxy(lines, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\\d+$/.test(property)) {
+          visited.add(Number(property));
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    expect(lineRangeOverlapsDreamingFence(counted, 1, 2)).toBe(false);
+    expect([...visited].toSorted((a, b) => a - b)).toEqual([0, 1]);
+    // The blanker still owns the whole note, marker on the last line included.
+    const blanked = blankDreamingFencedRanges(lines.join("\n")).split("\n");
+    expect(blanked).toHaveLength(30_000);
+    expect(blanked[29_999]).toBe("");
+    expect(blanked[1]).toBe("ordinary line 2");
+  });
+});

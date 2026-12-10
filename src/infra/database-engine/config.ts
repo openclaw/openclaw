@@ -56,7 +56,9 @@ async function resolveDatabasePostgresInput(
   });
   if (!value) {
     throw new Error(
-      `${unresolvedRefReason ?? "A postgres database family requires database.postgres.connection."} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`,
+      unresolvedRefReason
+        ? `${unresolvedRefReason} Configure a resolvable PostgreSQL DSN (prefer a SecretRef).`
+        : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
     );
   }
   return Object.freeze({

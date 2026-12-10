@@ -101,13 +101,13 @@ function readAgentModelPolicyIndex(
     }
     const parsed = parseModelCatalogRef(entryId.trim());
     const match = { entryId, provider: parsed?.provider ?? "", policy };
-    for (const key of parsed ? [entryId.trim(), parsed.modelId] : [entryId.trim()]) {
-      const matches = index.get(key);
-      if (matches) {
-        matches.push(match);
-      } else {
-        index.set(key, [match]);
-      }
+    // A full ref can itself be another provider's model ID. Index only the model segment.
+    const key = parsed?.modelId ?? entryId.trim();
+    const matches = index.get(key);
+    if (matches) {
+      matches.push(match);
+    } else {
+      index.set(key, [match]);
     }
   }
   // Published revisions and immutable captures own these facts; unbound mutable callers rebuild.
@@ -216,7 +216,7 @@ function resolveAgentModelEntryRuntimePolicy(params: {
     return {};
   }
   // Point lookup: projecting the whole roster per model ref made runtime
-  // collection O(agents² × models) on large fleets (#135743).
+  // collection O(agents² × models) on large fleets.
   const agentEntry = params.agentId ? resolveAgentEntry(params.config, params.agentId) : undefined;
   const modelMaps: Array<Record<string, AgentModelEntryConfig> | undefined> = [
     agentEntry?.models,

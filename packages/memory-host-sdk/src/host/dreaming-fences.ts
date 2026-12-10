@@ -15,18 +15,24 @@ export function isDreamingFenceMarkerLine(line: string): boolean {
   return DREAMING_FENCE_START_RE.test(line) || DREAMING_FENCE_END_RE.test(line);
 }
 
-/** Per-line managed state for a document already split into lines. */
-function dreamingFenceLineStates(lines: string[]): boolean[] {
+/**
+ * Per-line managed state for the first `limit` lines of a document already
+ * split into lines. Fence state only flows forward, so a caller that cares
+ * about a range ending early never has to scan the rest of the note.
+ */
+function dreamingFenceLineStates(lines: string[], limit = lines.length): boolean[] {
+  const states: boolean[] = [];
   let insideFence = false;
-  return lines.map((line) => {
+  for (let index = 0; index < limit; index += 1) {
+    const line = lines[index] ?? "";
     const isStart = DREAMING_FENCE_START_RE.test(line);
     const isEnd = DREAMING_FENCE_END_RE.test(line);
-    const managed = insideFence || isStart || isEnd;
+    states.push(insideFence || isStart || isEnd);
     if (isStart || isEnd) {
       insideFence = isStart;
     }
-    return managed;
-  });
+  }
+  return states;
 }
 
 /** True when any line of the 1-indexed inclusive range is managed content. */
@@ -40,7 +46,8 @@ export function lineRangeOverlapsDreamingFence(
   }
   const safeStart = Math.max(1, Math.min(startLine, lines.length));
   const safeEnd = Math.max(safeStart, Math.min(endLine, lines.length));
-  const states = dreamingFenceLineStates(lines);
+  // Stop at the candidate end line: later lines cannot change this range.
+  const states = dreamingFenceLineStates(lines, safeEnd);
   for (let index = safeStart - 1; index < safeEnd; index += 1) {
     if (states[index]) {
       return true;

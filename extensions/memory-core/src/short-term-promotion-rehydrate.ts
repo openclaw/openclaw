@@ -214,22 +214,23 @@ function relocateCandidateRange(
   };
 }
 
-export async function rehydratePromotionCandidate(
+type PromotionCandidateResolution =
+  | { status: "ok"; candidate: PromotionCandidate }
+  | { status: "fenced" }
+  | { status: "missing" };
+
+async function resolvePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionCandidate,
-): Promise<PromotionCandidate | null> {
-  const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
-  for (const sourcePath of sourcePaths) {
-    let rawSource: string;
-    try {
-      rawSource = await readWorkspaceText(workspaceDir, sourcePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-        continue;
-      }
-      throw err;
+  readSource: (sourcePath: string) => Promise<string | null>,
+  fenceOnly = false,
+): Promise<PromotionCandidateResolution> {
+  let fenced = false;
+  for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, candidate.path)) {
+    const rawSource = await readSource(sourcePath);
+    if (rawSource === null || (fenceOnly && !/openclaw:dreaming:/i.test(rawSource))) {
+      continue;
     }
-
     const lines = rawSource.split(/\r?\n/);
     const relocated = relocateCandidateRange(lines, candidate);
     if (!relocated) {
@@ -240,14 +241,61 @@ export async function rehydratePromotionCandidate(
     // because file edits shifted lines between ranking and apply), refuse the
     // candidate so dream artifacts cannot be promoted into MEMORY.md.
     if (lineRangeOverlapsDreamingFence(lines, relocated.startLine, relocated.endLine)) {
+      fenced = true;
       continue;
     }
     return {
-      ...candidate,
-      startLine: relocated.startLine,
-      endLine: relocated.endLine,
-      snippet: relocated.snippet,
+      status: "ok",
+      candidate: {
+        ...candidate,
+        startLine: relocated.startLine,
+        endLine: relocated.endLine,
+        snippet: relocated.snippet,
+      },
     };
   }
-  return null;
+  return { status: fenced ? "fenced" : "missing" };
+}
+
+export async function rehydratePromotionCandidate(
+  workspaceDir: string,
+  candidate: PromotionCandidate,
+): Promise<PromotionCandidate | null> {
+  const resolved = await resolvePromotionCandidate(workspaceDir, candidate, async (sourcePath) => {
+    try {
+      return await readWorkspaceText(workspaceDir, sourcePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return null;
+      }
+      throw err;
+    }
+  });
+  return resolved.status === "ok" ? resolved.candidate : null;
+}
+
+/**
+ * Ranking-side fence check, sharing rehydration's relocation so preview and
+ * apply cannot disagree. A snippet staged before fences were excluded from
+ * indexing can sit entirely inside a fence with neither marker in its text,
+ * so the snippet filters cannot see it; only the live note can. Candidates
+ * whose source is missing or unreadable are not proven fenced and stay
+ * ranked, exactly as before. Source reads are cached per check, and notes
+ * without a fence marker skip relocation entirely.
+ */
+export function createFencedPromotionCandidateCheck(
+  workspaceDir: string,
+): (candidate: PromotionCandidate) => Promise<boolean> {
+  const sources = new Map<string, Promise<string | null>>();
+  const readSource = (sourcePath: string) => {
+    let pending = sources.get(sourcePath);
+    if (!pending) {
+      pending = readWorkspaceText(workspaceDir, sourcePath).catch(() => null);
+      sources.set(sourcePath, pending);
+    }
+    return pending;
+  };
+  return async (candidate) =>
+    (await resolvePromotionCandidate(workspaceDir, candidate, readSource, true)).status ===
+    "fenced";
 }

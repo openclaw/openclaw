@@ -4,16 +4,20 @@ import type { SessionGitHubPublicationResult } from "../../../packages/gateway-p
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
-import {
-  readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetOwnerContinuation,
-} from "../../auto-reply/reply/session-event-target.js";
+import { readSessionEventTargetOperatorAuthority } from "../../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
+import { composePreparedOnlySessionSource } from "../../config/sessions/session-source-authority.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareGitHubPublicationRequesterV2 } from "../../gateway/github-publication-requester.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../gateway/operator-run-recovery.test-support.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import * as gatewayContinuation from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -21,6 +25,7 @@ import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { resolveSessionMutationAuthorizationAsync } from "../../gateway/session-sharing-authorization-async.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import * as exec from "../../infra/exec-request-context.js";
 import {
@@ -39,14 +44,24 @@ import { readAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { completionConfig } from "../bash-tools.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
-import { createCodeModeHarness } from "../code-mode.test-support.js";
+import {
+  createCodeModeHarness,
+  resetCodeModeTestState,
+  resultDetails,
+} from "../code-mode.test-support.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
+import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
-import { clearToolSearchCatalog } from "../tool-search.js";
+import { fakeTool } from "../test-helpers/fake-tool.js";
 import {
-  captureGatewayToolCallerAssertion,
+  clearToolSearchCatalog,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+} from "../tool-search.js";
+import { jsonResult } from "./common.js";
+import {
   createAdmittedGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
@@ -65,17 +80,22 @@ await Promise.all([
   ),
 ]);
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   resetGatewayWorkAdmission();
   resetSystemEventsForTest();
+  await resetCodeModeTestState();
 });
 
 it.for([
   "prepared",
+  "dispatched",
+  "code-mode",
   "published",
+  "participant-published",
   "published-behind-full-queue",
   "publication-failed",
+  "publication-refused",
   "failed",
   "stop",
   "undelivered",
@@ -84,10 +104,14 @@ it.for([
 ] as const)(
   "hands PR preparation to its registered owner after cleanup: %s",
   async (outcome, { signal }) => {
+    const participantPublication = outcome === "participant-published";
+    const settlesSiblings = outcome === "prepared" || outcome === "dispatched";
     const localPublication =
+      participantPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
-      outcome === "publication-failed";
+      outcome === "publication-failed" ||
+      outcome === "publication-refused";
     const failedPublication = {
       status: "failed",
       requestId: "local-publication",
@@ -104,16 +128,28 @@ it.for([
         const runId = "pr-handoff-run";
         const scope = { agentId: "main", sessionKey };
         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-        const scopes: OperatorScope[] = localPublication
-          ? ["operator.read", "operator.write"]
-          : ["operator.sessions.read", "operator.sessions.write"];
+        const scopes: OperatorScope[] = participantPublication
+          ? ["operator.sessions.read"]
+          : localPublication
+            ? ["operator.read", "operator.write"]
+            : ["operator.sessions.read", "operator.sessions.write"];
         const config: OpenClawConfig = {
           agents: completionConfig(state.workspaceDir).agents,
           gateway: {
             roles: {
               default: "guest",
               definitions: {
-                guest: { scopes, agents: ["main"], sessions: { others: "none" } },
+                guest: {
+                  scopes,
+                  agents: ["main"],
+                  sessions: participantPublication
+                    ? {
+                        others: "invited",
+                        maxInvitedAccess: "send",
+                        invitedTools: ["github_publish", "read"],
+                      }
+                    : { others: "none" },
+                },
               },
             },
           },
@@ -136,11 +172,20 @@ it.for([
             gatewayAccessGrant: null,
           },
         };
+        const creatorId = participantPublication
+          ? createOperatorClient({ profileName: "pr-handoff-creator", scopes: [] })
+              .authenticatedUserProfile!.profileId
+          : profileId;
         await upsertSessionEntryCore(scope, {
           sessionId,
           updatedAt: 1,
-          createdActor: { type: "human", source: "profile", id: profileId },
+          sessionRoot: state.workspaceDir,
+          visibility: participantPublication ? "read-only" : undefined,
+          createdActor: { type: "human", source: "profile", id: creatorId },
         });
+        if (participantPublication) {
+          addSessionMember(scope, { identityId: profileId, addedBy: creatorId, access: "send" });
+        }
         const operation = createTestReplyOperation({
           sessionKey,
           sessionId,
@@ -156,11 +201,30 @@ it.for([
         const cleanup = createDeferredCore();
         const resumed = createDeferredCore<string>();
         const order: string[] = [];
-        const endpoint = vi.fn<GatewayRequestHandler>(async ({ params, respond }) => {
+        const endpoint = vi.fn<GatewayRequestHandler>(async (options) => {
+          const { params, respond } = options;
+          if (participantPublication) {
+            const admitted = await prepareGitHubPublicationRequesterV2(options, scope);
+            try {
+              expect(admitted.requester.snapshot).toMatchObject({
+                actor: { kind: "operator", profileId },
+                scopes,
+                participation: {
+                  ceiling: { profileId, sessionKey },
+                  target: { ...scope, sessionId },
+                },
+              });
+              expect(params.workspacePath).toBeUndefined();
+            } finally {
+              admitted.release();
+            }
+          }
           expect(params).toMatchObject(
-            localPublication
-              ? { sessionKey, workspacePath: state.workspaceDir }
-              : { sessionKey, action: "prepare_pr" },
+            participantPublication
+              ? { sessionKey }
+              : localPublication
+                ? { sessionKey, workspacePath: state.workspaceDir }
+                : { sessionKey, action: "prepare_pr" },
           );
           expect(getGatewayToolCallerIdentity()?.workspacePrAdoptionSessionId).toBe(sessionId);
           if (localPublication) {
@@ -178,7 +242,7 @@ it.for([
           }
           expect(getSessionControllerEntryForOperation(operation).successorBarrier).toBeDefined();
           order.push("prepare");
-          if (outcome === "failed") {
+          if (outcome === "failed" || outcome === "publication-refused") {
             respond(false, undefined, { code: "UNAVAILABLE", message: "Saved source preserved" });
           } else if (outcome === "publication-failed") {
             respond(true, failedPublication);
@@ -232,6 +296,37 @@ it.for([
           () => config,
         );
         context.resolveGatewayContext = () => context;
+        let participant: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+        if (participantPublication) {
+          const original = await createOperatorRecoveryFixture({
+            stateDir: state.stateDir,
+            context,
+            config,
+            profileId,
+            scopes,
+            device: pairedOperator(),
+            sessionKey: "agent:main:handoff-source",
+          });
+          Object.assign(client, original.client);
+          const invitation = await resolveSessionMutationAuthorizationAsync({
+            client,
+            context,
+            method: "chat.send",
+            requestParams: { sessionKey },
+            participationRequired: true,
+          });
+          const grant = expectDefined(invitation.authorization, "participant invitation");
+          try {
+            participant = await prepareGatewayOperatorRunAuthority({
+              client,
+              context,
+              sourceAuthority: null,
+              invocationAuthority: grant.retainForRun?.(),
+            });
+          } finally {
+            grant.release?.();
+          }
+        }
         let resumedContext: string | undefined;
         runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
           resumedContext = params.currentInboundContext?.text;
@@ -263,7 +358,11 @@ it.for([
             }
             await expect(
               callAgentToolGatewayRequest({ method: "plugins.reload", params: {} }),
-            ).rejects.toThrow("operator.admin");
+            ).rejects.toThrow(
+              participantPublication
+                ? "Participating tools cannot change Gateway authority"
+                : "operator.admin",
+            );
           });
           return { payloads: [{ text: "Guest publication admitted" }], meta: { durationMs: 1 } };
         });
@@ -298,7 +397,7 @@ it.for([
               noticed.resolve(undefined);
             }
           });
-        const codeMode = createCodeModeHarness();
+        const codeMode = createCodeModeHarness({ codeMode: { executor: "quickjs" } });
         const enqueue = vi
           .spyOn(events, "enqueueSessionEventForHost")
           .mockImplementation((text, options) => {
@@ -311,7 +410,6 @@ it.for([
               options.expectedTarget &&
               readSessionEventTargetOperatorAuthority(options.expectedTarget);
             expect(authority).toMatchObject({ profileId, scopes });
-            expect(readSessionEventTargetOwnerContinuation(options.expectedTarget!)).toBe(false);
             expect(text.length).toBeLessThan(4096);
             expect(
               getSessionControllerEntryForOperation(operation).successorBarrier,
@@ -319,7 +417,7 @@ it.for([
             // The continuation may retain admitted policy, but never the yielded
             // invocation's retired receipt or aborted signal.
             try {
-              captureGatewayToolCallerAssertion()?.();
+              composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.();
             } catch (error) {
               resumedCallerError = error;
             }
@@ -364,6 +462,17 @@ it.for([
           });
         }
         const exercise = async () => {
+          const siblingRelease = createDeferredCore();
+          const siblingTool = fakeTool("sibling", "An already-started direct sibling");
+          siblingTool.execute = async (_id, _input, siblingSignal) => {
+            await siblingRelease.promise;
+            siblingSignal?.throwIfAborted();
+            return jsonResult({ status: "settled" });
+          };
+          const sibling = settlesSiblings
+            ? wrapToolWithAbortSignal(siblingTool, runAbort.signal).execute("sibling", {})
+            : undefined;
+          const after = fakeTool("after_handoff", "Must not execute after the handoff");
           const wrapped = withSessionControllerOwner(operation, () =>
             wrapToolWithAbortSignal(
               createGitHubPublishTool({
@@ -382,9 +491,11 @@ it.for([
                         backend: { id: "docker" } as never,
                       },
                     }),
-                onYield() {
+                onYield(_message, _acknowledgment, _registered, options) {
                   order.push("yield");
-                  runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
+                  if (options?.terminal || !settlesSiblings) {
+                    runAbort.abort(options?.terminal ?? SESSIONS_YIELD_ABORT_REASON);
+                  }
                   operation.completeWithAfterClearBarrier(
                     cleanup.promise.then(() => {
                       order.push("cleanup");
@@ -395,32 +506,74 @@ it.for([
               runAbort.signal,
             ),
           );
-          // Code Mode keeps the yielding call direct, as it does sessions_yield.
-          const surface = applyCodeModeCatalog({
-            tools: [...codeMode.tools, wrapped],
-            config: codeMode.config,
-            catalogRef: codeMode.catalogRef,
-          });
-          expect(
-            codeMode.catalogRef.current?.entries.some((entry) => entry.name === "github_publish"),
-          ).toBe(false);
-          const tool = expectDefined(
-            surface.tools.find((candidate) => candidate.name === "github_publish"),
-            "direct github_publish",
-          );
-          const result = await tool.execute(
-            "prepare",
-            localPublication
+          const input = participantPublication
+            ? {}
+            : localPublication
               ? { workspacePath: state.workspaceDir, title: "Publish the task" }
-              : { action: "prepare_pr", pullRequestUrl: "https://github.com/example/repo/pull/1" },
-          );
-          expect(result.details).toMatchObject({
+              : {
+                  action: "prepare_pr",
+                  pullRequestUrl: "https://github.com/example/repo/pull/1",
+                };
+          let result: AgentToolResult<unknown>;
+          if (outcome === "code-mode") {
+            const surface = applyCodeModeCatalog({
+              ...codeMode.ctx,
+              tools: [...codeMode.tools, wrapped, after],
+            });
+            const tool = expectDefined(
+              surface.tools.find((candidate) => candidate.name === "exec"),
+              "exec",
+            );
+            result = await tool.execute(
+              "prepare",
+              {
+                code: `await github_publish(${JSON.stringify(input)}); return await after_handoff({});`,
+                awaitResults: true,
+              },
+              runAbort.signal,
+            );
+            expect(resultDetails(result)).toMatchObject({ status: "completed" });
+            expect(after.execute).not.toHaveBeenCalled();
+          } else if (outcome === "dispatched") {
+            registerHeadlessToolSearchCatalog({
+              catalogRef: codeMode.catalogRef,
+              tools: [wrapped],
+            });
+            const tool = expectDefined(
+              createToolSearchTools(codeMode.ctx).find(
+                (candidate) => candidate.name === "dispatch_action",
+              ),
+              "dispatch_action",
+            );
+            result = await tool.execute(
+              "prepare",
+              { id: "github_publish", args: input },
+              runAbort.signal,
+            );
+          } else {
+            result = await wrapped.execute("prepare", input);
+          }
+          const handoffReceipt = {
             status: "started",
             async: true,
             yielded: true,
-          });
+          };
+          expect(result.details).toMatchObject(
+            outcome === "code-mode"
+              ? { value: handoffReceipt }
+              : outcome === "dispatched"
+                ? { result: { details: handoffReceipt } }
+                : handoffReceipt,
+          );
           expect(order).toEqual(["yield"]);
           expect(endpoint).not.toHaveBeenCalled();
+          if (settlesSiblings) {
+            expect(runAbort.signal.aborted).toBe(false);
+            siblingRelease.resolve(undefined);
+            expect((await sibling)?.details).toEqual({ status: "settled" });
+            order.push("sibling");
+            runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
+          }
           if (outcome === "stop") {
             exec.cancelExecRequestOwners(exec.activeExecRequestOwners({ sessionKey }, () => true));
           }
@@ -433,13 +586,23 @@ it.for([
             expect(await resumed.promise).toContain(
               outcome === "publication-failed"
                 ? JSON.stringify(failedPublication)
-                : outcome === "failed"
+                : outcome === "failed" || outcome === "publication-refused"
                   ? "Saved source preserved"
                   : localPublication
                     ? '"status":"published"'
                     : '"status":"prepared"',
             );
-            expect(order).toEqual(["yield", "cleanup", "prepare", "resume"]);
+            expect(await resumed.promise).toContain("reply NO_REPLY");
+            if (outcome === "publication-refused") {
+              expect(await resumed.promise).not.toContain("await its result");
+            }
+            expect(order).toEqual([
+              "yield",
+              ...(settlesSiblings ? ["sibling"] : []),
+              "cleanup",
+              "prepare",
+              "resume",
+            ]);
             expect(enqueue).toHaveBeenCalledOnce();
             expect(resumedCallerError).toBeUndefined();
             if (outcome === "prepared" || localPublication) {
@@ -452,6 +615,10 @@ it.for([
                 executionStarted: true,
               });
               expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+              // The resume may stay silent when the yielding turn already reported the outcome.
+              expect(runEmbeddedAgentMock.mock.lastCall?.[0].terminalReplyExpectation).toBe(
+                "optional",
+              );
               expect(forbidden).not.toHaveBeenCalled();
               expect(publish).toHaveBeenCalledOnce();
               // The resumed internal turn drains passive notices like an ordinary turn.
@@ -501,19 +668,22 @@ it.for([
               isWebchatConnect: () => false,
             },
             () =>
-              gatewayContinuation.withOperatorToolGatewayAuthority({ scopes }, () =>
-                exec.withExecRequestTurn({ identity: { ...scope, sessionId, runId } }, () =>
-                  // Production callers carry the turn batch receipt and the run abort signal.
-                  withGatewayToolCallerIdentity(
-                    {
-                      ...scope,
-                      operationalRunInstance: createOperationalRunInstanceRef(runId),
-                      receiptAuthority: () => !runAbort.signal.aborted,
-                      approvalSignals: [runAbort.signal],
-                    },
-                    exercise,
+              gatewayContinuation.withOperatorToolGatewayAuthority(
+                { scopes, operatorRunAuthority: participant?.authority },
+                () =>
+                  exec.withExecRequestTurn({ identity: { ...scope, sessionId, runId } }, () =>
+                    // Production callers carry the turn batch receipt and the run abort signal.
+                    withGatewayToolCallerIdentity(
+                      {
+                        ...scope,
+                        operatorAuthority: participant?.authority,
+                        operationalRunInstance: createOperationalRunInstanceRef(runId),
+                        receiptAuthority: () => runAbort.signal.throwIfAborted(),
+                        approvalSignals: [runAbort.signal],
+                      },
+                      exercise,
+                    ),
                   ),
-                ),
               ),
           );
         } finally {
@@ -522,6 +692,7 @@ it.for([
           receipt?.cancel();
           await Promise.allSettled([receipt?.settled]);
           clearToolSearchCatalog(codeMode.ctx);
+          participant?.release();
         }
       },
     );

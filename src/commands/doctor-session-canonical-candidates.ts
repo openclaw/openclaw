@@ -24,6 +24,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { matrixDmThreadEventId } from "../sessions/session-key-utils.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 
 export type CanonicalSessionCandidate = {
@@ -52,6 +53,7 @@ export type CanonicalSessionCandidateFact = Omit<
 };
 
 type CanonicalSessionRepairGroup = {
+  groupKey: string;
   candidates: CanonicalSessionCandidateFact[];
   removedRows: number;
 };
@@ -217,10 +219,12 @@ export function resolveCanonicalSessionDestination(params: {
   };
 }
 
-export function collectCanonicalSessionRepairGroups(
+export type CanonicalPlacementKey = { agentId: string; foldedKey: string; canonicalKey: string };
+
+export function collectCanonicalSessionRepairPlan(
   params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
   stores: readonly ExistingAgentDatabaseTarget[],
-): CanonicalSessionRepairGroup[] {
+) {
   const candidates = collectCanonicalSessionCandidateFacts(params, stores);
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const byCanonicalKey = groupRecords(candidates, (candidate) => {
@@ -230,7 +234,10 @@ export function collectCanonicalSessionRepairGroups(
         : "";
     return `${candidate.canonicalKey}\0${sentinelOwner}`;
   });
-  return [...byCanonicalKey.values()].flatMap((group) => {
+  // Keep only delivery-proven legacy spellings. The shared placement must independently
+  // match the same agent, current session ID and folded key before Doctor changes it.
+  const placementKeys = new Map<string, CanonicalPlacementKey | null>();
+  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
     const first = group[0]!;
     const destination = resolveCanonicalSessionDestination({
       canonicalKey: first.canonicalKey,
@@ -238,6 +245,23 @@ export function collectCanonicalSessionRepairGroups(
       env: params.env,
       sourceAgentId: first.agentId,
     });
+    const { agentId, canonicalKey, sessionKey, inventoryFact } = first;
+    const id = inventoryFact.ownedSessionId;
+    if (
+      group.length === 1 &&
+      id &&
+      agentId === destination.agentId &&
+      matrixDmThreadEventId(canonicalKey)
+    ) {
+      const foldedKey = canonicalKey.toLowerCase();
+      if (
+        canonicalKey !== foldedKey &&
+        (sessionKey === canonicalKey || sessionKey === foldedKey) &&
+        resolveDeliveryProvenCanonicalSessionKey(foldedKey, inventoryFact) === canonicalKey
+      ) {
+        placementKeys.set(id, placementKeys.has(id) ? null : { agentId, canonicalKey, foldedKey });
+      }
+    }
     const repairRequired =
       group.length > 1 ||
       group.some(
@@ -255,6 +279,9 @@ export function collectCanonicalSessionRepairGroups(
         isSameDatabasePath(candidate.sqlitePath, destination.sqlitePath) &&
         candidate.sessionKey === candidate.canonicalKey,
     );
-    return [{ candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) }];
+    return [
+      { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
+    ];
   });
+  return { groups, placementKeys };
 }

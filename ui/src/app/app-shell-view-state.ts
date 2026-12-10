@@ -47,7 +47,6 @@ import {
   isDesktopPanelAvailable,
   isHomePanelAvailable,
 } from "./panel-availability.ts";
-import { resolveProfileAppearancePrefs } from "./server-prefs-profile.ts";
 import { NAV_WIDTH_MAX, normalizeCatalogOpenTarget } from "./settings.ts";
 import type { ShellLayoutOwner } from "./shell-layout-owner.ts";
 import { currentThemeBranding } from "./theme-branding.ts";
@@ -59,6 +58,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   terminalPanel?: HTMLElement & { readonly available?: boolean };
   readonly shellRevision: () => number;
   readonly navigationRevision: () => number;
+  readonly viewportRevision: () => number;
   readonly runtime: ApplicationRuntime | undefined;
   readonly activeSessionKey: string;
   readonly custodianMinimizeRequestId: number;
@@ -179,18 +179,14 @@ export function readShellView(host: ShellViewHost) {
   const nativeWebChrome = isNativeWebChromeHost() && !nativeEmbed;
   const mergedChatChrome =
     !initialGatewayConnection &&
+    !host.routeState.routeFailed &&
     shouldMergeChatChrome({
       mobileNavLayout,
       routeId: activeRoute,
       onboarding,
     });
   const floatingHeader =
-    !nativeEmbed &&
-    shouldFloatShellHeader({
-      mobileNavLayout,
-      routeId: initialGatewayConnection ? "connection" : activeRoute,
-      onboarding,
-    });
+    !nativeEmbed && !mergedChatChrome && shouldFloatShellHeader({ mobileNavLayout, onboarding });
   const backTarget =
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
@@ -208,7 +204,6 @@ export function readShellView(host: ShellViewHost) {
   // Automations without any automation shows only the rail beside its empty state.
   const pageSidebar = sidebarViewForPage(
     activeRoute,
-    activePluginKey,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
   );
   const navPageHidden =
@@ -261,17 +256,11 @@ export function readShellView(host: ShellViewHost) {
     method: "sessions.create",
     params: {},
     sessionScope: true,
+    missingScopeReasonKey: "sessionsView.createPermissionDenied",
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
   const workspacePluginsEnabled = activeRoute !== "plugins" && activeRoute !== "plugin-settings";
   const uiSettings = context.theme.settings;
-  // Unknown profile preferences are not absence. Keep the first shell paint
-  // image-free so a saved None choice cannot download artwork before hydration.
-  const profileId = gatewaySnapshot.selfUser?.id;
-  const backgroundReady =
-    gatewayConnected &&
-    (!profileId ||
-      resolveProfileAppearancePrefs(context.gateway.connection.gatewayUrl, profileId) !== null);
   // The new-session draft shares the chat layout: full-height pane that owns
   // its scrolling and pins the composer dock to the bottom.
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";
@@ -286,7 +275,7 @@ export function readShellView(host: ShellViewHost) {
       isTemplatesAvailable(context.runtimeConfig.state) === true
         ? APP_ROUTE_IDS
         : APP_ROUTE_IDS.filter((routeId) => routeId !== "templates"),
-    sessionKey: host.routeState.sessionRouteNotice ? "" : host.activeSessionKey,
+    sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,
     connected: gatewayConnected,
     communityInviteAllowed: host.shellNavigation.communityInviteAllowed,
     connectionStatus,
@@ -294,13 +283,17 @@ export function readShellView(host: ShellViewHost) {
     storedOutboxes: host.storedOutboxes,
     terminalAvailable,
     catalogOpenTarget: normalizeCatalogOpenTarget(uiSettings.catalogOpenTarget),
-    canPairDevice: gatewayConnected && operatorAccess.canAdmin,
     sidebarEntries: navigationSnapshot.sidebarEntries,
     get navigationVisible() {
       return !navigationSurfaceHidden();
     },
     get navigationCollapsed() {
       return navCollapsed();
+    },
+    get sidebarAlongsidePage() {
+      return (
+        !nativeEmbed && !mobileNavLayout && !navCollapsed() && !onboarding && !settingsTakeover
+      );
     },
     get navigationCollapsedByChoice() {
       return navigationSnapshot.navCollapsed && !host.desktopNavigationExpanded;
@@ -323,7 +316,6 @@ export function readShellView(host: ShellViewHost) {
       : undefined,
     onOpenNewSession: callbacks.requestOpenNewSession,
     onUpdateSidebarEntries: callbacks.updateSidebarEntries,
-    onPairMobile: callbacks.openDevicePairSetup,
     onNavigate: host.shellNavigation.navigate,
   };
   const embedNavigation =
@@ -426,7 +418,7 @@ export function readShellView(host: ShellViewHost) {
     sessionRoute,
     workbenchRoute:
       !host.routeState.routeFailed &&
-      !host.routeState.sessionRouteNotice &&
+      host.routeState.renderedSessionKey !== null &&
       isSessionRouteId(host.routeState.routeId),
     reloadRequired,
     nativeEmbed,
@@ -444,6 +436,9 @@ export function readShellView(host: ShellViewHost) {
     get pageTitle() {
       if (initialGatewayConnection) {
         return t("connection.workspace.header");
+      }
+      if (host.routeState.routeFailed && !host.routeState.routeId) {
+        return "";
       }
       // The brand alone: "Ask OpenClaw" has no centered room beside History's three-button pill.
       return activeRoute === "custodian"
@@ -475,7 +470,6 @@ export function readShellView(host: ShellViewHost) {
     newSessionDisabledReason,
     workspacePluginsEnabled,
     uiSettings,
-    backgroundReady,
     chatLikeRoute,
     sidebarProperties,
     embedNavigation,

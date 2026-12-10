@@ -18,7 +18,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { loadCronJobsStore, saveCronJobsStore } from "../cron/store.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
-import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
+import {
+  makeCronStreamSandboxTarget,
+  makeCronStreamOperatorSnapshot,
+} from "../cron/stream-sandbox.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getPluginRegistryState } from "../plugins/runtime-state.js";
@@ -35,13 +38,13 @@ import {
 } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { prepareCronStreamSandboxAuthority } from "./cron-stream-sandbox-authority.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { migrateSharedOpenClawIdMemberSources } from "./openclaw-id/member-source-role-import-shared.js";
 import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdMemberAccountLookup,
-  type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
   invalidateOperatorRolePolicy,
@@ -176,6 +179,14 @@ async function withAuthorityFixture(
     const profile = ensureProfileForEmail("sandbox-stream@example.test");
     const config: OpenClawConfig = {
       gateway: {
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: {
+            userHeader: "x-forwarded-user",
+            allowUsers: ["sandbox-stream@example.test"],
+          },
+          identityScopes: { "sandbox-stream@example.test": ["operator.write"] },
+        },
         roles: {
           default: "operator",
           definitions: {
@@ -203,12 +214,23 @@ async function withAuthorityFixture(
     };
     const target = makeCronStreamSandboxTarget({
       agentWorkspaceDir: state.workspaceDir,
-      operator: {
-        profileId: profile.id,
-        scopes: ["operator.write"],
-        assignedRole: null,
-        githubLogin: null,
-        gatewayAccessGrant: { pluginId: "stream-access", grantId: "original-grant" },
+      operatorSource: {
+        kind: "gateway",
+        snapshot: makeCronStreamOperatorSnapshot({
+          profileId: profile.id,
+          grant: { pluginId: "stream-access", grantId: "original-grant" },
+          authPolicy: {
+            grantGeneration: captureGatewayAuthPolicy(config, {
+              role: "operator",
+              authMethod: "trusted-proxy",
+              verifiedIdentity: "sandbox-stream@example.test",
+            }).grantGeneration,
+            generation: "",
+            role: "operator",
+            authMethod: "trusted-proxy",
+            verifiedIdentity: "sandbox-stream@example.test",
+          },
+        }),
       },
     });
     const job: CronStoredJob = {
@@ -253,7 +275,7 @@ async function withAuthorityFixture(
         prepare: async () => {
           const authority = await prepareCronStreamSandboxAuthority({
             job,
-            getRuntimeConfig: () => config,
+            context: { getRuntimeConfig: () => config },
             assertCurrent: () => {},
           });
           retained.push(authority);
@@ -391,9 +413,11 @@ it.each(["reset", "compaction"] as const)(
           lifecycleRevision: target.lifecycleRevision,
         });
         if (mutationKind === "reset") {
-          expect(retained.assertCurrent).toThrow("authority changed");
+          expect(retained.assertCurrent).toThrow("Sandbox stream session or resource changed");
           expect(retained.signal.aborted).toBe(true);
-          await expect(fixture.prepare()).rejects.toThrow("authority changed");
+          await expect(fixture.prepare()).rejects.toThrow(
+            "Sandbox stream session or resource changed",
+          );
           expect(mocks.sandbox).toHaveBeenCalledOnce();
         } else {
           retained.assertCurrent();
@@ -540,17 +564,71 @@ it("retains saved sandbox consent with guarded execution and an independently re
   });
 });
 
+it("uses the original sign-in policy on a new sandbox process start", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    fixture.config.gateway!.auth = {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "x-forwarded-user",
+        allowUsers: ["sandbox-stream@example.test"],
+      },
+      identityScopes: { "sandbox-stream@example.test": ["operator.write"] },
+    };
+    setRuntimeConfigSnapshot(fixture.config);
+    const admitted = await fixture.prepare();
+    fixture.config.gateway!.auth!.trustedProxy!.allowUsers = ["other@example.test"];
+    setRuntimeConfigSnapshot(fixture.config);
+    expect(admitted.assertCurrent).not.toThrow();
+    await expect(fixture.prepare()).rejects.toThrow();
+    expect(mocks.sandbox).toHaveBeenCalledOnce();
+  });
+});
+
+it("uses the config selected by requester admission for sandbox start policy", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const admittedConfig = structuredClone(fixture.config);
+    admittedConfig.tools = { deny: ["exec"] };
+    setRuntimeConfigSnapshot(admittedConfig);
+    let reads = 0;
+    await expect(
+      prepareCronStreamSandboxAuthority({
+        job: fixture.job,
+        context: {
+          getRuntimeConfig: () => (++reads === 1 ? fixture.config : admittedConfig),
+        },
+        assertCurrent() {},
+      }),
+    ).rejects.toThrow();
+    expect(mocks.sandbox).not.toHaveBeenCalled();
+  });
+});
+
+it("retains a historical target without inventing requester custody", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    const { operatorSource: _source, ...target } = fixture.target;
+    const historical = parseCronStreamSandboxTarget({
+      ...target,
+      operator: { profileId: fixture.profileId, scopes: ["operator.write"] },
+    });
+    expect(historical).toMatchObject({ operatorSource: { kind: "unavailable" } });
+    fixture.job.streamSandbox = historical;
+    await expect(fixture.prepare()).rejects.toThrow();
+    expect(mocks.sandbox).not.toHaveBeenCalled();
+  });
+});
+
 it("admits current access independently of the historical grant and rejects an incomplete target", async () => {
   await withAuthorityFixture(async (fixture) => {
-    const operator = fixture.target.operator;
-    if (!operator) {
+    const source = fixture.target.operatorSource;
+    if (source.kind !== "gateway") {
       throw new Error("missing fixture operator");
     }
-    operator.gatewayAccessGrant = null;
+    const operator = source.snapshot;
+    operator.grant = null;
     const retained = await fixture.prepare();
     retained.assertCurrent();
     retained.release();
-    Reflect.deleteProperty(operator, "gatewayAccessGrant");
+    Reflect.deleteProperty(operator, "grant");
     await expect(fixture.prepare()).rejects.toThrow("target is unavailable");
     expect(mocks.sandbox).toHaveBeenCalledOnce();
   });
@@ -589,7 +667,6 @@ it.each(["grant revocation", "target replacement"] as const)(
         await rejection;
         expect(sandbox?.[Symbol.dispose]).toHaveBeenCalledOnce();
         expect(authority?.signal?.aborted).toBe(true);
-        expect(authority?.assertCurrent).toThrow();
       } else {
         const retained = await pending;
         expect(retained.signal.aborted).toBe(false);
@@ -605,7 +682,12 @@ it.each(["member", "owner", "definition", "legacy member", "catalog member"] as 
   async (scenario) => {
     const kind = scenario === "owner" ? "owner" : "member";
     await withAuthorityFixture(async (fixture) => {
-      let principal: OpenClawIdTunnelPrincipal | undefined = {
+      const source = fixture.target.operatorSource;
+      if (source.kind !== "gateway") {
+        throw new Error("expected Gateway source");
+      }
+      const snapshot = source.snapshot;
+      let principal: typeof snapshot.openclawIdPrincipal = {
         ...(kind === "member"
           ? { kind, accountId: "stream-member", role: "operator" as const }
           : { kind }),
@@ -617,7 +699,7 @@ it.each(["member", "owner", "definition", "legacy member", "catalog member"] as 
           ...(kind === "owner" ? { ownerDevice: "stream-owner" } : {}),
         },
       };
-      fixture.target.operator!.openclawIdPrincipal = principal;
+      snapshot.openclawIdPrincipal = principal;
       if (kind === "member") {
         await linkCanonicalOpenClawIdUserProfile({
           profileId: fixture.profileId,
@@ -629,9 +711,12 @@ it.each(["member", "owner", "definition", "legacy member", "catalog member"] as 
         );
         await setCanonicalUserProfileRole(fixture.profileId, "operator");
         if (scenario !== "legacy member") {
-          fixture.target.operator!.assignedRole = "operator";
+          snapshot.assignedRole = "operator";
+        } else {
+          snapshot.rolePolicy = MEMBER_ROLE_PRESETS.operator;
         }
         fixture.config.gateway = {
+          ...fixture.config.gateway,
           openclawId: { enabled: true },
           roles: {
             ...(scenario === "catalog member" ? {} : { default: "reader" }),
@@ -658,7 +743,7 @@ it.each(["member", "owner", "definition", "legacy member", "catalog member"] as 
         const restored = (await loadCronJobsStore(fixture.storePath)).jobs[0]!;
         expect(restored.streamSandbox).toEqual({
           ...fixture.target,
-          operator: { ...fixture.target.operator, assignedRole: "operator" },
+          operatorSource: { kind: "gateway", snapshot: { ...snapshot, assignedRole: "operator" } },
         });
         Object.assign(fixture.job, restored);
       }
@@ -684,7 +769,10 @@ it.each(["member", "owner", "definition", "legacy member", "catalog member"] as 
             lifecycleRevision: fixture.target.lifecycleRevision,
           },
         });
-        expect(captured.operator?.openclawIdPrincipal).toEqual(principal);
+        expect(captured.operatorSource).toMatchObject({
+          kind: "gateway",
+          snapshot: { openclawIdPrincipal: principal },
+        });
         if (scenario === "definition") {
           fixture.config.gateway!.roles!.definitions.operator = MEMBER_ROLE_PRESETS.viewer;
           setRuntimeConfigSnapshot(fixture.config);

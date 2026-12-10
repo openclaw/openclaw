@@ -59,9 +59,17 @@ returns them.
 | `model`    | `tools.media.models[].model`    | Deepgram model id (default: `nova-3`) |
 | `language` | `tools.media.models[].language` | Language hint (optional)              |
 
+Without a `language`, Deepgram batch models transcribe as English. Set
+`detect_language: true` in `providerOptions.deepgram` (shown below) to detect
+the spoken language instead.
+
 `providerOptions.deepgram` merges extra query params directly into the
 Deepgram `/listen` request, so any Deepgram-supported param name works
 (for example `detect_language`, `punctuate`, `smart_format`).
+For batch transcription, `openclaw infer audio transcribe --language en-GB`
+overrides the configured language and skips detection for that file only.
+An explicit `--model deepgram/nova-3` also overrides a configured `model` query
+parameter for that file.
 
 Array values are sent as repeated query parameters in both batch and Flux
 requests. For example, set `providerOptions` on the audio config or a model entry
@@ -136,7 +144,9 @@ Flux supports `eager_eot_threshold`, `eot_threshold`, `eot_timeout_ms`,
 options such as `detect_language`, `punctuate`, and `smart_format` on Flux.
 Language hints apply only to `flux-general-multi`: OpenClaw maps the model entry's
 `language` setting to `language_hint`, with an explicit provider option taking
-precedence. Both settings are ignored for the English-only `flux-general-en` model.
+precedence. For a single file, `openclaw infer audio transcribe --language fr`
+overrides the saved hint. Both settings are ignored for the English-only
+`flux-general-en` model.
 
 ## Voice Call streaming STT
 
@@ -213,6 +223,10 @@ Twilio media frames can be forwarded directly.
   </Accordion>
   <Accordion title="Proxy and custom endpoints">
     Override endpoints or headers on the Deepgram `tools.media.models[]` entry when using a proxy.
+    To transcribe without a Deepgram API key, set `baseUrl`, `request.auth.mode`
+    (`"authorization-bearer"`), and `request.auth.token` directly on that entry.
+    The CLI also accepts a locally resolved SecretRef. When the Gateway supplies the bearer,
+    an env SecretRef must resolve to the same value in the CLI environment for keyless transcription.
   </Accordion>
   <Accordion title="Output behavior">
     Output follows the same audio rules as other providers (size caps, timeouts,

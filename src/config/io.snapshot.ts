@@ -178,6 +178,7 @@ async function readConfigSnapshot(
           {
             path: "",
             errorCode: "CONFIG_SOURCE_INVALID",
+            source: configPath,
             message: `JSON5 parse failed: ${parsedRes.error}`,
           },
           {},
@@ -222,6 +223,9 @@ async function readConfigSnapshot(
               error instanceof ConfigIncludeReadError || !(error instanceof ConfigIncludeError)
                 ? "CONFIG_READ_FAILED"
                 : "CONFIG_SOURCE_INVALID",
+            ...(error instanceof ConfigIncludeError && error.parseErrorPath
+              ? { source: error.parseErrorPath }
+              : {}),
             message,
           },
           coerceConfig(effectiveParsed),
@@ -506,7 +510,14 @@ export async function prepareConfigRecoveryFromContext(
       if (isConfigReadFailure(snapshot)) {
         throw createConfigReadError(snapshot);
       }
-      return snapshot.valid ? { snapshot, pluginMetadataSnapshot, apply: plan.apply } : null;
+      return snapshot.valid
+        ? {
+            snapshot,
+            pluginMetadataSnapshot,
+            assertBackupUnchanged: plan.assertBackupUnchanged,
+            apply: plan.apply,
+          }
+        : null;
     } finally {
       // The prepared writer keeps the selected environment; candidate env.vars are preview-only.
       restoreEnvChangesIfUnchanged({
@@ -524,6 +535,7 @@ export async function readConfigFileSnapshotFromContext(
 ): Promise<ConfigFileSnapshot> {
   return (
     await readConfigFileSnapshotInternal(context, {
+      allowCurrentPluginMetadata: options.allowCurrentPluginMetadata,
       recoverSuspicious: options.recoverSuspicious === true,
       allowSuspiciousRecovery: options.allowSuspiciousRecovery,
       onSourceEnvApplied: options.onSourceEnvApplied,

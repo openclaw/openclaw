@@ -17,7 +17,7 @@ export type AgentHarnessContextMedia = {
 /** maxChars=0 classifies the user source without hydrating attachment content. */
 export type AgentHarnessContextMediaRequest = { message: AgentMessage; maxChars: number };
 
-type AgentHarnessHostApprovalResult = Readonly<{
+export type AgentHarnessHostApprovalResult = Readonly<{
   decision: ApprovalDecision | null | undefined;
   terminalReason: ApprovalTerminalReason | null | undefined;
 }>;
@@ -231,6 +231,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
     description: string;
     /** Full action evidence for authenticated reviewer surfaces, not channel messages. */
     detail?: string;
+    /** Complete evidence retained with this live request for authenticated review. */
+    reviewEvidence?: string;
     severity: "info" | "warning";
     toolName: string;
     toolCallId?: string;
@@ -248,3 +250,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
     signal?: AbortSignal;
   }) => Promise<AgentHarnessHostApprovalResult | undefined>;
 }>;
+
+export type HostToolSurfaceOptions = Parameters<
+  NonNullable<AgentHarnessHostCapabilities["createToolSurfaceAsync"]>
+>[0];

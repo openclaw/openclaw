@@ -151,7 +151,7 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-): string[] | null {
+): { argv: string[]; assignmentKeys: string[] } | null {
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;
@@ -159,7 +159,14 @@ function resolveEnvSplitPayload(
   const carriedArgv = [...innerArgv, ...trailingArgv];
   // env -S can recursively introduce another env wrapper; keep a bounded depth
   // so malicious argv cannot create unbounded parser work.
-  return resolveEnvCarriedArgv(["env", ...carriedArgv], depth + 1) ?? carriedArgv;
+  const innerEnvArgv = ["env", ...carriedArgv];
+  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1);
+  return inner
+    ? {
+        argv: inner.splitArgv ?? innerEnvArgv.slice(inner.commandIndex),
+        assignmentKeys: inner.assignmentKeys,
+      }
+    : { argv: carriedArgv, assignmentKeys: [] };
 }
 
 type ParsedEnvInvocationPrelude = {
@@ -178,6 +185,7 @@ export function parseEnvInvocationPrelude(
     return null;
   }
   let usesModifiers = false;
+  let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -189,12 +197,28 @@ export function parseEnvInvocationPrelude(
       assignmentKeys.push(token.slice(0, token.indexOf("=")));
       continue;
     }
-    if (token === "--" || token === "-") {
-      return index + 1 < argv.length
-        ? { assignmentKeys, commandIndex: index + 1, usesModifiers }
-        : null;
+    if (optionsAllowed && (token === "-" || token === "--")) {
+      // GNU coreutils treats a bare `-` as `-i` (clear the inherited
+      // environment) and still accepts `KEY=VALUE` assignments afterwards;
+      // `--` also leaves assignment operands in play. Both only terminate
+      // option flags, never the assignment prelude, so keep scanning the
+      // assignment tokens instead of returning early: otherwise assignments
+      // following either separator would bypass the env-key guards.
+      // After a bare `-`, the system `env` binary enters operand-only mode:
+      // every following token is an assignment until the first
+      // non-assignment token, which starts the command. After `--`, option
+      // flags end too, and the first non-assignment token is the command.
+      // Separators are only syntax while options are still being parsed:
+      // once option processing has ended, a `-`/`--` token is the command
+      // operand itself (GNU env execs a program named `--`), so it must be
+      // preserved in the carried argv rather than skipped.
+      optionsAllowed = false;
+      if (token === "-") {
+        usesModifiers = true;
+      }
+      continue;
     }
-    if (token.startsWith("-")) {
+    if (optionsAllowed && token.startsWith("-")) {
       const option = parseCarrierOptionToken(token, ENV_STANDALONE_OPTIONS, ENV_OPTIONS_WITH_VALUE);
       if (!option) {
         return null;
@@ -205,15 +229,16 @@ export function parseEnvInvocationPrelude(
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
         const trailingIndex = payloadIndex + 1;
-        const splitArgv =
+        const split =
           typeof payload === "string"
             ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
             : null;
-        return splitArgv
+        return split
           ? {
-              assignmentKeys,
+              // Keys assigned inside the -S payload are applied by env at runtime.
+              assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
               commandIndex: trailingIndex,
-              splitArgv,
+              splitArgv: split.argv,
               usesModifiers,
             }
           : null;

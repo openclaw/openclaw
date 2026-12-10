@@ -1,6 +1,10 @@
+import { createMemo, Show } from "solid-js";
 import { pathForRoute } from "../../../app-route-paths.ts";
+import { ErrorDetails } from "../../../components/config-error.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import type { MenuControls, MenuEntry, MenuItemBindings } from "../../../components/solid/menu.tsx";
+import { mcpServerDiagnostic } from "../../../lib/config/mcp-server-status.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   nextBooleanToolOverrides,
@@ -25,6 +29,7 @@ import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu
 function pluginTools(
   menu: ChatComposerPlusMenuContentProps,
   serverName: string,
+  diagnostic: string | undefined,
   controls: MenuControls,
   readMenu: () => ChatComposerPlusMenuContentProps,
 ): MenuEntry[] {
@@ -58,7 +63,22 @@ function pluginTools(
       ),
     ];
   }
+  const warnings = diagnostic
+    ? [
+        renderCapabilityMenuState(
+          "server-diagnostic",
+          <>
+            {t("chat.composer.menu.serverStartFailed", { name: serverName })}
+            <ErrorDetails error={diagnostic} />
+          </>,
+          "status",
+        ),
+      ]
+    : [];
   if (!tools.length) {
+    if (warnings.length) {
+      return warnings;
+    }
     return [
       renderCapabilityMenuState(
         "tools-empty",
@@ -70,6 +90,7 @@ function pluginTools(
   const labels = labelsForMcpTools(tools);
   const allOn = tools.every((tool) => !isToolDenied(menu, tool));
   return [
+    ...warnings,
     {
       id: "tools-all",
       label: t(allOn ? "chat.composer.menu.turnAllOff" : "chat.composer.menu.turnAllOn"),
@@ -107,17 +128,28 @@ function ServerRow(props: {
       server()?.enabled ?? false,
       readOwnEntry(props.menu.toolOverrides?.mcpServers, props.name),
     );
+  const failing = createMemo(() =>
+    enabled() && mcpServerDiagnostic(props.menu.toolsEffectiveResult, props.name)
+      ? t("pluginsPage.needsAttention")
+      : undefined,
+  );
   return (
     <div
       {...props.attributes}
+      aria-description={failing()}
       aria-expanded={props.menu.onOpenToolAccess ? (props.expanded ? "true" : "false") : undefined}
       class="oc-menu-item agent-chat__capability-menu-item agent-chat__capability-menu-server"
     >
       <span class="oc-menu-item__icon">
-        <Icon name="plug" />
+        <Icon name={failing() ? "alertTriangle" : "plug"} />
       </span>
       <span class="oc-menu-item__label">{props.name}</span>
-      <span class="oc-menu-item__details">
+      <div class="oc-menu-item__details">
+        <Show when={failing()}>
+          <InlineAlert compact tone="warning" role="none">
+            {failing()}
+          </InlineAlert>
+        </Show>
         <button
           ref={props.controls.ref()}
           type="button"
@@ -146,7 +178,7 @@ function ServerRow(props: {
         >
           <MenuSwitch checked={enabled()} />
         </button>
-      </span>
+      </div>
     </div>
   );
 }
@@ -197,7 +229,14 @@ export function connectorItems(
       closeOnSelect: false,
     });
     if (expanded === server.name) {
-      entries.push(...pluginTools(menu, server.name, controls, readMenu));
+      const enabled = resolveToolOverrideState(
+        server.enabled,
+        readOwnEntry(menu.toolOverrides?.mcpServers, server.name),
+      );
+      const diagnostic = enabled
+        ? mcpServerDiagnostic(menu.toolsEffectiveResult, server.name)
+        : undefined;
+      entries.push(...pluginTools(menu, server.name, diagnostic, controls, readMenu));
     }
   }
   const footer: MenuEntry[] = [menuDivider("connectors-footer")];
@@ -224,7 +263,7 @@ export function connectorItems(
     {
       kind: "group",
       id: "connectors-list",
-      class: "agent-chat__capability-menu-scroll",
+      class: "agent-chat__capability-menu-scroll chat-plugin-menu-scroll",
       items: entries,
     },
     { kind: "group", id: "connectors-footer-group", items: footer },

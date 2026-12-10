@@ -15,7 +15,6 @@ import {
   history,
   runWithLiveSubagentGateway,
   successfulYields,
-  until,
 } from "./subagent-challenges.live.test-support.js";
 
 const enabled = isLiveTestEnabled() && isTruthyEnvValue(process.env.OPENCLAW_LIVE_SUBAGENT_E2E);
@@ -24,10 +23,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("watched child follow-up yield", () => {
   it(
     "yields for a queued follow-up after the child's original completion was delivered",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"] },
-        async ({ gateway, gates, start, waitForFinal, record }) => {
+        async ({ until, gateway, gates, start, waitForFinal, record }) => {
           const id = randomUUID();
           const parentKey = `agent:main:live-followup-yield:${id}`;
           const initialMarker = `INITIAL_RECEIVED_${id}`;
@@ -102,12 +102,11 @@ describeLive("watched child follow-up yield", () => {
               `Call sessions_send exactly once with ${JSON.stringify({
                 sessionKey: childSessionKey,
                 mode: "followup",
-                watch: true,
                 timeoutSeconds: 0,
                 message: gateTask(followupGate.url),
               })}.`,
               "Immediately after acceptance call sessions_yield with no arguments. Do not spawn another worker, inspect files, execute commands, or fetch results yourself.",
-              "Wait for the watched follow-up result. The child's previous background job is separate work and is not the requested result.",
+              "Wait for the follow-up result. The child's previous background job is separate work and is not the requested result.",
               `When the follow-up completes, reply with ${followupMarker} on the first line and its exact result on the second line.`,
             ].join("\n"),
           );
@@ -132,7 +131,6 @@ describeLive("watched child follow-up yield", () => {
             runId: expect.any(String),
             status: "accepted",
             targetDisposition: "queued",
-            watched: true,
             delivery: { status: "pending" },
           });
           expect(
