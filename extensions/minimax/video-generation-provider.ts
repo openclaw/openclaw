@@ -35,6 +35,12 @@ import {
   type MinimaxBaseResp,
   type MinimaxRequestPolicy,
 } from "./media-provider-runtime.js";
+import {
+  getMinimaxH3ModelSpec,
+  MINIMAX_H3_VIDEO_MODELS,
+  MINIMAX_MODEL_ALLOWED_DURATIONS,
+  type MinimaxH3ModelSpec,
+} from "./video-model-specs.js";
 
 const DEFAULT_MINIMAX_VIDEO_MODEL = "MiniMax-Hailuo-2.3";
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -52,8 +58,6 @@ const MINIMAX_V1_VIDEO_MODELS = [
 ] as const;
 const MINIMAX_V1_VIDEO_MODEL_SET = new Set<string>(MINIMAX_V1_VIDEO_MODELS);
 
-const MINIMAX_H3_DURATIONS_4_TO_15 = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
-const MINIMAX_H3_DURATIONS_5_TO_15 = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 const MINIMAX_H3_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 const MINIMAX_H3_DEFAULT_ASPECT_RATIO = "16:9";
 const MINIMAX_H3_DEFAULT_RESOLUTION = "768P";
@@ -69,43 +73,6 @@ const MINIMAX_H3_REFERENCE_ROLES = new Set([
 ]);
 const MINIMAX_H3_FRAME_ROLES = new Set(["first_frame", "last_frame"]);
 
-type MinimaxH3ModelSpec = {
-  resolutions: readonly string[];
-  durations: readonly number[];
-  supportsAdaptiveReferenceRatio: boolean;
-};
-
-const MINIMAX_H3_MODEL_SPECS: Readonly<Record<string, MinimaxH3ModelSpec>> = {
-  "MiniMax-H3": {
-    resolutions: ["768P", "2K"],
-    durations: MINIMAX_H3_DURATIONS_4_TO_15,
-    supportsAdaptiveReferenceRatio: true,
-  },
-  "MiniMax-H3-Highspeed": {
-    resolutions: ["480P", "768P"],
-    durations: MINIMAX_H3_DURATIONS_4_TO_15,
-    supportsAdaptiveReferenceRatio: true,
-  },
-  "MiniMax-H3-Lite": {
-    resolutions: ["480P", "768P"],
-    durations: MINIMAX_H3_DURATIONS_4_TO_15,
-    supportsAdaptiveReferenceRatio: false,
-  },
-  "MiniMax-H3-Max": {
-    resolutions: ["480P", "768P"],
-    durations: MINIMAX_H3_DURATIONS_5_TO_15,
-    supportsAdaptiveReferenceRatio: true,
-  },
-};
-const MINIMAX_H3_VIDEO_MODELS = Object.keys(MINIMAX_H3_MODEL_SPECS);
-
-const MINIMAX_MODEL_ALLOWED_DURATIONS: Readonly<Record<string, readonly number[]>> = {
-  "MiniMax-Hailuo-2.3": [6, 10],
-  "MiniMax-Hailuo-02": [6, 10],
-  ...Object.fromEntries(
-    Object.entries(MINIMAX_H3_MODEL_SPECS).map(([model, spec]) => [model, spec.durations]),
-  ),
-};
 const MINIMAX_V1_MODEL_ALLOWED_RESOLUTIONS: Readonly<Record<string, readonly string[]>> = {
   "MiniMax-Hailuo-2.3": ["768P", "1080P"],
   "MiniMax-Hailuo-2.3-Fast": ["768P", "1080P"],
@@ -124,18 +91,6 @@ const h3LimitMap = (limit: number) =>
 const MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_IMAGES);
 const MINIMAX_H3_MAX_INPUT_VIDEOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_VIDEOS);
 const MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL = h3LimitMap(MINIMAX_H3_MAX_REFERENCE_AUDIOS);
-
-const MINIMAX_V1_MODE_CAPABILITIES: VideoGenerationModeCapabilities = {
-  maxDurationSeconds: 10,
-  resolutions: ["768P", "1080P"],
-  aspectRatios: undefined,
-  supportsAspectRatio: false,
-};
-const MINIMAX_V1_CAPABILITIES_OVERLAY: VideoGenerationProviderCapabilities = {
-  generate: MINIMAX_V1_MODE_CAPABILITIES,
-  imageToVideo: { ...MINIMAX_V1_MODE_CAPABILITIES, enabled: true },
-  videoToVideo: { enabled: false },
-};
 
 type MinimaxQueryResponse = {
   task_id?: string;
@@ -164,29 +119,63 @@ type MinimaxFileRetrieveResponse = {
   base_resp?: MinimaxBaseResp;
 };
 
-function getMinimaxH3ModelSpec(model: string): MinimaxH3ModelSpec | undefined {
-  return Object.hasOwn(MINIMAX_H3_MODEL_SPECS, model) ? MINIMAX_H3_MODEL_SPECS[model] : undefined;
-}
-
 function resolveMinimaxModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
   const h3Spec = getMinimaxH3ModelSpec(model);
   if (h3Spec) {
-    const modeOverlay: VideoGenerationModeCapabilities = {
+    const modeCapabilities: VideoGenerationModeCapabilities = {
+      maxVideos: 1,
       maxDurationSeconds: 15,
       supportedDurationSeconds: h3Spec.durations,
       resolutions: h3Spec.resolutions,
       aspectRatios: MINIMAX_H3_ASPECT_RATIOS,
+      supportsResolution: true,
       supportsAspectRatio: true,
+      supportsWatermark: false,
+      maxInputAudios: MINIMAX_H3_MAX_REFERENCE_AUDIOS,
     };
     return {
-      generate: modeOverlay,
-      imageToVideo: { ...modeOverlay, enabled: true },
-      videoToVideo: { ...modeOverlay, enabled: true },
+      generate: modeCapabilities,
+      imageToVideo: {
+        ...modeCapabilities,
+        enabled: true,
+        maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+      },
+      videoToVideo: {
+        ...modeCapabilities,
+        enabled: true,
+        maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+        maxInputVideos: MINIMAX_H3_MAX_REFERENCE_VIDEOS,
+      },
     };
   }
-  return MINIMAX_V1_VIDEO_MODEL_SET.has(model) ? MINIMAX_V1_CAPABILITIES_OVERLAY : undefined;
+  if (!MINIMAX_V1_VIDEO_MODEL_SET.has(model)) {
+    return undefined;
+  }
+  const supportedDurationSeconds = Object.hasOwn(MINIMAX_MODEL_ALLOWED_DURATIONS, model)
+    ? MINIMAX_MODEL_ALLOWED_DURATIONS[model]
+    : undefined;
+  const modeCapabilities: VideoGenerationModeCapabilities = {
+    maxVideos: 1,
+    maxDurationSeconds: 10,
+    ...(supportedDurationSeconds ? { supportedDurationSeconds } : {}),
+    resolutions: ["768P", "1080P"],
+    aspectRatios: undefined,
+    supportsResolution: true,
+    supportsAspectRatio: false,
+    supportsWatermark: false,
+    maxInputAudios: 0,
+  };
+  return {
+    generate: modeCapabilities,
+    imageToVideo: {
+      ...modeCapabilities,
+      enabled: true,
+      maxInputImages: 1,
+    },
+    videoToVideo: { enabled: false },
+  };
 }
 
 function getResolutionRank(resolution: string): number | undefined {
@@ -471,13 +460,22 @@ export function buildMinimaxVideoGenerationProvider(
     supportsWatermark: false,
   };
 
+  const models = [...MINIMAX_V1_VIDEO_MODELS, ...MINIMAX_H3_VIDEO_MODELS];
+  const catalogByModel = Object.fromEntries(
+    models.flatMap((model) => {
+      const capabilities = resolveMinimaxModelCapabilities(model);
+      return capabilities ? [[model, { capabilities }]] : [];
+    }),
+  );
+
   return {
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_VIDEO_MODEL,
-    models: [...MINIMAX_V1_VIDEO_MODELS, ...MINIMAX_H3_VIDEO_MODELS],
+    models,
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveMinimaxModelCapabilities(model),
+    catalogByModel,
     capabilities: {
       generate: {
         ...sharedModeCapabilities,
