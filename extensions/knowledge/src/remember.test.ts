@@ -17,6 +17,7 @@ import {
   storeFixture,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
 } from "./test-support.js";
 import { digest } from "./vault.js";
 
@@ -39,18 +40,21 @@ async function fixture() {
       { requestId: randomUUID(), title, type: "project", body: "Project page.\n", ...extra },
       owner,
     );
-  const remember = (items: any, extra = {}) =>
-    service.remember(
+  const remember = (items: any, extra: Partial<RememberInput> = {}) => {
+    const excerpt =
+      extra.excerpt ??
+      "User: we picked option B because it ships sooner.\nUser: I prefer short replies.";
+    return service.remember(
       {
         requestId: randomUUID(),
-        sourceKind: "document",
-        attribution: "Planning notes, 2026-10-19",
-        excerpt: "User: we picked option B because it ships sooner.\nUser: I prefer short replies.",
+        attribution: "user in test session, 2026-10-19",
+        excerpt,
         items,
         ...extra,
       },
-      owner,
+      withUserMessage(owner, excerpt),
     );
+  };
   const record = (id: string) =>
     service.record_detail({ id, includeMetadata: true, includeEvidence: true }, owner);
   const withdraw = (saved: SavedRevision, reason: string) =>
@@ -260,9 +264,7 @@ it("remember preserves different assertion dates and origins within calls and ag
     { text: "Default source origin.", kind: "fact" },
     { text: "default SOURCE origin.", kind: "fact", origin: "source" },
   );
-  const source = { excerpt: "I prefer short replies.", sourceKind: "user" };
-  f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === source.excerpt;
-  const saved = await f.remember(items, source);
+  const saved = await f.remember(items);
   for (let n = 0; n < pairs.length * 2; n++) {
     expect(saved.items[n]!.status).toBe("inserted");
     const metadata = (await f.record(saved.items[n]!.id)).record!.metadata!;
@@ -282,7 +284,7 @@ it("remember preserves different assertion dates and origins within calls and ag
   expect(same.items.map((i) => i.status)).toEqual(["inserted", "duplicate"]);
   expect(same.items[1]!.id).toBe(same.items[0]!.id);
 
-  const repeated = await f.remember(items, source);
+  const repeated = await f.remember(items);
   expect(repeated.receipt).toBe(null);
   expect(repeated.items.map((i) => i.status)).toStrictEqual(items.map(() => "duplicate"));
   expect(repeated.items.map((i) => i.id)).toStrictEqual(saved.items.map((i) => i.id));
@@ -298,7 +300,6 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   ).rejects.toThrow();
   const flush = { ...f.owner, tool: { ...f.owner.tool, memoryFlush: { flushId: "flush-1" } } };
   const input: RememberInput = {
-    sourceKind: "document",
     attribution: "flush",
     excerpt: "User: keep it.",
     items: [{ text: "Keep it.", kind: "preference" }],
@@ -310,6 +311,7 @@ it("remember rejects agent inference and oversized excerpts and replays a host f
   await expect(readOnly.remember(input, f.owner)).rejects.toThrow(
     "Knowledge writes are disabled. This call used request ID",
   );
+  flush.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
   const saved = await f.service.remember(input, flush),
     retried = await f.service.remember(input, flush);
   expect(saved.items[0]!.status).toBe("inserted");
@@ -382,9 +384,9 @@ it("requires explicit receipt recovery when a legacy batch omitted an assertion"
   await expect(f.retry({ ...input, requestId: undefined }, flushId)).rejects.toThrow(
     receipt.requestId,
   );
+  f.owner.tool.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
   const fresh = await f.retry({
     ...input,
-    sourceKind: "document",
     requestId: randomUUID(),
     items: changedDates,
   });
@@ -464,12 +466,13 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
       "interrupted",
     );
     const before = duplicate ? f.files() : undefined;
-    const document = { ...input, sourceKind: "document" as const };
-    const retry = (changes = {}) => f.retry({ ...document, ...changes });
+    f.owner.tool.hasUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, "Other bytes."].includes(excerpt);
+    const retry = (changes = {}) => f.retry({ ...input, ...changes });
     await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
     await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
     const saved = flushId
-      ? await f.retry({ ...document, requestId: undefined }, flushId)
+      ? await f.retry({ ...input, requestId: undefined }, flushId)
       : await retry();
     if (duplicate) {
       expect(saved.items[0]?.status).toBe("duplicate");

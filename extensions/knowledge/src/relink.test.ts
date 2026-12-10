@@ -3,7 +3,13 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { createKnowledgeService } from "./service.js";
-import { operatorContext, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import {
+  operatorContext,
+  storeFixture,
+  toolContext,
+  useTestTempDirs,
+  withUserMessage,
+} from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -21,12 +27,11 @@ async function fixture() {
     service.remember(
       {
         requestId: randomUUID(),
-        sourceKind: "document",
         attribution: "Planning notes, 2026-10-20",
         excerpt: `User: ${text}`,
         items: [{ text, kind, infer_subject: false }],
       },
-      owner,
+      withUserMessage(owner, `User: ${text}`),
     );
   const relink = async (input: any) => {
     const out = await service.relink(input, owner);
@@ -196,12 +201,11 @@ it("a saver's subject hint links claims whose text names no page, at save time a
     f.service.remember(
       {
         requestId: randomUUID(),
-        sourceKind: "document",
         attribution: "Planning notes, 2026-10-22",
         excerpt: `User: ${text}`,
         items: [{ text, kind: "decision", about, infer_subject }],
       },
-      f.owner,
+      withUserMessage(f.owner, `User: ${text}`),
     );
   // Saved before the page exists: nothing to link yet, but the hint is kept.
   const later = (await hinted("Reload must not restart the Gateway.", "hot reload, PR #180466"))

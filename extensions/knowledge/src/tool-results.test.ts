@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
@@ -44,14 +44,45 @@ it("checks the excerpt source independently of its display attribution and repla
   expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
   context.hasUserMessageExcerpt = () => false;
   expect(await save(request)).toEqual(accepted);
-  await expect(
-    save({
-      sourceKind: "document",
-      attribution: "User Guide",
-      excerpt: "The guide lists Tuesday.",
-      items: [{ kind: "fact", text: "The guide lists Tuesday." }],
-    }),
-  ).resolves.toMatchObject({ items: [{ status: "inserted" }] });
+});
+
+it("cites the retained document when its supplied label names a speaker", async () => {
+  const { f, tool, attach } = await registered();
+  const excerpt = "The rehearsal was on Tuesday.";
+  const original = await attach("Archived schedule\n" + excerpt, "Project notes", "MEMORY.md");
+  const input = {
+    sourceKind: "document",
+    attribution: "Ada in this conversation",
+    excerpt,
+    items: [{ kind: "fact", text: excerpt }],
+  };
+  await expect(tool("knowledge_remember", input)).rejects.toThrow(
+    /document.*source|knowledge_attach/i,
+  );
+  const save = (extra = {}) =>
+    tool("knowledge_remember", {
+      ...input,
+      documentCitation: { source: original.source, start_line: 2, end_line: 2 },
+      ...extra,
+    });
+  const requestId = randomUUID();
+  const saved = await save({ requestId });
+  await expect(save({ excerpt: "Archived schedule" })).rejects.toThrow(/locator/i);
+  const result = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
+  expect(result.record.attribution).toContain("MEMORY.md");
+  expect(result.record.attribution).not.toContain("Ada");
+  expect(result.evidence[0]).toMatchObject({
+    source: original.source,
+    path: original.path,
+    sha256: original.sha256,
+    filename: "MEMORY.md",
+    start_line: 2,
+    end_line: 2,
+    quote: excerpt,
+  });
+  expect(result.evidence[0].attribution).toBe(result.record.attribution);
+  await unlink(path.join(f.root, "private", original.path));
+  expect(await save({ requestId })).toEqual(saved);
 });
 
 it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
@@ -131,13 +162,13 @@ it("keeps scribe progress in the private store's database, not the vault", async
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
-    sourceKind: "document",
     attribution: "Planning",
     excerpt: "Meet Tuesday.",
     items: [{ kind: "fact", text: "Meet Tuesday." }],
   };
   const save = async (callId: string, extra = {}) =>
     (await call("knowledge_remember", { ...input, ...extra }, callId)).value;
+  context.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
   const first = await save("first");
   const receipt = first.receipt;
   expect(first.items[0]).toMatchObject({ status: "inserted", id: receipt.id });
@@ -186,7 +217,9 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
 });
 
 it("recovers a hold retirement submitted with the lift's already-published request ID", async () => {
-  const { tool, write } = await registered();
+  const { tool, write, context } = await registered();
+  context.hasUserMessageExcerpt = (excerpt: string) =>
+    ["Pause packing.", "Packing can proceed."].includes(excerpt);
   const page = await write("knowledge_save_page", {
     title: "Orchid",
     type: "project",
@@ -195,7 +228,6 @@ it("recovers a hold retirement submitted with the lift's already-published reque
   const save = async (text: string) =>
     (
       await tool("knowledge_remember", {
-        sourceKind: "document",
         attribution: "Packing coordinator",
         excerpt: text,
         items: [{ kind: "decision", text, subject: page.id }],
@@ -226,12 +258,19 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
   async (scenario) => {
     const flush = scenario === "flush replay";
     const interrupted = scenario !== "first date save";
-    const { f, tool } = await registered(flush ? { flushId: "interrupted-save" } : undefined);
+    const { f, tool, attach } = await registered(
+      flush ? { flushId: "interrupted-save" } : undefined,
+    );
     const requestId = randomUUID();
     const text = "The workshop opened.";
     const input = {
       requestId,
       sourceKind: "document" as const,
+      documentCitation: {
+        source: (await attach(text, "Minutes")).source!,
+        start_line: 1,
+        end_line: 1,
+      },
       attribution: "Minutes",
       excerpt: text,
       items: [
@@ -279,10 +318,11 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
 it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
   "a duplicate-only flush remember leaves a distinct %s writable and replayable",
   async (next) => {
-    const { tool } = await registered({ flushId: "compaction-1" });
+    const { tool, context } = await registered({ flushId: "compaction-1" });
+    context.hasUserMessageExcerpt = (excerpt: string) =>
+      "We agreed: Meet Tuesday.".includes(excerpt);
     const text = "Meet Tuesday.";
     const original = {
-      sourceKind: "document",
       attribution: "Meeting notes",
       excerpt: text,
       items: [{ text, kind: "event", occurred_at: "2026-11-03" }],

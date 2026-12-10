@@ -43,12 +43,11 @@ async function editClaim(
 it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as const)(
   "preserves the original receipt and matches a fresh save only to the same source (citation: %s)",
   async (citation) => {
-    const { tool, ui, f, attach, detail, write, correctEvent } = await registered();
+    const { tool, ui, f, attach, detail, write, correctEvent, context } = await registered();
     const sessionKey = "agent:main:workshop";
     const through = 1_800_000_000_000;
     const input = {
       requestId: randomUUID(),
-      sourceKind: "document",
       attribution: sessionKey + " through " + new Date(through).toISOString(),
       excerpt:
         (citation === "same" ? "\uFEFF" : "") +
@@ -65,6 +64,9 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
         },
       ],
     };
+    const otherExcerpt = "Separate minutes confirm the opening.";
+    context.hasUserMessageExcerpt = (excerpt: string) =>
+      [input.excerpt, otherExcerpt].includes(excerpt);
     const saved = await tool("knowledge_remember", input);
     const id = saved.items[0].id;
     expect((await tool("knowledge_record", { id })).record.date).toBe("2025-01");
@@ -113,7 +115,6 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
     if (citation === "same") {
       await editClaim(f.root, (await detail(corrected.id)).path, reverseEvidence);
     }
-    const otherExcerpt = "Separate minutes confirm the opening.";
     if (citation === "incomplete" || citation === "stale digest") {
       await editClaim(f.root, (await detail(corrected.id)).path, (m) => {
         if (citation === "incomplete") {
@@ -192,7 +193,7 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
 it.each(["agent read", "oversize passage"])(
   "binds the submitted citation only to its retained passage (%s)",
   async (mode) => {
-    const { f, tool, attach, detail, write, correctEvent } = await registered();
+    const { f, tool, attach, detail, write, correctEvent, context } = await registered();
     const { ontologyFingerprint } = await tool("knowledge_status");
     const excerpt =
       mode === "oversize passage"
@@ -239,8 +240,8 @@ it.each(["agent read", "oversize passage"])(
       expect(r.metadata.evidence[0].source).toBe(describeSource(minimal).id);
       return;
     }
+    context.hasUserMessageExcerpt = (quote: string) => quote === excerpt;
     const originalInput = {
-      sourceKind: "document",
       attribution: assertion.attribution,
       excerpt,
       items: [{ kind: "event", text: assertion.body, occurred_at: "2025-01" }],
@@ -296,7 +297,7 @@ it.each(["agent read", "oversize passage"])(
 it.each(["retained", "forwarded"] as const)(
   "corrects just the date with %s evidence and replays the same supported claim",
   async (mode) => {
-    const { tool, write, detail, attach, ui, f } = await registered();
+    const { tool, write, detail, attach, ui, f, context } = await registered();
     const garden = await write("knowledge_save_page", {
       title: "Garden plan",
       type: "project",
@@ -306,11 +307,11 @@ it.each(["retained", "forwarded"] as const)(
     const text = `The workshop opened. [Garden plan](${href}) <!-- authored note -->`;
     const links = async (id: string) => (await ui("record_detail", { id })).links;
     const input = {
-      sourceKind: "document",
       attribution: "Workshop minutes",
       excerpt: "The workshop opened in January.",
       items: [{ text, kind: "event", occurred_at: "2025-01" }],
     };
+    context.hasUserMessageExcerpt = (excerpt: string) => excerpt === input.excerpt;
     const { receipt: first } = await write("knowledge_remember", input);
     await write("knowledge_annotate", {
       ...fence(first),

@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { text, id, Envelope } from "./model.js";
+import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 /** Largest conversation excerpt one remember call retains; one attachment chunk. */
@@ -12,6 +12,8 @@ const userQuoteSource =
   "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =
   "If a sentence supports several facts, quote it whole once and put each fact in items[].text.";
+export const MISSING_DOCUMENT_CITATION =
+  "Nothing was saved. Provide documentCitation with the retained source ID and line range. Use knowledge_attach_file or knowledge_attach to retain the original.";
 export const UNVERIFIED_USER_EXCERPT = `Nothing was saved. The excerpt must match the user's words. ${excerptGuidance} ${userQuoteSource} ${claimGrouping}`;
 
 export const RememberItem = Type.Object(
@@ -72,8 +74,11 @@ export const RememberInput = Type.Object(
     expectedVaultId: Type.Optional(requestId),
     sourceKind: Type.Optional(
       Type.Union([Type.Literal("user"), Type.Literal("document")], {
-        description: "Default user. Use document for another source.",
+        description: "Default user. For document, cite the retained file in documentCitation.",
       }),
+    ),
+    documentCitation: Type.Optional(
+      Type.Required(Type.Pick(Evidence, ["source", "start_line", "end_line"])),
     ),
     attribution: Type.String({
       minLength: 1,

@@ -16,6 +16,7 @@ import {
   hostApi,
   operatorContext,
   toolContext,
+  withUserMessage,
   afterTest,
   useTestTempDirs,
   defaultOrder,
@@ -90,12 +91,11 @@ const remember = (service: any, context: any, text: any) =>
   service.remember(
     {
       requestId: randomUUID(),
-      sourceKind: "document",
       attribution: "test",
       excerpt: `User: ${text}`,
       items: [{ text, kind: "fact", infer_subject: false }],
     },
-    context,
+    withUserMessage(context, `User: ${text}`),
   );
 const page = (service: any, context: any, title: any, type = "company") =>
   service.save_page({ requestId: randomUUID(), title, type, body: "Page.\n" }, context);

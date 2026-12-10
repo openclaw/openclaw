@@ -12,7 +12,9 @@ import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
 import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { inspectEvidence } from "./evidence-files.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { Evidence } from "./model.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -25,6 +27,7 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  MISSING_DOCUMENT_CITATION,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
 } from "./remember-contract.js";
@@ -36,6 +39,8 @@ import {
   type PlannedItem,
 } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
+import { expandEvidence } from "./source-descriptors.js";
+import { readSourceDescriptor } from "./source-records.js";
 import { StorageLifecycle } from "./storage-lifecycle.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
@@ -53,6 +58,26 @@ const RELINK_BASIS = {
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
+function rememberDocument(root: string, input: RememberInput) {
+  if (!input.documentCitation) {
+    throw new Error(MISSING_DOCUMENT_CITATION);
+  }
+  const original = expandEvidence(input.documentCitation, (file) =>
+    readSourceDescriptor(root, file),
+  );
+  const quote = input.excerpt.replace(/\r\n/g, "\n");
+  const passage = inspectEvidence(root, { ...original, quote }, REMEMBER_EXCERPT_MAX_BYTES);
+  const attribution = `Document: ${original.filename ?? path.basename(original.path)}`;
+  return {
+    evidence: {
+      ...original,
+      attribution,
+      ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
+    },
+    passage: passage.excerptTruncated ? undefined : passage.excerpt,
+  };
+}
+
 /** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
 function legacyRememberBatchIntent(
   input: RememberInput,
@@ -468,13 +493,25 @@ export class StorageIngestion extends StorageLifecycle {
     if (recoverOnly) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
-    const { plan, fingerprint } = await this.run(access, async (vault) => {
+    const { plan, fingerprint, document } = await this.run(access, async (vault) => {
+      const document =
+        input.sourceKind === "document"
+          ? rememberDocument(path.join(this.config.root, scope), input)
+          : undefined;
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
           withdrawnIds(db, this.retrievalBinding(access)),
         );
       return {
-        plan: planRemember(data, eligible(data, withdrawn, false), input, withdrawn),
+        document,
+        plan: planRemember(
+          data,
+          eligible(data, withdrawn, false),
+          document
+            ? { ...input, attribution: document.evidence.attribution, excerpt: document.passage }
+            : input,
+          withdrawn,
+        ),
         fingerprint: data.ontology?.fingerprint,
       };
     });
@@ -527,7 +564,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
       const bytes = Buffer.from(input.excerpt);
       const excerpt = bytes.toString("utf8");
-      const evidence = {
+      const evidence = document?.evidence ?? {
         ...(recovered?.evidence ?? {
           path: `artifacts/${requestId}/${filename}`,
           sha256: digest(excerpt),
@@ -547,13 +584,21 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, input.attribution),
+            input: claimPayload(
+              input.items[n]!,
+              plan[n]!,
+              evidence,
+              document?.evidence.attribution ?? input.attribution,
+            ),
           })),
         },
         access,
         actor,
         { intent },
-        { plan, excerpt: recovered ? undefined : { path: evidence.path, text: excerpt } },
+        {
+          plan,
+          excerpt: document || recovered ? undefined : { path: evidence.path, text: excerpt },
+        },
       );
       // Remember creates claims. Only this preparation can have allocated the
       // first claim ID in the accepted receipt.
