@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseJsonOutputValues } from "./lib/json-output.mjs";
+import { waitForUpdateActivation } from "./lib/upgrade-survivor/first-hop-activation.mjs";
 const [baseline, archive] = process.argv.slice(2);
 const network = "slirp4netns:allow_host_loopback=true";
 assert.match(baseline ?? "", /^2026\.\d+\.\d+$/);
@@ -12,10 +23,10 @@ const expected = JSON.parse(
   execFileSync("tar", ["-xOf", target, "package/dist/build-info.json"], { encoding: "utf8" }),
 );
 const root = mkdtempSync(path.join(tmpdir(), "openclaw-podman-upgrade-"));
-const prefix = path.join(root, "npm"),
-  state = path.join(root, "state"),
-  packageRoot = path.join(prefix, "lib/node_modules/openclaw"),
-  cli = path.join(packageRoot, "openclaw.mjs");
+const prefix = path.join(root, "npm");
+const state = path.join(root, "state");
+let packageRoot = path.join(prefix, "lib/node_modules/openclaw");
+let cli = path.join(packageRoot, "openclaw.mjs");
 const env = {
   ...process.env,
   HOME: root,
@@ -165,20 +176,98 @@ try {
     "refused update did not preserve the old installation",
   );
   run(cli, ["config", "set", "agents.defaults.sandbox.docker.network", "none"]);
-  run(cli, [
-    "update",
-    "--channel",
-    "stable",
-    "--tag",
-    `file:${target}`,
-    "--yes",
-    "--no-restart",
-    "--json",
-  ]);
+  const updatedOutput = execFileSync(
+    cli,
+    ["update", "--channel", "stable", "--tag", `file:${target}`, "--yes", "--no-restart", "--json"],
+    { env: updateEnv, cwd: packageRoot, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  process.stdout.write(updatedOutput);
+  const prepared = parseJsonOutputValues(updatedOutput).findLast((value) => value?.runId);
+  if (prepared?.status === "running" && prepared.phase === "activating") {
+    const reservation = createServer();
+    await new Promise((resolve, reject) => {
+      reservation.once("error", reject);
+      reservation.listen(0, "127.0.0.1", resolve);
+    });
+    const port = reservation.address().port;
+    await new Promise((resolve, reject) =>
+      reservation.close((error) => (error ? reject(error) : resolve())),
+    );
+    const token = randomUUID();
+    const logPath = path.join(root, "activation.log");
+    const log = openSync(logPath, "w", 0o600);
+    const gateway = spawn(
+      process.execPath,
+      [
+        path.join(state, "git-install/openclaw-launcher.mjs"),
+        "gateway",
+        "run",
+        "--port",
+        String(port),
+        "--bind",
+        "loopback",
+        "--token",
+        token,
+        "--allow-unconfigured",
+      ],
+      {
+        env: {
+          ...env,
+          OPENCLAW_SKIP_PROVIDERS: "1",
+          OPENCLAW_SKIP_CHANNELS: "1",
+          OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
+          OPENCLAW_SKIP_CRON: "1",
+        },
+        cwd: root,
+        stdio: ["ignore", log, log],
+      },
+    );
+    closeSync(log);
+    try {
+      await waitForUpdateActivation(state, prepared.runId);
+      packageRoot = path.join(state, "git-install/openclaw");
+      cli = path.join(packageRoot, "openclaw.mjs");
+      const probe = JSON.parse(
+        execFileSync(
+          cli,
+          ["gateway", "probe", "--url", `ws://127.0.0.1:${port}`, "--token", token, "--json"],
+          { env, cwd: packageRoot, encoding: "utf8" },
+        ),
+      );
+      const serving = probe.targets.find((entry) => entry.url === `ws://127.0.0.1:${port}`);
+      assert.equal(serving?.connect.ok, true);
+      assert.equal(serving.connect.rpcOk, true);
+      assert.equal(serving.server.buildId, expected.buildId);
+      const status = JSON.parse(
+        execFileSync(cli, ["update", "status", "--json"], {
+          env,
+          cwd: packageRoot,
+          encoding: "utf8",
+        }),
+      );
+      assert.equal(status.lastRun?.runId, prepared.runId);
+      assert.equal(status.lastRun?.status, "succeeded");
+    } catch (error) {
+      console.error(readFileSync(logPath, "utf8").slice(-6000));
+      throw error;
+    } finally {
+      if (gateway.exitCode === null && gateway.signalCode === null) {
+        gateway.kill("SIGTERM");
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            gateway.kill("SIGKILL");
+            reject(new Error("test Gateway did not stop"));
+          }, 30000);
+          gateway.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+  }
   assert.deepEqual(
-    JSON.parse(
-      readFileSync(path.join(prefix, "lib/node_modules/openclaw/dist/build-info.json"), "utf8"),
-    ),
+    JSON.parse(readFileSync(path.join(packageRoot, "dist/build-info.json"), "utf8")),
     expected,
   );
   assert.equal(get("agents.defaults.sandbox.docker.network"), "none");
