@@ -168,8 +168,9 @@ export async function recoverChatModelSwitch(
   targetSessionKey: string,
   patch: Pick<SessionPatch, "model" | "agentRuntime" | "cyberAccessProgram">,
   selection: ChatModelSelection,
+  selectionUnchanged = () => true,
 ): Promise<boolean> {
-  if (!selection.ownsSelection()) {
+  if (!selection.ownsSelection() || !selectionUnchanged()) {
     return false;
   }
   const restriction =
@@ -187,6 +188,6 @@ export async function recoverChatModelSwitch(
     targetSessionKey,
     { model, cyberAccessProgram },
     selection,
-    () => !agentRuntime || agentRuntime === restriction.runtimeId,
+    () => selectionUnchanged() && (!agentRuntime || agentRuntime === restriction.runtimeId),
   );
 }

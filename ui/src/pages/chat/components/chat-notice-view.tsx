@@ -31,6 +31,7 @@ function FailureNotice(props: ChatNoticeProps) {
     }
     return {
       onRetry: recovery.onRetryRun ? () => recovery.onRetryRun?.(initialRunId) : undefined,
+      onSwitchToDefault: recovery.readFailedChatModelSwitch?.(failure()),
       onStartNewSession: recovery.onStartNewSession
         ? () => recovery.onStartNewSession?.(initialRunId, initialSummary)
         : undefined,
@@ -52,6 +53,7 @@ function FailureNotice(props: ChatNoticeProps) {
         )}
         repeatCount={props.item.repeatCount}
         onRetry={actions()?.onRetry}
+        onSwitchToDefault={actions()?.onSwitchToDefault}
         onStartNewSession={actions()?.onStartNewSession}
       />
     </div>

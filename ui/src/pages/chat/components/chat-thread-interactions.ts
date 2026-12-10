@@ -1,6 +1,7 @@
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
+import type { RunFailureNotice } from "../../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type {
   GatewaySessionRow,
@@ -188,6 +189,7 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    readFailedChatModelSwitch?: (failure: RunFailureNotice) => (() => Promise<boolean>) | undefined;
     onStartNewSession?: (runId: string, summary: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;

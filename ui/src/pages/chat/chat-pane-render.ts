@@ -550,6 +550,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         modelAuthStatusResult: state.modelAuthStatusResult,
       },
       composerControls: composerControls?.composerControls,
+      readFailedChatModelSwitch: composerControls?.readFailedChatModelSwitch,
       permissionPicker: composerControls?.permissionPicker,
       ...this.sessionSuggestionChatProps(state.connected, selectedSessionArchived, multiIdentity),
       messageReactions: this.collaboration.reactions,

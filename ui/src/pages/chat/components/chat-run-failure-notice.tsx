@@ -47,6 +47,7 @@ export function ChatRunFailureNotice(props: {
   presentation?: Pick<ProviderPresentation, "providerName">;
   repeatCount?: number;
   onRetry?: () => void;
+  onSwitchToDefault?: () => Promise<boolean>;
   onStartNewSession?: () => void;
 }) {
   const panelId = `chat-run-failure-${++nextPanelId}`;
@@ -163,6 +164,21 @@ export function ChatRunFailureNotice(props: {
               <CopyButton text={props.summary} idleLabel={t("chat.copyError")} bare iconFeedback />
             </span>
           </div>
+          <Show
+            when={
+              props.onSwitchToDefault &&
+              !fixTitle() &&
+              props.cause?.code !== HARNESS_UPDATE_REQUIRED_CODE
+            }
+          >
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => void props.onSwitchToDefault?.()}
+            >
+              {t("chat.recovery.switchToDefault")}
+            </button>
+          </Show>
         </Popover>
         <Switch>
           <Match when={openModels()}>
