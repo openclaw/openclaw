@@ -133,7 +133,12 @@ describe("workboard tools", () => {
       if (typeof factory === "function" || !("create" in factory)) {
         throw new Error("Expected the registered version-2 Sessions board factory.");
       }
-      const sessionsTools = factory.create({ assertInvocationCurrent() {} });
+      const sessionsTools = factory.create({
+        assertInvocationCurrent() {},
+        config: { tools: { sessions: { visibility: "all" } } },
+        agentId: "main",
+        sessionKey: "agent:main:requester",
+      });
       if (!Array.isArray(sessionsTools)) {
         throw new Error("Expected Sessions board tools from the registered factory.");
       }
@@ -559,6 +564,47 @@ describe("workboard tools", () => {
           includeSessionKeys: allowed ? [] : [target.key],
           ...(!allowed ? { hiddenSessionKeys: [target.key] } : {}),
         });
+
+        // New saved references must be authorized before either tool persists them.
+        await store.upsertBoard({ id: "reference-additions", kind: "sessions" });
+        for (const field of ["includeSessionKeys", "hiddenSessionKeys"] as const) {
+          await store.updateSessionsBoard("reference-additions", {
+            scope: { includeSessionKeys: [], hiddenSessionKeys: [] },
+          });
+          const before = (await store.getSessionsBoard("reference-additions")).sessions.scope;
+          const addition = { includeSessionKeys: [], [field]: [target.key] };
+          const update = () =>
+            executeTool(tools, "sessions_board_update", {
+              boardId: "reference-additions",
+              scope: addition,
+            });
+          const id = `new-${field}`;
+          const create = () =>
+            executeTool(metadata, "board_create", { id, kind: "sessions", scope: addition });
+          if (allowed) {
+            await update();
+            expect(
+              (await store.getSessionsBoard("reference-additions")).sessions.scope?.[field],
+            ).toEqual([target.key]);
+            await create();
+            expect((await store.getSessionsBoard(id)).sessions.scope?.[field]).toEqual([
+              target.key,
+            ]);
+          } else {
+            await expect
+              .soft(update())
+              .rejects.toThrow("Session is not available in this board's scope.");
+            expect
+              .soft((await store.getSessionsBoard("reference-additions")).sessions.scope)
+              .toEqual(before);
+            await expect
+              .soft(create())
+              .rejects.toThrow("Session is not available in this board's scope.");
+            expect
+              .soft((await store.listBoards()).boards.some((board) => board.id === id))
+              .toBe(false);
+          }
+        }
       } finally {
         unregister();
       }

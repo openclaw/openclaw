@@ -221,16 +221,18 @@ export function createWorkboardOrchestrationTools(params: {
       description:
         "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions and optionally set scope on creation to track matching sessions. Card tools do not apply to Sessions boards. Board kind cannot change after creation. Use workboard_sessions_board_update to edit an existing scope.",
       parameters: toolSchemas.board_create,
-      execute: async (_toolCallId, rawParams) =>
-        jsonResult({
+      execute: async (_toolCallId, rawParams) => {
+        const canRead = await sessionReader();
+        return jsonResult({
           board: await presentWorkboardBoard(
             gateway,
             await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
-              requireReadableSessionReferences(gateway, keys),
+              requireReadableSessionReferences(gateway, keys, canRead),
             ),
-            await sessionReader(),
+            canRead,
           ),
-        }),
+        });
+      },
     },
     {
       name: "workboard_board_archive",

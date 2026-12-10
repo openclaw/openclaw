@@ -82,11 +82,12 @@ export async function presentWorkboardBoards<T extends Board>(
 export async function requireReadableSessionReferences(
   gateway: SessionReferenceGateway | undefined,
   keys: readonly string[],
+  canRead?: SessionReferenceReader,
 ): Promise<void> {
   if (!keys.length) {
     return;
   }
-  const readable = await readableSessionReferences(gateway, keys);
+  const readable = await readableSessionReferences(gateway, keys, canRead);
   if (keys.some((key) => !readable.has(key))) {
     throw new Error("Session is not available in this board's scope.");
   }
