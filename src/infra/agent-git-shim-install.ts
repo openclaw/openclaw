@@ -5,7 +5,6 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { AGENT_GIT_SANDBOX_SCRIPT, AGENT_GIT_SHIM, RESOLVE_AGENT_GIT } from "./agent-git-shim.js";
 import { writeTextAtomic } from "./json-files.js";
 
-// ELF and Mach-O headers accepted by RESOLVE_AGENT_GIT.
 const NATIVE_EXECUTABLE_MAGIC = new Set([
   "7f454c46",
   "cefaedfe",
@@ -18,7 +17,6 @@ const NATIVE_EXECUTABLE_MAGIC = new Set([
   "bfbafeca",
 ]);
 
-/** Mirrors RESOLVE_AGENT_GIT: the first native Git on PATH, inspected but never executed. */
 async function resolveNativeGit(wrapperBin: string, searchPath: string): Promise<string> {
   for (const rawEntry of searchPath.split(":")) {
     const entry = rawEntry.startsWith("/") ? rawEntry : `${process.cwd()}/${rawEntry || "."}`;
@@ -47,10 +45,6 @@ async function resolveNativeGit(wrapperBin: string, searchPath: string): Promise
   return "";
 }
 
-/**
- * Install the host Git wrapper and its container launcher with Node file APIs, so no
- * PATH or system-default utility runs on hosts without /usr/bin tools, such as NixOS.
- */
 export async function installAgentGitShim(binDir: string, searchPath: string): Promise<void> {
   const git = await resolveNativeGit(binDir, searchPath);
   const containerDir = path.join(binDir, "container");
@@ -60,7 +54,6 @@ export async function installAgentGitShim(binDir: string, searchPath: string): P
     `#!/bin/sh\ngit="${git.replace(/[\\$`"]/g, "\\$&")}"\n${AGENT_GIT_SHIM}\n`,
     { mode: 0o755, durable: false },
   );
-  // The executable resource mount sources preparation output from noexec /tmp.
   await writeTextAtomic(
     path.join(containerDir, "git"),
     `#!/bin/sh\n. ${AGENT_GIT_SANDBOX_SCRIPT}\n`,
@@ -70,7 +63,7 @@ export async function installAgentGitShim(binDir: string, searchPath: string): P
   await fs.chmod(binDir, 0o755);
 }
 
-/** Copy the host wrapper into a private container, binding the container's native Git. */
+/** Install in the filesystem where Git executes, including each private container. */
 export function buildAgentGitShimInstallCommand(binDir: string, source: string): string {
   return `set -e
 wrapper_bin=${quoteCliArg(binDir)}
