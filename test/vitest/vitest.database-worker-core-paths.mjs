@@ -26,6 +26,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/model-catalog.omlx-healthy-setup.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-system-prompt.watched-sessions.postgres.test.ts",
   "src/agents/prepared-model-catalog-worker.directory.integration.test.ts",
+  "src/agents/prepared-model-runtime.cold-admission.postgres.test.ts",
   "src/agents/prepared-model-runtime.scoped-refresh.test.ts",
   "src/agents/subagents/registry/subagent-registry-maintenance.completion.test.ts",
   "src/agents/subagents/completion/subagent-child-status-history.test.ts",
