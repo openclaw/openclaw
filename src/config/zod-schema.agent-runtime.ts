@@ -10,7 +10,7 @@ import {
 } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
-import { AgentEntryBaseSchema } from "./zod-schema.agent-entry-base.js";
+import { AgentEntryBaseSchema, NativeRuntimeConsentSchema } from "./zod-schema.agent-entry-base.js";
 import { AgentModelSchema } from "./zod-schema.agent-model.js";
 import {
   GroupChatSchema,
@@ -591,7 +591,7 @@ const AgentToolsSchema = z
   .optional();
 
 export const AgentEntrySchema = AgentEntryBaseSchema.extend({
-  nativeRuntimeConsent: z.array(z.string().trim().min(1)).optional(),
+  nativeRuntimeConsent: NativeRuntimeConsentSchema,
   memory: z
     .strictObject({
       search: MemorySearchSchema,
