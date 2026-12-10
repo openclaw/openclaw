@@ -16,6 +16,7 @@ export function summarizeUpdateRunResponse(response: unknown) {
   const acknowledgementOwned = raw.ackDelivered === true || raw.ackQueued === true;
   const acknowledgement = readStringField(raw, "acknowledgement");
   const noticeInApp = raw.noticeInApp === true;
+  const noticeSkipReason = text(raw.noticeSkipReason, 240);
   const before = text(asRecord(result.before).version, 100);
   const after = text(asRecord(result.after).version, 100);
   const failedSteps = (Array.isArray(result.steps) ? result.steps : [])
@@ -56,12 +57,13 @@ export function summarizeUpdateRunResponse(response: unknown) {
     ...(typeof raw.ackQueued === "boolean" ? { ackQueued: raw.ackQueued } : {}),
     acknowledgement,
     ...(noticeInApp ? { noticeInApp } : {}),
+    ...(noticeSkipReason ? { noticeSkipReason } : {}),
     failedSteps,
     next: noticeInApp
       ? "The app shows this update’s status and outcome outside chat. Do not send an update status message or retry the update."
       : (readStringField(raw, "message") ??
         (ok
-          ? `${acknowledgementOwned ? "The gateway owns the acknowledgement; do not send another acknowledgement." : `Reply with the update acknowledgement${acknowledgement ? `: ${acknowledgement}` : "."}`} Wait for the automatic restart, verification, and final notices; do not run shell commands or restart anything.`
+          ? `${acknowledgementOwned ? "The gateway owns the acknowledgement; do not send another acknowledgement." : `Reply with the update acknowledgement${acknowledgement ? `: ${acknowledgement}` : "."}`} ${noticeSkipReason ? "Do not wait for a completion notice;" : "Wait for the automatic restart, verification, and final notices;"} do not run shell commands or restart anything.`
           : "Tell the user the update did not start and why; relay any exact manual instructions.")),
   };
   if (JSON.stringify(summary).length >= 4000) {
