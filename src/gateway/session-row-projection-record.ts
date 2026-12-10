@@ -93,7 +93,6 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
-  catalogOrder?: number;
   /** Committed archive metadata awaits the lineage registry before entry acquisition. */
   entryAcquisitionPending?: true;
   /** Accepted under retained database custody; presentation consumes the whole snapshot. */
@@ -667,6 +666,7 @@ export function readSessionRowLineage(
     parents,
     // Agent and cron classification depend only on the unchanged row key.
     selection:
+      selection.pinnedAt === previous.pinnedAt &&
       selection.isDock === previous.isDock &&
       selection.isSystem === previous.isSystem &&
       selection.isSubagent === previous.isSubagent &&

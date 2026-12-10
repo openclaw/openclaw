@@ -239,6 +239,12 @@ it("maintains list order across metadata changes and archived-row rematerializat
       expect((await list("lastInteractionAt"))[0]?.key).toBe(second);
       expect((await list("activity"))[0]?.key).toBe(second);
       expect((await list())[0]?.key).toBe(first);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2, pinnedAt: 3 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([second]);
+      expect((await list())[0]?.key).toBe(second);
+      writeMain(second, { updatedAt: 1, lastInteractionAt: 2 });
+      expect(rowKeys(await listRows(projection, { limit: 1, pinned: true }))).toEqual([]);
+      expect((await list())[0]?.key).toBe(first);
       const retained = createSessionRowSelection(
         cfg,
         projection.state.scope({}),

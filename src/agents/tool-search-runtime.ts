@@ -352,7 +352,7 @@ export class ToolSearchRuntime {
       text &&
       bytes < Buffer.byteLength(json) &&
       this.toolResultTextBytes + bytes <= TOOL_RESULT_TEXT_MAX_BYTES &&
-      (typeof aggregated !== "string" || text.includes(aggregated))
+      (typeof aggregated !== "string" || text.includes(aggregated.trim()))
         ? text
         : null;
     const key = fingerprintToolValue(json);

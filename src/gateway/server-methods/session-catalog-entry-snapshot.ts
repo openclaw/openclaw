@@ -58,8 +58,6 @@ type CapturedAgentEntries = {
 };
 
 type CatalogEntries = ReturnType<NonNullable<SessionCatalogEntrySnapshot["entriesForCatalog"]>>;
-type CatalogScopes = Parameters<SessionRowProjection["catalogCandidateKeys"]>[0];
-const emptyCandidateKeys: ReadonlySet<string> = new Set();
 
 type PlanningEntries = {
   revision: object;
@@ -115,23 +113,54 @@ const projectedHosts = new WeakMap<
 >();
 const adoptionRevisions = new WeakMap<SessionCatalogInstances, object>();
 
+function resolveCatalogEntryAgent(
+  cfg: OpenClawConfig,
+  fallbackAgentId: string,
+  sessionKey: string,
+) {
+  const parsed = parseAgentSessionKey(sessionKey);
+  return parsed?.agentId
+    ? normalizeAgentId(parsed.agentId)
+    : resolveAgentIdFromSessionKey(
+        sessionKey,
+        tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey) ?? fallbackAgentId,
+      );
+}
+
+export function selectSessionCatalogEntryKeys(
+  cfg: OpenClawConfig,
+  fallbackAgentId: string,
+  sessionKeys: readonly string[],
+) {
+  const byAgent = new Map<string, Set<string>>();
+  for (const key of sessionKeys) {
+    const agentId = resolveCatalogEntryAgent(cfg, fallbackAgentId, key);
+    let candidates = byAgent.get(agentId);
+    if (!candidates) {
+      byAgent.set(agentId, (candidates = new Set()));
+    }
+    candidates.add(key);
+    const canonical = resolveStoredSessionKeyForAgentStore({ cfg, agentId, sessionKey: key });
+    if (canonical) {
+      candidates.add(canonical);
+    }
+  }
+  return byAgent;
+}
+
 export function createSessionCatalogRequestEntrySnapshot(params: {
   cfg: OpenClawConfig;
   fallbackAgentId: string;
   projection: SessionRowProjection;
-  sessionKeys?: readonly string[];
-  scopes?: CatalogScopes;
+  selection?: ReturnType<typeof selectSessionCatalogEntryKeys>;
 }): SessionCatalogRequestEntrySnapshot {
-  if (params.projection.needsSelectionPreparation({ metadataOnly: true })) {
+  const { selection } = params;
+  if (params.projection.needsSelectionPreparation({ metadataOnly: true }, selection)) {
     throw new Error("Prepare current session metadata before capturing catalog entries");
   }
   const planningOwner =
-    params.sessionKeys === undefined ? planningEntriesOwner(params.projection) : undefined;
-  const planningKey = params.scopes
-    ? JSON.stringify([params.fallbackAgentId, params.scopes])
-    : params.fallbackAgentId;
-  const cachedPlanning = planningOwner?.configs.get(params.cfg)?.get(planningKey);
-  const retainedAgents = params.scopes ? undefined : planningOwner?.agents;
+    selection === undefined ? planningEntriesOwner(params.projection) : undefined;
+  const cachedPlanning = planningOwner?.configs.get(params.cfg)?.get(params.fallbackAgentId);
   const deletions = cachedPlanning
     ? undefined
     : getPreparedAgentDeletionDiscovery(resolveOpenClawStateSqlitePath());
@@ -144,17 +173,8 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
   // Hosts share human identities within this request; a new snapshot must see profile edits.
   const userProfileIdentityById = new Map<string, SessionActorProfileIdentity | undefined>();
   let catalogEntries = cachedPlanning?.catalogEntries;
-  const entryAgentId = (sessionKey: string) => {
-    const parsed = parseAgentSessionKey(sessionKey);
-    if (parsed?.agentId) {
-      return normalizeAgentId(parsed.agentId);
-    }
-    return resolveAgentIdFromSessionKey(
-      sessionKey,
-      tryResolveSessionCompatibilityOwnerAgentId(params.cfg, sessionKey) ?? params.fallbackAgentId,
-    );
-  };
-  let candidateKeysByAgentId: Map<string, Set<string>> | undefined;
+  const entryAgentId = (sessionKey: string) =>
+    resolveCatalogEntryAgent(params.cfg, params.fallbackAgentId, sessionKey);
 
   const captureAgentEntries = (rawAgentId: string): CapturedAgentEntries | undefined => {
     const agentId = normalizeAgentId(rawAgentId);
@@ -168,44 +188,18 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
     ) {
       return previous;
     }
-    let captured = retainedAgents?.get(agentId);
+    let captured = planningOwner?.agents.get(agentId);
     if (!captured) {
-      if (params.sessionKeys && !candidateKeysByAgentId) {
-        candidateKeysByAgentId = new Map();
-        for (const sessionKey of params.sessionKeys) {
-          const owner = entryAgentId(sessionKey);
-          let keys = candidateKeysByAgentId.get(owner);
-          if (!keys) {
-            keys = new Set();
-            candidateKeysByAgentId.set(owner, keys);
-          }
-          const canonical = resolveStoredSessionKeyForAgentStore({
-            cfg: params.cfg,
-            agentId: owner,
-            sessionKey,
-          });
-          if (sessionKey) {
-            keys.add(sessionKey);
-          }
-          if (canonical) {
-            keys.add(canonical);
-          }
-        }
-      } else if (params.scopes) {
-        candidateKeysByAgentId ??= params.projection.catalogCandidateKeys(params.scopes);
-      }
       const entries = prepareSessionRowSelection(
         params.projection,
         { agentId },
         {
           metadataPrepared: true,
-          candidateKeys: candidateKeysByAgentId
-            ? (candidateKeysByAgentId.get(agentId) ?? emptyCandidateKeys)
-            : undefined,
+          candidateKeys: selection ? (selection.get(agentId) ?? new Set()) : undefined,
         },
       ).entries("all");
       captured = { pairs: entries };
-      retainedAgents?.set(agentId, captured);
+      planningOwner?.agents.set(agentId, captured);
     }
     entriesByAgentId.set(agentId, captured);
     return captured;
@@ -295,7 +289,7 @@ export function createSessionCatalogRequestEntrySnapshot(params: {
           agents = new Map();
           configs.set(params.cfg, agents);
         }
-        agents.set(planningKey, {
+        agents.set(params.fallbackAgentId, {
           revision: planningRevision,
           entriesByAgentId,
           catalogEntries: entries,
