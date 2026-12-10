@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 
 const SERVER_NAME = "openclaw";
 // agy 1.5.26 first takes HTTP tool servers from session/new in its default mode; older
 // releases ignore them silently.
-const MIN_AGY_VERSION = [1, 5, 26] as const;
+const MIN_AGY_VERSION = 1_005_026;
 
 type HostCapabilities = AgentHarnessAttemptParamsV2["hostCapabilities"];
 type ToolLoopback = NonNullable<
@@ -23,46 +24,33 @@ type Logger = { warn?: (message: string) => void };
 // Antigravity reads its tool servers once, at session start, so a session keeps one bearer
 // for its life and reconnects when the served catalog changes.
 const sessions = new Map<string, { bearer: string; catalog: string }>();
-const versions = new Map<string, Promise<string>>();
+// Binaries that passed the version check; a failing one is checked again, so updating agy works.
+const supportedBinaries = new Set<string>();
 
 /** Forget a retired session's bearer and catalog; reports whether it had served tools. */
 export function forgetAntigravityToolsSession(resourceKey: string): boolean {
   return sessions.delete(resourceKey);
 }
 
-function readAgyVersion(binary: string): Promise<string> {
-  let version = versions.get(binary);
-  if (!version) {
-    version = new Promise((resolve) => {
-      execFile(binary, ["--version"], { timeout: 10_000 }, (_error, stdout) => {
-        resolve(stdout.trim());
-      });
-    });
-    versions.set(binary, version);
-  }
-  return version;
-}
-
 /** Throws when the launched agy is too old to take HTTP tool servers. */
-async function assertAgySupportsHttpTools(command: string[], logger?: Logger) {
-  const binary = command[0];
-  const found = binary ? await readAgyVersion(binary) : "";
-  const parts = /(\d+)\.(\d+)\.(\d+)/.exec(found)?.slice(1).map(Number);
-  if (!parts) {
-    logger?.warn?.(`acpx-antigravity: could not read the agy version from "${found}"`);
+async function assertAgySupportsHttpTools(binary = "", logger?: Logger) {
+  if (supportedBinaries.has(binary)) {
     return;
   }
-  for (const [i, min] of MIN_AGY_VERSION.entries()) {
-    const part = parts[i] ?? 0;
-    if (part !== min) {
-      if (part > min) {
-        return;
-      }
-      throw new Error(
-        `OpenClaw tools in Antigravity need agy 1.5.26 or newer (found ${parts.join(".")}). ` +
-          "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
-      );
-    }
+  const { stdout = "" } = await promisify(execFile)(binary, ["--version"], {
+    timeout: 10_000,
+  }).catch(() => ({ stdout: "" }));
+  const [major = 0, minor = 0, patch = 0] =
+    /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number) ?? [];
+  if (!major) {
+    logger?.warn?.(`acpx-antigravity: could not read the agy version from "${stdout.trim()}"`);
+  } else if (major * 1e6 + minor * 1e3 + patch < MIN_AGY_VERSION) {
+    throw new Error(
+      `OpenClaw tools in Antigravity need agy 1.5.26 or newer (found ${major}.${minor}.${patch}). ` +
+        "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
+    );
+  } else {
+    supportedBinaries.add(binary);
   }
 }
 
@@ -72,7 +60,8 @@ export type AntigravityToolsTurn = {
   /** The running session saw another tool catalog (or none): restart it before this turn. */
   reconnect: boolean;
   toolNames: readonly string[];
-  close: () => Promise<AntigravityToolsFacts | undefined>;
+  /** After an unclean end (abort, timeout, failure) the next turn restarts agy on a new bearer. */
+  close: (clean?: boolean) => Promise<AntigravityToolsFacts | undefined>;
 };
 
 /** Serve this turn's OpenClaw tools to Antigravity through the host's MCP loopback. */
@@ -91,7 +80,7 @@ export async function prepareAntigravityToolsTurn(params: {
     params.logger?.warn?.("acpx-antigravity: this OpenClaw has no tool loopback; tools are off");
   }
   if (params.enabled && open) {
-    await assertAgySupportsHttpTools(params.command, params.logger);
+    await assertAgySupportsHttpTools(params.command[0], params.logger);
     params.assertActive();
   }
   const loopback = !params.enabled
@@ -111,8 +100,9 @@ export async function prepareAntigravityToolsTurn(params: {
       close: async () => undefined,
     };
   }
-  const reconnect = sessions.get(resourceKey)?.catalog !== loopback.catalogFingerprint;
-  sessions.set(resourceKey, { bearer: loopback.bearer, catalog: loopback.catalogFingerprint });
+  const catalog = `${loopback.url} ${loopback.catalogFingerprint}`;
+  const reconnect = sessions.get(resourceKey)?.catalog !== catalog;
+  sessions.set(resourceKey, { bearer: loopback.bearer, catalog });
   return {
     mcpServers: [
       {
@@ -124,6 +114,11 @@ export async function prepareAntigravityToolsTurn(params: {
     ],
     reconnect,
     toolNames: loopback.toolNames,
-    close: async () => await loopback.close(),
+    close: async (clean = true) => {
+      if (!clean) {
+        forgetAntigravityToolsSession(resourceKey);
+      }
+      return await loopback.close();
+    },
   };
 }

@@ -34,7 +34,7 @@ function setup(version = "1.5.26") {
       command: [agy, "acp"],
       assertActive: () => {},
     });
-  return { resourceKey, openToolLoopback, turn };
+  return { agy, resourceKey, openToolLoopback, turn };
 }
 
 describe("prepareAntigravityToolsTurn", () => {
@@ -65,6 +65,25 @@ describe("prepareAntigravityToolsTurn", () => {
     const { openToolLoopback, turn } = setup("1.5.25");
     await expect(turn()).rejects.toThrow("need agy 1.5.26 or newer (found 1.5.25)");
     expect(openToolLoopback).not.toHaveBeenCalled();
+  });
+
+  it("checks a refused agy again, so updating it works without a Gateway restart", async () => {
+    const { agy, resourceKey, turn } = setup("1.5.25");
+    await expect(turn()).rejects.toThrow("need agy 1.5.26");
+    fs.writeFileSync(agy, "#!/bin/sh\necho 1.6.0\n", { mode: 0o755 });
+    expect((await turn()).mcpServers).toHaveLength(1);
+    forgetAntigravityToolsSession(resourceKey);
+  });
+
+  it("restarts the session on a fresh bearer after an unclean turn", async () => {
+    const { resourceKey, openToolLoopback, turn } = setup();
+    await (await turn()).close(false);
+    const next = await turn();
+    expect(next.reconnect).toBe(true);
+    expect(openToolLoopback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bearer: undefined }),
+    );
+    forgetAntigravityToolsSession(resourceKey);
   });
 
   it("restarts a session that had tools once the bridge is turned off", async () => {

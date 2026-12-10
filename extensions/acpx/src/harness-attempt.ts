@@ -634,7 +634,8 @@ export async function runAcpHarnessAttempt(params: {
     failure = error;
   } finally {
     settled = true;
-    toolFacts = (await toolsTurn?.close().catch(() => undefined)) ?? toolFacts;
+    const clean = !timedOut && !signal.aborted && !cancelled && !failure;
+    toolFacts = (await toolsTurn?.close(clean).catch(() => undefined)) ?? toolFacts;
     clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
