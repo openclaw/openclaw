@@ -44,7 +44,6 @@ import {
   assertServiceDefinitionWritable,
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
-  type GatewayServiceCommandConfig,
 } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { isSystemdUnitActive } from "../daemon/systemd.js";
@@ -256,30 +255,27 @@ export async function maybeRepairGatewayServiceConfig(
 
   const platform = process.platform;
   const service = resolveGatewayService();
-  let diagnosticCommand: GatewayServiceCommandConfig | null = null;
-  const command = await service
+  const inspectionFailed = (error: unknown) => {
+    if (platform === "win32") {
+      assertServiceInspectionFallbackAllowed(error);
+      note(sanitizeServiceInspectionError(error).message, "Gateway service config");
+    }
+    return null;
+  };
+  const ownershipCommand = await service
     .readCommand(
       process.env,
       platform === "win32" ? { requireEffective: true, requireLoaded: true } : undefined,
     )
-    .catch(async (error: unknown) => {
-      if (platform === "win32") {
-        assertServiceInspectionFallbackAllowed(error);
-        note(sanitizeServiceInspectionError(error).message, "Gateway service config");
-        // Authored bytes are diagnostic evidence, not a replacement ownership snapshot.
-        diagnosticCommand = await service
-          .readCommand(process.env)
-          .catch((fallbackError: unknown) => {
-            assertServiceInspectionFallbackAllowed(fallbackError);
-            return null;
-          });
-      }
-      return null;
-    });
-  if (!command) {
+    .catch(inspectionFailed);
+  const command =
+    platform === "win32"
+      ? await service.readCommand(process.env).catch(inspectionFailed)
+      : ownershipCommand;
+  if (!command || !ownershipCommand) {
     const audit = await auditGatewayServiceConfig({
       env: process.env,
-      command: diagnosticCommand,
+      command,
       platform,
     });
     auditUi.reportServiceDefinitionDrift(audit);
@@ -537,7 +533,7 @@ export async function maybeRepairGatewayServiceConfig(
     try {
       await assertGatewayServiceInstallationRepairAllowed({
         service,
-        command,
+        command: ownershipCommand,
         activeRoot: expectedRoot,
         maintenance: options.serviceMaintenance,
       });
@@ -660,7 +656,7 @@ export async function maybeRepairGatewayServiceConfig(
   await installDoctorGatewayService({
     onFinding: options.onFinding,
     service,
-    command,
+    command: installationDrift ? ownershipCommand : command,
     maintenance: options.serviceMaintenance,
     runtime,
     repair:

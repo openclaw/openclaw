@@ -163,6 +163,30 @@ describe("maybeRepairGatewayServiceConfig", () => {
     savedEnv.restore();
   });
 
+  it("uses authored launcher diagnostics when loaded inspection succeeds", async () => {
+    mockProcessPlatform("win32");
+    const authored = {
+      ...createGatewayCommand(),
+      environment: { NODE_OPTIONS: "--max-old-space-size=4096" },
+    };
+    const loaded = {
+      programArguments: [
+        authored.programArguments[0],
+        "--max-old-space-size=1024",
+        ...authored.programArguments.slice(1),
+      ],
+    };
+    mocks.readCommand.mockImplementation(async (_env, options) =>
+      options?.requireLoaded ? loaded : authored,
+    );
+    mocks.buildGatewayInstallPlan.mockResolvedValue(createGatewayInstallPlanFixture());
+    mocks.auditGatewayServiceConfig.mockResolvedValue({ ok: true, issues: [] });
+    await runRepair();
+    expectNoteContaining("service NODE_OPTIONS: --max-old-space-size=4096", "Gateway heap");
+    expectNoNoteContaining("--max-old-space-size=1024", "Gateway heap");
+    expectNoServiceWrite("writeConfig", "stage", "install");
+  });
+
   it("reports Windows task diagnostics without authorizing repair after failed loaded inspection", async () => {
     mockProcessPlatform("win32");
     const command = createGatewayCommand();
