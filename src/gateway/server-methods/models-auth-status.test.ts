@@ -637,6 +637,11 @@ describe("models.authStatus", () => {
     setPreparedProfiles({
       "minimax-portal:minimax-cli": oauthCredential("minimax-portal", { expires: 1, refresh: "" }),
     });
+    let oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", false]]);
+    mocks.readPreparedCatalog.mockImplementation(async (_context, agentId: string) => ({
+      ...createPreparedOwnerSnapshot(agentId),
+      oauthRefreshConfigured,
+    }));
     try {
       expect((await firstAuthStatusProvider())?.status).toBe("expired");
       readExternal.mockReturnValue({
@@ -644,8 +649,9 @@ describe("models.authStatus", () => {
         provider: "minimax-portal",
         access: "fixture-new-access",
         refresh: "fixture-new-refresh",
-        expires: Date.now() + 2 * 24 * 60 * 60_000,
+        expires: Date.now() + 60 * 60_000,
       });
+      oauthRefreshConfigured = new Map([["minimax-portal:minimax-cli", true]]);
       expect((await firstAuthStatusProvider())?.status).toBe("ok");
     } finally {
       readExternal.mockRestore();

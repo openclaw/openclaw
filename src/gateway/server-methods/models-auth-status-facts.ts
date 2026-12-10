@@ -188,15 +188,17 @@ function buildModelAuthStatusFacts(
       statusProviderIds.add(provider);
     }
   }
-  const readAuthHealth = (): AuthHealthSummary =>
+  const readAuthHealth = (
+    oauthRefreshConfigured: PreparedGatewayModelCatalogSnapshot["oauthRefreshConfigured"],
+  ): AuthHealthSummary =>
     buildAuthHealthSummary({
       store,
       cfg,
-      oauthRefreshConfigured: preparedSnapshot.oauthRefreshConfigured,
+      oauthRefreshConfigured,
       providers: statusProviderIds.size > 0 ? [...statusProviderIds] : undefined,
       authAliasLookupParams,
     });
-  const authHealth = readAuthHealth();
+  const authHealth = readAuthHealth(preparedSnapshot.oauthRefreshConfigured);
   // File-backed bootstrap can change without a Gateway publication. Its reader owns freshness.
   const readsExternalAuth = authHealth.profiles.some(
     (profile) =>
@@ -297,7 +299,10 @@ export function readModelAuthStatusFacts(
     now < cached.facts.refreshAt
   ) {
     return cached.facts.readAuthHealth
-      ? { ...cached.facts, authHealth: cached.facts.readAuthHealth() }
+      ? {
+          ...cached.facts,
+          authHealth: cached.facts.readAuthHealth(snapshot.oauthRefreshConfigured),
+        }
       : cached.facts;
   }
   // Preparation is synchronous after acquiring the published owner: concurrent connections
