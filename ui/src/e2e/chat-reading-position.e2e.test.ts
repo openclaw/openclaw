@@ -319,6 +319,36 @@ suite.define(() => {
   );
 
   it.each(engines)(
+    "shows an older page that lands in a chat that still fits (%s)",
+    async (engine) => {
+      await withEngine(engine, async (page) => {
+        const gateway = await installMockGateway(page, pagedHistory(notes(2, 2), notes(1, 1)));
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = threadOf(page);
+        await thread.getByText("Field note 2.", { exact: false }).waitFor();
+        await waitForTranscriptScrollIdle(thread);
+        const requested = gateway.waitForRequest("chat.history", {
+          match: { cursor: "older-notes" },
+        });
+        await thread.hover();
+        for (let step = 0; step < 4; step++) {
+          await page.mouse.wheel(0, -120);
+          await page.waitForTimeout(60);
+        }
+        await requested;
+        await gateway.resolveDeferred("chat.history");
+        await expect.poll(() => historyMessageCount(paneOf(page))).toBe(2);
+        await waitForTranscriptScrollIdle(thread);
+        const older = thread.locator('.chat-virtual-row[data-index="0"]');
+        await expect.poll(() => older.textContent()).toContain("Field note 1.");
+        const top = await topIn(thread, older);
+        expect(top).toBeGreaterThanOrEqual(0);
+        expect(top).toBeLessThan(await thread.evaluate((element) => element.clientHeight));
+      });
+    },
+  );
+
+  it.each(engines)(
     "never moves text against an upward scroll while older history lands (%s)",
     async (engine) => {
       await withEngine(engine, async (page) => {
