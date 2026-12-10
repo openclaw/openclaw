@@ -49,11 +49,16 @@ export class StorageJournal extends StorageBase {
       );
     });
   }
-  resume(access: VaultAccess, requestId: string): Receipt {
+  resume(access: VaultAccess, requested: string): Receipt {
     access.assertCurrent();
+    let requestId = requested;
     let duplicateOnly = false;
     const published = this.store.withDatabase((db) => {
-      const row = this.row(db, scopeKey(access.scope), requestId);
+      let row = this.row(db, scopeKey(access.scope), requestId);
+      if (row?.publication) {
+        requestId = row.publication;
+        row = this.row(db, scopeKey(access.scope), requestId);
+      }
       if (!row) {
         throw new Error("Mutation unavailable in this scope.");
       }
@@ -94,11 +99,9 @@ export class StorageJournal extends StorageBase {
       this.assertCheckpoint(db, plan.before);
       try {
         // A reused immutable source is not a file change, but is still fenced on replay.
+        const destinations = new Set(plan.changes.map((change) => change.path));
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
-          if (
-            !plan.changes.some((c) => c.path === `${plan.scope}/${p}`) &&
-            files.read(`${plan.scope}/${p}`) !== raw
-          ) {
+          if (!destinations.has(`${plan.scope}/${p}`) && files.read(`${plan.scope}/${p}`) !== raw) {
             throw new Error("conflict");
           }
         }
@@ -204,9 +207,11 @@ export class StorageJournal extends StorageBase {
     }
     access.assertCurrent();
     return this.store.withDatabase((db) => {
-      const row = db
-        .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
-        .get(scopeKey(access.scope), requestId)!;
+      const row =
+        db
+          .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
+          .get(scopeKey(access.scope), requested) ??
+        this.row(db, scopeKey(access.scope), requested)!;
       // SAFETY: receipts are serialized Receipt values written by this storage layer.
       return JSON.parse(String(row.receipt)) as Receipt;
     });
@@ -318,8 +323,8 @@ export class StorageJournal extends StorageBase {
       if (!row) {
         return { receipt: null, files: [] };
       }
-      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan),
-        files = new PublicationFiles(this.config.root);
+      const plan: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
+      const files = new PublicationFiles(this.config.root);
       const changed =
         "duplicateOnly" in plan ? [] : plan.changes.filter((c) => c.path !== "vault.json");
       return {

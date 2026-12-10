@@ -13,7 +13,7 @@ import { parseYaml } from "./files.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
-import { effectiveRecord, mergeRedirects } from "./merge.js";
+import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import { Envelope, RecordAnnotations, type LoadedRecord } from "./model.js";
 import {
   SavePage,
@@ -27,7 +27,7 @@ import {
 } from "./mutation-contract.js";
 import { DEFAULT_HUB_PERCENTILE, pageBudgetRejection } from "./page-budget.js";
 import { PublicationFiles, type FileChange } from "./publication-files.js";
-import { publicationReceipt } from "./publication-receipt.js";
+import { claimPublicationMembers, publicationReceipt } from "./publication-receipt.js";
 import { recordPath } from "./record-path.js";
 import { applyClaimOccurrence } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
@@ -212,7 +212,7 @@ export class StoragePublication extends StorageJournal {
     ) {
       throw new Error("Entity, owner and endpoint references must be pages.");
     }
-    const matches = data.records.filter((r) => r.id === input.id);
+    const matches = input.id ? data.records.filter((r) => r.id === input.id) : [];
     const previous = input.id && matches.length === 1 ? matches[0] : undefined;
     if (previous?.lifecycle === "merged") {
       throw new Error(
@@ -500,6 +500,9 @@ export class StoragePublication extends StorageJournal {
       const rival = this.row(db, scope, requestId);
       if (rival) {
         this.checkReplay(rival, intent);
+        if (prepared.claims) {
+          throw new Error("Claims changed during validation; retry the publication.");
+        }
         return;
       }
       if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
@@ -540,7 +543,7 @@ export class StoragePublication extends StorageJournal {
         (prepared.lifecycle && !("replacement" in prepared.lifecycle))
           ? []
           : [prepared.record];
-      if (prepared.batch) {
+      if (prepared.batch || prepared.claims) {
         records.push(...(prepared.additional ?? []).map(({ after }) => after));
       }
       for (const record of records) {
@@ -553,45 +556,39 @@ export class StoragePublication extends StorageJournal {
       for (const evidence of prepared.annotationEvidence ?? []) {
         cited.inspect(evidence);
       }
-      const stillActive = eligible(
-        prepared.data,
-        withdrawnIds(db, this.retrievalBinding(access)),
-        false,
-      );
-      const m = prepared.record.metadata;
-      const references = [
-        ...(m.dependencies ?? []),
-        ...(m.entities ?? []),
-        ...[m.from, m.to, m.owner].filter((id): id is string => Boolean(id)),
-      ];
-      if (
-        !prepared.batch &&
-        !prepared.annotation &&
-        !prepared.metadataOnly &&
-        (!prepared.lifecycle || "replacement" in prepared.lifecycle) &&
-        references.some((id) => !stillActive.some((r) => r.id === id))
-      ) {
-        throw new Error("Reference unavailable or inactive in this scope.");
-      }
-      if (
-        prepared.annotationReferences?.some(
-          (id) => !stillActive.some((r) => r.id === id && r.kind === "page"),
-        )
-      ) {
-        throw new Error("Reference unavailable or inactive in this scope.");
+      const references = prepared.batch
+        ? []
+        : records.flatMap((record) => referenceIds(record.metadata));
+      if (references.length || prepared.annotationReferences?.length) {
+        const active = new Map(
+          eligible(prepared.data, withdrawnIds(db, this.retrievalBinding(access)), false).map(
+            (record) => [record.id, record.kind],
+          ),
+        );
+        if (
+          references.some((id) => !active.has(id)) ||
+          prepared.annotationReferences?.some((id) => active.get(id) !== "page")
+        ) {
+          throw new Error("Reference unavailable or inactive in this scope.");
+        }
       }
       // Bind every descriptor of every resulting record. New sidecars are
       // journaled; reused sidecars remain explicit replay dependencies.
       const descriptors: Record<string, string> = {};
-      for (const record of [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)]) {
-        Object.assign(
-          descriptors,
-          recordSourceDependencies(
-            record,
-            (p) =>
-              prepared.artifacts[p] ?? readSourceDescriptor(path.join(this.config.root, scope), p),
-          ),
+      const claims: { request: string; intent: string; descriptors: string[] }[] = [];
+      for (const [i, record] of [
+        prepared.record,
+        ...(prepared.additional ?? []).map((c) => c.after),
+      ].entries()) {
+        const dependencies = recordSourceDependencies(
+          record,
+          (p) =>
+            prepared.artifacts[p] ?? readSourceDescriptor(path.join(this.config.root, scope), p),
         );
+        Object.assign(descriptors, dependencies);
+        if (prepared.claims) {
+          claims.push({ ...prepared.claims[i]!, descriptors: Object.keys(dependencies) });
+        }
       }
       const after = { ...before, generation: before.generation + 1, publicationId: randomUUID() };
       const changes: FileChange[] = [];
@@ -650,6 +647,7 @@ export class StoragePublication extends StorageJournal {
       };
       const serializedPlan = JSON.stringify(plan),
         serializedReceipt = JSON.stringify(receipt);
+      const members = claims.length ? claimPublicationMembers(plan, claims) : [];
       this.hook("before-accept-commit");
       access.assertCurrent();
       runSqliteImmediateTransactionSync(
@@ -658,12 +656,21 @@ export class StoragePublication extends StorageJournal {
           const current = this.row(db, scope, requestId);
           if (current) {
             this.checkReplay(current, intent);
+            if (prepared.claims) {
+              throw new Error("Claims changed during validation; retry the publication.");
+            }
             return;
           }
           if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
             throw blocked();
           }
           this.assertCheckpoint(db, before);
+          if (members.length) {
+            const prior = db.prepare("SELECT 1 FROM mutations WHERE scope=? AND request=?");
+            if (members.some((c) => prior.get(scope, c.request))) {
+              throw new Error("Claims changed during validation; retry the publication.");
+            }
+          }
           if (prepared.batch?.source) {
             const prior = this.sourceRow(db, scope, prepared.batch.source);
             if (prior?.request !== prepared.batch.expectedPreviousRequestId) {
@@ -678,6 +685,20 @@ export class StoragePublication extends StorageJournal {
             serializedPlan,
             serializedReceipt,
           );
+          if (members.length) {
+            const insert = db.prepare(`INSERT INTO claim_publication_members_v1
+              (scope,publication,request,intent,plan,fields) VALUES (?,?,?,?,?,?)`);
+            for (const member of members) {
+              insert.run(
+                scope,
+                requestId,
+                member.request,
+                member.intent,
+                member.plan,
+                member.fields,
+              );
+            }
+          }
         },
         { operationLabel: "knowledge.accept" },
       );

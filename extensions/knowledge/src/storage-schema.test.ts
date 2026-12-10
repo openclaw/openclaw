@@ -88,6 +88,7 @@ it.each([1, 2, 3, 4, 5])(
     expect(after.tables).toStrictEqual([
       "attachment_chunks",
       "attachment_uploads",
+      "claim_publication_members_v1",
       "git_files",
       "git_jobs",
       "history",

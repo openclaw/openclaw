@@ -1,7 +1,7 @@
 import { lifecycleImpact } from "./lifecycle.js";
 import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
-import type { Prepared } from "./storage-types.js";
+import type { Plan, Prepared } from "./storage-types.js";
 
 /** Describe the accepted operation from the same prepared records written to its journal. */
 export function publicationReceipt(
@@ -62,4 +62,42 @@ export function publicationReceipt(
     }
   }
   return receipt;
+}
+
+/** Stage the ordinary single-claim plans and identity fields for atomic receipt settlement. */
+export function claimPublicationMembers(
+  plan: Plan,
+  claims: { request: string; intent: string; descriptors: string[] }[],
+) {
+  const changes = new Map(plan.changes.map((change) => [change.path, change]));
+  const manifest = changes.get("vault.json")!;
+  return claims.map((claim, i) => {
+    const record = plan.records![i]!;
+    const descriptors = Object.fromEntries(
+      claim.descriptors.map((p) => [p, plan.descriptors![p]!]),
+    );
+    const files = [...claim.descriptors, record.path].flatMap((p) => {
+      const change = changes.get(`${plan.scope}/${p}`);
+      return change ? [change] : [];
+    });
+    const member: Plan = {
+      ...plan,
+      descriptors,
+      changes: [...files, manifest],
+      record,
+      records: undefined,
+    };
+    return {
+      request: claim.request,
+      intent: claim.intent,
+      plan: JSON.stringify(member),
+      fields: JSON.stringify({
+        requestId: claim.request,
+        id: record.id,
+        path: record.path,
+        revision: record.revision,
+        hash: record.hash,
+      }),
+    };
+  });
 }

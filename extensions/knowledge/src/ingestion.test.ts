@@ -3,11 +3,12 @@ import { writeFileSync } from "node:fs";
 import { writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit } from "./structured-write.test-support.js";
 import {
@@ -506,4 +507,101 @@ it("verification reports unavailable index instead of a false pass", async () =>
   expect(checked.index).toBe("unavailable");
   expect(checked.failed).toBe(4);
   expect(checked.problems.every((p) => p.code === "index-unavailable")).toBeTruthy();
+});
+
+function literalClaim(
+  f: Awaited<ReturnType<typeof batchFixture>>,
+  title: string,
+  attribution: string,
+  body: string,
+) {
+  return {
+    requestId: randomUUID(),
+    expectedVaultId: f.config.vaultId,
+    expectedOntologyFingerprint: f.input.expectedOntologyFingerprint,
+    title,
+    body,
+    claim_kind: "fact" as const,
+    assertion_origin: "source" as const,
+    attribution,
+    evidence: [f.original.evidence!],
+  };
+}
+
+it("recovers literal claims by source after interruption and regrouping", async () => {
+  const f = await batchFixture();
+  const body = "Literal [[@second|β]] and {{name}}.\r\n\t尾 ";
+  const inputs = ["Σ", "ς", "Σ"].map((title, index) =>
+    literalClaim(f, title, `Archive ${index}`, body),
+  );
+  const access = f.access();
+  const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-displace:vault.json") {
+      throw new Error("interrupted");
+    }
+  });
+  await expect(interrupted.createClaims(inputs.slice(0, 2), access, "agent")).rejects.toThrow(
+    "interrupted",
+  );
+  const writer = new KnowledgeStorage(f.config, f.store);
+  const second = inputs[1]!.requestId;
+  expect(writer.mutation(access, second).receipt?.state).toBe("accepted");
+  const settled = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-settlement") {
+      throw new Error("Git drain interrupted");
+    }
+  });
+  expect(() => settled.resume(access, second)).toThrow("Git drain interrupted");
+  expect(writer.mutation(access, second).receipt?.git?.state).toBe("pending");
+  const retry = await writer.createClaims(inputs.slice(0, 2).toReversed(), access, "agent");
+  expect(retry.map((receipt) => receipt.git?.state)).toEqual(["committed", "committed"]);
+  expect(retry[0]!.git?.commit).toBe(retry[1]!.git?.commit);
+  expect(
+    f.store.withDatabase(
+      (db) => db.prepare("SELECT count(*) AS n FROM claim_publication_members_v1").get()?.n,
+    ),
+  ).toBe(0);
+  const reordered = [inputs[2]!, inputs[1]!, inputs[0]!];
+  const client = new StorageClient(f.config);
+  onTestFinished(async () => {
+    await client.close();
+  });
+  const saved = await client.call("createClaims", access, { values: reordered, actor: "agent" });
+  expect(new Set(saved.map((receipt) => receipt.id)).size).toBe(3);
+  const filing = new Intl.Collator("el", { sensitivity: "base" });
+  expect(filing.compare(saved[1]!.path, saved[2]!.path)).not.toBe(0);
+  const manifest = await readFile(path.join(f.root, "vault.json"), "utf8");
+  for (const [i, claim] of reordered.entries()) {
+    const receipt = writer.mutation(access, claim.requestId).receipt!;
+    expect(receipt).toEqual(saved[i]);
+    expect(receipt.git?.state).toBe("committed");
+    expect(
+      (await readFile(path.join(f.root, "private", receipt.path), "utf8")).split("\n---\n").at(-1),
+    ).toBe(body);
+  }
+  expect(await writer.createClaims(reordered, access, "agent")).toEqual(saved);
+  await expect(
+    writer.createClaim({ ...reordered[0]!, body: "changed" }, access, "agent"),
+  ).rejects.toThrow(/different payload/);
+  expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toBe(manifest);
+});
+
+it("shows the conflicting member's file from the unsettled history entry", async () => {
+  const f = await batchFixture();
+  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, "Field notes", title));
+  const file = path.join(f.root, "private", "claims", "second.md");
+  const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "before-install:private/claims/second.md") {
+      writeFileSync(file, "External edit", { flag: "wx" });
+    }
+  });
+  const access = f.access();
+  await expect(writer.createClaims(inputs, access, "agent")).rejects.toThrow(
+    /pending or conflicted/,
+  );
+  const entry = writer.history(access, {}).mutations.find((r) => r.state === "conflict")!;
+  expect(
+    writer.mutation(access, entry.requestId, { limit: 25 }).files.map((change) => change.path),
+  ).toContain("claims/second.md");
+  expect(await readFile(file, "utf8")).toBe("External edit");
 });

@@ -55,6 +55,7 @@ export type Prepared = {
   previous?: LoadedRecord;
   data: Awaited<ReturnType<SampleVault["scan"]>>;
   snapshot: string;
+  claims?: { request: string; intent: string }[];
   additional?: { before?: LoadedRecord; after: LoadedRecord }[];
   batch?: {
     rememberPlan?: PlannedItem[];
@@ -83,6 +84,7 @@ export type Prepared = {
   annotationEvidence?: import("./model.js").Evidence[];
 };
 export type Row = {
+  publication?: string;
   scope: string;
   request: string;
   intent: string;

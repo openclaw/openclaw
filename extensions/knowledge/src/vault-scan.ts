@@ -240,6 +240,11 @@ export class VaultScanner {
     const verifiedOccurrenceExcerpts = new Map<string, string>();
     const sources: OntologySource[] = [await bundledOntology(issues)];
     let visited = 0;
+    const visit = () => {
+      if (++visited > MAX_ENTRIES) {
+        throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
+      }
+    };
     const add = (file: string, code: string, message: string) =>
       issues.push({ path: file, code, message: message.slice(0, 1000) });
     // Record and auxiliary sizes are independently bounded by the guarded reader.
@@ -260,9 +265,7 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
-        if (++visited > MAX_ENTRIES) {
-          throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
-        }
+        visit();
         const file = dir + entry.name;
         if (entry.isSymbolicLink) {
           add(file, "unsafe-path", "Symbolic links are not read.");
@@ -277,6 +280,9 @@ export class VaultScanner {
           continue;
         }
         if (entry.isDirectory) {
+          if (overlay) {
+            seen.add(file);
+          }
           if (file !== "artifacts" && file !== ".knowledge-history") {
             await walk(file + "/", depth + 1);
           }
@@ -437,11 +443,35 @@ export class VaultScanner {
       }
     }
     if (overlay) {
-      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
-        const old = records.findIndex((r) => r.path === record.path);
-        if (old >= 0) {
-          records.splice(old, 1);
+      // The next scan also sees the new records, their directories and the
+      // journal directory. Refuse a publication that would make its scope unreadable.
+      const countPath = (file: string) => {
+        for (
+          let entry = file;
+          entry !== "." && !seen.has(entry);
+          entry = path.posix.dirname(entry)
+        ) {
+          seen.add(entry);
+          visit();
         }
+      };
+      countPath(".knowledge-history");
+      if (Object.keys(overlay.artifacts).some((file) => file.startsWith("artifacts/"))) {
+        countPath("artifacts");
+      }
+      const replacements = new Map<string, LoadedRecord>();
+      for (const record of overlay.records ?? (overlay.record ? [overlay.record] : [])) {
+        countPath(record.path);
+        replacements.set(record.path, record);
+      }
+      for (let i = 0; i < records.length; i++) {
+        const replacement = replacements.get(records[i]!.path);
+        if (replacement) {
+          records[i] = replacement;
+          replacements.delete(replacement.path);
+        }
+      }
+      for (const record of replacements.values()) {
         records.push(record);
       }
     }

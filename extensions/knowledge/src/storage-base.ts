@@ -106,9 +106,20 @@ export class StorageBase {
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
     // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
-    return db.prepare("SELECT * FROM mutations WHERE scope=? AND request=?").get(scope, request) as
-      | Row
-      | undefined;
+    const row = db
+      .prepare("SELECT * FROM mutations WHERE scope=? AND request=?")
+      .get(scope, request) as Row | undefined;
+    if (row) {
+      return row;
+    }
+    // Until the group settles, each member already has an indexed intent and its own files.
+    // SAFETY: the journal stores the same plan and receipt fields as a single claim.
+    return db
+      .prepare(`SELECT m.scope,m.request,m.intent,p.state,m.plan,m.publication,
+      json_patch(p.receipt,m.fields) AS receipt FROM claim_publication_members_v1 AS m
+      JOIN mutations AS p ON p.scope=m.scope AND p.request=m.publication
+      WHERE m.scope=? AND m.request=? AND m.plan IS NOT NULL`)
+      .get(scope, request) as Row | undefined;
   }
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
