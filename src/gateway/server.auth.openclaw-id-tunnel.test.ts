@@ -419,19 +419,21 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const createPreparation = deviceTokenPreparation.createGatewayConnectDeviceTokenPreparation;
-    using _preparation = vi
-      .spyOn(deviceTokenPreparation, "createGatewayConnectDeviceTokenPreparation")
-      .mockImplementation((...args) => {
-        const prepare = createPreparation(...args);
-        if (args[1].device?.id !== deviceId) {
-          return prepare;
-        }
-        return async (...params) => {
-          entered.resolve();
-          await release.promise;
-          return prepare(...params);
-        };
-      });
+    using preparation = vi.spyOn(
+      deviceTokenPreparation,
+      "createGatewayConnectDeviceTokenPreparation",
+    );
+    preparation.mockImplementation((...args) => {
+      const prepare = createPreparation(...args);
+      if (args[1].device?.id !== deviceId) {
+        return prepare;
+      }
+      return async (...params) => {
+        entered.resolve();
+        await release.promise;
+        return prepare(...params);
+      };
+    });
     const pending = connectTunnel(VIEWER_KEY, { identityPath, scopes });
     let connected: Awaited<typeof pending> | undefined;
     try {
