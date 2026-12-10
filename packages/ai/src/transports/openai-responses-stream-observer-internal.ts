@@ -45,7 +45,7 @@ function adaptCustomToolCall(item: unknown): unknown {
   };
 }
 
-function adaptCustomToolCalls(event: Record<string, unknown>): Record<string, unknown> {
+function adaptCustomToolCalls<T extends Record<string, unknown>>(event: T): T {
   if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
     return { ...event, item: adaptCustomToolCall(event.item) };
   }
