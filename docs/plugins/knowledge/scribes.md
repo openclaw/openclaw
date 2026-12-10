@@ -580,7 +580,8 @@ are listed as unavailable until the page loads again.
   every hour at a minute (`M * * * *`), daily (`M H * * *`), one day a week
   (`M H * * D`), or weekdays at one or more hours (`M H,H * * 1-5`).
 - `settings` is optional. A scribe has at most 4 settings with 2 to 6 choices
-  each, and at most 64 combinations.
+  each, and at most 64 combinations. Choices in a setting need their own
+  `value` and their own `words`.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and an answer that is not version 1 supplies nothing.
 

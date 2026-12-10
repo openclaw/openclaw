@@ -55,6 +55,21 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
         scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
         scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
         scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
+        scribe(WORK, {
+          id: "same",
+          title: "Same words",
+          settings: [
+            {
+              id: "since",
+              label: "Starting from",
+              line: "Notes",
+              choices: [
+                { value: "recent", label: "Recent notes", words: "every note" },
+                { value: "all", label: "All notes", words: "every note" },
+              ],
+            },
+          ],
+        }),
       ),
     },
   });

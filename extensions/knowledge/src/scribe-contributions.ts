@@ -52,7 +52,8 @@ function setting(value: unknown): SuppliedSetting | undefined {
     choices.length !== value.choices.length ||
     choices.length < 2 ||
     choices.length > MAX_CHOICES ||
-    new Set(choices.map((choice) => choice.value)).size !== choices.length
+    new Set(choices.map((choice) => choice.value)).size !== choices.length ||
+    new Set(choices.map((choice) => choice.words)).size !== choices.length
   ) {
     return undefined;
   }
