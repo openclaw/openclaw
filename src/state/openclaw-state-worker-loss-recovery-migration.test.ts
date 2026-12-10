@@ -154,8 +154,6 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
         "requested_by_profile_id",
       ),
     ).toBe(version >= 41);
-    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(
-      version === 42,
-    );
+    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(version >= 42);
   }
 });

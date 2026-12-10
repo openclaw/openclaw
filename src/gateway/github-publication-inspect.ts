@@ -602,7 +602,7 @@ export async function performSelectedGitHubPullRequestAction(
   using _ = { [Symbol.dispose]: admitted.release };
   const inspected = await inspectOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
-    session: session,
+    session,
     requester: admitted.requester,
     forRebase: params.action === "rebase",
     assertCurrent: () => {

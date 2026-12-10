@@ -399,7 +399,9 @@ describe("actions on the imported original PR", () => {
     const prev = mocks.runCommand.getMockImplementation()!;
     let pushes = 0;
     mocks.runCommand.mockImplementation(async (argv, opts) => {
-      if (argv[0] !== "git" || !argv.includes("push")) return await prev(argv, opts);
+      if (argv[0] !== "git" || !argv.includes("push")) {
+        return await prev(argv, opts);
+      }
       expect(argv.at(-2)).toBe("https://github.com/" + publication.repository + ".git");
       expect(argv).toContain("--force-with-lease=" + ref + ":" + old);
       pushes++;
