@@ -429,7 +429,7 @@ it("does not substitute a replacement for an unrecorded external duplicate in a 
 const rememberIntent = (input: RememberInput) =>
   digest(canonical({ operation: "remember", input }));
 
-function archiveUpload(input: RememberInput & { requestId: string }) {
+function archiveUpload(input: ReturnType<typeof archiveRequest>) {
   return {
     requestId: input.requestId,
     filename: "excerpt.txt",
@@ -488,7 +488,7 @@ it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush",
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,
-  input: RememberInput & { requestId: string },
+  input: ReturnType<typeof archiveRequest>,
   intent?: string,
   subjectId?: string,
   storage = new KnowledgeStorage(f.config),
