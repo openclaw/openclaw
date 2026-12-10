@@ -297,7 +297,7 @@ export async function retryQueuedChatMessage(
   const routingSessionKey = host.sessionKey;
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const { drainRetriedChatQueueItem } = await retryControlUiImport(
-    () => import("./chat-send-delivery.runtime.ts"),
+    () => import("./chat-pending-inputs.runtime.ts"),
   );
   if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
     return;

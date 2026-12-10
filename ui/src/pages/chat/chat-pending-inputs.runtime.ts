@@ -7,10 +7,16 @@ import type {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import {
+  storedChatOutboxScopeKey,
+  type StoredChatOutboxScope,
+} from "../../lib/chat/outbox-store.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { UserFacingError } from "../../lib/format-error.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
+import { scheduleStoredChatOutboxDrain, type QueuedChatSendOptions } from "./chat-outbox-drain.ts";
+import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -31,7 +37,41 @@ import {
   readDeliveredQueuedChatSendForRun,
   removeDeliveredQueuedChatSendForRun,
 } from "./chat-queue.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
+import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+
+export async function drainRetriedChatQueueItem(
+  host: ChatHost,
+  outbox: StoredChatOutboxScope,
+  itemId: string | undefined,
+  routingSessionKey: string,
+  retriesFailedDelivery: boolean,
+  canDispatch?: () => boolean,
+): Promise<void> {
+  const options: QueuedChatSendOptions | undefined = itemId
+    ? {
+        routingSessionKey,
+        canDispatch,
+        ...(retriesFailedDelivery ? { allowActiveRunSend: true } : {}),
+      }
+    : undefined;
+  const drain = scheduleStoredChatOutboxDrain(
+    host,
+    outbox,
+    chatOutboxDrainDependencies,
+    itemId,
+    options,
+  );
+  if (host.chatSending && host.chatSendingScopeKey === storedChatOutboxScopeKey(outbox)) {
+    void drain;
+    return;
+  }
+  await drain;
+  if (!host.chatRunId) {
+    void flushChatQueueForEvent(host);
+  }
+}
 
 export async function executePendingInputAction(
   {
