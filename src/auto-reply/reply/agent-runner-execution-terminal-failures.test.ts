@@ -147,6 +147,40 @@ it.each([
   },
 );
 
+it("records a started harness failure's reply text in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [{ text: notice, isError: true }],
+        meta: { error: { kind: "retry_limit", message: "internal harness detail" } },
+      },
+      provider: "acp-fixture",
+      model: "fixture-model",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+  });
+});
+
 it("records a revoked queued request for the owner without channel delivery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
