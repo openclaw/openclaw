@@ -71,9 +71,12 @@ function observeRequest(
   const affinity = JSON.stringify({
     route: createHash("sha256")
       .update(
-        target.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") +
-          target.pathname +
-          target.search,
+        JSON.stringify([
+          target.origin.replace(/^wss:/u, "https:").replace(/^ws:/u, "http:") +
+            target.pathname +
+            target.search,
+          headers["x-codex-routing-hint"] ?? null,
+        ]),
       )
       .digest("hex"),
     headers: [

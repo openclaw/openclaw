@@ -27,6 +27,7 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
     model: z.string().optional(),
     parameters: z.record(z.string(), hash),
     input: z.array(hash),
+    reasoningInput: z.array(hash).optional(),
     compaction: z.array(hash),
     previousResponseId: hash.optional(),
     affinity: hash,
@@ -55,6 +56,8 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
     objectOrderOnly: z.literal(true).optional(),
     replayOutput: z.array(hash),
     replayInput: z.array(hash).optional(),
+    reasoningInput: z.array(hash).optional(),
+    reasoningOutput: z.array(hash).optional(),
   }),
   z.object({
     kind: z.literal("rejected"),
@@ -112,6 +115,11 @@ function nativeItemHash(value) {
   return cacheEvidenceHash(orderedNativeItem(value));
 }
 
+function reasoningHashes(items) {
+  return items.filter((item) => asOptionalRecord(item)?.type === "reasoning")
+    .map((item) => cacheEvidenceHash({ encrypted_content: item.encrypted_content }));
+}
+
 function count(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -145,6 +153,7 @@ export function startQaCacheObserver(file) {
       record({ kind: "rejected", id, reason: "http_401" });
       return;
     }
+    if (event?.type === "error") throw new Error("unhandled provider error");
     if (event?.type === "response.output_item.done") {
       if (!attempt || !asOptionalRecord(event.item)) throw new Error("missing completed output item");
       (attempt.output ??= []).push(event.item);
@@ -182,6 +191,7 @@ export function startQaCacheObserver(file) {
       (written === undefined || count(written)) &&
       input + output === total &&
       cached + (written ?? 0) <= input;
+    if (body.usage != null && !measured) throw new Error("incoherent provider usage");
     attempts.delete(id);
     record({
       kind: "response",
@@ -247,6 +257,7 @@ export function startQaCacheObserver(file) {
             ]),
           ),
           input: input.map(cacheEvidenceHash),
+          ...(event.runtime === "openclaw" ? { reasoningInput: reasoningHashes(input) } : {}),
           compaction: compactionHashes(input),
           ...(typeof body.previous_response_id === "string"
             ? { previousResponseId: cacheEvidenceHash(body.previous_response_id) }
@@ -261,7 +272,7 @@ export function startQaCacheObserver(file) {
         }
         const input = typeof event.input === "string" ? JSON.parse(event.input) : undefined;
         if (input !== undefined && !Array.isArray(input)) throw new Error("missing replay input");
-        record({ kind: "replay", id, replayOutput: output.map(cacheEvidenceHash), ...(input ? { replayInput: input.map(cacheEvidenceHash) } : {}) });
+        record({ kind: "replay", id, replayOutput: output.map(cacheEvidenceHash), reasoningOutput: reasoningHashes(output), ...(input ? { replayInput: input.map(cacheEvidenceHash), reasoningInput: reasoningHashes(input) } : {}) });
       } else if (
         event.kind === "rejected" &&
         (event.status === 401 || event.reason === "previous_response_id" || event.reason === "service_tier" || event.reason === "reasoning-stripped" || event.reason === "items-reanchored")
@@ -434,9 +445,22 @@ export function buildQaCacheContinuity(params: {
         seen.add(entry.id);
         if (rejected.has(entry.id)) {
           const previous = entry.previousResponseId && responses.get(entry.previousResponseId);
-          const retryInput = projections.get(entry.id)?.replayInput;
-          if (entry.runtime === "openclaw" && previous && retryInput) {
-            previous.retryInput = retryInput;
+          const replay = projections.get(entry.id);
+          if (entry.runtime === "openclaw" && previous && replay?.replayInput) {
+            const accepted = previous.request.reasoningInput;
+            const output = projections.get(previous.request.id)?.reasoningOutput;
+            const current = replay.reasoningInput;
+            if (!accepted || !output || !current) {
+              throw new Error("Missing accepted reasoning evidence.");
+            }
+            if ([...accepted, ...output].every((value, index) => current[index] === value)) {
+              previous.retryInput = replay.replayInput.slice(
+                0,
+                previous.replayInput.length + previous.replayOutput.length,
+              );
+            } else {
+              continuityFailure ??= "Previous provider history was rewritten.";
+            }
           }
           continue;
         }
@@ -458,6 +482,10 @@ export function buildQaCacheContinuity(params: {
           pending.set(entry.id, null);
           continue;
         }
+        const acceptedReasoning = previous ? previous.request.reasoningInput : undefined;
+        const acceptedOutput = previous
+          ? projections.get(previous.request.id)?.reasoningOutput
+          : undefined;
         const projection = projections.get(entry.id);
         const nativeInput =
           entry.runtime === "codex" && projection?.objectOrderOnly
@@ -477,6 +505,10 @@ export function buildQaCacheContinuity(params: {
               ...comparedEntry,
               model: entry.model ?? previous.request.model,
               input: [...previous.request.input, ...previous.output, ...comparedEntry.input],
+              reasoningInput:
+                acceptedReasoning && acceptedOutput && entry.reasoningInput
+                  ? [...acceptedReasoning, ...acceptedOutput, ...entry.reasoningInput]
+                  : undefined,
               compaction: [
                 ...previous.request.compaction,
                 ...previous.outputCompaction,
@@ -612,12 +644,13 @@ export function buildQaCacheContinuity(params: {
           ? (projections.get(entry.id)?.replayOutput ?? entry.output)
           : attempt.output;
       const usage = entry.usage;
-      if (attempt.request.warmup && (entry.status !== "completed" || !usage)) {
+      if (attempt.request.warmup && entry.status !== "completed") {
         continue;
       }
       if (
         required.has(entry.id) &&
-        ((entry.status !== "completed" && entry.status !== "incomplete") || !usage)
+        ((entry.status !== "completed" && entry.status !== "incomplete") ||
+          (!attempt.request.warmup && !usage))
       ) {
         throw new Error("Missing or incoherent provider usage.");
       }

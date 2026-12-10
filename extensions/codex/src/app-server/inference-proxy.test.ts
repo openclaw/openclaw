@@ -94,8 +94,12 @@ afterEach(async () => {
   }
 });
 
-function connect(proxy: CodexInferenceProxy, path = "/responses") {
-  const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + path);
+function connect(
+  proxy: CodexInferenceProxy,
+  path = "/responses",
+  headers?: ClientOptions["headers"],
+) {
+  const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + path, { headers });
   cleanups.push(() => socket.terminate());
   return socket;
 }
@@ -106,7 +110,10 @@ function proxyAgent() {
   return agent;
 }
 
-async function upstreamFixture(final: string, headers: string[] = []) {
+async function upstreamFixture(
+  final: string | ((request: unknown, index: number) => string),
+  headers: string[] = [],
+) {
   const server = createServer();
   const wss = new WebSocketServer({ server });
   const received: unknown[] = [];
@@ -117,7 +124,7 @@ async function upstreamFixture(final: string, headers: string[] = []) {
         throw new Error("fixture expected an uncompressed Node WebSocket buffer");
       }
       received.push(JSON.parse(bytes.toString("utf8")));
-      socket.send(final);
+      socket.send(typeof final === "string" ? final : final(received.at(-1), received.length));
     });
   });
   cleanups.push(async () => {
@@ -902,6 +909,8 @@ const nativeEvidenceCases = [
   "excluded-error",
   "late-rejection",
   "query",
+  "ws-warmup",
+  "ws-error",
 ] as const;
 it.each(nativeEvidenceCases)(
   "captures final native evidence without changing transport settlement: %s",
@@ -916,7 +925,11 @@ it.each(nativeEvidenceCases)(
     observer.subscribe(receive);
     cleanups.push(() => observer.unsubscribe(receive));
     const { proxy, body, registration } = await fixture();
-    if (["streamed-history", "excluded-error", "late-rejection"].includes(kind)) {
+    if (
+      ["streamed-history", "excluded-error", "late-rejection", "ws-warmup", "ws-error"].includes(
+        kind,
+      )
+    ) {
       const dirs = createTempDirHarness();
       const dir = await dirs.makeTempDir("native-stream-history-");
       const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
@@ -925,8 +938,90 @@ it.each(nativeEvidenceCases)(
       const file = nodePath.join(dir, "wire.jsonl");
       const stop = recorder.startQaCacheObserver(file);
       cleanups.push(() => dirs.cleanup(), stop);
+      const proof = (billed = 2) =>
+        captureQaCacheContinuity({
+          evidencePath: file,
+          runtime: "codex",
+          sessionIds: ["session"],
+          expectedUsage: {
+            inputTokens: billed * 10,
+            outputTokens: billed * 5,
+            totalTokens: billed * 105,
+            cacheRead: billed * 90,
+            cacheWrite: 0,
+          },
+        });
+      if (kind === "ws-warmup" || kind === "ws-error") {
+        const turn = {
+          ...body,
+          model: "fixture-model",
+          input: [{ role: "user", content: "retained warmup" }],
+        };
+        const warmup = {
+          ...turn,
+          generate: false,
+          client_metadata: {
+            thread_id: "root",
+            "x-codex-turn-metadata": JSON.stringify({
+              thread_id: "root",
+              request_kind: "prewarm",
+              [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+            }),
+          },
+        };
+        await upstreamFixture((payload, index) => {
+          if (isJsonObject(payload) && payload.generate === false) {
+            return JSON.stringify(
+              kind === "ws-warmup"
+                ? { type: "response.completed", response: { id: "warm", output: [] } }
+                : {
+                    type: "error",
+                    status: index === 1 ? 401 : 429,
+                    error: { message: "private-provider-error" },
+                  },
+            );
+          }
+          const terminal = JSON.parse(nativeTerminal);
+          terminal.response.id = "paid-" + index;
+          if (kind === "ws-warmup" && index === 3) {
+            delete terminal.response.usage;
+          }
+          return JSON.stringify(terminal);
+        });
+        let socket = connect(proxy);
+        await once(socket, "open");
+        const send = async (payload: object) => {
+          const reply = once(socket, "message");
+          socket.send(JSON.stringify({ type: "response.create", ...payload }));
+          if (JSON.parse(String((await reply)[0])).type === "error") {
+            const closed = once(socket, "close");
+            socket.close();
+            await closed;
+            socket = connect(proxy);
+            await once(socket, "open");
+          }
+        };
+        observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
+        await send(warmup);
+        await send(
+          kind === "ws-warmup" ? { ...turn, input: [], previous_response_id: "warm" } : turn,
+        );
+        if (kind === "ws-warmup") {
+          expect(await proof(1)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+          await send({ ...turn, input: [], previous_response_id: "paid-2" });
+          expect(await proof(1)).toMatchObject({ evidenceComplete: false });
+        } else {
+          await send(turn);
+          expect(await proof(2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+          await send(warmup);
+          await send(turn);
+          expect(await proof(3)).toMatchObject({ evidenceComplete: false });
+          expect(await fs.readFile(file, "utf8")).not.toContain("private-provider-error");
+        }
+        return;
+      }
       const item = {
-        id: "reasoning",
+        id: "rs_native",
         type: "reasoning",
         encrypted_content: "retained-ciphertext",
         summary: [],
@@ -983,12 +1078,17 @@ it.each(nativeEvidenceCases)(
           },
         };
         expect((await post(proxy.baseUrl + "/responses", child)).status).toBe(500);
-        await upstreamFixture("malformed child response");
+        const childError = JSON.stringify({
+          type: "error",
+          status: 429,
+          error: { message: "private-child-error" },
+        });
+        await upstreamFixture(childError);
         const socket = connect(proxy);
         await once(socket, "open");
         const response = once(socket, "message");
         socket.send(JSON.stringify({ ...child, type: "response.create" }));
-        expect(String((await response)[0])).toBe("malformed child response");
+        expect(String((await response)[0])).toBe(childError);
         const closed = once(socket, "close");
         socket.close();
         await closed;
@@ -996,19 +1096,6 @@ it.each(nativeEvidenceCases)(
       for (const input of [[], [replay]]) {
         expect((await sendHistory(input)).status).toBe(200);
       }
-      const proof = (billed = 2) =>
-        captureQaCacheContinuity({
-          evidencePath: file,
-          runtime: "codex",
-          sessionIds: ["session"],
-          expectedUsage: {
-            inputTokens: billed * 10,
-            outputTokens: billed * 5,
-            totalTokens: billed * 105,
-            cacheRead: billed * 90,
-            cacheWrite: 0,
-          },
-        });
       expect(await proof()).toMatchObject({ evidenceComplete: false });
       observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
       expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
@@ -1038,11 +1125,7 @@ it.each(nativeEvidenceCases)(
       }
       expect(await proof(3)).toMatchObject({
         evidenceComplete: false,
-        failures: [
-          kind === "late-rejection"
-            ? "Missing provider request or terminal receipt for selected sessions."
-            : "Provider request or receipt observation was incomplete.",
-        ],
+        failures: ["Provider request or receipt observation was incomplete."],
       });
       return;
     }
@@ -1062,6 +1145,7 @@ it.each(nativeEvidenceCases)(
       "?route=private-one&credential=synthetic",
       "?route=private-one&credential=synthetic",
       "?route=private-two&credential=synthetic",
+      "?route=private-two&credential=synthetic",
     ];
     const paths =
       kind === "guardian"
@@ -1071,27 +1155,34 @@ it.each(nativeEvidenceCases)(
           : [kind === "images" ? "/images/generations" : "/responses"];
     const upstream = modes.includes("ws") ? await upstreamFixture(reply) : [];
     const forwarded: unknown[] = [],
-      targets: string[] = [];
+      targets: string[] = [],
+      hints: (string | null)[] = [];
+    const expectedHints = queries.map(
+      (_, index) => "model=fixture-model;tier=" + (index === 3 ? "default" : "priority"),
+    );
     transport.fetch.mockImplementation(async (args) => {
       args.beforeRequest();
       forwarded.push(JSON.parse(zstdDecompressSync(await readBody(args.init.body)).toString()));
       targets.push(String(args.url));
+      hints.push(new Headers(args.init.headers).get("x-codex-routing-hint"));
       return {
         response: new Response(reply, { status: kind === "unknown-500" ? 500 : 200 }),
         release: async () => {},
       };
     });
     for (const mode of modes) {
-      for (const path of paths) {
+      for (const [index, path] of paths.entries()) {
+        const headers: Record<string, string> =
+          kind === "query" ? { "x-codex-routing-hint": expectedHints[index]! } : {};
         if (mode === "http") {
           const response = await post(
             proxy.baseUrl + path,
             zstdCompressSync(JSON.stringify(body)),
-            { "content-encoding": "zstd", authorization: "Bearer native-secret" },
+            { ...headers, "content-encoding": "zstd", authorization: "Bearer native-secret" },
           );
           expect(await response.text()).toBe(reply);
         } else {
-          const socket = connect(proxy, path);
+          const socket = connect(proxy, path, headers);
           await once(socket, "open");
           const received = once(socket, "message");
           socket.send(JSON.stringify({ ...body, type: "response.create" }));
@@ -1123,11 +1214,19 @@ it.each(nativeEvidenceCases)(
     if (kind === "query") {
       expect(targets.map((url) => new URL(url).search)).toEqual(queries);
       expect(transport.dials.map((url) => new URL(url).search)).toEqual(queries);
-      for (const offset of [0, 3]) {
+      expect(hints).toEqual(expectedHints);
+      expect(
+        transport.wsHeaders.map((headers) =>
+          isJsonObject(headers) ? headers["x-codex-routing-hint"] : undefined,
+        ),
+      ).toEqual(expectedHints);
+      for (const offset of [0, queries.length]) {
         expect(requests[offset]?.affinity).toBe(requests[offset + 1]?.affinity);
         expect(requests[offset + 1]?.affinity).not.toBe(requests[offset + 2]?.affinity);
+        expect(requests[offset + 2]?.affinity).not.toBe(requests[offset + 3]?.affinity);
       }
-      expect(requests[0]?.affinity).toBe(requests[3]?.affinity);
+      expect(requests[0]?.affinity).toBe(requests[queries.length]?.affinity);
+      expect(JSON.stringify(events)).not.toContain(expectedHints[0]);
     }
   },
 );

@@ -130,10 +130,17 @@ async function invoke(
   return (await run(model, context, prepared)).result();
 }
 
-it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
+it.each(["rejected", "incomplete", "partial-error", "unknown", "reasoning-rewrite"] as const)(
   "scores compressed SDK replay at the production boundary (%s)",
   async (mode) => {
     const fullReplay = mode === "incomplete" || mode === "partial-error";
+    const reasoning = {
+      type: "reasoning",
+      id: "rs_accepted",
+      summary: [],
+      encrypted_content: "accepted-ciphertext-A",
+    };
+    const changedReasoning = mode === "reasoning-rewrite";
     const call = {
       type: "function_call",
       id: "fc_original",
@@ -155,6 +162,7 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
         id: "r1",
         status: fullReplay ? "incomplete" : "completed",
         output: [
+          ...(changedReasoning ? [reasoning] : []),
           { type: "web_search_call", id: "search", status: "completed" },
           call,
           ...(fullReplay ? [partial] : []),
@@ -164,7 +172,10 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
       },
     };
     const c = await capture((n) => {
-      if ((mode === "rejected" && [2, 5].includes(n)) || (mode === "unknown" && n === 2)) {
+      if (
+        (mode === "rejected" && [2, 5].includes(n)) ||
+        ((mode === "unknown" || changedReasoning) && n === 2)
+      ) {
         return Response.json(
           {
             error: {
@@ -179,7 +190,14 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
       return fixtures.sseResponse(
         n === 1
           ? [
-              { type: "response.output_item.done", output_index: 1, item: call },
+              ...(changedReasoning
+                ? [{ type: "response.output_item.done", output_index: 0, item: reasoning }]
+                : []),
+              {
+                type: "response.output_item.done",
+                output_index: changedReasoning ? 2 : 1,
+                item: call,
+              },
               ...(mode === "partial-error"
                 ? [
                     {
@@ -261,8 +279,23 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
     if (!fullReplay) {
       expect(replay.id).not.toBe(tool.id);
     }
+    const content = changedReasoning
+      ? first.content
+          .filter((block) => block.type === "thinking")
+          .map((block) =>
+            Object.assign({}, block, {
+              thinkingSignature: JSON.stringify({
+                ...JSON.parse(block.thinkingSignature ?? "null"),
+                encrypted_content: "changed-ciphertext-B",
+              }),
+            }),
+          )
+      : [];
+    if (changedReasoning) {
+      expect(content).toHaveLength(1);
+    }
     context.messages.push(
-      { ...first, content: [replay] },
+      { ...first, content: [...content, replay] },
       makeTextToolResult(replay.id, "gateway", "done", false, 2),
     );
     const second = await invoke(context, options, model);
@@ -273,6 +306,15 @@ it.each(["rejected", "incomplete", "partial-error", "unknown"] as const)(
       expect(events.filter((e) => e.kind === "rejected")).toEqual([]);
       expect(events.filter((e) => e.kind === "response")).toHaveLength(1);
       expect(score(await c.read(), 1).evidenceComplete).toBe(false);
+    } else if (changedReasoning) {
+      expect(second.stopReason).toBe("stop");
+      expect(c.sent[1]).toHaveProperty("previous_response_id", "r1");
+      expect(JSON.stringify(c.sent[1]?.input)).not.toContain("changed-ciphertext-B");
+      expect(JSON.stringify(c.sent[2]?.input)).toContain("changed-ciphertext-B");
+      expect(score(await c.read(), 2)).toMatchObject({
+        evidenceComplete: true,
+        failures: ["Previous provider history was rewritten."],
+      });
     } else if (mode === "incomplete") {
       expect(projection).toEqual([
         { type: "function_call", call_id: "call", name: "gateway", arguments: "{}" },
