@@ -71,13 +71,18 @@ function projectDemand(
 /** Projects admitted session work without turning idle placements into slot reservations. */
 export function createDevicePlacementDemandReader(
   sources: DevicePlacementDemandSources & {
-    placements: Pick<WorkerSessionPlacementStore, "getMany">;
+    placements: Pick<WorkerSessionPlacementStore, "getManyCommitted">;
   },
 ) {
   return (excludeSessionId?: string): ReadonlyMap<string, number> => {
     const { admissions, targets } = captureDemand(sources);
     return targets.length
-      ? projectDemand(sources, admissions, sources.placements.getMany(targets), excludeSessionId)
+      ? projectDemand(
+          sources,
+          admissions,
+          sources.placements.getManyCommitted(targets),
+          excludeSessionId,
+        )
       : new Map();
   };
 }

@@ -37,6 +37,7 @@ import type { WorkerWorkspacePendingResult } from "../worker-environments/placem
 import {
   prepareSessionWorkerPlacementArchiveCheckAsync,
   prepareSessionWorkerPlacementMutationCheckAsync,
+  readCommittedSessionWorkerPlacement,
   prepareSessionWorkerPlacementStop,
   readSessionWorkerPlacementAsync,
 } from "../worker-environments/session-placement-lifecycle.js";
@@ -92,7 +93,7 @@ function hasAuthoritativeSessionWork(
     hasGatewaySessionAbortOwner(params) ||
     Boolean(
       sessionId &&
-      params.context.workerSessionPlacementService?.getMany([sessionId]).get(sessionId)?.turnClaim,
+      readCommittedSessionWorkerPlacement({ context: params.context, sessionId })?.turnClaim,
     ) ||
     workerDrain?.hasWork() === true ||
     terminalDrains.some((drain) => drain.hasWork())

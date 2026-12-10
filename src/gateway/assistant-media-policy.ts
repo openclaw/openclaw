@@ -33,7 +33,10 @@ import { createProfileSessionEntryFilter } from "./session-sharing.js";
 import type { GatewaySessionEntryRead } from "./session-utils.js";
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
-import { readSessionWorkerPlacementAsync } from "./worker-environments/session-placement-lifecycle.js";
+import {
+  readCommittedSessionWorkerPlacement,
+  readSessionWorkerPlacementAsync,
+} from "./worker-environments/session-placement-lifecycle.js";
 
 type AssistantMediaSession = {
   sessionKey: string;
@@ -57,9 +60,10 @@ export function assertAssistantMediaPolicyCurrent(
   if (current?.session) {
     const placement = policy.placementRead
       ? policy.placementRead.current()
-      : resolveSessionWorkerPlacementContext()
-          .workerSessionPlacementService?.getMany([current.session.sessionId])
-          .get(current.session.sessionId);
+      : readCommittedSessionWorkerPlacement({
+          context: resolveSessionWorkerPlacementContext(),
+          sessionId: current.session.sessionId,
+        });
     current.remote ||= isCloudWorkerPlacementState(placement?.state);
   }
   if (

@@ -10,6 +10,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {
   prepareSessionWorkerPlacementMutationCheckAsync,
+  readCommittedSessionWorkerPlacement,
   readSessionWorkerPlacementAsync,
   resolveWorkerPlacementArchiveRestoreError,
   type SessionWorkerPlacementContext,
@@ -58,11 +59,10 @@ export async function restoreArchivedSession(params: {
     try {
       const placement = prepared
         ? prepared.placement
-        : currentEntry.sessionId
-          ? placementContext.workerSessionPlacementService
-              ?.getMany([currentEntry.sessionId])
-              .get(currentEntry.sessionId)
-          : undefined;
+        : readCommittedSessionWorkerPlacement({
+            context: placementContext,
+            sessionId: currentEntry.sessionId,
+          });
       return !resolveWorkerPlacementArchiveRestoreError({
         context: placementContext,
         key: sessionKey,

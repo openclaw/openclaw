@@ -41,7 +41,10 @@ import {
   isCurrentPlacementTurnClaim,
   type WorkerSessionTurnClaim,
 } from "./worker-environments/placement-record.js";
-import { readSessionWorkerPlacementAsync } from "./worker-environments/session-placement-lifecycle.js";
+import {
+  readCommittedSessionWorkerPlacement,
+  readSessionWorkerPlacementAsync,
+} from "./worker-environments/session-placement-lifecycle.js";
 
 export type NodeClaudeSkillRuntime = {
   node: NodeSession;
@@ -135,7 +138,9 @@ export async function prepareNodeClaudeSkillRuntime(
     throw error;
   });
   const placements = gateway.workerSessionPlacementService;
-  const readPlacement = () => placements?.getMany([run.sessionId]).get(run.sessionId);
+  // Currentness checks consume the committed receipt prepared below; they never hydrate cold state.
+  const readPlacement = () =>
+    readCommittedSessionWorkerPlacement({ context: gateway, sessionId: run.sessionId });
   const placement = await readSessionWorkerPlacementAsync({
     context: gateway,
     sessionId: run.sessionId,
