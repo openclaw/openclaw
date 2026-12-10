@@ -198,11 +198,11 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledWith(false);
 });
 
-async function runToolsTurn(input = makeInput()) {
+async function runToolsTurn(input = makeInput(), runtime = makeRuntime()) {
   return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
-      runtime: makeRuntime(),
+      runtime,
       agent: "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
@@ -231,6 +231,44 @@ it("still explains a failed tool when the only send was a progress post", async 
     [{ message: { content: Array<{ text?: string }> } }]
   >;
   expect(calls[0]?.[0].message.content.at(-1)?.text).toContain("reported a failed tool operation");
+});
+
+it("still explains a failed tool when a progress post is followed by silence", async () => {
+  toolsMock.close.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
+  streamMock.consume.mockImplementation(
+    async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        status: "failed",
+        text: "Send failed",
+      });
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  await runToolsTurn();
+  const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
+    [{ message: { content: Array<{ text?: string }> } }]
+  >;
+  expect(calls[0]?.[0].message.content.at(-1)?.text).toContain("reported a failed tool operation");
+});
+
+it("commits nothing when a Stop lands during the final status lookup", async () => {
+  const controller = new AbortController();
+  toolsMock.close.mockReset().mockResolvedValue(undefined);
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  let lookups = 0;
+  vi.mocked(runtime.getStatus).mockImplementation(async () => {
+    if (++lookups === 2) {
+      controller.abort();
+    }
+    return { models: { currentModelId: "test-model", availableModelIds: ["test-model"] } };
+  });
+  const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
+  expect(result.terminal.kind).toBe("aborted");
+  expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
 });
 
 it("commits nothing when a Stop lands while the tools drain", async () => {

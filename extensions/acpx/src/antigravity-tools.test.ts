@@ -11,10 +11,10 @@ afterEach(() => {
   }
 });
 
-function setup(version = "1.5.26") {
+function setup(version = "1.5.26", name = "agy") {
   const root = mkdtempSync(path.join(tmpdir(), "agy-tools-"));
   roots.push(root);
-  const agy = path.join(root, "agy");
+  const agy = path.join(root, name);
   fs.writeFileSync(agy, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
   const openToolLoopback = vi.fn(async (options?: { bearer?: string }) => ({
     url: "http://127.0.0.1:4321/mcp",
@@ -125,6 +125,13 @@ describe("prepareAntigravityToolsTurn", () => {
     expect(openToolLoopback).not.toHaveBeenCalled();
   });
 
+  it("refuses a wrapper launch, whose version can't vouch for agy", async () => {
+    // `pnpm --version` prints a bare version of its own.
+    const { openToolLoopback, turn } = setup("10.2.0", "pnpm");
+    await expect(turn()).rejects.toThrow("need a direct agy launch");
+    expect(openToolLoopback).not.toHaveBeenCalled();
+  });
+
   it("restarts agy without tools after an unclean tools turn", async () => {
     const { resourceKey, openToolLoopback, turn } = setup();
     await (await turn()).close(false);
@@ -180,6 +187,17 @@ describe("prepareAntigravityToolsTurn", () => {
     expect(off.reconnect).toBe(true);
     expect(off.mcpServers).toEqual([]);
     expect(openToolLoopback).toHaveBeenCalledTimes(1);
+    await off.close();
+    expect((await turn(false)).reconnect).toBe(false);
+  });
+
+  it("still restarts after an interrupted bridge-off turn", async () => {
+    const { turn } = setup();
+    await turn();
+    await (await turn(false)).close(false);
+    const retry = await turn(false);
+    expect(retry.reconnect).toBe(true);
+    await retry.close();
     expect((await turn(false)).reconnect).toBe(false);
   });
 });

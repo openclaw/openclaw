@@ -584,13 +584,12 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     toolFacts = await toolsTurn?.close();
-    // The drain can outlast a Stop: nothing of a stopped turn is committed.
-    assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (
-      !text.trim() &&
+      // Silence after a progress post would leave that post as the answer.
+      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
       toolMetas.some((tool) => tool.isError) &&
       // A progress post is not the answer.
       !toolFacts?.didDeliverSourceReplyViaMessageTool
@@ -598,6 +597,8 @@ export async function runAcpHarnessAttempt(params: {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    // The drain and status lookup can outlast a Stop: nothing of a stopped turn is committed.
+    assertActive();
     assistant = {
       role: "assistant",
       provider: input.provider,

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { signInEnvironment } from "./native-cli-sign-in.js";
@@ -44,12 +45,22 @@ async function assertAgySupportsHttpTools(
   if (supportedBinaries.has(binary)) {
     return;
   }
+  // Only agy itself can vouch for its version: a wrapper (pnpm, node) prints its own.
+  if (path.basename(binary).replace(/\.(exe|cmd)$/i, "") !== "agy") {
+    throw new Error(
+      `OpenClaw tools in Antigravity need a direct agy launch (agy 1.5.26 or newer), not \`${binary}\`. ` +
+        "Point the Antigravity command at agy, or turn off the acpx nativeToolsMcpBridge setting.",
+    );
+  }
   // Under the agent environment policy, as for the sign-in command.
   const { stdout } = await promisify(execFile)(binary, ["--version"], {
     timeout: 10_000,
     env,
     signal,
-  }).catch(() => ({ stdout: "" }));
+  }).catch(() => {
+    signal?.throwIfAborted();
+    return { stdout: "" };
+  });
   // agy prints a bare version; anything else (a wrapper such as node, an error) is unverified.
   const match = /^\s*(\d+)\.(\d+)\.(\d+)\s*$/.exec(stdout.split("\n")[0] ?? "");
   const [major = 0, minor = 0, patch = 0] = match?.slice(1).map(Number) ?? [];
@@ -130,12 +141,20 @@ export async function prepareAntigravityToolsTurn(params: {
     throw error;
   }
   if (!params.enabled) {
-    // Back to the configured servers: restart a session that had the bridge's.
+    // Back to the configured servers: restart a session that had the bridge's, and forget it
+    // only once that turn ended cleanly.
     return {
       mcpServers: [],
-      reconnect: forgetAntigravityToolsSession(resourceKey),
+      reconnect: sessions.has(resourceKey),
       toolNames: [],
-      close: async () => undefined,
+      close: async (clean = true) => {
+        if (clean) {
+          forgetAntigravityToolsSession(resourceKey);
+        } else if (sessions.has(resourceKey)) {
+          markUnknown(resourceKey);
+        }
+        return undefined;
+      },
     };
   }
   if (!loopback) {
