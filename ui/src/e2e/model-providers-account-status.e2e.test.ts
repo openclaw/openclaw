@@ -10,7 +10,7 @@ const suite = createControlUiE2eSuite({ name: "Model account status distinctions
 const recordVisuals = process.env.OPENCLAW_UI_E2E_RECORD === "1";
 
 suite.define(() => {
-  it("separates access-token expiry, sign-in recovery, quota and temporary rate limits", async () => {
+  it("separates sign-in expiry, recovery, quota and temporary rate limits", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 1000 } },
       async ({ page }) => {
@@ -49,30 +49,26 @@ suite.define(() => {
           {
             provider: "example-quota",
             displayName: "Example quota",
-            status: "expiring",
-            expiry,
+            status: "ok",
             profiles: [
               {
                 profileId: "example-quota:account",
                 displayName: "Quota account",
                 type: "oauth",
-                status: "expiring",
-                expiry,
+                status: "ok",
               },
             ],
           },
           {
             provider: "example-rate",
             displayName: "Example rate limit",
-            status: "expiring",
-            expiry,
+            status: "ok",
             profiles: [
               {
                 profileId: "example-rate:account",
                 displayName: "Rate-limited account",
                 type: "oauth",
-                status: "expiring",
-                expiry,
+                status: "ok",
               },
             ],
           },
@@ -202,11 +198,10 @@ suite.define(() => {
         expect(await excluded.textContent()).toContain("Refreshing");
         expect(await excluded.textContent()).not.toContain("Sign in again");
         const oauth = page.locator('[data-provider-id="example-oauth"]');
-        expect((await oauth.locator(".provider-row__status").textContent())?.trim()).toBe("Ready");
-        expect(await oauth.textContent()).toContain("Access token expires in 1h");
-        expect(await oauth.textContent()).toContain(
-          "Access-token expiry alone does not mean you need to sign in again.",
+        expect((await oauth.locator(".provider-row__status").textContent())?.trim()).toBe(
+          "Expiring",
         );
+        expect(await oauth.textContent()).toContain("Account access expires in 1h");
         const reauth = page.locator('[data-provider-id="example-reauth"]');
         expect(await reauth.locator(".provider-row__status").textContent()).toContain(
           "Can’t access the provider’s model list",
