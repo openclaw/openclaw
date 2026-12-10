@@ -7,9 +7,20 @@ type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
-/** Keep SDK FIFO/backoff while settling a caller's pre-request rejection only for its event. */
+function queueMessagesPerRoom(event: MatrixEvent): string | null {
+  const baseQueue = MatrixScheduler.QUEUE_MESSAGES(event);
+  if (baseQueue === null) {
+    return null;
+  }
+  const roomId = event.getRoomId();
+  return roomId ? `${baseQueue}:${roomId}` : baseQueue;
+}
+
 export class MatrixSendScheduler extends MatrixScheduler {
-  private readonly queue = new MatrixScheduler<SendOutcome>();
+  private readonly queue = new MatrixScheduler<SendOutcome>(
+    MatrixScheduler.RETRY_BACKOFF_RATELIMIT,
+    queueMessagesPerRoom,
+  );
 
   constructor(private readonly wasCurrentnessRejected: (event: MatrixEvent) => boolean) {
     super();
