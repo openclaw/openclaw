@@ -27,8 +27,9 @@ import type { GatewayClient, GatewayRequestContext } from "./types.js";
  * that created it removes it when that task never started. The delete runs
  * under the create request's admitted authority and lifetime and is fenced to
  * the exact incarnation it committed: a write-only caller does not strand a
- * child it could create but not delete, while a changed child or a stopped
- * request keeps the child for the tool's existing recovery message.
+ * child it could create but not delete, while a changed child, a missing
+ * fence, or a stopped request keeps the child for the tool's existing recovery
+ * message.
  */
 export async function rollBackUnstartedSpawnChild(params: {
   client: GatewayClient | null;
@@ -40,6 +41,10 @@ export async function rollBackUnstartedSpawnChild(params: {
   sessionId: string;
   lifecycleRevision?: string;
 }): Promise<boolean> {
+  if (!params.lifecycleRevision) {
+    sessionLog.warn(`unstarted spawn child ${params.key} kept: no lifecycle revision`);
+    return false;
+  }
   const { deleteGatewaySession } = await import("./sessions-delete.js");
   let result: Awaited<ReturnType<typeof deleteGatewaySession>> | { ok: false; error: Error };
   try {
@@ -50,9 +55,7 @@ export async function rollBackUnstartedSpawnChild(params: {
         deleteTranscript: true,
         emitLifecycleHooks: false,
         expectedSessionId: params.sessionId,
-        ...(params.lifecycleRevision
-          ? { expectedLifecycleRevision: params.lifecycleRevision }
-          : {}),
+        expectedLifecycleRevision: params.lifecycleRevision,
       },
       client: params.client,
       context: params.context,

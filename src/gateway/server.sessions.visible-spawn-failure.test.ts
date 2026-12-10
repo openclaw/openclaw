@@ -1,6 +1,7 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
+import { createSessionsCreateTool } from "../agents/tools/sessions-create-tool.js";
 import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js";
 import { listSessionEntriesCore, loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -89,45 +90,81 @@ function writeOnlyOperatorClient(): GatewayClient {
   } as GatewayClient;
 }
 
+async function runAgentTool(
+  client: GatewayClient,
+  createTool: typeof createSessionsSpawnTool,
+  args: Record<string, unknown>,
+) {
+  const parent = await directSessionReq(
+    "sessions.create",
+    { key: parentKey, agentId: "main" },
+    { client },
+  );
+  expect(parent.ok, JSON.stringify(parent.error)).toBe(true);
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  const context = createDirectChatContext({
+    getRuntimeConfig,
+    trackExecution: async (run) => await run(),
+  });
+  const tool = createTool({
+    agentSessionKey: parentKey,
+    config: getRuntimeConfig(),
+    registerRun: vi.fn(),
+    countActiveRuns: () => 0,
+  });
+  return withPluginRuntimeGatewayRequestScope(
+    { client, isWebchatConnect: () => false, resolveGatewayContext: () => context },
+    () => tool.execute("denied-child", args),
+  );
+}
+
+function listSessionKeys() {
+  return listSessionEntriesCore({ agentId: "main", storePath }).map(({ sessionKey }) => sessionKey);
+}
+
 test.each([
   { caller: "admin Control UI", createClient: adminControlUiClient },
   { caller: "write-only operator", createClient: writeOnlyOperatorClient },
 ])(
   "visible spawn by $caller reports the child start rejection and leaves no child",
   async ({ createClient }) => {
-    const client = createClient();
-    const parent = await directSessionReq(
-      "sessions.create",
-      { key: parentKey, agentId: "main" },
-      { client },
-    );
-    expect(parent.ok, JSON.stringify(parent.error)).toBe(true);
-    const { getRuntimeConfig } = await getGatewayConfigModule();
-    const context = createDirectChatContext({
-      getRuntimeConfig,
-      trackExecution: async (run) => await run(),
-    });
-    const tool = createSessionsSpawnTool({
-      agentSessionKey: parentKey,
-      config: getRuntimeConfig(),
-      registerRun: vi.fn(),
-      countActiveRuns: () => 0,
-    });
-
     await expect(
-      withPluginRuntimeGatewayRequestScope(
-        { client, isWebchatConnect: () => false, resolveGatewayContext: () => context },
-        () => tool.execute("denied-child", { task: "Inspect", visible: true }),
-      ),
+      runAgentTool(createClient(), createSessionsSpawnTool, { task: "Inspect", visible: true }),
     ).rejects.toThrow("send blocked by session policy");
-    expect(
-      listSessionEntriesCore({ agentId: "main", storePath }).map(({ sessionKey }) => sessionKey),
-    ).toEqual([parentKey]);
+    expect(listSessionKeys()).toEqual([parentKey]);
   },
 );
 
-test("unstarted spawn rollback keeps a child whose lifecycle changed", async () => {
-  const childKey = "agent:main:dashboard:changed-child";
+test("independent sessions_create keeps its child after a rejected first send", async () => {
+  const result = await runAgentTool(writeOnlyOperatorClient(), createSessionsCreateTool, {
+    message: "Inspect",
+  });
+
+  expect(result.details).toMatchObject({
+    runStarted: false,
+    runError: "send blocked by session policy",
+  });
+  const { sessionKey } = result.details as { sessionKey: string };
+  expect(listSessionKeys().toSorted()).toEqual([parentKey, sessionKey].toSorted());
+});
+
+test("an operator's own sessions.create keeps its child after a rejected first send", async () => {
+  const childKey = "agent:main:dashboard:operator-child";
+  const created = await directSessionReq<{ runStarted: boolean; runError?: { message: string } }>(
+    "sessions.create",
+    { key: childKey, agentId: "main", task: "Inspect" },
+    { client: writeOnlyOperatorClient() },
+  );
+
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  expect(created.payload).toMatchObject({
+    runStarted: false,
+    runError: { message: "send blocked by session policy" },
+  });
+  expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })).toBeDefined();
+});
+
+async function createRollbackTarget(childKey: string) {
   const client = adminControlUiClient();
   const created = await directSessionReq<{ sessionId: string; entry: SessionEntry }>(
     "sessions.create",
@@ -135,22 +172,41 @@ test("unstarted spawn rollback keeps a child whose lifecycle changed", async () 
     { client },
   );
   expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  return {
+    client,
+    created: created.payload!,
+    rollBack: (lifecycleRevision: string | undefined) =>
+      rollBackUnstartedSpawnChild({
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig }),
+        assertCurrent: () => {},
+        key: childKey,
+        agentId: "main",
+        sessionId: created.payload!.sessionId,
+        lifecycleRevision,
+      }),
+  };
+}
+
+test("unstarted spawn rollback keeps a child whose lifecycle changed", async () => {
+  const childKey = "agent:main:dashboard:changed-child";
+  const { client, created, rollBack } = await createRollbackTarget(childKey);
   const reset = await directSessionReq("sessions.reset", { key: childKey }, { client });
   expect(reset.ok, JSON.stringify(reset.error)).toBe(true);
-  const { getRuntimeConfig } = await getGatewayConfigModule();
 
-  const removed = await rollBackUnstartedSpawnChild({
-    client: null,
-    context: createDirectChatContext({ getRuntimeConfig }),
-    assertCurrent: () => {},
-    key: childKey,
-    agentId: "main",
-    sessionId: created.payload!.sessionId,
-    lifecycleRevision: created.payload!.entry.lifecycleRevision,
-  });
-
-  expect(removed).toBe(false);
+  await expect(rollBack(created.entry.lifecycleRevision)).resolves.toBe(false);
   const kept = loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath });
-  expect(kept?.sessionId).toBe(created.payload!.sessionId);
-  expect(kept?.lifecycleRevision).not.toBe(created.payload!.entry.lifecycleRevision);
+  expect(kept?.sessionId).toBe(created.sessionId);
+  expect(kept?.lifecycleRevision).not.toBe(created.entry.lifecycleRevision);
+});
+
+test("unstarted spawn rollback keeps a child without a lifecycle fence", async () => {
+  const childKey = "agent:main:dashboard:unfenced-child";
+  const { created, rollBack } = await createRollbackTarget(childKey);
+
+  await expect(rollBack(undefined)).resolves.toBe(false);
+  expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })?.sessionId).toBe(
+    created.sessionId,
+  );
 });

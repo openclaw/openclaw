@@ -721,12 +721,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         cached: runMeta?.cached === true,
       });
     // Only a supervised spawn child this request just created exists solely for its
-    // opening task; independent, idle, and reset-in-place creates keep it.
+    // opening task; independent, idle, required-worker, and reset-in-place creates keep it.
     if (
       freshSession &&
       committedIncarnation &&
       sessionCreation.via === "spawn" &&
       sessionCreation.completionOwnerSessionKey &&
+      !requiredProfile &&
       hasInitialTurn &&
       !runStarted &&
       runError &&
