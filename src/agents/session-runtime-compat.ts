@@ -10,6 +10,7 @@ import {
   isManifestPluginAvailableForControlPlane,
   loadManifestMetadataSnapshot,
 } from "../plugins/manifest-contract-eligibility.js";
+import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { getRegisteredAgentHarness } from "./harness/registry.js";
@@ -68,7 +69,12 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
     const support = registered.harness.supports(
-      buildAgentHarnessSupportContext({ provider, requestedRuntime: runtime, config: params.cfg }),
+      buildAgentHarnessSupportContext({
+        provider,
+        requestedRuntime: runtime,
+        config: params.cfg,
+        providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
+      }),
     );
     return support.supported ? runtime : undefined;
   }
