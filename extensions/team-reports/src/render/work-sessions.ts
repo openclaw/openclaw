@@ -68,7 +68,7 @@ export function renderWorkSessionsPage(
   return shell(
     ctx,
     "Work sessions",
-    `<header class="people-header"><div><div class="oc-eyebrow">on this server</div><h1>${login ? `Current work / owned sessions for @${escapeHtml(login)}` : "Work sessions"}</h1><p>Open a conversation to see the work behind it. Owners and status come from the current session, not GitHub activity counts.</p><p class="muted">Most recent activity first. Archived, incognito, automated, and hidden subagent sessions are excluded. Access follows your session permissions.</p></div><a class="oc-action oc-action-ghost" href="${escapeHtml(page)}${login ? `?person=${encodeURIComponent(login)}` : ""}">Refresh</a></header><section class="oc-card" aria-label="Work sessions">${workSessionList(ctx, result)}</section><nav class="actions" aria-label="Session pages">${previous}${next}</nav>`,
+    `<header class="people-header"><div><div class="oc-eyebrow">on this server</div><h1>${login ? `Current work / owned sessions for @${escapeHtml(login)}` : "Work sessions"}</h1><p>Open a conversation to see the work behind it. Owners and status come from the current session, not GitHub activity counts.</p><p class="muted">Most recent activity first. Archived, incognito, automated, and hidden subagent sessions are excluded. Access follows your session permissions.</p></div><a class="oc-action oc-action-ghost" href="" data-report-refresh>Refresh</a></header><section class="oc-card" aria-label="Work sessions">${workSessionList(ctx, result)}</section><nav class="actions" aria-label="Session pages">${previous}${next}</nav>`,
     "sessions",
   );
 }
