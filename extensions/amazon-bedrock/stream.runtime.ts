@@ -56,6 +56,7 @@ import {
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicRefusal,
@@ -86,7 +87,6 @@ import {
 } from "./bedrock-options.js";
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
-  isClaude5BedrockModel,
   resolveBedrockClaudeThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -149,7 +149,7 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
     // Claude classifiers may refuse after partial output. Hold every event until
     // messageStop proves the response is safe to expose.
-    const refusalBuffer = isClaude5BedrockModel(model)
+    const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
       : undefined;
     const eventSink = refusalBuffer ?? stream;
@@ -431,7 +431,7 @@ const streamBedrock: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
         },
         toolConfig,
         additionalModelRequestFields,
-        ...(isClaude5BedrockModel(model)
+        ...(usesClaude5RequestContract(model)
           ? { additionalModelResponseFieldPaths: ["/stop_details"] }
           : {}),
         ...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),

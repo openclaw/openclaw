@@ -285,6 +285,22 @@ describe("amazon-bedrock provider plugin", () => {
     expect(result).not.toHaveProperty("cacheRetention", "none");
   });
 
+  it.each(["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-6"])(
+    "omits temperature for %s, which the shared Claude contract runs on default sampling",
+    async (canonicalModelId) => {
+      const modelId = "production-claude";
+      const result = await callStream({
+        modelId,
+        model: descriptor(modelId, {
+          api: "bedrock-converse-stream",
+          params: { canonicalModelId },
+        }),
+        options: { temperature: 0.2, maxTokens: 10 },
+      });
+      expect(result).not.toHaveProperty("temperature");
+    },
+  );
+
   it("uses plugin discovery region when provider URLs do not encode one", async () => {
     const result = await callStream({
       model: descriptor(NON_ANTHROPIC_MODEL, {
