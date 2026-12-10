@@ -227,12 +227,15 @@ describe("browser extension pairing Gateway URL", () => {
 
   const ownerStatus = { ready: false, identity: null, generation: 0, allowLegacyAuth: false };
 
-  it("keeps a released daemon on the unversioned discovery interface", async () => {
+  it("reports the serving v2 daemon to a versioned discovery client", async () => {
     vi.spyOn(relayOwner, "readServingRelayStatus").mockResolvedValue(ownerStatus);
-    await expect(run(["cdp", "--json", "--auth-version", "3"])).rejects.toMatchObject({
-      code: "commander.unknownOption",
-    });
-    expect(output.json).not.toHaveBeenCalled();
+    await run(["cdp", "--json", "--auth-version", "3"]);
+    expect(output.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        servingAuthVersion: 2,
+        auth: expect.objectContaining({ version: 2 }),
+      }),
+    );
     await run(["cdp", "--json"]);
     expect(output.json).toHaveBeenCalledWith(
       expect.objectContaining({ auth: expect.objectContaining({ version: 2 }) }),

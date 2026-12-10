@@ -539,6 +539,9 @@ client can reconnect with its existing pairing. Restarting the host does not
 extend the deadline. When it expires, the host closes v2 connections. Update
 the extension and external clients during this window.
 
+If MCPorter says the connection needs explicit retirement, let active Chrome calls
+finish, run `mcporter daemon stop`, then retry the refused call.
+
 ## External CDP clients
 
 The relay supports Browser Relay Authentication v3 clients. During the migration
@@ -546,7 +549,7 @@ release, existing v2 clients also work, independently of `allowLegacyAuth`.
 During that period, `openclaw browser extension cdp --json` returns the
 published v2 discovery format. Capable clients request
 `openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. When a relay is running, discovery checks which version it serves. A separately installed v2 daemon keeps the unversioned interface until it updates. After the deadline, the host requires v3.
+listener metadata. When a relay is running, discovery checks which version it serves. For a separately installed v2 daemon, the versioned response reports `servingAuthVersion: 2` and the existing v2 endpoint. After the deadline, the host requires v3.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not

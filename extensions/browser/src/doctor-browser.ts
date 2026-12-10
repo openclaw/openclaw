@@ -83,7 +83,7 @@ export async function collectBrowserReadinessFindings(
     report(
       "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).",
       "recommended",
-      "Update paired extensions and external CDP clients to Browser Relay Authentication v2, then set browser.extensionRelay.allowLegacyAuth=false.",
+      "Update paired extensions and external CDP clients to Browser Relay Authentication v3, then set browser.extensionRelay.allowLegacyAuth=false.",
       "https://docs.openclaw.ai/tools/browser/setup",
     );
   }

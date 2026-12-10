@@ -117,6 +117,7 @@ it("warns while legacy Browser Relay Authentication remains enabled", async () =
       category: "recommended",
       severity: "warning",
       message: expect.stringContaining("browser.extensionRelay.allowLegacyAuth=true"),
+      fixHint: expect.stringContaining("Browser Relay Authentication v3"),
     }),
   );
 });
