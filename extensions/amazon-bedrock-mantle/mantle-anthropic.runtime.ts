@@ -65,6 +65,7 @@ function resolveMantleReasoning(
 
 export function createMantleAnthropicStreamFn(): StreamFn {
   return (model, context, options) => {
+    const messagesModel = model as Model<"anthropic-messages">;
     const apiKey = options?.apiKey ?? "";
     const trimmed = model.baseUrl.replace(/\/+$/, "");
     const baseURL = trimmed.endsWith("/anthropic")
@@ -109,7 +110,7 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
     const mythos5 = resolveClaudeMythos5ModelIdentity(model) !== undefined;
     if (!reasoning || reasoning === "off") {
-      return stream(model as Model<"anthropic-messages">, context, {
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: false,
@@ -125,7 +126,7 @@ export function createMantleAnthropicStreamFn(): StreamFn {
               ? reasoning
               : "high"
           : reasoning;
-      return stream(model as Model<"anthropic-messages">, context, {
+      return stream(messagesModel, context, {
         ...base,
         client,
         thinkingEnabled: true,
@@ -145,14 +146,14 @@ export function createMantleAnthropicStreamFn(): StreamFn {
     });
     const adaptiveThinking = supportsClaudeAdaptiveThinking(model);
     const thinkingEnabled = adaptiveThinking || adjusted.thinkingBudget >= 1024;
-    return stream(model as Model<"anthropic-messages">, context, {
+    return stream(messagesModel, context, {
       ...base,
       client,
       maxTokens: adjusted.maxTokens,
       thinkingEnabled,
       ...(adaptiveThinking
         ? {
-            effort: resolveAnthropicThinkingEffort(model as Model<"anthropic-messages">, reasoning),
+            effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
           }
         : thinkingEnabled
           ? { thinkingBudgetTokens: adjusted.thinkingBudget }

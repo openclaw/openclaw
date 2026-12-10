@@ -173,7 +173,7 @@ describe("createMantleAnthropicStreamFn", () => {
     async (reasoning) => {
       let payload: unknown;
       const events = await createMantleAnthropicStreamFn()(
-        createTestModel({ reasoning: true }),
+        createTestModel({ reasoning: true, params: { canonicalModelId: "claude-opus-4-7" } }),
         { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
         {
           apiKey: "synthetic-test-key",

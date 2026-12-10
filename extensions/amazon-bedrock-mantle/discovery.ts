@@ -374,7 +374,8 @@ export async function resolveImplicitMantleProvider(params: {
       {
         id: "anthropic.claude-opus-4-7",
         name: "Claude Opus 4.7",
-        reasoning: false,
+        reasoning: true,
+        params: { canonicalModelId: "claude-opus-4-7" },
         cost: {
           input: 5,
           output: 25,
