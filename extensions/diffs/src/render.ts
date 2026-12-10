@@ -156,7 +156,7 @@ function buildRenderVariants(options: DiffRenderOptions, target: DiffRenderTarge
     target === "viewer" || target === "both" ? buildDiffOptions(options) : undefined;
   const imageOptions =
     target === "image" || target === "both"
-      ? buildDiffOptions(buildImageRenderOptions(options))
+      ? { ...buildDiffOptions(buildImageRenderOptions(options)), tokenizeMaxLineLength: 0 }
       : undefined;
   const preloadOptions = viewerOptions ?? imageOptions;
   if (!preloadOptions) {
@@ -247,7 +247,12 @@ async function renderSection(
   languagePackAvailable: boolean,
   anchorId?: string,
 ) {
-  const prerenderedHTML = await preloadDiffHTMLWithFallback({ ...input, options: preloadOptions });
+  const [prerenderedHTML, imagePrerenderedHTML] = await Promise.all([
+    preloadDiffHTMLWithFallback({ ...input, options: preloadOptions }),
+    viewerOptions && imageOptions
+      ? preloadDiffHTMLWithFallback({ ...input, options: imageOptions })
+      : undefined,
+  ]);
   const payload = await normalizeDiffViewerPayloadLanguages(
     {
       prerenderedHTML,
@@ -258,11 +263,18 @@ async function renderSection(
     { languagePackAvailable },
   );
   return {
-    ...(viewerOptions
-      ? { viewer: renderDiffCard({ ...payload, options: viewerOptions }, anchorId) }
-      : {}),
+    ...(viewerOptions ? { viewer: renderDiffCard(payload, anchorId) } : {}),
     ...(imageOptions
-      ? { image: renderDiffCard({ ...payload, options: imageOptions }, anchorId) }
+      ? {
+          image: renderDiffCard(
+            {
+              ...payload,
+              options: imageOptions,
+              prerenderedHTML: imagePrerenderedHTML ?? prerenderedHTML,
+            },
+            anchorId,
+          ),
+        }
       : {}),
     usesLanguagePack: payload.langs.some((lang) => !isBaseDiffViewerLanguage(lang)),
   };

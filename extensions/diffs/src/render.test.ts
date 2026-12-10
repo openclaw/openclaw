@@ -47,6 +47,31 @@ it("renders before/after input into a complete viewer document", async () => {
   expect(rendered.html).not.toContain("fonts.googleapis.com");
 });
 
+it.each(["image", "both"] as const)(
+  "renders full changed lines for the %s target",
+  async (target) => {
+    const prefix = "x".repeat(1_050);
+    const before = `${prefix} old-suffix`;
+    const after = `${prefix} new-suffix`;
+    const { imageHtml } = await renderDiffDocument(
+      { kind: "before_after", before: `${before}\n`, after: `${after}\n`, lang: "text" },
+      renderOptions,
+      target,
+    );
+
+    expect.assert(imageHtml);
+    const { document } = parseHTML(imageHtml);
+    const template = document.querySelector("template");
+    expect.assert(template);
+    const lines = Array.from(template.content.querySelectorAll("[data-line]"), (line) =>
+      line.textContent?.trimEnd(),
+    );
+    expect(lines).toContain(before);
+    expect(lines).toContain(after);
+    expect(template.content.querySelector('button[aria-label="Show full line"]')).toBeNull();
+  },
+);
+
 it("highlights C++ module files like .cpp unless plain text is requested", async () => {
   async function renderTokens(path: string, lang?: string) {
     const rendered = await renderDiffDocument(
