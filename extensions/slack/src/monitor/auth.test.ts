@@ -428,17 +428,17 @@ describe("authorizeSlackSystemEventSender interactiveEvent", () => {
     [
       "allows the configured owner without a DM allowlist",
       {
-        cfg: { commands: { ownerAllowFrom: ["account:slack:main:U_OWNER"] } },
+        cfg: { commands: { ownerAllowFrom: ["slack:U_OWNER"] } },
         channelsConfig: channelUsers,
       },
       interactiveChannel("U_OWNER"),
       allowedChannel,
     ],
     [
-      "does not elevate another account's owner",
+      "does not elevate another channel provider's owner",
       {
         ...ownerAndChannel,
-        cfg: { commands: { ownerAllowFrom: ["account:slack:other:U_OWNER"] } },
+        cfg: { commands: { ownerAllowFrom: ["discord:U_OWNER"] } },
       },
       interactiveChannel("U_OWNER"),
       { ...deniedChannel, reason: "sender-not-authorized" },
