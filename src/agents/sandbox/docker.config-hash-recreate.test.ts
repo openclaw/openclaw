@@ -90,6 +90,20 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
   });
 
+  it.each([
+    "ns:/proc/1/ns/net",
+    "slirp4netns:allow_host_loopback=true",
+    "pasta:--map-host-loopback=10.0.2.2",
+    "pasta:-T,8080",
+  ])("blocks unsafe Podman network %s before container creation", async (network) => {
+    cfg.backend = "podman";
+    cfg.docker.network = network;
+    cfg.docker.dangerouslyAllowContainerNamespaceJoin = true;
+    prepareCreation(true);
+    await expect(ensure(podmanParams())).rejects.toThrow("Sandbox security: network mode");
+    expect(calls("create")).toHaveLength(0);
+  });
+
   it("serializes provisioning and inspects each admitted container once", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);

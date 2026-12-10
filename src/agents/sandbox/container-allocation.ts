@@ -53,6 +53,7 @@ function formatUlimitValue(
 
 export function buildSandboxCreateArgs(params: {
   name: string;
+  backend?: string;
   cfg: SandboxDockerConfig;
   scopeKey: string;
   labels?: Record<string, string>;
@@ -62,6 +63,7 @@ export function buildSandboxCreateArgs(params: {
   // Runtime security validation: blocks dangerous bind mounts, network modes, and profiles.
   validateSandboxSecurity({
     ...params.cfg,
+    backend: params.backend,
     allowedSourceRoots: params.bindSourceRoots,
     allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
     allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
@@ -210,6 +212,7 @@ export async function allocateSandboxContainer(params: {
 
   const { argv: args, env } = buildSandboxCreateArgs({
     name,
+    backend: engine.id,
     cfg: createCfg,
     scopeKey,
     configHash: params.configHash,

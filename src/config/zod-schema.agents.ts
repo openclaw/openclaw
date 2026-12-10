@@ -1,6 +1,7 @@
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
@@ -65,6 +66,29 @@ export const AgentsSchema = z
   })
   .superRefine((value, ctx) => {
     const entries = Object.entries(value.entries ?? {});
+    const defaults = value.defaults?.sandbox;
+    const sandboxEntries = [
+      { sandbox: defaults, path: ["defaults", "sandbox"] },
+      ...entries.map(([id, entry]) => ({
+        sandbox: entry.sandbox,
+        path: ["entries", id, "sandbox"],
+      })),
+    ];
+    for (const { sandbox, path } of sandboxEntries) {
+      const backend = sandbox?.backend?.trim() || defaults?.backend?.trim() || "docker";
+      const shared = (sandbox?.scope ?? defaults?.scope) === "shared";
+      const network = (shared ? undefined : sandbox?.docker?.network) ?? defaults?.docker?.network;
+      const reason = getBlockedNetworkModeReason({ network, backend });
+      if (reason === "podman_namespace_join" || reason === "podman_host_loopback") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [...path, "docker", "network"],
+          message:
+            `Sandbox security: Podman network mode "${network}" is blocked. ` +
+            'Use "bridge", "none", or a custom network without host-access options instead.',
+        });
+      }
+    }
     if (entries.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

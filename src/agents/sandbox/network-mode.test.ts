@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { getBlockedNetworkModeReason, isDangerousNetworkMode } from "./network-mode.js";
+
+const podmanHostNetworks = [
+  "ns:/proc/1/ns/net",
+  "ns:/run/netns/example",
+  "slirp4netns:allow_host_loopback=true",
+  "slirp4netns:mtu=1500,allow_host_loopback=true",
+  "slirp4netns:allow_host_loopback=true,allow_host_loopback=false",
+  "pasta:--map-gw",
+  "pasta:--map-host-loopback,10.0.2.2",
+  "pasta:--map-host-loopback=fd00::2",
+  "pasta:--map-h=10.0.2.2",
+  "pasta:-T,auto",
+  "pasta:-T8080",
+  "pasta:-qT8080",
+  "pasta:--tcp-ns=8080",
+  "pasta:--tcp-n,8080",
+  "pasta:-U,53",
+  "pasta:-U53",
+  "pasta:--udp-n=auto",
+];
+
+describe("Podman network mode policy", () => {
+  it.each(podmanHostNetworks)("blocks host access through %s only on Podman", (network) => {
+    expect(getBlockedNetworkModeReason({ network, backend: "podman" })).not.toBeNull();
+    expect(
+      getBlockedNetworkModeReason({
+        network,
+        backend: "podman",
+        allowContainerNamespaceJoin: true,
+      }),
+    ).not.toBeNull();
+    expect(isDangerousNetworkMode(network, "podman")).toBe(true);
+    expect(getBlockedNetworkModeReason({ network, backend: "docker" })).toBeNull();
+    expect(isDangerousNetworkMode(network, "docker")).toBe(false);
+  });
+
+  it.each([
+    undefined,
+    "none",
+    "bridge",
+    "my-custom-network",
+    "slirp4netns",
+    "slirp4netns:allow_host_loopback=false",
+    "slirp4netns:mtu=1500,enable_ipv6=false",
+    "pasta",
+    "pasta:--mtu,1500",
+    "pasta:--no-map-gw",
+    "pasta:--map-host-loopback,none",
+    "pasta:--map-h=none",
+    "pasta:-T,none,-U,none",
+    "pasta:-Tnone,-Unone",
+    "pasta:-4Unone",
+    "pasta:--tcp-ns=none,--udp-ns=none",
+    "pasta:--tcp-n,none,--udp-n,none",
+    "pasta:-t,8080,-u,5353",
+    "pasta:--tcp-ports,8080",
+    "pasta:-l/tmp/Trace.log",
+  ])("allows network mode without explicit host access: %s", (network) => {
+    expect(getBlockedNetworkModeReason({ network, backend: "podman" })).toBeNull();
+    expect(isDangerousNetworkMode(network, "podman")).toBe(false);
+  });
+
+  it.each(["docker", "podman"])("preserves host and container policy on %s", (backend) => {
+    expect(
+      getBlockedNetworkModeReason({
+        network: " HOST ",
+        backend,
+        allowContainerNamespaceJoin: true,
+      }),
+    ).toBe("host");
+    expect(getBlockedNetworkModeReason({ network: "container:peer", backend })).toBe(
+      "container_namespace_join",
+    );
+    expect(
+      getBlockedNetworkModeReason({
+        network: "container:peer",
+        backend,
+        allowContainerNamespaceJoin: true,
+      }),
+    ).toBeNull();
+    expect(isDangerousNetworkMode("container:peer", backend)).toBe(true);
+  });
+});

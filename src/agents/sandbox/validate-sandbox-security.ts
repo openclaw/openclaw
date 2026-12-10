@@ -65,6 +65,7 @@ type ValidateBindMountsOptions = {
 };
 
 type ValidateNetworkModeOptions = {
+  backend?: string;
   allowContainerNamespaceJoin?: boolean;
 };
 
@@ -316,6 +317,7 @@ export function validateNetworkMode(
 ): void {
   const blockedReason = getBlockedNetworkModeReason({
     network,
+    backend: options?.backend,
     allowContainerNamespaceJoin: options?.allowContainerNamespaceJoin,
   });
   if (blockedReason === "host") {
@@ -323,6 +325,14 @@ export function validateNetworkMode(
       `Sandbox security: network mode "${network}" is blocked. ` +
         'Network "host" mode bypasses container network isolation. ' +
         'Use "bridge" or "none" instead.',
+    );
+  }
+
+  if (blockedReason === "podman_namespace_join" || blockedReason === "podman_host_loopback") {
+    throw new Error(
+      `Sandbox security: network mode "${network}" is blocked. ` +
+        "Podman namespace joins and host-loopback mappings bypass sandbox network isolation. " +
+        'Use "bridge", "none", or a custom network without host-access options instead.',
     );
   }
 
@@ -359,6 +369,7 @@ export function validateSandboxSecurity(
   cfg: {
     binds?: string[];
     network?: string;
+    backend?: string;
     seccompProfile?: string;
     apparmorProfile?: string;
     dangerouslyAllowContainerNamespaceJoin?: boolean;
@@ -366,6 +377,7 @@ export function validateSandboxSecurity(
 ): void {
   validateBindMounts(cfg.binds, cfg);
   validateNetworkMode(cfg.network, {
+    backend: cfg.backend,
     allowContainerNamespaceJoin: cfg.dangerouslyAllowContainerNamespaceJoin === true,
   });
   validateSeccompProfile(cfg.seccompProfile);

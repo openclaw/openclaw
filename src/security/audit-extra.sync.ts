@@ -593,12 +593,21 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   const findings: SecurityAuditFinding[] = [];
   const agents = listAgentEntries(cfg);
 
-  const configs: Array<{ source: string; docker: Record<string, unknown> }> = [];
-  const defaultDocker = cfg.agents?.defaults?.sandbox?.docker;
+  const configs: Array<{
+    source: string;
+    docker: Record<string, unknown>;
+    backend: string;
+    network: unknown;
+  }> = [];
+  const defaultSandbox = cfg.agents?.defaults?.sandbox;
+  const defaultBackend = defaultSandbox?.backend?.trim() || "docker";
+  const defaultDocker = defaultSandbox?.docker;
   if (defaultDocker && typeof defaultDocker === "object") {
     configs.push({
       source: "agents.defaults.sandbox.docker",
       docker: defaultDocker as Record<string, unknown>,
+      backend: defaultBackend,
+      network: defaultDocker.network,
     });
   }
   for (const entry of agents) {
@@ -606,15 +615,21 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       continue;
     }
     const agentDocker = entry.sandbox?.docker;
-    if (agentDocker && typeof agentDocker === "object") {
+    const backend = entry.sandbox?.backend?.trim() || defaultBackend;
+    if (agentDocker || (backend === "podman" && backend !== defaultBackend)) {
       configs.push({
         source: `agents.entries.${entry.id}.sandbox.docker`,
-        docker: agentDocker as Record<string, unknown>,
+        docker: agentDocker ?? {},
+        backend,
+        network:
+          backend === "podman"
+            ? resolveSandboxConfigForAgent(cfg, entry.id).docker.network
+            : agentDocker?.network,
       });
     }
   }
 
-  for (const { source, docker } of configs) {
+  for (const { source, docker, backend, network: configuredNetwork } of configs) {
     const binds = Array.isArray(docker.binds) ? docker.binds : [];
     for (const bind of binds) {
       if (typeof bind !== "string") {
@@ -651,14 +666,16 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
       });
     }
 
-    const network = typeof docker.network === "string" ? docker.network : undefined;
+    const network = typeof configuredNetwork === "string" ? configuredNetwork : undefined;
     const normalizedNetwork = normalizeNetworkMode(network);
-    if (isDangerousNetworkMode(network)) {
+    if (isDangerousNetworkMode(network, backend)) {
       const modeLabel = normalizedNetwork === "host" ? '"host"' : `"${network}"`;
       const detail =
         normalizedNetwork === "host"
           ? `${source}.network is "host" which bypasses container network isolation entirely.`
-          : `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`;
+          : normalizedNetwork?.startsWith("container:")
+            ? `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`
+            : `${source}.network resolves to ${modeLabel} on Podman, which can join a host network namespace or expose host-loopback services.`;
       findings.push({
         checkId: "sandbox.dangerous_network_mode",
         severity: "critical",
@@ -666,7 +683,9 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
         detail,
         remediation:
           `Set ${source}.network to "bridge", "none", or a custom bridge network name.` +
-          ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`,
+          (normalizedNetwork === "host" || normalizedNetwork?.startsWith("container:")
+            ? ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`
+            : " Remove Podman namespace joins and host-access options; the container-namespace override does not permit them."),
       });
     }
 

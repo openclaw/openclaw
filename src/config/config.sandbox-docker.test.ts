@@ -89,3 +89,35 @@ it.each([{ binds: ["/g:/g:ro"] }, { binds: undefined }])(
     expect(resolved).toMatchObject({ binds: browser.binds, network: "openclaw-sandbox-browser" });
   },
 );
+
+it.each([
+  "ns:/proc/1/ns/net",
+  "slirp4netns:allow_host_loopback=true",
+  "pasta:--map-host-loopback=10.0.2.2",
+  "pasta:-T,8080",
+])("rejects Podman host access through %s without changing Docker", (network) => {
+  const docker = { network, dangerouslyAllowContainerNamespaceJoin: true };
+  expect(validateSandbox({ backend: "podman", docker }).ok).toBe(false);
+  expect(validateSandbox({ backend: "podman" }, { docker }).ok).toBe(false);
+  expect(validateSandbox({ docker }, { backend: "podman" }).ok).toBe(false);
+  expect(validateSandbox({ backend: "docker", docker }).ok).toBe(true);
+});
+
+it.each(["bridge", "none", "my-custom-network", "slirp4netns", "pasta"])(
+  "preserves safe Podman network %s",
+  (network) => {
+    expect(validateSandbox({ backend: "podman", docker: { network } }).ok).toBe(true);
+  },
+);
+
+it("honors agent network overrides and shared scope when checking Podman networks", () => {
+  const docker = { network: "ns:/proc/1/ns/net" };
+  expect(validateSandbox({ docker }, { backend: "podman", docker: { network: "none" } }).ok).toBe(
+    true,
+  );
+  expect(
+    validateSandbox({ scope: "shared", docker }, { backend: "podman", docker: { network: "none" } })
+      .ok,
+  ).toBe(false);
+  expect(validateSandbox({ backend: "podman" }, { backend: "docker", docker }).ok).toBe(true);
+});

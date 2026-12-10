@@ -84,3 +84,68 @@ describe("security audit sandbox docker config", () => {
     }
   });
 });
+
+it.each([
+  "ns:/proc/1/ns/net",
+  "slirp4netns:allow_host_loopback=true",
+  "pasta:--map-host-loopback=10.0.2.2",
+  "pasta:-T,8080",
+])("reports Podman host access through %s, including inherited settings", (network) => {
+  const docker = { network, dangerouslyAllowContainerNamespaceJoin: true };
+  for (const cfg of [
+    { agents: { defaults: { sandbox: { backend: "podman", docker } } } },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman" } },
+        entries: { ops: { sandbox: { docker } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { docker } },
+        entries: { ops: { sandbox: { backend: "podman" } } },
+      },
+    },
+  ]) {
+    const findings = collectSandboxDangerousConfigFindings(cfg);
+    expect(findings).toContainEqual(
+      finding("dangerous_network_mode", {
+        severity: "critical",
+        detail: expect.stringContaining(network),
+      }),
+    );
+    expect(
+      findings.find((entry) => entry.checkId === "sandbox.dangerous_network_mode")?.remediation,
+    ).not.toContain("dangerouslyAllowContainerNamespaceJoin");
+  }
+  expect(collect(sandboxConfig(docker))).not.toContainEqual(finding("dangerous_network_mode"));
+});
+
+it("audits effective Podman networks without flagging safe or Docker overrides", () => {
+  const unsafe = { network: "ns:/proc/1/ns/net" };
+  const safe = { network: "none" };
+  for (const cfg of [
+    {
+      agents: {
+        defaults: { sandbox: { docker: unsafe } },
+        entries: { ops: { sandbox: { backend: "podman", docker: safe } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman" } },
+        entries: { ops: { sandbox: { backend: "docker", docker: unsafe } } },
+      },
+    },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman", scope: "shared" as const, docker: safe } },
+        entries: { ops: { sandbox: { docker: unsafe } } },
+      },
+    },
+  ]) {
+    expect(collectSandboxDangerousConfigFindings(cfg)).not.toContainEqual(
+      finding("dangerous_network_mode"),
+    );
+  }
+});

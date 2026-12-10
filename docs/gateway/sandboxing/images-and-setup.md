@@ -153,6 +153,8 @@ image or `sandbox.docker.env`.
   </Accordion>
   <Accordion title="Network security defaults">
     - `network: "host"` is blocked.
+    - On Podman, `ns:<path>` namespace joins and explicit host-access options are also blocked: `slirp4netns:allow_host_loopback=true`, pasta `--map-gw`, `--map-host-loopback`, and container-to-host TCP/UDP forwards (`-T`/`--tcp-ns`, `-U`/`--udp-ns`). Pasta's `none` values remain allowed; the container-namespace override does not bypass these checks. Configurations that include an enabling option are rejected even if another option disables it later.
+    - `bridge`, `none`, custom network names, and bare `slirp4netns`/`pasta` modes remain allowed. Docker network behavior is unchanged.
     - `network: "container:<id>"` is blocked by default (namespace join bypass risk).
     - Break-glass override: `agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin: true`.
 
