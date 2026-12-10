@@ -150,11 +150,6 @@ export async function runClaudeSubscriptionAuth(
       );
     }
   }
-  if (status.status === "unreadable" || status.status === "timeout") {
-    throw new Error(
-      `Claude Code on ${host} could not report a compatible authentication status for Gateway user ${user}. Check or update that installation and try again. Your current connection is unchanged.`,
-    );
-  }
   let remembered: (ReturnType<typeof readClaudeNativeAccount> & { profileId: string }) | undefined;
   const saved = (ctx.existingProfiles ?? []).flatMap((profile) => {
     if (
@@ -173,7 +168,37 @@ export async function runClaudeSubscriptionAuth(
         ]
       : [];
   });
-  if (saved.length) {
+  const unfinished: Array<{ directory: string; id: string; startedAt: number }> = [];
+  if (ctx.agentDir) {
+    const accountsDirectory = path.join(ctx.agentDir, "claude-accounts");
+    const entries = await fs
+      .readdir(accountsDirectory, { withFileTypes: true })
+      .catch((error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          return [];
+        }
+        throw error;
+      });
+    for (const entry of entries) {
+      if (
+        !entry.isDirectory() ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(entry.name)
+      ) {
+        continue;
+      }
+      const directory = path.join(accountsDirectory, entry.name);
+      if (!saved.some((account) => account.directory === directory)) {
+        const stat = await fs.stat(directory);
+        unfinished.push({
+          directory,
+          id: `unfinished:${entry.name}`,
+          startedAt: stat.birthtimeMs || stat.mtimeMs,
+        });
+      }
+    }
+  }
+  let unfinishedDirectory: string | undefined;
+  if (saved.length || unfinished.length) {
     const selection = await ctx.prompter.select({
       message: "Choose a saved Claude account or connect another",
       options: [
@@ -182,14 +207,32 @@ export async function runClaudeSubscriptionAuth(
           label: account.email,
           hint: account.orgId,
         })),
+        ...unfinished
+          .toSorted((a, b) => b.startedAt - a.startedAt)
+          .map((account) => ({
+            value: account.id,
+            label: "Interrupted Claude sign-in",
+            hint: `Started ${new Date(account.startedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC`,
+          })),
         { value: "new", label: "Connect another account" },
       ],
     });
+    if (selection === "new") {
+      status = { status: "missing" };
+    }
     remembered = saved.find((entry) => entry.profileId === selection);
-    if (remembered) {
-      env = claudeNativeAccountEnv(remembered, env);
+    const interrupted = unfinished.find((entry) => entry.id === selection);
+    unfinishedDirectory = interrupted?.directory;
+    const selectedAccount = remembered ?? interrupted;
+    if (selectedAccount) {
+      env = claudeNativeAccountEnv(selectedAccount, env);
       status = await probeClaudeCliAuthStatus({ env, signal: ctx.signal });
     }
+  }
+  if (status.status === "unreadable" || status.status === "timeout") {
+    throw new Error(
+      `Claude Code on ${host} could not report a compatible authentication status for Gateway user ${user}. Check or update that installation and try again. Your current connection is unchanged.`,
+    );
   }
   const detail =
     "Claude Code reports subscription access. Usage is subject to your plan limits and any extra-usage settings. Anthropic may charge third-party use to paid usage credits even when plan quota remains. OpenClaw has not verified included allowance or your charges.";
@@ -272,6 +315,7 @@ export async function runClaudeSubscriptionAuth(
     }
     if (action === "different") {
       remembered = undefined;
+      unfinishedDirectory = undefined;
     }
     if (!ctx.agentDir) {
       throw new Error(
@@ -290,7 +334,8 @@ export async function runClaudeSubscriptionAuth(
       }
       env = claudeNativeAccountEnv(remembered, env);
     } else {
-      env.CLAUDE_CONFIG_DIR = path.join(ctx.agentDir, "claude-accounts", randomUUID());
+      env.CLAUDE_CONFIG_DIR =
+        unfinishedDirectory ?? path.join(ctx.agentDir, "claude-accounts", randomUUID());
       await fs.mkdir(env.CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 });
     }
     await signIn(ctx, env);

@@ -436,3 +436,138 @@ if (args[0] === "auth" && args[1] === "login") {
     });
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "recovers an unfinished native sign-in only after confirming its account",
+  () =>
+    withTempDir("claude-unfinished-", async (home) => {
+      const id = "b7b8f08c-9847-4dec-8334-bc0975812234";
+      const agentDir = path.join(home, "agent");
+      const directory = path.join(agentDir, "claude-accounts", id);
+      const bin = path.join(home, "bin");
+      await fs.mkdir(directory, { recursive: true });
+      await fs.mkdir(bin);
+      await fs.writeFile(path.join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+      const nativeLogin = "native-owned login bytes";
+      await fs.writeFile(path.join(directory, "fixture-login"), nativeLogin);
+      runCommand.mockImplementation(async (argv, options) => {
+        expect(argv.slice(1)).toEqual(["auth", "status", "--json"]);
+        const selected = options?.baseEnv?.CLAUDE_CONFIG_DIR;
+        return {
+          code: 0,
+          termination: "exit",
+          stdout: JSON.stringify(
+            selected === directory
+              ? {
+                  loggedIn: true,
+                  authMethod: "claude.ai",
+                  email: "unfinished@example.test",
+                  orgId: "unfinished-org",
+                  configDirectory: directory,
+                }
+              : { loggedIn: false },
+          ),
+        };
+      });
+      startOwnedProcess.mockRejectedValue(new Error("Fixture model menu unavailable"));
+      const { createQueuedWizardPrompter, createRuntimeEnv } =
+        await import("openclaw/plugin-sdk/plugin-test-runtime");
+      const { runClaudeSubscriptionAuth } = await import("./subscription-auth.js");
+      const prompts = createQueuedWizardPrompter({ selectValues: [`unfinished:${id}`, "use"] });
+      const openUrl = vi.fn(async () => {});
+      const config = { agents: { defaults: { model: "anthropic/existing-api" } } };
+      const result = await runClaudeSubscriptionAuth({
+        config,
+        existingProfiles: [],
+        env: { HOME: home, PATH: bin },
+        agentDir,
+        workspaceDir: home,
+        runtime: createRuntimeEnv(),
+        prompter: prompts.prompter,
+        isRemote: true,
+        openUrl,
+        oauth: {
+          createVpsAwareHandlers: () => {
+            throw new Error("unexpected OAuth");
+          },
+        },
+      });
+      expect(prompts.select).toHaveBeenCalledTimes(2);
+      expect(prompts.select.mock.calls[0]?.[0]).toMatchObject({
+        options: expect.arrayContaining([
+          expect.objectContaining({
+            value: `unfinished:${id}`,
+            label: "Interrupted Claude sign-in",
+            hint: expect.stringContaining("Started "),
+          }),
+        ]),
+      });
+      expect(prompts.select.mock.calls[1]?.[0]).toMatchObject({
+        message: expect.stringContaining("Confirm the account"),
+      });
+      expect(prompts.confirm).not.toHaveBeenCalled();
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(result.profiles[0]?.credential).toMatchObject({
+        type: "api_key",
+        email: "unfinished@example.test",
+        metadata: { claudeConfigDirectory: directory, claudeOrgId: "unfinished-org" },
+      });
+      expect(config).toEqual({ agents: { defaults: { model: "anthropic/existing-api" } } });
+      expect(await fs.readFile(path.join(directory, "fixture-login"), "utf8")).toBe(nativeLogin);
+    }),
+);
+
+it("starts a different account independently of the ambient login", () =>
+  withTempDir("claude-new-account-", async (home) => {
+    const agentDir = path.join(home, "agent");
+    await fs.mkdir(path.join(agentDir, "claude-accounts", "b7b8f08c-9847-4dec-8334-bc0975812234"), {
+      recursive: true,
+    });
+    mockStatus({
+      loggedIn: true,
+      authMethod: "claude.ai",
+      email: "previous@example.test",
+      orgId: "previous-org",
+      configDirectory: path.join(home, ".claude"),
+    });
+    const { createTestWizardPrompter, createRuntimeEnv } =
+      await import("openclaw/plugin-sdk/plugin-test-runtime");
+    const { runClaudeSubscriptionAuth } = await import("./subscription-auth.js");
+    const stoppedAtNewSignIn = new Error("new sign-in choice inspected");
+    let selections = 0;
+    await expect(
+      runClaudeSubscriptionAuth({
+        config: {},
+        env: { HOME: home, PATH: home },
+        agentDir,
+        workspaceDir: home,
+        runtime: createRuntimeEnv(),
+        isRemote: true,
+        openUrl: async () => {
+          throw new Error("unexpected authorization");
+        },
+        oauth: {
+          createVpsAwareHandlers: () => {
+            throw new Error("unexpected OAuth");
+          },
+        },
+        prompter: {
+          ...createTestWizardPrompter(),
+          select: async (options) => {
+            selections++;
+            if (selections === 1) {
+              const option = options.options.find((entry) => entry.value === "new");
+              if (!option) {
+                throw new Error("Missing new-account choice");
+              }
+              return option.value;
+            }
+            expect(options.options).toEqual([{ value: "sign-in", label: "Continue to Claude" }]);
+            throw stoppedAtNewSignIn;
+          },
+        },
+      }),
+    ).rejects.toBe(stoppedAtNewSignIn);
+    expect(selections).toBe(2);
+    expect(startOwnedProcess).not.toHaveBeenCalled();
+  }));

@@ -723,17 +723,25 @@ async function prepareCliRunContextWithinReadFence(
         ? { ...params.skillLibraryAuthoring, defaultTarget: "personal" }
         : params.skillLibraryAuthoring,
     );
+  const nativeWebSearchSelected =
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
-      ? buildCliMcpGrantContext({
-          run: { ...params, workspaceDir },
-          config: runConfig,
-          requireExplicitMessageTarget,
-          agentId: sessionAgentId,
-          runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
-          modelProvider,
-          modelId,
-        })
+      ? {
+          ...buildCliMcpGrantContext({
+            run: { ...params, workspaceDir },
+            config: runConfig,
+            requireExplicitMessageTarget,
+            agentId: sessionAgentId,
+            runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            modelProvider,
+            modelId,
+          }),
+          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+        }
       : undefined;
   const mcpToolAuthAgentDir = mcpContextBase
     ? resolveRuntimeAuthProfileAgentDir(agentDir)
@@ -799,7 +807,7 @@ async function prepareCliRunContextWithinReadFence(
       })
     : { params, tools: [], grantAudience: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
-    mcpProjection,
+    mcpProjection.params,
     managedNativeTools,
     backendResolved,
     resolveNativeMcpCapabilityProfile,
@@ -833,7 +841,11 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  params = capCliToolAvailability(params, promptBuildToolsAllow);
+  params = capCliToolAvailability(
+    params,
+    promptBuildToolsAllow,
+    backendResolved.projectNativeToolAuthority,
+  );
   const projectedTools = applyEmbeddedAttemptToolsAllow(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,

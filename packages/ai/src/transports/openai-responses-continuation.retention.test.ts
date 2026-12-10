@@ -80,6 +80,121 @@ it("keeps reusable responses without retaining completed callers or prior baseli
   }
 });
 
+it("releases comparison projections while idle sessions still own their replay history", async () => {
+  const host = createAiTransportHost({
+    immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+  });
+  const identity = { apiKey: "test-key", baseUrl: "https://example.test/v1", headers: {} };
+  const histories = Array.from({ length: 12 }, (_, session) => {
+    const makeHistory = () =>
+      Array.from({ length: 6 }, (_entry, turn) =>
+        freezeJsonSnapshot({
+          role: "user" as const,
+          content: `history ${session}:${turn}`,
+          retentionProbe: true,
+          optional: undefined,
+        }),
+      );
+    return [makeHistory(), makeHistory()] as const;
+  });
+  const projections: WeakRef<object>[] = [];
+  const observed = new WeakSet<object>();
+  const hasOwn = Object.hasOwn;
+  const spy = vi.spyOn(Object, "hasOwn").mockImplementation((value, key) => {
+    const own = hasOwn(value, key);
+    if (key === "retentionProbe" && own && !hasOwn(value, "optional") && !observed.has(value)) {
+      observed.add(value);
+      projections.push(new WeakRef(value));
+    }
+    return own;
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    runWithAiTransportHost(host, () => {
+      for (const [session, [firstHistory, secondHistory]] of histories.entries()) {
+        const scope = claimConversationProviderState(`comparison-retention-${session}`);
+        let previousResponseId: string | undefined;
+        for (const turn of firstHistory.keys()) {
+          const history = turn % 2 === 0 ? firstHistory : secondHistory;
+          const request = {
+            model: "fixture",
+            input: [{ role: "user" as const, content: "rebuilt" }, ...history.slice(0, turn + 1)],
+          };
+          const claim = claimOpenAIResponsesHttpContinuation({ ...identity, scope, request });
+          assert.ok(claim);
+          expect(claim.request.previous_response_id).toBe(previousResponseId);
+          const id = `response-${session}-${turn}`;
+          claim.commit(request, { id, output: [] }, previousResponseId);
+          previousResponseId = id;
+        }
+      }
+    });
+    spy.mockRestore();
+    expect(projections.length).toBeGreaterThanOrEqual(120);
+    vi.runOnlyPendingTimers();
+    runWithAiTransportHost(host, () => {
+      const idleHistory = histories[0]?.[1];
+      assert.ok(idleHistory);
+      const scope = claimConversationProviderState("comparison-retention-0");
+      const claim = claimOpenAIResponsesHttpContinuation({
+        ...identity,
+        scope,
+        request: {
+          model: "fixture",
+          input: [
+            { role: "user", content: "rebuilt" },
+            ...idleHistory,
+            { role: "user", content: "after idle" },
+          ],
+        },
+      });
+      assert.ok(claim);
+      expect(claim.request.previous_response_id).toBeUndefined();
+      claim.release();
+    });
+    await nextTurn();
+    queryObjects(WeakRef);
+
+    expect(histories.flat(2)).toHaveLength(144);
+    expect(projections.filter((projection) => projection.deref())).toHaveLength(0);
+  } finally {
+    spy.mockRestore();
+    cleanupSessionResources(undefined, host);
+    vi.useRealTimers();
+  }
+});
+
+it("compares frozen history by its enumerable JSON fields", () => {
+  const host = createAiTransportHost({
+    immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+  });
+  runWithAiTransportHost(host, () => {
+    const original = freezeJsonSnapshot(
+      Object.defineProperty({ role: "user" as const, content: "question", other: 1 }, "marker", {
+        value: 1,
+      }),
+    );
+    const lastRequest = { model: "fixture", input: [original] };
+    const previous = recordResponsesContinuationState(undefined, lastRequest, {
+      id: "previous",
+      output: [],
+    });
+    const suffix = { role: "user" as const, content: "continue" };
+    const replay = { ...lastRequest, input: [{ ...original }, suffix] };
+    expect(resolveResponsesContinuationRequest(previous, replay).request).toMatchObject({
+      previous_response_id: "previous",
+      input: [suffix],
+    });
+    const edited = {
+      ...replay,
+      input: [{ role: "user" as const, content: "question", marker: 1 }, suffix],
+    };
+    expect(resolveResponsesContinuationRequest(previous, edited).continuationStatus).toBe(
+      "history_changed",
+    );
+  });
+});
+
 it("reuses retained history byte counts past mutable items without walking their contents again", () => {
   const host = createAiTransportHost({
     immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },

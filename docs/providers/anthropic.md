@@ -74,6 +74,15 @@ The reported account and organization must match the saved reference. Existing
 chats can then retry without changing their model or account selection. Cancelling
 cannot undo a sign-in that Claude Code has already saved.
 
+If setup is cancelled or the Gateway restarts after Claude Code saves a new native
+login but before OpenClaw saves its reference, reopen Connect. Native logins in
+this Claw's account directory appear as **Interrupted Claude sign-in**, with their
+start time. Choose one to check its account. If Claude Code finished authorization,
+confirm the reported account to finish connecting without another browser approval.
+An authorization that Claude Code has not finished must start again;
+the old authorization prompt is not resumed. No model changes until verification
+and explicit selection complete.
+
 OpenClaw stores a non-secret reference to the native configuration directory and
 reported account, not a copy of Claude's tokens. The native runtime refuses an
 account mismatch or non-subscription login before dispatch. Claude Code still
@@ -1117,8 +1126,9 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     list, agents keep only `WebSearch`: Claude Code's server-side search, billed to
     the Claude login, so no OpenClaw search provider is needed. It is kept only
     while the agent's tool policy allows `web_search`, web search is enabled, and
-    no OpenClaw search provider is configured; a configured provider keeps search
-    on OpenClaw's `web_search`. `default` applies to every agent and replaces the
+    no OpenClaw search provider is pinned; it then replaces OpenClaw's managed
+    `web_search`, even when a provider's credentials are configured. A pinned
+    `tools.web.search.provider` keeps search on OpenClaw's `web_search`. `default` applies to every agent and replaces the
     built-in list; `agents.<id>` replaces it for one agent. Set `default: []` to
     turn native web search off, or `[]` for one agent.
     Accepted values: `Agent`, `Workflow`, `WebSearch`.

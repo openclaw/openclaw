@@ -20,8 +20,8 @@ suite.define(() => {
     await page.clock.install();
     await pauseVirtualClock(page);
     await gateway.rejectDeferred("progressCard.get", {
-      code: "UNAVAILABLE",
       message: "Temporary read failure",
+      retryable: true,
     });
     for (const [index, delay] of [30_000, 60_000].entries()) {
       await gateway.deferNext("progressCard.get");
@@ -29,8 +29,8 @@ suite.define(() => {
       expect(await gateway.getRequests("progressCard.get")).toHaveLength(index + 2);
       if (index === 0) {
         await gateway.rejectDeferred("progressCard.get", {
-          code: "UNAVAILABLE",
           message: "Still unavailable",
+          retryable: true,
         });
       }
     }
