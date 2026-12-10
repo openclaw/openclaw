@@ -83,11 +83,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
         when={!profile()}
         fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
       >
-        <HubPageHeader
-          active="activity"
-          wide
-          docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
-        />
+        <HubPageHeader active="activity" wide subtitle="" class="activity-hub-header" />
       </Show>
       <SettingsWorkspace fillHeight>
         <Show when={route()?.mode !== "run" && !profile()}>

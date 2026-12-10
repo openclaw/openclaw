@@ -120,7 +120,7 @@ it("keeps an incomplete empty snapshot loading and permits retry after catch-up 
 
 it.each([
   { name: "current work", query: "current" as const },
-  { name: "history", query: { personId: null, time: "all" as const, query: "release" } },
+  { name: "history", query: { personId: null, time: "7d" as const, query: "release" } },
 ])("retains $name through reconnect and retires it on client replacement", async ({ query }) => {
   const { client, request, controller } = fixture;
   await controller.load(client, query);
@@ -257,7 +257,7 @@ it("refreshes a conflicting delete generation without confusing global owners du
   expectRows([literal], { incomplete: false });
 });
 
-it.each(["current", { personId: null, time: "all", query: "" }] as const)(
+it.each(["current", { personId: null, time: "7d", query: "" }] as const)(
   "retains certified rows through a busy overlapping %j read without overflowing",
   async (query) => {
     // Keep the busy-read assertion separate from the owner's midnight rollover.

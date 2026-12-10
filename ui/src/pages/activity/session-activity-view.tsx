@@ -13,26 +13,19 @@ import {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import "../../components/solid/viewer-facepile.tsx";
 import { presenceViewerLabel, type PresenceViewer } from "../../lib/presence-users.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
-import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { PeriodMenu, PersonProfileHeader, PersonUsageBlock, personHue } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
-import { renderSessionActivityPulse as SessionActivityPulse } from "./session-activity-pulse.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
-import {
-  ACTIVITY_TIME_FILTERS,
-  TIME_LABELS,
-  projectSessionActivity,
-  type SessionActivityFilters,
-} from "./session-activity.ts";
+import { projectSessionActivity, type SessionActivityFilters } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 
@@ -53,32 +46,10 @@ export type SessionActivityViewProps = {
   onSummaryRetry?: (row: GatewaySessionRow) => void;
 };
 
-function dayLabel(timestamp: number | null, now = Date.now()): string {
-  getLocale();
-  if (timestamp === null) {
-    return t("activityFeed.unknownDate");
-  }
-  const current = new Date(now);
-  const today = new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime();
-  const yesterdayDate = new Date(today);
-  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-  if (timestamp === today) {
-    return t("activityFeed.today");
-  }
-  if (timestamp === yesterdayDate.getTime()) {
-    return t("activityFeed.yesterday");
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  }).format(timestamp);
-}
-
 function DaySessions(props: {
   view: SessionActivityViewProps;
   scope: string;
-  day: ReturnType<typeof projectSessionActivity>["days"][number];
+  day: { key: string; sessions: readonly GatewaySessionRow[] };
   viewing?: ReadonlySet<string>;
 }) {
   // GatewaySessionRow.hasAutomation records the enabled cron job binding; titles and keys do not.
@@ -108,7 +79,6 @@ function DaySessions(props: {
               onSummaryRetry={props.view.onSummaryRetry}
               presentationRevision={props.view.presentationRevision}
               viewing={props.viewing?.has(row().key)}
-              openOnRowClick={Boolean(props.view.filters.personId)}
             />
           )}
         </For>
@@ -157,7 +127,6 @@ function renderActivityLoading() {
       <span class="sr-only" role="status">
         {t("common.loading")}
       </span>
-      <div class="skeleton activity-pulse activity-pulse--loading" aria-hidden="true" />
       <div class="activity-feed__sessions" aria-hidden="true">
         {Array.from({ length: 4 }, () => (
           <div class="activity-feed__session-row">
@@ -184,17 +153,14 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   // Keep accepted rows and scope changes live while their next read settles.
   const read = createDeferred(() => request()?.promise);
   const projection = createMemo(() => projectSessionActivity(props.result));
-  // A person's profile lists what is running, then everything else, without day headings.
+  // What is running comes first, then everything else, without day headings.
   const groups = createMemo(() => {
     const current = projection();
-    if (!props.filters.personId) {
-      return current.days;
-    }
     const running = current.sessions.filter((row) => row.hasActiveRun === true);
     const recent = current.sessions.filter((row) => row.hasActiveRun !== true);
     return [
-      { key: "running", timestamp: null, sessions: running },
-      { key: "recent", timestamp: null, sessions: recent },
+      { key: "running", sessions: running },
+      { key: "recent", sessions: recent },
     ].filter((group) => group.sessions.length > 0);
   });
   const scope = createMemo(() =>
@@ -229,7 +195,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       stopPage?.();
     };
   });
-  type ReadingList = { scope: string; days: ReturnType<typeof projectSessionActivity>["days"] };
+  type ReadingList = { scope: string; days: ReturnType<typeof groups> };
   const list = createMemo<ReadingList>((previous) => {
     const query = scope();
     const current = projection();
@@ -278,11 +244,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       const online = onlineById().get(person.id);
       return online ? Object.assign({}, person, online, { count: person.count }) : person;
     }),
-  );
-  const selectedPerson = createMemo(() =>
-    props.filters.personId
-      ? (people().find((person) => person.id === props.filters.personId) ?? identity())
-      : null,
   );
   function changeFilters(changes: Partial<SessionActivityFilters>) {
     props.onFiltersChange({ ...props.filters, query: props.searchInputValue, ...changes });
@@ -351,13 +312,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
           {(day) => (
             <section class="activity-feed__day">
               <h3 class="settings-section__heading">
-                {props.filters.personId
-                  ? t(
-                      day().key === "running"
-                        ? "activity.profile.running"
-                        : "activity.profile.recent",
-                    )
-                  : dayLabel(day().timestamp)}
+                {t(day().key === "running" ? "activityFeed.running" : "activityFeed.recent")}
               </h3>
               <DaySessions view={props} scope={scope()} day={day()} viewing={viewing()} />
             </section>
@@ -383,29 +338,15 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       <Show when={!props.filters.personId}>
         <div class="activity-feed__toolbar">
           {searchInput(t("activityFeed.searchPlaceholder"))}
-          <SettingsSegmented
-            mode="buttons"
-            class="activity-feed__time-filter"
-            value={props.filters.time}
-            ariaLabel={t("activityFeed.time")}
-            options={ACTIVITY_TIME_FILTERS.map((time) => ({
-              value: time,
-              label: t(TIME_LABELS[time]),
-              ariaLabel: t(TIME_LABELS[time]),
-              compactLabel: time === "all" ? t(TIME_LABELS[time]) : time,
-            }))}
-            onChange={selectTime}
-            onReselect={selectTime}
-          />
+          <div class="activity-feed__feedback">{feedbackRegion()}</div>
           <PeopleControl
             view={props}
             onPersonChange={(personId) => changeFilters({ personId })}
             people={people()}
-            selectedPerson={selectedPerson()}
             totalSessions={projection().timeCount}
           />
+          <PeriodMenu time={props.filters.time} onChange={selectTime} />
         </div>
-        <div class="activity-feed__feedback">{feedbackRegion()}</div>
       </Show>
       <div
         class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
@@ -427,15 +368,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         </Show>
         {loadingRegion()}
         <Show when={props.filters.personId && !props.result}>
-          <div class="activity-profile__feedback">{feedbackRegion()}</div>
+          <div class="activity-feed__feedback activity-profile__feedback">{feedbackRegion()}</div>
         </Show>
-        {props.result?.activityPulse ? (
-          <SessionActivityPulse
-            pulse={props.result.activityPulse}
-            time={props.filters.time}
-            options={{ peopleIncomplete: props.result.peopleIncomplete }}
-          />
-        ) : undefined}
         {props.result && props.filters.personId ? (
           identity() ? (
             <For each={[identity()!]} keyed={(person) => person.id}>
@@ -454,7 +388,9 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
                     {searchInput(
                       t("activity.profile.search", { name: presenceViewerLabel(person()) }),
                     )}
-                    <div class="activity-profile__feedback">{feedbackRegion()}</div>
+                    <div class="activity-feed__feedback activity-profile__feedback">
+                      {feedbackRegion()}
+                    </div>
                     <PeriodMenu time={props.filters.time} onChange={selectTime} />
                   </div>
                 </>

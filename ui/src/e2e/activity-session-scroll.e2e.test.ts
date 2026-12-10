@@ -190,7 +190,8 @@ suite.define(() => {
           await gateway.setSessionsListResponse(
             chatSessionListResponse([match, ...sessions.slice(0, 18)]),
           );
-          await page.getByRole("button", { name: "Last 24 hours", exact: true }).click();
+          await page.locator(".activity-feed__period-trigger").click();
+          await page.getByRole("menuitemradio", { name: "Last 15 days" }).click();
           await expect.poll(() => page.locator("[data-activity-session]").count()).toBe(19);
           await expect
             .poll(() => page.locator("[data-activity-session]").first().textContent())

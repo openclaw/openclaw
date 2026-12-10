@@ -20,26 +20,21 @@ import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-que
 import type { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import type { CurrentWorkChange } from "./current-work.ts";
 
-export const ACTIVITY_TIME_FILTERS = ["24h", "7d", "30d", "all"] as const;
-export const PROFILE_TIME_FILTERS = ["7d", "15d", "30d", "90d"] as const;
+/** Day periods offered on Activity and on a person's profile. */
+export const ACTIVITY_TIME_FILTERS = ["7d", "15d", "30d", "90d"] as const;
 /** Phone layouts rearrange controls and rows; matches the settings control sizing breakpoint. */
 export const ACTIVITY_PHONE_QUERY = "(max-width: 640px)";
-export type ActivityTimeFilter =
-  | (typeof ACTIVITY_TIME_FILTERS)[number]
-  | (typeof PROFILE_TIME_FILTERS)[number];
+export type ActivityTimeFilter = (typeof ACTIVITY_TIME_FILTERS)[number];
 
 export const TIME_LABELS: Record<ActivityTimeFilter, string> = {
-  "24h": "activityFeed.time24h",
   "7d": "activityFeed.time7d",
   "15d": "activityFeed.time15d",
   "30d": "activityFeed.time30d",
   "90d": "activityFeed.time90d",
-  all: "activityFeed.timeAll",
 };
 
-/** Days covered by a day-based period; 24h and all are not day-based. */
-export function timeFilterDays(time: ActivityTimeFilter): number | null {
-  return time === "24h" || time === "all" ? null : Number.parseInt(time, 10);
+export function timeFilterDays(time: ActivityTimeFilter): number {
+  return Number.parseInt(time, 10);
 }
 
 export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
@@ -53,13 +48,10 @@ export function parseSessionActivityFilters(search: string, pathPersonId?: strin
   const rawTime = params.get("time");
   const personId =
     pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null;
-  const choices: readonly ActivityTimeFilter[] = personId
-    ? PROFILE_TIME_FILTERS
-    : ACTIVITY_TIME_FILTERS;
   return {
     personId,
     query: params.get("q")?.trim() ?? "",
-    time: choices.find((time) => time === rawTime) ?? defaultTimeFilter(personId),
+    time: ACTIVITY_TIME_FILTERS.find((time) => time === rawTime) ?? defaultTimeFilter(personId),
   };
 }
 
@@ -211,13 +203,6 @@ export function sessionActivityOwner(
   };
 }
 
-function dayKey(timestamp: number): string {
-  const date = new Date(timestamp);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
 export function projectSessionActivity(result: SessionsListResult | undefined) {
   const visible = result?.sessions ?? [];
   const people = (result?.people ?? []).map((person) => ({
@@ -227,27 +212,7 @@ export function projectSessionActivity(result: SessionsListResult | undefined) {
     watchedSessions: [],
     count: person.sessionCount,
   }));
-  const grouped = new Map<string, GatewaySessionRow[]>();
-  for (const row of visible) {
-    const timestamp = sessionActivityTimestamp(row);
-    const key = timestamp > 0 ? dayKey(timestamp) : "unknown";
-    const existing = grouped.get(key);
-    if (existing) {
-      existing.push(row);
-    } else {
-      grouped.set(key, [row]);
-    }
-  }
-  const days = [...grouped.entries()].map(([key, sessions]) => ({
-    key,
-    timestamp:
-      key === "unknown"
-        ? null
-        : new Date(sessionActivityTimestamp(sessions[0]!)).setHours(0, 0, 0, 0),
-    sessions,
-  }));
   return {
-    days,
     matchedCount: result?.totalCount ?? visible.length,
     people,
     sessions: visible,

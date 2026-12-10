@@ -165,7 +165,7 @@ suite.define(() => {
       await page.goto(new URL(adaPath, suite.server.baseUrl).href);
       await waitForActivity(page, adaPath);
       await expectVisible(adaIdentity);
-      await activityPage.locator(".activity-profile__period-trigger").click();
+      await activityPage.locator(".activity-feed__period-trigger").click();
       await page.getByRole("menuitemradio", { name: "Last 90 days" }).click();
       await waitForActivity(page, adaPath, "?time=90d");
       await activityPage.getByRole("searchbox").fill("Ada");

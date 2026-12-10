@@ -42,7 +42,7 @@ export async function createSessionRowDeltaConsumers(initial: SessionsListResult
   const current = createSessionActivity(() => {});
   const history = createSessionActivity(() => {});
   await current.load(client, "current");
-  await history.load(client, { personId: null, query: "", time: "all" });
+  await history.load(client, { personId: null, query: "", time: "7d" });
   const { state } = createSessionEventState({
     client,
     sessions,

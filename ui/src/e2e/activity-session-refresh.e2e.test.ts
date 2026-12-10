@@ -193,7 +193,12 @@ suite.define(() => {
       expect(await gateway.getRequests("sessions.list", feed)).toEqual(atSeparator);
       await expectIds([key]);
 
-      const month = page.getByRole("button", { name: "Last 30 days", exact: true });
+      const month = {
+        click: async () => {
+          await page.locator(".activity-feed__period-trigger").click();
+          await page.getByRole("menuitemradio", { name: "Last 30 days" }).click();
+        },
+      };
       await month.click();
       await expectBookmark("?time=30d&q=A+", "A ");
       await gateway.waitForRequest("sessions.list", {

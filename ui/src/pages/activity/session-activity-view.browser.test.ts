@@ -38,14 +38,6 @@ function activityProps(personId: string | null): SessionActivityTestProps {
   fixture.result!.people = [
     { identity: { type: "profile", id: "person" }, label: "Person", sessionCount: 0 },
   ];
-  fixture.result!.activityPulse = {
-    since: new Date(2026, 8, 20).getTime(),
-    until: new Date(2026, 8, 28).getTime(),
-    buckets: Array.from({ length: 8 }, () => 0),
-    sessions: 0,
-    started: 0,
-    running: 0,
-  };
   return fixture;
 }
 
@@ -62,11 +54,8 @@ it.each([
     renderSessionActivityViewSolid(props, container);
     const main = container.querySelector<HTMLElement>(".activity-feed__main")!;
     const content = main.querySelector<HTMLElement>(
-      personId ? "[data-activity-identity]" : ".activity-pulse",
+      personId ? "[data-activity-identity]" : ".activity-feed__empty",
     )!;
-    expect(getComputedStyle(container.querySelector(".activity-feed__feedback")!).minHeight).toBe(
-      width <= 640 ? "38px" : "32px",
-    );
     const top = content.getBoundingClientRect().top;
     expect(content.getBoundingClientRect().height).toBeGreaterThan(0);
 
@@ -98,7 +87,7 @@ it.each([
       await controller.load(client, props.filters);
       expect(controller.loading).toBe(false);
       const retained = container.querySelector<HTMLElement>(
-        personId ? "[data-activity-identity]" : ".activity-pulse",
+        personId ? "[data-activity-identity]" : ".activity-feed__empty",
       )!;
       const retainedTop = retained.getBoundingClientRect().top;
       request.mockRejectedValueOnce(new Error("Refresh failed"));

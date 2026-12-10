@@ -77,7 +77,7 @@ it("bounds list reads across two viewers and three streaming sessions for three 
       stop,
     );
     void sessions.refresh({ agentId: "main", force: true });
-    void activity.load(client, { personId: null, time: "all", query: "" });
+    void activity.load(client, { personId: null, time: "7d", query: "" });
     return { reads, sessions, store, activity, source, client };
   });
   await vi.advanceTimersByTimeAsync(0);
@@ -126,7 +126,7 @@ it("bounds list reads across two viewers and three streaming sessions for three 
   trigger = "route-change";
   for (const { activity, client } of viewers) {
     activity.invalidate();
-    void activity.load(client, { personId: "another-person", time: "all", query: "" });
+    void activity.load(client, { personId: "another-person", time: "7d", query: "" });
   }
   for (const delay of [0, 20_000]) {
     await vi.advanceTimersByTimeAsync(delay);
