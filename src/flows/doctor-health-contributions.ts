@@ -478,7 +478,11 @@ async function runDoctorHealthContributionList(
         } else {
           await work;
         }
-        signal?.throwIfAborted();
+        if (!isDoctorRepairRefused(ctx)) {
+          signal?.throwIfAborted();
+        } else if (signal?.aborted) {
+          return;
+        }
         if (retirementOnly && (ctx.healthFindings?.length || ctx.updateWarnings?.length)) {
           ctx.retirementOnly = false;
         }

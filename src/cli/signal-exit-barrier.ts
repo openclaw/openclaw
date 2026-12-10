@@ -116,6 +116,8 @@ export function exitAfterSignalExitBarriers(code: number | string, reason?: stri
     });
 }
 
+class SignalCleanupError extends AggregateError {}
+
 export function waitForSignalExitBarriers(signal?: CliExitSignal, reason?: string): Promise<void> {
   // The first drain owns cancellation's cause; a later signal can still own the exit code.
   pendingSignalExitDrain ??= drainSignalExitBarriers(signal, reason).finally(() => {
@@ -149,7 +151,9 @@ async function drainSignalExitBarriers(signal?: CliExitSignal, reason?: string):
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
     .map((result) => result.reason);
   if (failures.length > 0) {
-    throw new AggregateError(failures, "Signal exit cleanup failed");
+    throw [...barrierResults, ...finalizerResults].some((result) => result.status === "rejected")
+      ? new SignalCleanupError(failures, "Signal exit cleanup failed")
+      : new AggregateError(failures, "Signal exit cleanup failed");
   }
 }
 
@@ -172,18 +176,22 @@ function handleCliSignal(signal: CliExitSignal): void {
     detachCliSignalExitHandlers();
     return;
   }
+  const currentExitCode = Number(process.exitCode ?? 0);
+  const initialExitCode =
+    Number.isInteger(currentExitCode) && currentExitCode !== 0 ? currentExitCode : undefined;
   process.stderr.write(`Command interrupted by ${signal}. Waiting for cleanup before exiting.\n`);
-  if (cliDoctorSignalOwner) {
+  if (cliDoctorSignalOwner && initialExitCode === undefined) {
     process.exitCode = cliSignalExitCodes[signal];
   }
   cliSignalExit = waitForSignalExitBarriers(signal)
-    .catch(() => {
+    .catch((error: unknown) => {
       process.stderr.write(
         "CLI signal cleanup did not complete. Retry the command to reclaim interrupted snapshots.\n",
       );
+      return error instanceof SignalCleanupError ? 1 : undefined;
     })
-    .then(() => {
-      const code = cliSignalExitCodes[signal];
+    .then((cleanupCode) => {
+      const code = initialExitCode ?? cleanupCode ?? cliSignalExitCodes[signal];
       process.exitCode = code;
       return code;
     });
@@ -289,6 +297,10 @@ export function getGatewayStartupStopExitCode(): number | undefined {
 /** Call in the same turn the run loop installs its handlers, so no stop goes unowned. */
 export function handOffGatewayStartupSignals(): void {
   gatewayStartupSignals.handOff?.();
+}
+
+export function hasCliSignalExit(): boolean {
+  return cliSignalExit !== undefined || pendingProcessExit !== undefined;
 }
 
 /** Command error/output finalization cannot race an accepted signal's cleanup. */

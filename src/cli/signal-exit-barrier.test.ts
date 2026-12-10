@@ -130,6 +130,8 @@ it.skipIf(process.platform === "win32").each([
   { kind: "fallback", signal: "SIGTERM" },
   { kind: "observer", signal: "SIGTERM" },
   { kind: "doctor", signal: "SIGTERM" },
+  { kind: "doctor-cleanup-failure", signal: "SIGTERM" },
+  { kind: "doctor-existing-failure", signal: "SIGTERM" },
 ])("preserves the $kind signal lifecycle ($signal)", ({ kind, signal }) => {
   const root = directories.make("cli-signal-owner-");
   const result = spawnSync(
@@ -143,13 +145,15 @@ it.skipIf(process.platform === "win32").each([
          const backstop = setTimeout(() => process.exit(99), 5000);
          registerSignalExitBarrier(async () => { clearTimeout(backstop); });
          process.once("beforeExit", () => {
-           if (${JSON.stringify(["fallback", "observer", "doctor"].includes(kind))}) process.stdout.write("|natural");
+           if (${JSON.stringify(["fallback", "observer", "doctor", "doctor-cleanup-failure", "doctor-existing-failure"].includes(kind))}) process.stdout.write("|natural");
          });
-         if (${JSON.stringify(kind)} === 'doctor') {
+         if (${JSON.stringify(kind.startsWith("doctor"))}) {
            installCliDoctorSignalExitHandlers();
            process.exit = () => { throw new Error('Forced exit is forbidden'); };
+           if (${JSON.stringify(kind === "doctor-existing-failure")}) process.exitCode = 1;
            registerSignalExitBarrier(async () => {
              await new Promise(setImmediate);
+             if (${JSON.stringify(kind === "doctor-cleanup-failure")}) throw new Error('barrier cleanup failed');
              process.stdout.write('doctor drained');
            });
          } else if (${JSON.stringify(kind)} === 'execa') {
@@ -178,12 +182,15 @@ it.skipIf(process.platform === "win32").each([
     },
   );
   expect(result.error, result.stderr).toBeUndefined();
-  if (kind === "doctor") {
+  if (kind.startsWith("doctor")) {
     expect(result, result.stderr).toMatchObject({
-      status: 143,
+      status: kind === "doctor" ? 143 : 1,
       signal: null,
-      stdout: "doctor drained|natural",
+      stdout: kind === "doctor-cleanup-failure" ? "|natural" : "doctor drained|natural",
     });
+    if (kind === "doctor-cleanup-failure") {
+      expect(result.stderr).toContain("CLI signal cleanup did not complete.");
+    }
   } else if (kind === "execa") {
     expect(result.signal, result.stderr).toBe("SIGTERM");
     expect(result.stderr).toBe("");

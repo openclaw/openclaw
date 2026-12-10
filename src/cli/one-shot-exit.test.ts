@@ -220,6 +220,32 @@ describe("one-shot CLI completion", () => {
     },
   );
 
+  it.each(["reported-before", "reported-after", "cleanup", "cancel-after", "success"])(
+    "preserves independent failure over SIGTERM (%s)",
+    async (mode) => {
+      const duringRun = mode.endsWith("-after");
+      await runCliWithExitFinalization({
+        run: async () => {
+          await (duringRun ? waitForSignalExitBarriers("SIGTERM") : undefined);
+          if (mode === "cancel-after") {
+            throw new ExitError(1);
+          }
+          if (mode !== "cleanup") {
+            exitCliAfterOutput(defaultRuntime, mode === "success" ? 0 : 1);
+          }
+        },
+        finalize: async () => {
+          await (duringRun ? undefined : waitForSignalExitBarriers("SIGTERM"));
+          if (mode === "cleanup") {
+            throw new Error("cleanup failed");
+          }
+        },
+        onError: ignoreError,
+      });
+      expect(process.exitCode).toBe(mode === "cancel-after" || mode === "success" ? 143 : 1);
+    },
+  );
+
   it("drains large piped JSON before a deferred ExitError without reporting another error", () => {
     const payloadBytes = 1024 * 1024;
     const script = `

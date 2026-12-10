@@ -4,9 +4,11 @@ import { drainProcessOutput } from "../process/output-drain.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime, ExitError, restoreRuntimeTerminalState } from "../runtime.js";
 import { waitForPendingCliDisposers } from "./runtime-cleanup.js";
-import { waitForCliSignalExit } from "./signal-exit-barrier.js";
+import { hasCliSignalExit, waitForCliSignalExit } from "./signal-exit-barrier.js";
 
+const reportedExitErrors = new WeakSet<ExitError>();
 let requestedExitCode: number | "process" | undefined;
+let preserveFailureOverSignal = false;
 let settledExitWatchdog:
   | {
       delayMs: number;
@@ -38,13 +40,18 @@ export async function runCliWithExitFinalization(params: {
   try {
     await params.run();
   } catch (error) {
+    const signalActive = hasCliSignalExit();
     if (error instanceof ExitError) {
       if (!requestExitAfterOneShotOutput(runtime, error.code)) {
         throw error;
       }
+      preserveFailureOverSignal ||= error.code !== 0 && reportedExitErrors.has(error);
     } else {
       await params.onError(error);
-      requestExitAfterOneShotOutput(runtime, resolveProcessExitCode(1));
+      const code = resolveProcessExitCode(1);
+      if (requestExitAfterOneShotOutput(runtime, code) && code !== 0 && !signalActive) {
+        preserveFailureOverSignal = true;
+      }
     }
   } finally {
     let signalExitCode = await waitForCliSignalExit();
@@ -64,18 +71,26 @@ export async function runCliWithExitFinalization(params: {
         }
         if (!requestExitAfterOneShotOutput(runtime, 1)) {
           finalizationFailure ??= { error };
+        } else {
+          preserveFailureOverSignal = true;
         }
       }
     }
     if (runtime === defaultRuntime) {
       await waitForPendingCliDisposers();
-      signalExitCode = (await waitForCliSignalExit()) ?? signalExitCode;
+      const lateSignalExitCode = await waitForCliSignalExit();
+      if (!signalExitCode || signalExitCode === "0") {
+        signalExitCode = lateSignalExitCode ?? signalExitCode;
+      }
       const requestedCode = requestedExitCode;
+      const preserveFailure = preserveFailureOverSignal;
       requestedExitCode = undefined;
-      if (signalExitCode !== undefined) {
-        process.exitCode = signalExitCode;
-      } else if (requestedCode !== undefined) {
-        process.exitCode = requestedCode === "process" ? resolveProcessExitCode() : requestedCode;
+      preserveFailureOverSignal = false;
+      const resolvedCode = requestedCode === "process" ? resolveProcessExitCode() : requestedCode;
+      const finalCode =
+        preserveFailure && resolvedCode ? resolvedCode : (signalExitCode ?? resolvedCode);
+      if (finalCode !== undefined) {
+        process.exitCode = finalCode;
       }
       if (signalExitCode !== undefined || requestedCode !== undefined) {
         // Explicit exits retain runtime.exit's terminal contract after owned cleanup.
@@ -108,7 +123,11 @@ export function exitCliAfterOutput(runtime: RuntimeEnv, exitCode: number): never
   if (runtime !== defaultRuntime) {
     runtime.exit(exitCode);
   }
-  throw new ExitError(exitCode);
+  const error = new ExitError(exitCode);
+  if (exitCode !== 0) {
+    reportedExitErrors.add(error);
+  }
+  throw error;
 }
 
 export function requestExitAfterOneShotOutput(
@@ -119,6 +138,8 @@ export function requestExitAfterOneShotOutput(
     return false;
   }
   requestedExitCode = exitCode ?? "process";
+  const resolved = exitCode ?? resolveProcessExitCode();
+  preserveFailureOverSignal = resolved !== 0 && (preserveFailureOverSignal || !hasCliSignalExit());
   return true;
 }
 
