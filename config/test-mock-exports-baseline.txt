@@ -4522,7 +4522,6 @@
 ["src/gateway/server-methods/system-agent-session-ownership.test.ts","../../system-agent/inference-fallback.js","3896bf83519094df1f74e5fb9ccafd3fb9baf7c589fdc9a74a2ae30c1a10c761",1]
 ["src/gateway/server-methods/system-agent-session-ownership.test.ts","../../system-agent/overview.js","926067a334098438c80adfd730301877eb210912490a81b410d19c9564f40bf8",1]
 ["src/gateway/server-methods/system-agent-setup-auth-retry.test.ts","../../system-agent/setup-inference.js","773e192cc48491b135c6d36b4fa61839bb9def15c1fcb6abd47fad3a34d1d2a6",1]
-["src/gateway/server-methods/system-agent-setup-concurrent.test.ts","../../plugins/provider-auth-choice.js","21c2e993b0a4efd9952ecc2ba1f7948ca9f87545c6fb92b27fc513d682464726",1]
 ["src/gateway/server-methods/system-agent.host-lifecycle.test.ts","../../daemon/hosted-stop.js","eb720e45c4444aef3828e1a61f92db22fdf8031204af55cc7ac9e25e3a92e969",1]
 ["src/gateway/server-methods/system-agent.mocks.test-support.ts","../../system-agent/inference-fallback.js","c9fcee95da00a067b2d81d7b779e3a8ef9c19552ac47c5a687e8412e2d2ea7d5",1]
 ["src/gateway/server-methods/system-agent.mocks.test-support.ts","../../system-agent/onboarding-welcome.js","5cb10d6d0e711f5336d30041ffb09d69972422d48d6f34f3dace7932a4b04887",1]
