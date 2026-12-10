@@ -1182,7 +1182,9 @@ export function registerExecApprovalsCli(program: Command) {
           throw new Error("Exec approvals JSON must be an object.");
         }
         const file = input as ExecApprovalsFile;
-        file.version = 1;
+        if (input.version === undefined) {
+          file.version = 1;
+        }
         await saveSnapshotTargeted({ opts, source, nodeId, file, baseHash, targetLabel });
       });
     });

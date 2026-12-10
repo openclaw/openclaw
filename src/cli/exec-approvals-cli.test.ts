@@ -18,6 +18,7 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
+import { v2026_12_7ExecPolicy } from "./exec-approvals-cli.upgrade.test-fixture.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
 
 const {
@@ -69,6 +70,31 @@ function policyFile(contents: unknown) {
   const filePath = path.join(tempDirs.make("openclaw-approvals-"), "policy.json");
   fs.writeFileSync(filePath, JSON.stringify(contents));
   return filePath;
+}
+
+function useFilePolicyGateway() {
+  const snapshot = {
+    path: "/fixture/exec-policy",
+    exists: true,
+    hash: "fixture-base",
+    file: { version: 1, agents: {} },
+  };
+  callGatewayFromCli.mockImplementation(async (method, _opts, params) => {
+    if (method === "config.get") {
+      return { config: {} };
+    }
+    if (method.endsWith(".get")) {
+      return snapshot;
+    }
+    if (method.endsWith(".set")) {
+      return {
+        ...snapshot,
+        hash: "fixture-saved",
+        file: requireRecord(params, "write request").file,
+      };
+    }
+    throw new Error(`Unexpected Gateway method: ${method}`);
+  });
 }
 
 describe("exec approvals CLI", () => {
@@ -595,6 +621,62 @@ describe("exec approvals CLI", () => {
     expect(localSnapshot.file).toMatchObject({ version: 2, agents: { main: { commandRules } } });
     expect(localSnapshot.file.agents?.main?.allowlist).toBeUndefined();
     expect(runtimeErrors).toHaveLength(0);
+  });
+
+  it.each([1, 2] as const)(
+    "sets a version-2 command-rule document over version %s",
+    async (existingVersion) => {
+      const commandRules = [
+        {
+          id: "review-send",
+          pattern: "/usr/bin/tool",
+          argvPrefix: ["send"],
+          action: "require-human-approval" as const,
+        },
+      ];
+      const file = { ...structuredClone(v2026_12_7ExecPolicy), version: 2 as const, commandRules };
+      localSnapshot.file = { ...structuredClone(v2026_12_7ExecPolicy), version: existingVersion };
+      const writes = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+      await runApprovalsCommand(["approvals", "set", "--file", policyFile(file), "--json"]);
+      expect(JSON.parse(localSnapshot.raw ?? "null")).toEqual(file);
+      expect(writes.mock.calls.at(-1)?.[0].update).toMatchObject({
+        kind: "replace",
+        commandRulesVersion: 1,
+        file,
+      });
+      expect(requireRecord(writtenJson().file, "written policy")).toMatchObject(file);
+    },
+  );
+
+  it.each([
+    { target: "gateway", args: ["--gateway"], method: "exec.approvals.set" },
+    { target: "node", args: ["--node", "node-1"], method: "exec.approvals.node.set" },
+  ])("forwards the version-2 set contract to $target", async ({ args, method }) => {
+    useFilePolicyGateway();
+    const file = {
+      version: 2,
+      commandRules: [{ id: "deny-send", pattern: "/usr/bin/tool", action: "deny" }],
+    };
+    await runApprovalsCommand(["approvals", "set", ...args, "--file", policyFile(file), "--json"]);
+    const request = callGatewayFromCli.mock.calls.find(([name]) => name === method)?.[2];
+    expect(request).toMatchObject({ file, commandRulesVersion: 1 });
+  });
+
+  it("defaults a versionless set document to version 1 for the Gateway", async () => {
+    useFilePolicyGateway();
+    await runApprovalsCommand([
+      "approvals",
+      "set",
+      "--gateway",
+      "--file",
+      policyFile({ defaults: { security: "deny" } }),
+      "--json",
+    ]);
+    const request = callGatewayFromCli.mock.calls.find(
+      ([method]) => method === "exec.approvals.set",
+    )?.[2];
+    expect(request).toMatchObject({ file: { version: 1, defaults: { security: "deny" } } });
+    expect(request).not.toHaveProperty("commandRulesVersion");
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {

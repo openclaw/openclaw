@@ -242,6 +242,16 @@ describe("gateway-hosted exec approvals", () => {
         workdir: workspaceDir,
       });
       expect(JSON.stringify(denied)).toContain("command-rule-denied");
+      expect(denied.content).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining(
+              "Command did not run: a configured command rule blocks it.",
+            ),
+          }),
+        ]),
+      );
       expect(existsSync(marker)).toBe(false);
 
       const allowed = await tool.execute("command-rule-unmatched", {

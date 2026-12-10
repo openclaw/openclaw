@@ -112,6 +112,9 @@ export function formatExecDeniedReasonMessage(deniedReason: string): string {
   if (reason.includes("participant-allowlist-miss")) {
     return "Command did not run: it is not on the allowlist, and a participant cannot request approval for it. Use an allowed command or ask the session creator to run it.";
   }
+  if (reason.includes("command-rule-denied")) {
+    return "Command did not run: a configured command rule blocks it. Use a policy-permitted alternative or ask an operator to review the restriction.";
+  }
   if (reason.includes("allowlist-miss") || reason === "approval-required") {
     return "Command did not run: approval is required.";
   }
