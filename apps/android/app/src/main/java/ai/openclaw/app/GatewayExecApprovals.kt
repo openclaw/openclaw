@@ -475,9 +475,13 @@ internal fun approvalExplanationTextForDisplay(value: String): String =
   buildString {
     value.codePoints().forEach { codePoint ->
       when (Character.getType(codePoint)) {
-        Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt() ->
+        Character.CONTROL.toInt(), Character.FORMAT.toInt(), Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt() -> {
           append("\\u{${codePoint.toString(16).uppercase()}}")
-        else -> appendCodePoint(codePoint)
+        }
+
+        else -> {
+          appendCodePoint(codePoint)
+        }
       }
     }
   }

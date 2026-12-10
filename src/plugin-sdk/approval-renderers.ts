@@ -1,4 +1,6 @@
+import type { ApprovalExplanation } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { formatApprovalExplanationLines } from "../infra/approval-explanation-text.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
   buildApprovalButtonPresentation,
@@ -17,7 +19,12 @@ import type { ReplyPayload } from "./reply-payload.js";
 
 const DEFAULT_ALLOWED_DECISIONS = ["allow-once", "allow-always", "deny"] as const;
 
-type BuildApprovalPendingReplyPayloadParams = {
+type ApprovalReplyExplanationParams = {
+  explanation?: ApprovalExplanation;
+  explanationFormat?: "markdown" | "plain";
+};
+
+type BuildApprovalPendingReplyPayloadParams = ApprovalReplyExplanationParams & {
   /** Stable approval id used by `/approve` commands and metadata correlation. */
   approvalId: string;
   /** Short channel-facing approval slug for compact metadata displays. */
@@ -42,7 +49,10 @@ export function buildApprovalPendingReplyPayload(
   // not provide request-scoped decision restrictions.
   const allowedDecisions = params.allowedDecisions ?? DEFAULT_ALLOWED_DECISIONS;
   return {
-    text: params.text,
+    text: [
+      params.text,
+      ...formatApprovalExplanationLines(params.explanation, true, params.explanationFormat),
+    ].join("\n"),
     presentation: buildApprovalButtonPresentation({
       approvalId: params.approvalId,
       allowedDecisions,
@@ -78,18 +88,23 @@ export function buildTypedApprovalPendingReplyPayload(
 }
 
 /** Build a resolved approval reply payload with approval metadata but no controls. */
-export function buildApprovalResolvedReplyPayload(params: {
-  /** Stable approval id used by `/approve` commands and metadata correlation. */
-  approvalId: string;
-  /** Short channel-facing approval slug for compact metadata displays. */
-  approvalSlug: string;
-  /** Visible resolved-state text sent to the channel. */
-  text: string;
-  /** Channel-specific metadata merged with the shared approval metadata. */
-  channelData?: Record<string, unknown>;
-}): ReplyPayload {
+export function buildApprovalResolvedReplyPayload(
+  params: ApprovalReplyExplanationParams & {
+    /** Stable approval id used by `/approve` commands and metadata correlation. */
+    approvalId: string;
+    /** Short channel-facing approval slug for compact metadata displays. */
+    approvalSlug: string;
+    /** Visible resolved-state text sent to the channel. */
+    text: string;
+    /** Channel-specific metadata merged with the shared approval metadata. */
+    channelData?: Record<string, unknown>;
+  },
+): ReplyPayload {
   return {
-    text: params.text,
+    text: [
+      params.text,
+      ...formatApprovalExplanationLines(params.explanation, false, params.explanationFormat),
+    ].join("\n"),
     channelData: {
       execApproval: {
         approvalId: params.approvalId,
@@ -101,7 +116,7 @@ export function buildApprovalResolvedReplyPayload(params: {
   };
 }
 
-type BuildPluginApprovalPendingReplyPayloadParams = {
+type BuildPluginApprovalPendingReplyPayloadParams = ApprovalReplyExplanationParams & {
   /** Plugin approval request to render. */
   request: PluginApprovalRequest;
   /** Current time used for request expiry copy. */
@@ -125,6 +140,8 @@ export function buildPluginApprovalPendingReplyPayload(
     approvalId: params.request.id,
     approvalSlug: params.approvalSlug ?? params.request.id.slice(0, 8),
     text: params.text ?? buildPluginApprovalRequestMessage(params.request, params.nowMs),
+    explanation: params.explanation,
+    explanationFormat: params.explanationFormat,
     allowedDecisions:
       params.allowedDecisions ??
       resolvePluginApprovalRequestAllowedDecisions(params.request.request),
@@ -141,6 +158,8 @@ export function buildTypedPluginApprovalPendingReplyPayload(
     approvalId: params.request.id,
     approvalSlug: params.approvalSlug ?? params.request.id.slice(0, 8),
     text: params.text ?? buildPluginApprovalRequestMessage(params.request, params.nowMs),
+    explanation: params.explanation,
+    explanationFormat: params.explanationFormat,
     allowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions({
       allowedDecisions: params.allowedDecisions ?? params.request.request.allowedDecisions,
     }),

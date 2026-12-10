@@ -102,9 +102,9 @@ it("shows owner explanation as secondary text without granting additional decisi
       warningText: "Review the full command before approving.",
       explanation: {
         agentPurpose: "Inspect changes before running tests",
-        origin: "Build task · web chat",
-        actionClass: "read",
-        denyConsequence: "This command will not run.",
+        origin: "Scheduled task",
+        actionClass: "run",
+        denyConsequence: "This command will not run. Work already completed is not undone.",
       },
       allowedDecisions: ["allow-once", "deny"],
     },

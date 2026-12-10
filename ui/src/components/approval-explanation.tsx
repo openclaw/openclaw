@@ -10,31 +10,31 @@ export function ApprovalExplanation(props: { explanation?: Explanation; pending:
   return (
     <Show when={props.explanation}>
       {(explanation) => (
-        <dl class="approval-explanation">
+        <dl class="approval-explanation stack">
           <Show when={explanation().agentPurpose}>
             {(purpose) => (
               <div>
-                <dt>{t("execApproval.explanation.agentPurpose")}</dt>
-                <dd>
+                <dt class="muted">{t("execApproval.explanation.agentPurpose")}</dt>
+                <dd class="markdown-plain-text-fallback">
                   <bdi>{purpose()}</bdi>
                 </dd>
               </div>
             )}
           </Show>
           <div>
-            <dt>{t("execApproval.explanation.origin")}</dt>
-            <dd>
+            <dt class="muted">{t("execApproval.explanation.origin")}</dt>
+            <dd class="markdown-plain-text-fallback">
               <bdi>{explanation().origin}</bdi>
             </dd>
           </div>
           <div>
-            <dt>{t("execApproval.explanation.action")}</dt>
-            <dd>{explanation().actionClass}</dd>
+            <dt class="muted">{t("execApproval.explanation.action")}</dt>
+            <dd class="markdown-plain-text-fallback">{explanation().actionClass}</dd>
           </div>
           <Show when={props.pending}>
             <div>
-              <dt>{t("execApproval.explanation.deny")}</dt>
-              <dd>
+              <dt class="muted">{t("execApproval.explanation.deny")}</dt>
+              <dd class="markdown-plain-text-fallback">
                 <bdi>{explanation().denyConsequence}</bdi>
               </dd>
             </div>
