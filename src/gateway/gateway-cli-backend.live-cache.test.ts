@@ -12,15 +12,19 @@ import {
 } from "./gateway-cli-backend.live-cache.test-helpers.js";
 
 const { loadHistory, listRuns } = vi.hoisted(() => ({ loadHistory: vi.fn(), listRuns: vi.fn() }));
+// mock-isolation: the announcement-ordering probe must not read real CLI history, subagent registry, or session state.
 vi.mock("../agents/cli-runner/session-history.js", () => ({
   loadCliSessionHistoryMessages: loadHistory,
 }));
+// mock-isolation: the announcement-ordering probe must not read real CLI history, subagent registry, or session state.
 vi.mock("../agents/subagents/registry/subagent-registry.test-helpers.js", () => ({
   listSubagentRunsForRequester: listRuns,
 }));
+// mock-isolation: the announcement-ordering probe must not read real CLI history, subagent registry, or session state.
 vi.mock("../config/sessions/session-accessor.js", () => ({
   resolveSessionTranscriptRuntimeTarget: vi.fn(),
 }));
+// mock-isolation: the announcement-ordering probe must not read real CLI history, subagent registry, or session state.
 vi.mock("./session-utils.js", () => ({
   loadGatewaySessionEntryReadOnlyAsync: async () => ({ entry: { sessionId: "announce-session" } }),
 }));
