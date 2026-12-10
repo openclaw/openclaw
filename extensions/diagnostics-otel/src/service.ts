@@ -13,7 +13,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/number-runtime";
-import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import type { OpenClawPluginService, PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { registerUnhandledRejectionHandler } from "openclaw/plugin-sdk/runtime-env";
 import {
   normalizeOptionalString,
@@ -49,6 +49,7 @@ import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./servi
 
 const OTLP_HTTP_PROTOBUF_PROTOCOL = "http/protobuf";
 const DEFAULT_SERVICE_NAME = "openclaw";
+const PROVIDER_SHUTDOWN_TIMEOUT_MS = 3_000;
 const OTEL_EXPORTER_OTLP_ENDPOINT_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OTEL_EXPORTER_OTLP_PROTOCOL_ENV = "OTEL_EXPORTER_OTLP_PROTOCOL";
 const RESOURCE_DETECTORS = [
@@ -153,7 +154,10 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
 
-  const stopStarted = async (options?: { preserveExporterRoutes?: boolean }) => {
+  const stopStarted = async (
+    logger: PluginLogger,
+    options?: { preserveExporterRoutes?: boolean },
+  ) => {
     const current = state;
     state = options?.preserveExporterRoutes
       ? { retireExporterRoutes: current.retireExporterRoutes }
@@ -170,10 +174,44 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       current.stopActiveTrustedSpans,
       current.unregisterOwnedSdkRuntime,
     );
-    const providerFailures = await settle(
-      () => current.logProvider?.shutdown(),
-      () => current.traceProvider?.shutdown(),
-      () => current.meterProvider?.shutdown(),
+    const providers = [
+      ["logs", current.logProvider],
+      ["traces", current.traceProvider],
+      ["metrics", current.meterProvider],
+    ] as const;
+    // Record each provider as it settles so failures seen before the deadline still propagate.
+    const providerResults: Array<PromiseSettledResult<void> | undefined> = [];
+    let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(
+        providers.map(([, provider], index) =>
+          Promise.resolve()
+            .then(() => provider?.shutdown())
+            .then(
+              () => {
+                providerResults[index] = { status: "fulfilled", value: undefined };
+              },
+              (reason: unknown) => {
+                providerResults[index] = { status: "rejected", reason };
+              },
+            ),
+        ),
+      ),
+      new Promise<void>((resolve) => {
+        shutdownTimer = setTimeout(resolve, PROVIDER_SHUTDOWN_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(shutdownTimer));
+    const settledProviders = providers.map((_, index) => providerResults[index]);
+    const pendingSignals = providers.flatMap(([signal], index) =>
+      settledProviders[index] ? [] : [signal],
+    );
+    if (pendingSignals.length > 0) {
+      logger.warn(
+        `diagnostics-otel: ${pendingSignals.join(", ")} exporter shutdown did not finish within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms; abandoning the final export`,
+      );
+    }
+    const providerFailures = settledProviders.flatMap((result) =>
+      result?.status === "rejected" ? [result.reason] : [],
     );
     failures.push(...providerFailures);
     if (!options?.preserveExporterRoutes) {
@@ -201,7 +239,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
     reload: { configPrefixes: ["diagnostics.otel", "diagnostics.enabled"] },
     async start(ctx) {
       preserveExporterRoutesOnNextStop = false;
-      await stopStarted();
+      await stopStarted(ctx.logger);
       const active = state;
 
       const cfg = ctx.config.diagnostics;
@@ -488,7 +526,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
           // It belongs to this rollback and must not retire the failure it is reporting.
           preserveExporterRoutesOnNextStop = true;
           try {
-            await stopStarted({ preserveExporterRoutes: true });
+            await stopStarted(ctx.logger, { preserveExporterRoutes: true });
           } catch (cleanupError) {
             ctx.logger.error(
               `diagnostics-otel: SDK startup rollback cleanup failed: ${formatError(cleanupError)}`,
@@ -659,10 +697,13 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         ctx.logger.info(`diagnostics-otel: logs exporter enabled (${label})`);
       }
     },
-    async stop() {
+    async stop(ctx) {
       const preserveExporterRoutes = preserveExporterRoutesOnNextStop;
       preserveExporterRoutesOnNextStop = false;
-      await stopStarted(preserveExporterRoutes ? { preserveExporterRoutes: true } : undefined);
+      await stopStarted(
+        ctx.logger,
+        preserveExporterRoutes ? { preserveExporterRoutes: true } : undefined,
+      );
     },
   } satisfies OpenClawPluginService;
 }
