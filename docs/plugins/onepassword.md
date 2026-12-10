@@ -501,6 +501,12 @@ Mobile standalone approval links and general browser-popup approval are still
 in development upstream. Multi-page sign-in can fill the same granted entry on
 each page. Social-sign-in method pickers are not supported.
 
+Approval and connect checks run in Gateway memory. If the Gateway restarts while
+one is pending, the check is cancelled: nothing is granted, and the agent does
+not resume the conversation on its own. Request a new approval or start consent
+again after the restart. A later release moves these checks to durable,
+host-checked session work so they survive restarts.
+
 ### Privacy, storage, and disconnection
 
 OpenClaw and the model do not handle login values. The browser extension does
