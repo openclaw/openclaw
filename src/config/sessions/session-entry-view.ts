@@ -44,7 +44,7 @@ export function sessionEntryMatchesScopedAccess(
 ): boolean {
   return (
     access.expectedSessionId === undefined ||
-    (entry.sessionId === access.expectedSessionId && entry.archived !== true)
+    (entry.sessionId === access.expectedSessionId && entry.archived === false)
   );
 }
 

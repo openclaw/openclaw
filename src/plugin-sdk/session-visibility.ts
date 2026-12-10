@@ -362,7 +362,7 @@ export async function createSessionVisibilityGuard(
   params: SessionVisibilityCheckerParams & { callGateway?: GatewayCaller },
 ): Promise<{
   check: (targetSessionKey: string) => SessionAccessResult;
-  /** Resolve scoped transcript grants against a row already selected by its reader. */
+  /** Resolve scoped transcript grants against a selected row with known active archive status. */
   checkRow: (row: {
     key: string;
     sessionId: string;

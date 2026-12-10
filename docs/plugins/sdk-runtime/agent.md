@@ -91,13 +91,14 @@ agent. Build the guard with the admitted requester and the existing session
 visibility and agent-to-agent policy helpers.
 
 For rows already selected by a trusted session reader, await
-`guard.checkRow({ key: row.key, sessionId: row.sessionId })` and inspect
+`guard.checkRow(row)` and inspect
 `allowed`. The guard resolves asynchronous scoped providers before the
 session-store owner matches any explicit scoped share to that
-row's transcript. Pass the reader's `agentId` and `archived` fields when available;
+row's transcript. Pass the reader's `agentId` and canonical `archived` boolean;
 the guard preserves the original key for scoped providers and uses the physical
-agent owner for ordinary visibility. A scoped share does not authorize an archived
-row or a replacement transcript with the same session key. Ordinary visibility
+agent owner for ordinary visibility. A scoped share requires `archived: false` and
+does not authorize a row with unknown archive status, an archived row, or a
+replacement transcript with the same session key. Ordinary visibility
 can still allow archived rows. Filter denied rows before creating previews or caching a
 projection shared with other callers.
 
