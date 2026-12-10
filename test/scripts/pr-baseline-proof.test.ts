@@ -637,6 +637,7 @@ describePosix("proof baseline with retained predecessor authority", () => {
     expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.published);
     const nextReview = structuredClone(f.sourceReview);
     nextReview.pr.headSha = candidate;
+    nextReview.simplification = validReview(candidate).simplification;
     nextReview.correction.proofPublication.headSha = candidate;
     nextReview.correction.proofPublication.treeOid = f.prepGit("rev-parse", "HEAD^{tree}");
     f.writeLocal("correction-review.json", JSON.stringify(nextReview));

@@ -128,7 +128,11 @@ function jsonValue(value) {
   return JSON.stringify(value === undefined ? null : value);
 }
 
-export function validateReviewArtifacts({ review, prMeta, requireSimplification = false }) {
+export function validateReviewArtifacts({
+  review,
+  prMeta,
+  requireSimplification = review?.recommendation === "READY FOR /prepare-pr",
+}) {
   const violations = [];
   const add = (message) => {
     if (!violations.includes(message)) {
@@ -299,9 +303,7 @@ export function validateReviewArtifacts({ review, prMeta, requireSimplification 
   }
 
   const simplification = value.simplification;
-  const simplificationRequired =
-    requireSimplification || value.recommendation === "READY FOR /prepare-pr";
-  if (simplification !== undefined || simplificationRequired) {
+  if (simplification !== undefined || requireSimplification) {
     const simplificationIsValid =
       isObject(simplification) &&
       typeof simplification.performed === "boolean" &&
@@ -313,7 +315,7 @@ export function validateReviewArtifacts({ review, prMeta, requireSimplification 
       simplificationIsValid,
       "Invalid simplification in .local/review.json: record performed, head, summary, and an evidence array of non-empty strings",
     );
-    if (simplificationIsValid && (simplificationRequired || simplification.performed)) {
+    if (simplificationIsValid && (requireSimplification || simplification.performed)) {
       requireType(
         simplification.performed === true &&
           /^[0-9a-f]{40}$/u.test(simplification.head) &&

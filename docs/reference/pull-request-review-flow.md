@@ -236,8 +236,13 @@ The `simplification` record contains `performed`, `head`, `summary`, and an
 READY requires `performed: true`, the exact reviewed commit in `head`, a nonblank
 summary of the reduction or justified no-change result, and nonblank supporting
 evidence entries. A claimed completed pass must meet those requirements even when
-other findings keep the review at NEEDS WORK. Existing READY artifacts without
+other findings keep the review at NEEDS WORK. Existing active READY artifacts without
 this record need an actual simplification assessment, not an automatic stamp.
+Authenticated historical baseline reconstruction retains the older validation
+contract when archived records have no simplification field. Their signed,
+hash-bound bytes must not be rewritten. This compatibility path does not make an
+old review a current assessment; fresh READY and proof-publication decisions still
+require current-head simplification evidence.
 Proof-only correction publication also requires completed simplification before
 binding the review bytes. The proof may stay pending; a later acceptance must not
 need to rewrite the simplification assessment in that published review.
