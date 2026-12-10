@@ -394,7 +394,12 @@ export function createRuntimeSecretsActivator(params: {
       retryableDegradations.length > 0 &&
       (activationParams.reason === "startup" || mayPublishReloadDegradation)
     ) {
-      logThrownSecretDegradations(params.logSecrets, err, retryableDegradations);
+      logThrownSecretDegradations(
+        params.logSecrets,
+        err,
+        retryableDegradations,
+        activationParams.reason === "startup" ? "startup-failure" : "runtime",
+      );
       if (activationParams.reason !== "startup") {
         if (!degradation) {
           params.emitStateEvent(
@@ -422,7 +427,7 @@ export function createRuntimeSecretsActivator(params: {
         );
       }
       if (degradations.length > 0) {
-        throw new Error("Startup failed: required secrets are unavailable.");
+        throw new Error("Startup failed: required secrets are unavailable");
       }
       throw new Error(`Startup failed: required secrets are unavailable. ${String(err)}`, {
         cause: err,

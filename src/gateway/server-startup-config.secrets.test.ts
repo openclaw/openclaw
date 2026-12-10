@@ -23,7 +23,10 @@ import {
   getActiveSecretsRuntimeSnapshotState,
   getActiveSecretsRuntimeSnapshotRevisionState,
 } from "../secrets/runtime-state.js";
-import type { PreparedSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import {
+  prepareSecretsRuntimeSnapshot,
+  type PreparedSecretsRuntimeSnapshot,
+} from "../secrets/runtime.js";
 import { captureEnv, withEnvAsync } from "../test-utils/env.js";
 import { prepareGatewayStartupConfig } from "./server-startup-config-helpers.js";
 import { createRuntimeSecretsActivator } from "./server-startup-config.js";
@@ -236,16 +239,17 @@ function expectMissingRefWarning(
   ownerId: string,
   state: string,
   privateRef: string,
+  retryHint = "openclaw secrets reload",
 ) {
   expect(logSecrets.warn).toHaveBeenCalledWith(
-    `[SECRETS_DEGRADED] ${state} ${ownerKind}:${ownerId}: secret reference was not found. Retry: openclaw secrets reload.`,
+    `[SECRETS_DEGRADED] ${state} ${ownerKind}:${ownerId}: secret reference was not found. Retry: ${retryHint}.`,
     {
       event: "secrets.degraded",
       ownerKind,
       ownerId,
       reason: "secret reference was not found",
       state,
-      retryHint: "openclaw secrets reload",
+      retryHint,
     },
   );
   expect(JSON.stringify(logSecrets.warn.mock.calls)).not.toContain(privateRef);
@@ -612,12 +616,85 @@ it("redacts startup failures without emitting reload events", async () => {
     (caught: unknown) => caught,
   );
   expect(startupFailure).toBeInstanceOf(Error);
-  expect(String(startupFailure)).toBe("Error: Startup failed: required secrets are unavailable.");
+  expect(String(startupFailure)).toBe("Error: Startup failed: required secrets are unavailable");
   expect((startupFailure as Error).cause).toBeUndefined();
   expect(String(startupFailure)).not.toContain("PRIVATE_STARTUP_AUTH_REF");
-  expectMissingRefWarning(activate, "gateway", "auth", "cold", "PRIVATE_STARTUP_AUTH_REF");
+  expectMissingRefWarning(
+    activate,
+    "gateway",
+    "auth",
+    "cold",
+    "PRIVATE_STARTUP_AUTH_REF",
+    "openclaw secrets audit",
+  );
   expectEvents(activate);
 });
+
+it.each(["gateway", "provider"] as const)(
+  "offers usable recovery for a missing %s env ref at startup",
+  async (ownerKind) => {
+    const isolatedEnv = installIsolatedStartupFastPathEnv();
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_PROFILE: "r3",
+          OPENCLAW_CONTAINER_HINT: undefined,
+          OPENCLAW_GATEWAY_TOKEN: undefined,
+          OPENCLAW_GATEWAY_PASSWORD: undefined,
+          PRIVATE_MISSING_STARTUP_REF: undefined,
+        },
+        async () => {
+          const config: OpenClawConfig =
+            ownerKind === "gateway"
+              ? {
+                  gateway: {
+                    auth: {
+                      mode: "token",
+                      token: {
+                        source: "env",
+                        provider: "default",
+                        id: "PRIVATE_MISSING_STARTUP_REF",
+                      },
+                    },
+                  },
+                }
+              : providerConfig("PRIVATE_MISSING_STARTUP_REF");
+          const activate = makeActivator({
+            prepareRuntimeSecretsSnapshot: prepareSecretsRuntimeSnapshot,
+          });
+          const startup = activate(config, {
+            reason: "startup",
+            activate: true,
+            includeAuthStoreRefs: false,
+          });
+          if (ownerKind === "gateway") {
+            await expect(startup).rejects.toThrow(
+              /^Startup failed: required secrets are unavailable$/,
+            );
+            expect(activate.publish).not.toHaveBeenCalled();
+          } else {
+            const snapshot = await startup;
+            expect(snapshot.degradedOwners).toEqual([
+              expect.objectContaining({ ownerKind: "provider", ownerId: "openai" }),
+            ]);
+            expect(activate.publish).toHaveBeenCalledExactlyOnceWith(snapshot);
+          }
+          expectMissingRefWarning(
+            activate,
+            ownerKind,
+            ownerKind === "gateway" ? "ingress-auth" : "openai",
+            "cold",
+            "PRIVATE_MISSING_STARTUP_REF",
+            `openclaw --profile r3 secrets ${ownerKind === "gateway" ? "audit" : "reload"}`,
+          );
+          expectEvents(activate);
+        },
+      );
+    } finally {
+      isolatedEnv.cleanup();
+    }
+  },
+);
 
 it("publishes one provider outage diagnostic with its affected owner list", async () => {
   const sourceConfig: OpenClawConfig = {};

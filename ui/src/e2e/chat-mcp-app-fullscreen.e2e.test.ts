@@ -37,10 +37,11 @@ afterAll(async () => {
 
 const html =
   "<!doctype html><style>html,body{margin:0;height:100%;font:20px system-ui}body{background:#fff}.toolbar{padding:16px}svg{display:block;width:100%;height:calc(100% - 64px)}</style>" +
-  '<div class="toolbar"><button id="edit">Edit</button> <span>MCP App editor</span></div>' +
+  '<div class="toolbar"><button id="edit" disabled>Edit</button> <span>MCP App editor</span></div>' +
   '<svg viewBox="0 0 800 450"><rect x="90" y="100" width="240" height="100" rx="18" fill="#a5d8ff" stroke="#222"/><text x="160" y="155">This chat</text><path d="M340 150h110m-12-10 12 10-12 10" stroke="#222" fill="none"/><rect x="465" y="100" width="240" height="100" rx="18" fill="#b2f2bb" stroke="#222"/><text x="505" y="155">Excalidraw app</text></svg>' +
   '<script>const send = message => parent.postMessage({jsonrpc:"2.0",...message}, "*");' +
-  'addEventListener("message", event => {if(event.data?.id===1 && event.data.result) send({method:"ui/notifications/initialized",params:{}});});' +
+  'addEventListener("message", event => {if(event.data?.id===1 && event.data.result) send({method:"ui/notifications/initialized",params:{}});' +
+  'if(event.data?.method==="ui/notifications/tool-input") document.querySelector("#edit").disabled=false;});' +
   'document.querySelector("#edit").onclick=()=>send({id:2,method:"ui/request-display-mode",params:{mode:"fullscreen"}});' +
   'send({id:1,method:"ui/initialize",params:{protocolVersion:' +
   JSON.stringify(LATEST_PROTOCOL_VERSION) +
@@ -175,6 +176,9 @@ it.each(["chromium", "webkit"] as const)(
         marker.parentNode!.insertBefore(row, marker);
         marker.remove();
       });
+      await expect
+        .poll(() => app.getByRole("button", { name: "Edit", exact: true, disabled: false }).count())
+        .toBe(1);
       await app.getByRole("button", { name: "Edit", exact: true }).click();
       await expect.poll(() => host.getAttribute("data-sidebar-ready")).toBe("");
     } finally {
