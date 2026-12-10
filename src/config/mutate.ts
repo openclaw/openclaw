@@ -91,6 +91,8 @@ import {
 import { projectLegacyRuntimeConfigWrite } from "./runtime-source-projection.js";
 import {
   copyRuntimeConfigWriteApplication,
+  createDeferredCommittedWriteNotification,
+  getConfigWriteAfterCommit,
   publishRuntimeConfigWrite,
 } from "./runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
@@ -637,96 +639,87 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             pathProof.assertCurrent();
             assertConfigPathForWrite();
           };
+          const assertRuntimeEnvCurrent = () =>
+            runtimeEnvBaseline &&
+            assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
           let restorePostWriteEnv: (() => void) | undefined;
+          let flushAfterCommit: (() => Promise<void>) | undefined;
+          let persistedHash: string | null = null;
+          let persistedConfig = runtimeConfigToWrite;
           try {
             assertPostCommitCurrent();
-            if (runtimeEnvBaseline) {
-              assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
-            }
+            assertRuntimeEnvCurrent();
             if (
-              params.writeOptions?.skipRuntimeSnapshotRefresh &&
-              !hadRuntimeSnapshot &&
-              !getRuntimeConfigSnapshotRefreshHandler()
+              !params.writeOptions?.skipRuntimeSnapshotRefresh ||
+              hadRuntimeSnapshot ||
+              getRuntimeConfigSnapshotRefreshHandler()
             ) {
-              return {
-                persistedHash: null,
-                persistedConfig: runtimeConfigToWrite,
-                persistedSourceConfig: runtimeConfigToWrite,
-              };
-            }
-
-            const refreshed = await withConfigReadEnvChanges(writeEnv, (restore) => {
-              restorePostWriteEnv = restore;
-              return withConfigWriteLock(
-                params.snapshot.path,
-                () =>
-                  readConfigSnapshotForMutation({
-                    ownedConfigPathForWrite: params.snapshot.path,
-                    io: params.io,
-                    writeOptions: { ...params.writeOptions, observe: false },
-                  }),
-                writeEnv,
-                assertPostCommitCurrent,
-              );
-            });
-            assertPostCommitCurrent();
-            const refreshedSnapshot = refreshed.snapshot;
-            await assertIncludeGraphForWrite(committedIncludeHash);
-            assertPostCommitCurrent();
-            assertExpectedConfigPathMatches(refreshedSnapshot, params.snapshot.path);
-            const persistedHash = resolveConfigSnapshotHash(refreshedSnapshot);
-            if (!refreshedSnapshot.valid) {
-              throw createInvalidConfigError(
-                params.snapshot.path,
-                formatInvalidConfigDetails(refreshedSnapshot.issues),
-              );
-            }
-            if (!persistedHash) {
-              throw new Error(
-                `No persisted config hash was available after rereading ${params.snapshot.path}.`,
-              );
-            }
-
-            const notifyCommittedWrite = () => {
-              publishRuntimeConfigWrite({
-                configPath: params.snapshot.path,
-                snapshot: refreshedSnapshot,
-                sourceConfig: refreshedSnapshot.sourceConfig,
-                previousSourceConfig: params.snapshot.sourceConfig,
-                writtenSourceConfig: runtimeConfigToWrite,
-                runtimeConfig: refreshedSnapshot.runtimeConfig,
-                persistedHash,
-                deferRuntimeActivation,
-                preparedCandidates: managedPreparedCandidates,
-                writeOptions: params.writeOptions,
-                afterWrite: params.afterWrite,
+              const refreshed = await withConfigReadEnvChanges(writeEnv, (restore) => {
+                restorePostWriteEnv = restore;
+                return withConfigWriteLock(
+                  params.snapshot.path,
+                  () =>
+                    readConfigSnapshotForMutation({
+                      ownedConfigPathForWrite: params.snapshot.path,
+                      io: params.io,
+                      writeOptions: { ...params.writeOptions, observe: false },
+                    }),
+                  writeEnv,
+                  assertPostCommitCurrent,
+                );
               });
-            };
-            // A managed listener may accept this write and publish its own environment.
-            // Check the prepared publication before that owned transition.
-            if (runtimeEnvBaseline) {
-              assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
+              assertPostCommitCurrent();
+              const refreshedSnapshot = refreshed.snapshot;
+              await assertIncludeGraphForWrite(committedIncludeHash);
+              assertPostCommitCurrent();
+              assertExpectedConfigPathMatches(refreshedSnapshot, params.snapshot.path);
+              persistedHash = resolveConfigSnapshotHash(refreshedSnapshot) ?? null;
+              if (!refreshedSnapshot.valid) {
+                throw createInvalidConfigError(
+                  params.snapshot.path,
+                  formatInvalidConfigDetails(refreshedSnapshot.issues),
+                );
+              }
+              if (!persistedHash) {
+                throw new Error(
+                  `No persisted config hash was available after rereading ${params.snapshot.path}.`,
+                );
+              }
+
+              const resolvedHash = persistedHash;
+              const deferred = createDeferredCommittedWriteNotification(params.writeOptions, () =>
+                publishRuntimeConfigWrite({
+                  configPath: params.snapshot.path,
+                  snapshot: refreshedSnapshot,
+                  sourceConfig: refreshedSnapshot.sourceConfig,
+                  previousSourceConfig: params.snapshot.sourceConfig,
+                  writtenSourceConfig: runtimeConfigToWrite,
+                  runtimeConfig: refreshedSnapshot.runtimeConfig,
+                  persistedHash: resolvedHash,
+                  deferRuntimeActivation,
+                  preparedCandidates: managedPreparedCandidates,
+                  writeOptions: params.writeOptions,
+                  afterWrite: params.afterWrite,
+                }),
+              );
+              assertRuntimeEnvCurrent();
+              await finalizeRuntimeSnapshotWrite({
+                assertCurrent: assertPostCommitCurrent,
+                nextSourceConfig: refreshedSnapshot.sourceConfig,
+                refreshOptions: params.writeOptions?.runtimeRefresh,
+                hadBothSnapshots,
+                freshConfig: refreshedSnapshot.runtimeConfig,
+                notifyCommittedWrite: deferred.notifyCommittedWrite,
+                preflightResult: runtimePreflightResult,
+                deferRuntimeActivation,
+                formatRefreshError: (error) => formatErrorMessage(error),
+                createRefreshError: (detail, cause) =>
+                  new Error(`runtime snapshot refresh failed: ${detail}`, { cause }),
+              });
+              assertPostCommitCurrent();
+              persistedConfig = refreshedSnapshot.sourceConfig;
+              flushAfterCommit = deferred.flush;
             }
-            await finalizeRuntimeSnapshotWrite({
-              assertCurrent: assertPostCommitCurrent,
-              nextSourceConfig: refreshedSnapshot.sourceConfig,
-              refreshOptions: params.writeOptions?.runtimeRefresh,
-              hadBothSnapshots,
-              freshConfig: refreshedSnapshot.runtimeConfig,
-              notifyCommittedWrite,
-              preflightResult: runtimePreflightResult,
-              deferRuntimeActivation,
-              formatRefreshError: (error) => formatErrorMessage(error),
-              createRefreshError: (detail, cause) =>
-                new Error(`runtime snapshot refresh failed: ${detail}`, { cause }),
-            });
-            assertPostCommitCurrent();
-            return {
-              persistedHash,
-              persistedConfig: refreshedSnapshot.sourceConfig,
-              // A later include edit leaves the root hash unchanged; retain this write's intent.
-              persistedSourceConfig: runtimeConfigToWrite,
-            };
           } catch (error) {
             return await recoverConfigWriteFailure({
               configPath: includeTarget.absolutePath,
@@ -744,6 +737,8 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               },
             });
           }
+          await (flushAfterCommit?.() ?? getConfigWriteAfterCommit(params.writeOptions)?.());
+          return { persistedHash, persistedConfig, persistedSourceConfig: runtimeConfigToWrite };
         },
         writeEnv,
         assertOwner,

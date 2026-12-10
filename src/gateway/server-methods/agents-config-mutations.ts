@@ -10,7 +10,11 @@ import {
 } from "../../commands/agents.config.js";
 import { mutateConfigFileWithRetry, transformConfigFileWithRetry } from "../../config/config.js";
 import type { ConfigWriteOptions } from "../../config/io.js";
-import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import {
+  attachConfigWriteAfterCommit,
+  copyRuntimeConfigWriteApplication,
+  getConfigWriteAfterCommit,
+} from "../../config/runtime-write-application.js";
 import { resolveSessionTranscriptsDirForAgent } from "../../config/sessions.js";
 import type { AgentConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -84,7 +88,13 @@ export function createAgentConfigEntry(
     transformConfig: (mutation) =>
       transformConfigFileWithRetry({
         ...mutation,
-        writeOptions: copyRuntimeConfigWriteApplication(writeOptions, mutation.writeOptions ?? {}),
+        writeOptions: attachConfigWriteAfterCommit(
+          copyRuntimeConfigWriteApplication(writeOptions, {
+            ...writeOptions,
+            ...mutation.writeOptions,
+          }),
+          getConfigWriteAfterCommit(mutation.writeOptions),
+        ),
       }),
   });
 }

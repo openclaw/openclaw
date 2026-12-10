@@ -29,7 +29,10 @@ import {
   finalizeRuntimeSnapshotWrite,
   type RuntimeConfigWritePreparedCandidate,
 } from "./runtime-snapshot.js";
-import { publishRuntimeConfigWrite } from "./runtime-write-application.js";
+import {
+  createDeferredCommittedWriteNotification,
+  publishRuntimeConfigWrite,
+} from "./runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export async function finalizeCommittedConfigWrite(params: {
@@ -130,6 +133,7 @@ export async function finalizeCommittedConfigWrite(params: {
     });
   };
 
+  const deferred = createDeferredCommittedWriteNotification(options, notifyCommittedWrite);
   try {
     if (canonicalReadFailure) {
       throw canonicalReadFailure;
@@ -176,7 +180,7 @@ export async function finalizeCommittedConfigWrite(params: {
         assertCurrent();
         return { config, runtimeEnv: stage.prepare(config) };
       },
-      notifyCommittedWrite,
+      notifyCommittedWrite: deferred.notifyCommittedWrite,
       formatRefreshError: (error) => formatErrorMessage(error),
       preflightResult: params.runtimePreflightResult,
       deferRuntimeActivation,
@@ -207,5 +211,6 @@ export async function finalizeCommittedConfigWrite(params: {
       },
     });
   }
+  await deferred.flush();
   return writeResult;
 }
