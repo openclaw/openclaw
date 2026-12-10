@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
   addSession,
@@ -16,7 +17,9 @@ import {
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { isToolResultError } from "./tool-result-error.js";
+import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 
 const { cancel, killTree } = vi.hoisted(() => ({ cancel: vi.fn(), killTree: vi.fn() }));
 // mock-isolation: Registry fixtures exercise cancellation decisions without launching processes.
@@ -329,6 +332,60 @@ test.each([
     expect(remove).not.toHaveBeenCalled();
     acknowledgeInternalToolResult(raced);
     expect(remove).toHaveBeenCalledOnce();
+  },
+);
+
+test.each([
+  ["rg needle reports", true, true, "NO_REPLY", false],
+  ["rg needle reports", false, true, "NO_REPLY", false],
+  ["rg needle reports", false, false, "NO_REPLY", true],
+  ["rg needle reports", true, false, "NO_REPLY", true],
+  ["npm run publish", true, true, "NO_REPLY", true],
+  ["rg needle reports", true, true, "Report ready", false],
+] as const)(
+  "settles a cron timeout: %s, report=%s checkpoint=%s final=%s fatal=%s",
+  async (command, report, checkpoint, final, fatal) => {
+    const { session, poll } = harness({ command });
+    appendOutput(session, "stdout", "reports/today.md\n");
+    markExited(session, 1, null, "failed", "overall-timeout", false);
+    const result = await poll();
+    expect(isToolResultError(result)).toBe(true);
+    const observe = createToolTerminalObserver("scheduled-report");
+    let outcome = observe({
+      toolName: "process",
+      toolCallId: "poll",
+      arguments: { action: "poll", sessionId: session.id },
+      result,
+      outcome: "failure",
+      failure: { error: "Process timed out" },
+    });
+    if (report) {
+      outcome = observe({
+        toolName: "message",
+        arguments: { action: "send", final: false },
+        outcome: "success",
+      });
+    }
+    if (checkpoint) {
+      outcome = observe({
+        toolName: "write",
+        arguments: { path: "checkpoint.md", content: "done" },
+        outcome: "success",
+      });
+    }
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: [final],
+      lastToolError: outcome.lastToolError,
+      messagingToolSentTargets: report
+        ? [{ tool: "message", to: "channel:reports", provider: "discord", sourceReplyFinal: false }]
+        : [],
+    });
+    const cron = resolveCronPayloadOutcome({ payloads });
+    expect(cron.hasFatalErrorPayload).toBe(fatal);
+    if (!fatal) {
+      expect(payloads.map((p) => p.text)).toEqual(final === "NO_REPLY" ? [] : [final]);
+    }
   },
 );
 

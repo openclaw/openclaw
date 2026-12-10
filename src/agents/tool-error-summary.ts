@@ -24,6 +24,7 @@ export type ToolErrorSummary = {
   executionStarted?: boolean;
   /** The call named no tool this run has, so no later call can share its tool identity. */
   unknownTool?: true;
+  readFailureOutput?: "missing" | "written";
   meta?: string;
   errorCode?: string;
   error?: string;

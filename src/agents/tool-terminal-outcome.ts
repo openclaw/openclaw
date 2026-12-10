@@ -9,6 +9,7 @@ import {
 import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
+import { isPartialReadPoll } from "./shell-call-receipt.js";
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
 import {
   buildToolEffectReceipt,
@@ -153,6 +154,18 @@ export function createToolTerminalObserver(
       if (conflicted) {
         unresolvedPublications.set(conflicted, failure);
       } else {
+        if (
+          executionStarted &&
+          !mutatingAction &&
+          !failure.middlewareError &&
+          !isDispatch &&
+          (observation.toolName === "process"
+            ? executedArguments?.action === "poll" &&
+              isPartialReadPoll(observation.result, observation.toolCallId)
+            : replaySafe && mutation.replaySafe)
+        ) {
+          failure.readFailureOutput = "missing";
+        }
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
@@ -179,6 +192,13 @@ export function createToolTerminalObserver(
               normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
+    } else if (
+      lastToolError?.readFailureOutput === "missing" &&
+      executionStarted &&
+      observation.outcome === "success" &&
+      observation.toolName === "write"
+    ) {
+      lastToolError = { ...lastToolError, readFailureOutput: "written" };
     }
 
     const unresolved = unresolvedPublications.values().next().value ?? lastToolError;

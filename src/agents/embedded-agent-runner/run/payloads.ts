@@ -502,7 +502,19 @@ export function buildEmbeddedRunPayloads(params: {
       (hasVisibleCommittedMessagingToolDeliveryEvidence(params) &&
         hasCompletedMessagingToolDeliveryEvidence(params))) &&
     !params.runAborted;
-  if (params.lastToolError && !respectIntentionalSilence && !sourceReplyPending) {
+  const checkpointedSilentCron =
+    params.isCronTrigger &&
+    params.lastToolError?.readFailureOutput === "written" &&
+    !params.runAborted &&
+    (hasIntentionalSilentFinal ||
+      (!hasUserFacingReply &&
+        params.preparedTerminalReply?.terminalReply.disposition === "silent"));
+  if (
+    params.lastToolError &&
+    !respectIntentionalSilence &&
+    !checkpointedSilentCron &&
+    !sourceReplyPending
+  ) {
     // A restart intentionally aborts the active tool while the Gateway takes over.
     // Report the lifecycle status instead of a tool failure.
     const isRestartStatus = params.runStopReason === "restart";

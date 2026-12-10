@@ -1,11 +1,16 @@
-import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultProvenance,
+  getInternalToolResultProvenance,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import {
   bindShellResultObservation,
   type ShellCallReceipt,
 } from "../config/sessions/transcript-shell-receipt.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { isMutatingToolCall } from "./tool-mutation.js";
 
+const partialReadPolls = new WeakMap<object, string>();
 const processReceipts = new WeakMap<ProcessSession, ShellCallReceipt>();
 
 export function bindShellProcess(
@@ -28,7 +33,23 @@ export function markShellPollResult<T extends object>(
   if (receipt && hasObservedExit(session) && isShellCleanupCertain(session)) {
     return bindShellResultObservation(result, { ...receipt, callId: pollCallId });
   }
+  if (
+    session.exitReason === "overall-timeout" &&
+    session.aggregated.trim() &&
+    isShellCleanupCertain(session) &&
+    !isMutatingToolCall("exec", { command: session.command }) &&
+    !getInternalToolResultProvenance(result)
+  ) {
+    const partialRead = {};
+    partialReadPolls.set(partialRead, pollCallId);
+    return attachInternalToolResultProvenance(result, partialRead);
+  }
   return result;
+}
+
+export function isPartialReadPoll(result: unknown, callId: string | undefined): boolean {
+  const proof = result && typeof result === "object" && getInternalToolResultProvenance(result);
+  return Boolean(proof && callId && partialReadPolls.get(proof) === callId);
 }
 
 export function isShellCleanupCertain(
