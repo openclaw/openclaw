@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.ts";
 import type { ControlUiReadiness } from "../app/control-ui-readiness.ts";
+import { newChatPage } from "../e2e/chat-flow.test-support.ts";
 import { captureSidebarUiProof } from "../e2e/sidebar-customization.test-support.ts";
 import { createControlUiE2eArtifactDir } from "./control-ui-e2e-artifacts.ts";
 import {
@@ -14,7 +15,6 @@ import {
   recordControlUiE2eFailureFacts,
   rethrowWithControlUiE2eFailureFacts,
 } from "./control-ui-e2e-diagnostics.ts";
-import { installControlUiE2eRendererStallProbe } from "./control-ui-e2e-renderer-stall.ts";
 import {
   captureControlUiE2eFailureDiagnostics,
   installControlUiRpcDiagnostics,
@@ -257,7 +257,13 @@ describe("shared proof capture", () => {
           newCDPSession: async () => session,
         }),
       });
-      await installControlUiE2eRendererStallProbe(page);
+      await newChatPage(
+        {
+          newBrowserContext: async () =>
+            Object.assign(page.context(), { newPage: async () => page }),
+        },
+        {},
+      );
       const capture = captureControlUiE2eFailureDiagnostics(page, {
         error: new Error("click timed out"),
         label: "comment pin",

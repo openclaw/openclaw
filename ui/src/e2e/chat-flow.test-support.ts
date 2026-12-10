@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { Locator, Page } from "playwright";
 import { expect } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
+import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-ui-e2e-renderer-stall.ts";
 import { installMockGateway, type MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
@@ -25,10 +26,12 @@ export const captureUiProofEnabled = process.env.OPENCLAW_CAPTURE_UI_PROOF === "
 
 // These suites track contexts and close them in their existing afterEach hook.
 export async function newChatPage(
-  suite: ReturnType<typeof createControlUiE2eSuite>,
+  suite: Pick<ReturnType<typeof createControlUiE2eSuite>, "newBrowserContext">,
   options = createControlUiE2eContextOptions(),
 ): Promise<Page> {
-  return (await suite.newBrowserContext(options)).newPage();
+  const page = await (await suite.newBrowserContext(options)).newPage();
+  await installControlUiE2eRendererStallProbe(page);
+  return page;
 }
 
 export function textContent(text: string) {
