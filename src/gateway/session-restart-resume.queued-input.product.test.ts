@@ -30,10 +30,14 @@ it(
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond() {
+        async respond(body) {
+          if (body.includes("Generate a concise session title")) {
+            return "Queued message";
+          }
           if (restarted) {
             return answer;
           }
+          expect(body).toContain("OWNER_RUNNING");
           reached.resolve();
           return undefined; // Keep the first turn live until the Gateway stops it.
         },
