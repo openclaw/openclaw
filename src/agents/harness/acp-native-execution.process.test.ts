@@ -117,11 +117,12 @@ async function peerStates(directory: string): Promise<PeerState[]> {
 }
 
 it.each([
-  ["opencode", "OpenCode", { tools: { profile: "messaging" } }],
-  ["grok-build", "Grok Build", { tools: { profile: "coding" } }],
+  ["opencode", "OpenCode", "ls", { tools: { profile: "messaging" } }],
+  ["grok-build", "Grok Build", "pdf", { tools: { profile: "coding" } }],
   [
     "qoder",
     "Qoder",
+    "automations",
     {
       tools: {
         profile: "messaging",
@@ -129,17 +130,15 @@ it.each([
       },
     },
   ],
-] satisfies Array<[string, string, OpenClawConfig]>)(
+] satisfies Array<[string, string, string, OpenClawConfig]>)(
   "rejects %s's restricted native capabilities before effects",
-  async (agent, label, config) => {
+  async (agent, label, tool, config) => {
     await withNativeAttempt(
       async ({ native, attempt }) => {
         const run = runAgentHarnessAttempt(attempt.input);
+        const text = `${label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime or allow \`${tool}\`.`;
         await expect(run).rejects.toBeInstanceOf(AgentHarnessPreflightError);
-        await expect(run).rejects.toMatchObject({
-          message: expect.stringContaining("cannot enforce this conversation's tool policy"),
-          userMessage: `${label} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`,
-        });
+        await expect(run).rejects.toMatchObject({ message: text, userMessage: text });
         expect(await peerStates(native.peerDirectory)).toEqual([]);
         expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
       },
@@ -589,9 +588,7 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox
-              ? "requires a sandbox"
-              : "cannot enforce this conversation's tool policy",
+            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }
