@@ -243,7 +243,6 @@ describe("WorkboardView", () => {
     expect(empty.textContent).toContain("2 cards hidden by the current agent scope.");
     requireButton(empty, "Show all agents").click();
     expect(onClearAgentScope).toHaveBeenCalledOnce();
-    // With the scope cleared the same cards render normally and the hint is gone.
     renderView({ scopeAgentId: null });
     expect(container.querySelector(".workboard-empty-state")).toBeNull();
     expect(container.querySelector(".workboard-board")?.textContent).toContain("Main card");
@@ -260,8 +259,34 @@ describe("WorkboardView", () => {
       createWorkboardCard({ id: "main-card", title: "Main card", agentId: "main" }),
       createWorkboardCard({ id: "writer-card", title: "Writer card", agentId: "writer" }),
     ];
-    // The search excludes the writer card; only the scope-hidden main card is counted.
     state.query = "main";
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
+  it("does not count out-of-scope cards excluded by other filters", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.statusFilter = new Set(["ready"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "todo-main-card",
+        title: "Todo main",
+        agentId: "main",
+        status: "todo",
+      }),
+      createWorkboardCard({
+        id: "ready-main-card",
+        title: "Ready main",
+        agentId: "main",
+        status: "ready",
+      }),
+    ];
     renderView();
     const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
     expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");

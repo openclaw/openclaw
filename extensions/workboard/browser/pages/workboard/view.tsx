@@ -169,27 +169,14 @@ export function WorkboardView(
       .filter((card) => matchesWorkboardArchiveFilter(current, card))
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
-    // Cards every other filter would keep but the agent scope hides. Surfaced in
-    // the empty state so "No cards match this view" does not read as missing data.
-    const hiddenByAgentScope = props.scopeAgentId
-      ? unfilteredCards.filter(
-          (card) =>
-            matchesWorkboardArchiveFilter(current, card) &&
-            matchesCardQuery(card, current.query) &&
-            matchesBoardFilter(card, current.boardFilter) &&
-            (props.showAgentFilter === false || matchesAgentFilter(card, current.agentFilter)) &&
-            !matchesAgentScope(
-              card,
-              props.agentsList?.defaultId ?? props.defaultAgentId,
-              props.scopeAgentId,
-            ),
-        ).length
-      : 0;
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const cardsForFilters = (
+      ignore?: "status" | "priority" | "attention",
+      base: WorkboardCard[] = scopedCards,
+    ) => {
       const sessions = props.sessions;
       const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
+      return base.filter((card) => {
         if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
           return false;
         }
@@ -212,6 +199,26 @@ export function WorkboardView(
       });
     };
     const filtered = cardsForFilters();
+    const hiddenByAgentScope = props.scopeAgentId
+      ? cardsForFilters(
+          undefined,
+          unfilteredCards
+            .filter((card) => matchesWorkboardArchiveFilter(current, card))
+            .filter((card) => matchesBoardFilter(card, current.boardFilter))
+            .filter(
+              (card) =>
+                props.showAgentFilter === false || matchesAgentFilter(card, current.agentFilter),
+            )
+            .filter((card) => matchesCardQuery(card, current.query)),
+        ).filter(
+          (card) =>
+            !matchesAgentScope(
+              card,
+              props.agentsList?.defaultId ?? props.defaultAgentId,
+              props.scopeAgentId,
+            ),
+        ).length
+      : 0;
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
     const visibleStatuses = current.statuses.filter(
@@ -687,7 +694,7 @@ export function WorkboardView(
                   {view().hiddenByAgentScope > 0 ? (
                     <span>
                       {t("workboard.emptyScopeHiddenHint", {
-                        count: view().hiddenByAgentScope,
+                        count: String(view().hiddenByAgentScope),
                       })}
                     </span>
                   ) : null}
