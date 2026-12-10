@@ -37,6 +37,7 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
+import { resolveConfiguredModelFallbacks } from "../model-selection-resolve.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
@@ -335,7 +336,7 @@ export function prepareAgentRuntimeAuth(
   }
   const store = params.authProfileStore;
   if (lockedProfileId) {
-    const eligibility = store
+    const { eligible, reasonCode } = store
       ? resolveAuthProfileEligibility({
           cfg: params.config,
           authAliasLookupParams: params,
@@ -344,11 +345,15 @@ export function prepareAgentRuntimeAuth(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
-    if (!eligibility.eligible) {
+      : { eligible: false, reasonCode: "profile_missing" };
+    if (!eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
-        params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
+        reasonCode === "profile_missing"
+          ? params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
+          : reasonCode !== "provider_mismatch" &&
+            reasonCode !== "mode_mismatch" &&
+            resolveConfiguredModelFallbacks({ cfg: params.config ?? {}, agentId: params.agentId })
+              .length > 0
       ) {
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,

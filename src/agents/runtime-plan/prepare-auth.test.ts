@@ -2,7 +2,10 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
-import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "../auth-profiles/oauth-refresh-marker.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
@@ -481,6 +484,41 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
       : /explicit auth order.*no usable profiles/iu,
   );
 });
+
+it.each(["failed refresh", "expired refresh grant"] as const)(
+  "classifies a locked %s for model fallback without changing the no-fallback error",
+  (failure) => {
+    const profileId = "xai:pinned";
+    const credential = oauth({ provider: "xai" });
+    const params = {
+      provider: "xai",
+      modelId: "grok-4",
+      ...userPin(profileId),
+      profiles: oneProfile(
+        profileId,
+        failure === "failed refresh"
+          ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+          : { ...credential, expires: 1, refreshExpiresAt: 1 },
+      ),
+      config: {
+        agents: {
+          defaults: { model: { fallbacks: ["anthropic/backup"] } },
+          list: [{ id: "solo", model: { fallbacks: [] } }],
+        },
+      },
+    };
+    expectAuthError({ ...params, agentId: "solo" }).toThrow(
+      `Auth profile "${profileId}" is not configured for xai.`,
+    );
+    expectAuthError(params).toThrow(
+      expect.objectContaining({
+        name: "FailoverError",
+        reason: "auth",
+        code: "selected_auth_profile_unavailable",
+      }),
+    );
+  },
+);
 
 it("keeps a pinned pending OAuth fence ahead of siblings", () => {
   const prepared = prepare({
