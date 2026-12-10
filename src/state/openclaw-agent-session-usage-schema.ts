@@ -56,11 +56,6 @@ export function decodeSessionNodeUsageFacts(
   return record as Record<string, unknown> & { sessionId: string; updatedAt: number };
 }
 
-// SAFETY: built from every field of SESSION_NODE_USAGE_FACT_FIELDS, so each field has its index.
-const FACT_INDEX = Object.fromEntries(
-  SESSION_NODE_USAGE_FACT_FIELDS.map((field, index) => [field, index]),
-) as Record<(typeof SESSION_NODE_USAGE_FACT_FIELDS)[number], number>;
-
 /**
  * Session rows' usage facts from `session_nodes_usage_creator` alone: the rows recording
  * history (`"history"`), or the rows whose current session is one of `sessionIds`.
@@ -68,8 +63,8 @@ const FACT_INDEX = Object.fromEntries(
 export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
   const where =
     sessionIds === "history"
-      ? sql`json_type(facts, ${`$[${FACT_INDEX.usageFamilySessionIds}]`}) = 'array'`
-      : sql`facts ->> ${`$[${FACT_INDEX.sessionId}]`} IN ${sqliteStringSet(sessionIds)}`;
+      ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
+      : sql`facts ->> ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId")}]`} IN ${sqliteStringSet(sessionIds)}`;
   /* kysely-allow-raw: the indexed facts expression is a schema constant. */
   return sql<{ session_key: string; facts: string | null }>`SELECT session_key, facts
     FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
