@@ -110,7 +110,7 @@ function transformAssistant<TApi extends Api>(
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
-  const content = blocks.flatMap((sourceBlock) => {
+  const content = blocks.flatMap((sourceBlock, index) => {
     const block =
       sourceBlock.type === "toolCall" && toolArgumentReplay === "normalized"
         ? boundToolCallArgumentsForReplay(sourceBlock)
@@ -131,10 +131,15 @@ function transformAssistant<TApi extends Api>(
       return sameModel ? block : { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
-      if (!sameModel) {
-        return { type: "text" as const, text: block.text };
-      }
-      return replayMode === "drop" ? withoutAnthropicProgressUpdateSignature(block) : block;
+      const replayed: TextContent = !sameModel
+        ? { type: "text", text: block.text }
+        : replayMode === "drop"
+          ? withoutAnthropicProgressUpdateSignature(block)
+          : block;
+      const next = blocks[index + 1];
+      const continued = next?.type === "text" && /\S/u.test(next.text);
+      const text = replayed.textSignature || continued ? replayed.text : replayed.text.trimEnd();
+      return text && text !== replayed.text ? Object.assign({}, replayed, { text }) : replayed;
     }
     // Pairing uses these IDs as shared keys, before model-specific normalization runs.
     const trimmedId = block.id.trim();
