@@ -14,6 +14,7 @@ import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.j
 import * as tailscale from "../infra/tailscale.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   ensureCanonicalUserProfileForEmail,
   mergeCanonicalUserProfiles,
@@ -1427,7 +1428,6 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
     assert(admitted?.pairedDeviceAccess);
     const generation = resolveSharedGatewaySessionGeneration(auth, cfg.gateway?.trustedProxies);
     const cookie = personalCookie(cfg, generation, profile.id, admitted.pairedDeviceAccess);
-    const marker = "startup override protected bytes";
     const registry = createGatewayTestRegistry();
     registry.httpRoutes.push({
       pluginId: "example",
@@ -1437,7 +1437,7 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
       auth: "gateway",
       gatewayRuntimeScopeSurface: "trusted-operator",
       handler: async (_req, res) => {
-        res.end(marker);
+        res.end(JSON.stringify(getPluginRuntimeGatewayRequestScope()?.client?.connect.scopes));
         return true;
       },
     });
@@ -1459,12 +1459,12 @@ it("uses the running Gateway auth override for personal plugin cookies", async (
           authorization: "Bearer " + deviceAuthTokenForWire(grant),
           headers,
         });
-        expect(bearer.getBody()).toBe(marker);
+        expect(JSON.parse(bearer.getBody())).toEqual(["operator.read"]);
         const saved = await sendRequest(server, {
           path: "/plugins/example",
           headers: { ...headers, cookie: String(cookie.headers.cookie) },
         });
-        expect(saved.getBody()).toBe(marker);
+        expect(JSON.parse(saved.getBody())).toEqual(["operator.read"]);
       },
     });
   });
@@ -1612,6 +1612,8 @@ it("rejects a personal credential after its canonical profile becomes an alias",
     assert(media);
     const savedReader = media.reader;
     media.release();
+    const catalog = await prepareUserProfileCatalog();
+    onTestFinished(() => catalog.release());
     const admittedMedia = await resolveAssistantMediaPolicy({ config: cfg, reader: savedReader });
     assert(admittedMedia);
     onTestFinished(() => admittedMedia.release());
