@@ -158,6 +158,7 @@ export function scheduleGatewayRequestStart(
         request.method === "update.status" ||
         request.method === "update.run");
     const independentRead =
+      (request.method === "health" && params?.probe !== true) ||
       request.method === "models.list" ||
       request.method === "chat.history" ||
       request.method === "board.get" ||

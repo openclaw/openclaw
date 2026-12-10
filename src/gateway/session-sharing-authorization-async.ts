@@ -321,6 +321,30 @@ export async function resolveSessionMutationAuthorizationAsync(
     return { error: null };
   }
   let params = { ...request, ...requestPreparation.params };
+  if (params.method === "sessions.describe") {
+    const projection = getSessionRowProjection(params.context);
+    if (!projection) {
+      return resolveSessionMutationAuthorization(params);
+    }
+    const targets = resolveDirectSessionTargets(params.method, params.requestParams);
+    return withReadySessionRows(
+      projection,
+      (cfg) =>
+        targets.flatMap((target) => {
+          const agent = resolveRequestedSessionAgentId(
+            cfg,
+            target.sessionKey,
+            target.agentId,
+            "read",
+          );
+          return agent.ok ? [{ key: target.sessionKey, agentId: agent.agentId }] : [];
+        }),
+      (sessionRowRead) => {
+        params.assertInvocationCurrent?.();
+        return resolveSessionMutationAuthorization({ ...params, sessionRowRead });
+      },
+    );
+  }
   const talk = resolveTalkSessionTargetInput(
     params.method,
     params.requestParams,
@@ -565,36 +589,13 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
       });
     }
-    const authorize = (
-      sessionRowRead: SessionMutationAuthorizationParams["sessionRowRead"] = params.sessionRowRead,
-    ) => {
-      params.assertInvocationCurrent?.();
-      return resolveSessionMutationAuthorization({
-        ...params,
-        preparedProfiles,
-        preparedTargets,
-        sessionRowRead,
-      });
-    };
-    const projection =
-      params.method === "sessions.describe" ? getSessionRowProjection(params.context) : undefined;
     phases.mark("sessionAuthority.policy");
-    const result = projection
-      ? await withReadySessionRows(
-          projection,
-          (currentCfg) =>
-            uniqueTargets.flatMap((target) => {
-              const agent = resolveRequestedSessionAgentId(
-                currentCfg,
-                target.sessionKey,
-                target.agentId,
-                "read",
-              );
-              return agent.ok ? [{ key: target.sessionKey, agentId: agent.agentId }] : [];
-            }),
-          authorize,
-        )
-      : authorize();
+    params.assertInvocationCurrent?.();
+    const result = resolveSessionMutationAuthorization({
+      ...params,
+      preparedProfiles,
+      preparedTargets,
+    });
     if (!result.authorization) {
       release();
       return result;
