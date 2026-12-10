@@ -12,6 +12,7 @@ import {
   buildEmbeddedForegroundPromptContext,
   clearActiveEmbeddedRun,
   emitAgentEvent,
+  execPolicy,
   formatErrorMessage,
   resolveBootstrapContextForRun,
   resolveAgentDir,
@@ -51,6 +52,13 @@ export async function runAcpHarnessAttempt(params: {
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
+  const access = execPolicy.resolveExecModePolicy({
+    mode: input.execOverrides?.mode,
+    security: input.execOverrides?.security ?? "full",
+    ask: input.execOverrides?.ask ?? "off",
+  });
+  const fullAccess =
+    input.permissionMode === "full" && access.security === "full" && access.ask === "off";
   const hookContext = {
     runId: input.runId,
     config: input.config,
@@ -343,7 +351,7 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
-    const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
+    const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
         const approvalSignal = AbortSignal.any([signal, context.signal]);
@@ -385,6 +393,9 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "cancel" };
       }
     };
+    const onPermissionRequest: AcpPermissionHandler = fullAccess
+      ? async () => ({ outcome: "allow_once" })
+      : requestApproval;
     const requestId = `${admission.entryId}:acp:${randomUUID()}`;
     const assistantItemId = `${requestId}:acp:assistant`;
     const publishText = async (next: string) => {

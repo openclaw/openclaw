@@ -487,3 +487,56 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(lateText).toEqual([]);
   });
 });
+
+describe("runAcpHarnessAttempt native permission requests", () => {
+  const permissionRequest = {
+    sessionId: "native-session-1",
+    inferredKind: "edit",
+    raw: {
+      sessionId: "native-session-1",
+      toolCall: { toolCallId: "tool-1", title: "Write notes.md" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "reject", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
+
+  async function answerPermission(overrides: Record<string, unknown>) {
+    const input = makeInput(overrides);
+    const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
+    const waitForApproval = vi.fn(async () => ({
+      decision: "allow-once" as const,
+      terminalReason: "user" as const,
+    }));
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval, waitForApproval };
+    let decision: unknown;
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        decision = await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    await runAttempt(input);
+    return { decision, requestApproval };
+  }
+
+  it("allows native tool requests without an approval prompt under Full access", async () => {
+    const { decision, requestApproval } = await answerPermission({ permissionMode: "full" });
+    expect(decision).toEqual({ outcome: "allow_once" });
+    expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the default permissions", {}],
+    ["Full access tightened to ask", { permissionMode: "full", execOverrides: { ask: "always" } }],
+  ])("asks for approval under %s", async (_label, overrides) => {
+    const { decision, requestApproval } = await answerPermission(overrides);
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(decision).toEqual({ outcome: "allow_once" });
+  });
+});
