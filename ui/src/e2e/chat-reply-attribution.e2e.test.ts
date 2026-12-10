@@ -77,6 +77,39 @@ const replyButton = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
 
 suite.define(() => {
+  it("keeps a Talk parent label after reloading without opening a transcript target", async () => {
+    const messages = sequence([
+      message("41", "user", "Should we use the blue cover?", self),
+      message("42", "user", "Yes, use the blue one.", {
+        ...peer,
+        externalReply: { channelLabel: "Nextcloud", messageId: "41" },
+      }),
+    ]);
+    await suite.withPage(
+      { viewport: { width: 1000, height: 720 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await preparePage(page, sessionKey, messages, "light", true);
+        const reply = page.locator('.chat-bubble[data-entry-id="42"]');
+        await reply.getByText("Yes, use the blue one.").waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page
+            .locator(".chat-thread")
+            .first()
+            .screenshot({ path: path.join(suite.artifactDir, "talk-reply.png") });
+        }
+        const line = page
+          .locator(".chat-group.user")
+          .filter({ has: reply })
+          .locator(".chat-reply-attribution");
+        expect(await line.count()).toBe(1);
+        expect(await line.textContent()).toContain("Reply to Nextcloud message #41");
+        expect(await line.locator("a, button").count()).toBe(0);
+        await page.reload();
+        await line.getByText("Reply to Nextcloud message #41", { exact: true }).waitFor();
+      },
+    );
+  });
+
   it("reclaims avatar space only in the Home sidebar transcript", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
