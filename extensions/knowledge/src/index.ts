@@ -38,7 +38,6 @@ function prepareMemoryImportInput(input: unknown) {
         item.occurred_at !== undefined &&
         typeof item.occurred_at !== "string"
       ) {
-        // Omitting a saved row’s occurrence selects its creation time. An invalid value is undated.
         items ??= [...result.items];
         items[index] = { ...item, occurred_at: "" };
       }
