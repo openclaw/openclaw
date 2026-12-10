@@ -648,7 +648,6 @@ export function createWebFetchTool(options?: {
             }
             throwIfFetchAborted(signal);
             if (accept) {
-              // Decide before building the payload so a rejected result is never spilled to disk.
               const providerText = isRecord(rawPayload) ? rawPayload.text : undefined;
               if (!accept(typeof providerText === "string" ? providerText : "")) {
                 return null;
@@ -837,14 +836,8 @@ export function createWebFetchTool(options?: {
               } else {
                 const thinReason = detectThinHtmlContent({ html: body, text: extracted.text });
                 if (thinReason) {
-                  // A JavaScript page can extract to a few words ("Loading…") and still pass as
-                  // a success, so treat thin text as a soft failure and let the provider try.
-                  // Its result replaces ours only when it has more text and is not itself a
-                  // placeholder; otherwise the direct result stands.
                   const extractedChars = extracted.text.trim().length;
                   let payload: Record<string, unknown> | null = null;
-                  // Operator headers shaped the page we already have and never reach a
-                  // provider, so its copy could be a different page (a sign-in wall, say).
                   if (!headers) {
                     try {
                       payload = await fetchProviderPayload(

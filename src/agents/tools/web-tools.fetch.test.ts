@@ -417,6 +417,11 @@ describe("web_fetch extraction fallbacks", () => {
         "<html><body><p>Short note.</p></body></html>",
         "Short note.",
       ],
+      [
+        "a short help page that mentions JavaScript",
+        "<html><body><p>To use the dashboard, enable JavaScript in your browser. Then reload the dashboard.</p></body></html>",
+        "To use the dashboard, enable JavaScript in your browser. Then reload the dashboard.",
+      ],
     ])("does not call the provider for %s", async (label, html, text) => {
       installResponse(html, "text/html");
       mockReadability(text);

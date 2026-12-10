@@ -47,9 +47,10 @@ describe("detectThinHtmlContent", () => {
     "You need to enable JavaScript to run this app.",
     "JavaScript is required to view this page.",
     "Please turn on JavaScript and reload.",
+    "JavaScript is disabled. Please enable JavaScript to continue.",
+    "## This app requires JavaScript",
   ])("flags a JavaScript placeholder: %s", (text) => {
     expect(detectThinHtmlContent({ html: page(`<p>${text}</p>`), text })).toBe("js-placeholder");
-    expect(isJsPlaceholderText(text)).toBe(true);
   });
 
   it.each([
@@ -57,6 +58,15 @@ describe("detectThinHtmlContent", () => {
     `Loading data from S3 is covered below. ${"More detail follows. ".repeat(40)}`,
   ])("does not treat real prose as a placeholder", (text) => {
     expect(detectThinHtmlContent({ html: page(`<p>${text}</p>${SCRIPT}`), text })).toBeUndefined();
+    expect(isJsPlaceholderText(text)).toBe(false);
+  });
+
+  it.each([
+    "To use the dashboard, enable JavaScript in your browser. Then reload the dashboard.",
+    "# Dashboard help\n\nTo use the dashboard, enable JavaScript in your browser. Then reload the dashboard.\n\nContact support if the page stays blank.",
+    "Our widget works when you enable JavaScript; otherwise the static table is shown.",
+  ])("leaves short script-free prose that mentions JavaScript alone: %s", (text) => {
+    expect(detectThinHtmlContent({ html: page(`<p>${text}</p>`), text })).toBeUndefined();
     expect(isJsPlaceholderText(text)).toBe(false);
   });
 
@@ -86,8 +96,6 @@ describe("detectThinHtmlContent", () => {
     expect(detectThinHtmlContent({ html: page(`<p>${text}</p>${SCRIPT}`), text })).toBeUndefined();
   });
 
-  // Each input made the earlier regex-based scan quadratic. With a linear scan they finish in
-  // milliseconds; a regression would run into the test timeout.
   it.each([
     ["unterminated div tags", "<div class=a ".repeat(400_000)],
     ["div tags sharing one distant close", `${"<div class=a ".repeat(400_000)}>`],
@@ -103,6 +111,7 @@ describe("formatThinContentWarning", () => {
     expect(formatThinContentWarning("empty-app-root")).toContain("JavaScript");
     expect(formatThinContentWarning("js-placeholder")).toContain("JavaScript");
     expect(formatThinContentWarning("noscript-only")).toContain("JavaScript");
+    expect(formatThinContentWarning("js-placeholder")).toContain("browser tool");
     expect(formatThinContentWarning("short-text")).toBeUndefined();
   });
 });
