@@ -238,6 +238,7 @@ try {
         $scheduler.Connect()
         $folder = $scheduler.GetFolder('\')
         $originalTaskXml = [string]$task.Xml
+        $originalLauncherBytes = [IO.File]::ReadAllBytes($launcher)
         $definition = $task.Definition
         $extra = $definition.Actions.Create(0)
         $extra.Path = $env:ComSpec
@@ -281,6 +282,27 @@ echo diagnostic-private-canary
         Assert 'malformed.repairRefused' ($malformedRepair -eq 1 -and $malformedRepairOutput -match 'Gateway service inspection is unavailable; automatic service restart was skipped' -and $malformedRepairOutput -match 'Doctor could not enter maintenance') 'Forced repair reaches and retains the strict inspection refusal'
         Assert 'malformed.repairTaskUnchanged' (([string](NativeTask).Xml) -ceq $malformedXml) 'Forced repair does not replace a task with an uninspectable launcher'
         Assert 'malformed.repairLauncherUnchanged' ((Hash $launcher) -ceq $malformedHash) 'Forced repair does not replace the uninspectable launcher'
+
+        [IO.File]::WriteAllBytes($launcher,$originalLauncherBytes)
+        if ((Hash $launcher) -cne $beforeHash) { throw 'Authored launcher was not restored for the successful-inspection contrast' }
+        $authoredHeap = [regex]::Match([IO.File]::ReadAllText($launcher),'--max-old-space-size=([0-9]+)').Groups[1].Value
+        if (-not $authoredHeap -or $authoredHeap -eq '1024') { throw 'Authored heap does not provide the required native contrast' }
+        $definition = (NativeTask).Definition
+        $action = $definition.Actions.Item(1)
+        $action.Path = $nodeExe
+        $action.Arguments = '--max-old-space-size=1024 "{0}" --profile "{1}" gateway --port {2}' -f (Join-Path $oldPackage 'dist\index.js'),$profile,$port
+        $null = $folder.RegisterTaskDefinition($taskName,$definition,4,$definition.Principal.UserId,$null,2)
+        $directXml = [string](NativeTask).Xml
+        $directStatus = Status 'direct-status' $oldPackage
+        if (-not $directStatus.service.command -or $directStatus.service.command.programArguments -notcontains '--max-old-space-size=1024') { throw 'The loaded direct command was not successfully inspected' }
+        $directCode = Invoke-ProofCli 'doctor-authored-diagnostic' $oldPackage @('doctor','--non-interactive') 360
+        $directOutput = [IO.File]::ReadAllText((Join-Path $root 'doctor-authored-diagnostic.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-authored-diagnostic.stderr.txt'))
+        Assert 'authored.heapReported' ($directCode -eq 0 -and $directOutput -match ('service (NODE_OPTIONS|argv):[^
+]*--max-old-space-size=' + $authoredHeap)) "Authored heap=$authoredHeap remains the diagnostic source"
+        Assert 'authored.loadedHeapNotReported' ($directOutput -notmatch 'service (NODE_OPTIONS|argv):[^
+]*--max-old-space-size=1024') 'Loaded ownership data does not replace authored heap diagnostics'
+        Assert 'authored.taskUnchanged' (([string](NativeTask).Xml) -ceq $directXml) 'Ordinary diagnostic does not rewrite the registered override'
+        Assert 'authored.launcherUnchanged' ((Hash $launcher) -ceq $beforeHash) 'Ordinary diagnostic retains authored bytes'
     } else {
     Step "PRODUCT-CASE-BEGIN expectedBuild=$expectedBuild"
     $doctorCode = Invoke-ProofCli 'doctor' $newPackage @('doctor','--fix','--non-interactive') 360 -observe

@@ -457,7 +457,7 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "Native root-refresh proof failed with exit $($process.ExitCode); inspect captured stdout/stderr" }
             $result = Get-Content (Join-Path $runtime 'guest-result.json') -Raw | ConvertFrom-Json
             $assertions = @($result.assertions.PSObject.Properties)
-            $expectedAssertions = if ($diagnosticOnly) { 14 } else { 8 }
+            $expectedAssertions = if ($diagnosticOnly) { 18 } else { 8 }
             if ($result.exit -ne 0 -or $result.head -cne $inputRecord.head -or $result.tree -cne $inputRecord.binding.sourceTree -or $assertions.Count -ne $expectedAssertions -or @($assertions | Where-Object { $_.Value.passed -ne $true }).Count -ne 0) { throw 'Eight exact-head outcomes not established' }
             $clean = $result.cleanup
             if ($clean.taskPresent -or $clean.processCount -ne 0 -or $clean.listenerCount -ne 0 -or $clean.profilePresent -or $clean.buildProfilePresent -or -not $clean.pathRestored -or -not $clean.tempUnchanged) { throw 'Native root-refresh cleanup incomplete' }
