@@ -194,8 +194,8 @@ export async function settleAgentFallbackCycle(params: {
     }
     emitSettledLifecycleError(
       terminalError,
-      userFacingErrorPayload && terminalOutcome.status !== "timeout"
-        ? { errorNotice: userFacingErrorPayload, ...deferredTerminal.metadata }
+      embeddedError?.notice
+        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
         : deferredTerminal.metadata,
     );
     turn.replyOperation?.fail("run_failed", terminalError);

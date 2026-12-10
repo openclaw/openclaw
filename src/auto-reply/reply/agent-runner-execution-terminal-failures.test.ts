@@ -147,15 +147,20 @@ it.each([
   },
 );
 
-it("records a started harness failure's reply text in chat history", async () => {
+it("records a started harness failure's own explanation in chat history", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     await seed();
     const notice = "Fixture ACP could not complete this turn because permission was not granted.";
     state.runWithModelFallbackMock.mockResolvedValueOnce({
       result: {
-        payloads: [{ text: notice, isError: true }],
-        meta: { error: { kind: "retry_limit", message: "internal harness detail" } },
+        payloads: [
+          {
+            text: `${notice} Note: some tool actions may have already been executed.`,
+            isError: true,
+          },
+        ],
+        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
       },
       provider: "acp-fixture",
       model: "fixture-model",
