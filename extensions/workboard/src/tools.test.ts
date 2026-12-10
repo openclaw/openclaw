@@ -317,11 +317,20 @@ describe("workboard tools", () => {
   );
 
   it.each([
-    ["matching share", "session-shared", true],
-    ["replacement transcript", "replacement-incarnation", false],
+    ["matching share", "session-shared", "session-shared", false, true],
+    ["replacement transcript", "replacement-incarnation", "session-shared", false, false],
+    ["async matching share", "session-shared", undefined, "session-shared", true],
+    ["async declined share", "session-shared", "session-shared", undefined, false],
+    [
+      "async replacement transcript",
+      "replacement-incarnation",
+      "replacement-incarnation",
+      "session-shared",
+      false,
+    ],
   ] as const)(
     "binds registered board reads and moves to the %s",
-    async (_name, sessionId, allowed) => {
+    async (_name, sessionId, syncGrant, asyncGrant, allowed) => {
       const store = createWorkboardSqliteTestStore();
       const requester = "agent:main:requester";
       const target = "agent:main:shared";
@@ -336,10 +345,20 @@ describe("workboard tools", () => {
       await store.upsertBoard({ id: "sessions", kind: "sessions" });
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
-      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider((request) =>
-        request.requesterSessionKey === requester && request.targetSessionKey === target
-          ? { expectedSessionId: "session-shared" }
-          : undefined,
+      const grant = (
+        request: { requesterSessionKey: string; targetSessionKey: string },
+        grantSessionId: string | undefined,
+      ) =>
+        grantSessionId &&
+        request.requesterSessionKey === requester &&
+        request.targetSessionKey === target
+          ? { expectedSessionId: grantSessionId }
+          : undefined;
+      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider(
+        (request) => grant(request, syncGrant),
+        asyncGrant === false
+          ? undefined
+          : { resolveAsync: async (request) => grant(request, asyncGrant) },
       );
       try {
         const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
@@ -380,14 +399,17 @@ describe("workboard tools", () => {
   );
 
   it.each([
-    ["restricted", "session-shared", false, false, false],
-    ["matching share", "session-shared", true, false, true],
-    ["replacement transcript", "replacement", true, false, false],
-    ["unrestricted", "session-shared", false, false, true],
-    ["unavailable", "session-shared", true, true, false],
+    ["restricted", "session-shared", false, false, false, false],
+    ["matching share", "session-shared", true, false, true, false],
+    ["replacement transcript", "replacement", true, false, false, false],
+    ["unrestricted", "session-shared", false, false, true, false],
+    ["unavailable", "session-shared", true, true, false, false],
+    ["async matching share", "session-shared", false, false, true, "session-shared"],
+    ["async declined share", "session-shared", true, false, false, undefined],
+    ["async replacement transcript", "replacement", true, false, false, "session-shared"],
   ] as const)(
     "filters saved board references in agent-facing results (%s)",
-    async (mode, sessionId, shared, unavailable, allowed) => {
+    async (mode, sessionId, shared, unavailable, allowed, asyncGrant) => {
       const store = createWorkboardSqliteTestStore();
       const own = facts("requester", { lastActivityAt: Date.now() });
       const target = facts("shared", { sessionId, lastActivityAt: Date.now() });
@@ -417,10 +439,20 @@ describe("workboard tools", () => {
       await store.updateSessionsBoard("sessions", { scope });
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
-      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider((request) =>
-        shared && request.requesterSessionKey === own.key && request.targetSessionKey === target.key
-          ? { expectedSessionId: "session-shared" }
-          : undefined,
+      const grant = (
+        request: { requesterSessionKey: string; targetSessionKey: string },
+        grantSessionId: string | undefined,
+      ) =>
+        grantSessionId &&
+        request.requesterSessionKey === own.key &&
+        request.targetSessionKey === target.key
+          ? { expectedSessionId: grantSessionId }
+          : undefined;
+      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider(
+        (request) => grant(request, shared ? "session-shared" : undefined),
+        asyncGrant === false
+          ? undefined
+          : { resolveAsync: async (request) => grant(request, asyncGrant) },
       );
       try {
         const context = {

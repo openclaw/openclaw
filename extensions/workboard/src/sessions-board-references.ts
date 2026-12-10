@@ -9,7 +9,20 @@ export type SessionReferenceGateway = Pick<
   "withSessionFacts"
 >;
 type Board = { sessions?: WorkboardSessionsBoardSpec };
-export type SessionReferenceReader = (row: WorkboardSessionFacts) => boolean;
+export type SessionReferenceReader = (row: WorkboardSessionFacts) => boolean | Promise<boolean>;
+
+export async function filterReadableSessionFacts(
+  sessions: readonly WorkboardSessionFacts[],
+  canRead: SessionReferenceReader,
+): Promise<WorkboardSessionFacts[]> {
+  const readable: WorkboardSessionFacts[] = [];
+  for (const row of sessions) {
+    if (await canRead(row)) {
+      readable.push(row);
+    }
+  }
+  return readable;
+}
 
 export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
 export type SessionReferenceEdits = {
@@ -38,12 +51,11 @@ async function readableSessionReferences(
         includeGlobal: true,
         includeUnknown: true,
       },
-      async ({ sessions }) =>
-        new Set(
-          sessions
-            .filter((row) => !row.unavailable && (!canRead || canRead(row)))
-            .map(({ key }) => key),
-        ),
+      async ({ sessions }) => {
+        const available = sessions.filter((row) => !row.unavailable);
+        const readable = canRead ? await filterReadableSessionFacts(available, canRead) : available;
+        return new Set(readable.map(({ key }) => key));
+      },
     );
   } catch {
     // Boards are still usable without session facts, but raw references are not a fallback.

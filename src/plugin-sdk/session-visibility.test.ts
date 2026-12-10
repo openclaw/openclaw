@@ -72,6 +72,12 @@ describe("scoped session access providers", () => {
       await expect(resolveScopedAsync(scopedRequest)).resolves.toEqual(
         grantFor(`async-${incarnation}`),
       );
+      await expect(
+        guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: `async-${incarnation}` }),
+      ).resolves.toEqual({ allowed: true });
+      await expect(
+        guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: incarnation }),
+      ).resolves.toEqual(denied("Session is outside the granted transcript scope."));
     }
   });
 
@@ -83,10 +89,16 @@ describe("scoped session access providers", () => {
       expectedSessionId: "shared-incarnation",
     });
     expect(
-      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "shared-incarnation" }),
+      await guard.checkRow({
+        key: scopedRequest.targetSessionKey,
+        sessionId: "shared-incarnation",
+      }),
     ).toEqual({ allowed: true });
     expect(
-      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "replacement-incarnation" }),
+      await guard.checkRow({
+        key: scopedRequest.targetSessionKey,
+        sessionId: "replacement-incarnation",
+      }),
     ).toEqual(denied("Session is outside the granted transcript scope."));
   });
 
@@ -99,20 +111,29 @@ describe("scoped session access providers", () => {
       visibility: "agent",
     });
     expect(
-      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "first-incarnation" }),
+      await guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "first-incarnation" }),
     ).toEqual({ allowed: true });
     expect(
-      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "second-incarnation" }),
+      await guard.checkRow({
+        key: scopedRequest.targetSessionKey,
+        sessionId: "second-incarnation",
+      }),
     ).toEqual(denied("Session is outside the granted transcript scope."));
   });
 
   it("preserves ordinary, list, and incognito decisions for row reads", async () => {
     const guard = await createSessionVisibilityGuard({ ...defaults, ...scopedRequest });
     expect(
-      guard.checkRow({ key: scopedRequest.requesterSessionKey, sessionId: "own-incarnation" }),
+      await guard.checkRow({
+        key: scopedRequest.requesterSessionKey,
+        sessionId: "own-incarnation",
+      }),
     ).toEqual({ allowed: true });
     expect(
-      guard.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "private-incarnation" }),
+      await guard.checkRow({
+        key: scopedRequest.targetSessionKey,
+        sessionId: "private-incarnation",
+      }),
     ).toEqual(guard.check(scopedRequest.targetSessionKey));
     registerProvider(() => grantFor("shared-incarnation"));
     const listing = await createSessionVisibilityGuard({
@@ -121,11 +142,14 @@ describe("scoped session access providers", () => {
       action: "list",
     });
     expect(
-      listing.checkRow({ key: scopedRequest.targetSessionKey, sessionId: "shared-incarnation" }),
+      await listing.checkRow({
+        key: scopedRequest.targetSessionKey,
+        sessionId: "shared-incarnation",
+      }),
     ).toEqual(listing.check(scopedRequest.targetSessionKey));
     expect(listing.check(scopedRequest.targetSessionKey).allowed).toBe(false);
     const hidden = "agent:main:dashboard:incognito-private";
-    expect(guard.checkRow({ key: hidden, sessionId: "shared-incarnation" })).toEqual(
+    expect(await guard.checkRow({ key: hidden, sessionId: "shared-incarnation" })).toEqual(
       denied(`Session not visible from session tools: ${hidden}`),
     );
   });

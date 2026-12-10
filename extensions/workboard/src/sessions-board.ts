@@ -13,11 +13,13 @@ import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 import {
+  filterReadableSessionFacts,
   presentWorkboardBoard,
   requireReadableSessionReferences,
   SESSION_REFERENCE_FIELDS,
   sessionReferenceKeys,
   type SessionReferenceEdits,
+  type SessionReferenceReader,
 } from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
 
@@ -62,7 +64,7 @@ type SessionsBoardServiceParams = {
 };
 type CallerAuthority = {
   assertCurrent: () => void;
-  canRead?: (row: WorkboardSessionFacts) => boolean;
+  canRead?: SessionReferenceReader;
 };
 type Operations = {
   read: (
@@ -399,7 +401,10 @@ function createOwner(
     return params.gateway.withSessionFacts(sessionSelection(board, view), async (selected) => {
       assertReadCurrent();
       const source = caller?.canRead
-        ? { ...selected, sessions: selected.sessions.filter(caller.canRead) }
+        ? {
+            ...selected,
+            sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead),
+          }
         : selected;
       scheduleRetryWake(source.retryAt);
       const key = JSON.stringify([id, view, source.scope ?? source.revision]);

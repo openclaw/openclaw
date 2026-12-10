@@ -12,11 +12,11 @@ import {
 /** Message previews follow the existing session-history policy for this invocation. */
 export async function resolveSessionsBoardToolReader(
   context: OpenClawPluginToolContext,
-): Promise<(row: WorkboardSessionFacts) => boolean> {
+): Promise<(row: WorkboardSessionFacts) => Promise<boolean>> {
   const config = context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config;
   const requesterSessionKey = context.sessionKey?.trim();
   if (!config || !requesterSessionKey) {
-    return () => false;
+    return async () => false;
   }
   const requesterAgentId = resolveSessionAgentIdStrict({
     config,
@@ -41,12 +41,12 @@ export async function resolveSessionsBoardToolReader(
     visibility: resolveEffectiveSessionToolsVisibility({ cfg: config, sandboxed }),
     a2aPolicy: createAgentToAgentPolicy(config),
   });
-  return (row) => {
+  return async (row) => {
     // Bare keys are local to their physical agent store.
     const key =
       row.agentId !== requesterAgentId && !parseAgentSessionKey(row.key)
         ? `agent:${row.agentId}:${row.key}`
         : row.key;
-    return guard.checkRow({ key, sessionId: row.sessionId }).allowed;
+    return (await guard.checkRow({ key, sessionId: row.sessionId })).allowed;
   };
 }

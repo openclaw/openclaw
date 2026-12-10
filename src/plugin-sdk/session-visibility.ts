@@ -261,25 +261,18 @@ function createSessionVisibilityCheckerWithResult(
   params: SessionVisibilityCheckerParams & {
     spawnedKeys: Result<Set<string>, SessionOwnershipLookupFailure> | null;
   },
-): { check: (targetSessionKey: string) => SessionAccessResult } {
+): {
+  check: (targetSessionKey: string) => SessionAccessResult;
+  checkVisibility: (targetSessionKey: string) => SessionAccessResult;
+} {
   const spawnedKeys = params.spawnedKeys;
   let lookupFailureLogged = false;
   const decisionChecker = createSessionVisibilityDecisionChecker(params);
 
-  const check = (targetSessionKey: string): SessionAccessResult => {
+  const checkVisibility = (targetSessionKey: string): SessionAccessResult => {
     const incognitoDenial = resolveIncognitoSessionAccessDecision(targetSessionKey);
     if (incognitoDenial) {
       return toSessionAccessResult(incognitoDenial, params.action, targetSessionKey);
-    }
-    if (params.action !== "list") {
-      const scoped = resolveScopedSessionAccess({
-        action: params.action,
-        requesterSessionKey: params.requesterSessionKey,
-        targetSessionKey,
-      });
-      if (scoped) {
-        return { allowed: true, expectedSessionId: scoped.expectedSessionId };
-      }
     }
     const spawnedKeySet = spawnedKeys?.ok ? spawnedKeys.value : undefined;
     const isSpawnedSession = spawnedKeySet?.has(targetSessionKey) === true;
@@ -318,17 +311,31 @@ function createSessionVisibilityCheckerWithResult(
     return toSessionAccessResult(result, params.action, targetSessionKey);
   };
 
-  return { check };
+  const check = (targetSessionKey: string): SessionAccessResult => {
+    if (params.action !== "list") {
+      const scoped = resolveScopedSessionAccess({
+        action: params.action,
+        requesterSessionKey: params.requesterSessionKey,
+        targetSessionKey,
+      });
+      if (scoped) {
+        return { allowed: true, expectedSessionId: scoped.expectedSessionId };
+      }
+    }
+    return checkVisibility(targetSessionKey);
+  };
+  return { check, checkVisibility };
 }
 
 /** Create a direct session-key visibility checker for one requester/action pair. */
 function createSessionVisibilityCheckerImpl(
   params: SessionVisibilityCheckerParams & { spawnedKeys: Set<string> | null },
 ): { check: (targetSessionKey: string) => SessionAccessResult } {
-  return createSessionVisibilityCheckerWithResult({
+  const { check } = createSessionVisibilityCheckerWithResult({
     ...params,
     spawnedKeys: params.spawnedKeys ? { ok: true, value: params.spawnedKeys } : null,
   });
+  return { check };
 }
 
 /** Direct-key visibility checker plus registration for narrow host-owned grants. */
@@ -354,7 +361,7 @@ export async function createSessionVisibilityGuard(
 ): Promise<{
   check: (targetSessionKey: string) => SessionAccessResult;
   /** Resolve scoped transcript grants against a row already selected by its reader. */
-  checkRow: (row: { key: string; sessionId: string }) => SessionAccessResult;
+  checkRow: (row: { key: string; sessionId: string }) => Promise<SessionAccessResult>;
 }> {
   // Listing already has row ownership metadata; direct key actions still need
   // this lookup until every caller can pass a normalized session row.
@@ -368,8 +375,19 @@ export async function createSessionVisibilityGuard(
   const checker = createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
   return {
     check: checker.check,
-    checkRow: (row) => {
-      const access = checker.check(row.key);
+    checkRow: async (row) => {
+      const scoped =
+        params.action !== "list"
+          ? await resolveScopedSessionAccessAsync({
+              action: params.action,
+              requesterSessionKey: params.requesterSessionKey,
+              targetSessionKey: row.key,
+            })
+          : undefined;
+      // A declined async decision must not fall back to its synchronous companion.
+      const access: SessionAccessResult = scoped
+        ? { allowed: true, ...scoped }
+        : checker.checkVisibility(row.key);
       if (!access.allowed) {
         return access;
       }

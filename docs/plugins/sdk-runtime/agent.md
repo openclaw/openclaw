@@ -90,9 +90,10 @@ Use `createSessionVisibilityGuard` from
 agent. Build the guard with the admitted requester and the existing session
 visibility and agent-to-agent policy helpers.
 
-For rows already selected by a trusted session reader, call
+For rows already selected by a trusted session reader, await
 `guard.checkRow({ key: row.key, sessionId: row.sessionId })` and inspect
-`allowed`. The session-store owner matches any explicit scoped share to that
+`allowed`. The guard resolves asynchronous scoped providers before the
+session-store owner matches any explicit scoped share to that
 row's transcript. A share does not authorize a replacement transcript with the
 same session key. Filter denied rows before creating previews or caching a
 projection shared with other callers.
