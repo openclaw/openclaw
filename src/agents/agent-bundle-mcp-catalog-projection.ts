@@ -214,21 +214,17 @@ function formatHiddenToolSuggestions(
   safeServerName: string,
   names: readonly string[],
 ): string {
-  // Bound the work like read-miss suggestions; SEP-986 says MCP tool names should be <= 128 chars.
-  // Entries may be probe aliases, so allow the `<server>__` prefix on top.
   if (entry.length > MCP_TOOL_NAME_MAX_CHARS + safeServerName.length + 2) {
     return "; suggestions skipped because the entry is too long";
   }
   if (names.length > MCP_INCLUDE_SUGGESTION_TOOL_LIMIT) {
     return "; suggestions skipped because the filter hides too many tools";
   }
-  // Keep the three closest; once there are three, skip names that cannot beat the third.
   const closest: { name: string; distance: number }[] = [];
   for (const name of names) {
     if (name.length > MCP_TOOL_NAME_MAX_CHARS) {
       continue;
     }
-    // The bounded overload reports an empty name as a miss; score it as the unbounded one does.
     const distance = name
       ? levenshteinDistance(entry, name, closest[2]?.distance ?? Infinity)
       : entry.length;

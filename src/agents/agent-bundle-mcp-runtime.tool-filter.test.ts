@@ -255,7 +255,6 @@ it("stops scoring hidden tools that cannot beat the third-closest suggestion", (
   const sameLength = "q".repeat(entry.length);
   const scoring = vi.spyOn(String.prototype, "charCodeAt");
   try {
-    // Later equal-distance names must still displace later-sorting ones, including at the cutoff.
     const warnings = missingIncludeWarnings(
       [entry],
       [
