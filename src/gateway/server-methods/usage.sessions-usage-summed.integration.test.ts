@@ -27,6 +27,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
 import { createProfileSessionEntryFilter } from "../session-sharing-read.js";
+import * as sessionUtilsList from "../session-utils-list.js";
 import type { GatewayClient } from "./types.js";
 import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
@@ -168,6 +169,24 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               return { message, now: timestamp };
             }),
           });
+          if (index % 6 === 1) {
+            // Usage without a timestamp counts in All time totals, never on a day or hour.
+            await persistSessionTranscriptTurn(scope, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [
+                {
+                  message: {
+                    ...usageMessage(500 + index, base, provider === "fixture" ? 0 : 0.004, 5),
+                    provider,
+                    model: `${model}-untimed`,
+                    content: [{ type: "toolCall", id: "u1", name: "grep", arguments: {} }],
+                  },
+                  now: base,
+                },
+              ],
+            });
+          }
           if (index % 7 === 2) {
             // A Code Mode turn: its control calls are not tools, the inner call counts as itself.
             await persistSessionTranscriptTurn(scope, {
@@ -229,6 +248,20 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           });
         }
       }
+      // The appends above stamp every event; an imported transcript can carry turns without a
+      // time. The refresh rebuilds those sessions' rows from the stripped events.
+      for (const agentId of ["main", "opus"]) {
+        openOpenClawAgentDatabase({ agentId }).db.exec(`
+          UPDATE transcript_events
+            SET event_json = json_remove(event_json, '$.timestamp', '$.message.timestamp')
+            WHERE event_json LIKE '%-untimed"%';
+          UPDATE session_usage_sources
+            SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,');
+          UPDATE cache_entries
+            SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,')
+            WHERE scope = 'session-cost-usage-rollup-v3';`);
+        await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      }
       const request = {
         agentScope: "all",
         projection: "overview",
@@ -284,6 +317,14 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           { sort: "cost", selectedSessions: ["agent:main:summed-main-8-earlier"] },
           // A one-day range (Today) has a single day bucket.
           { startDate: today, endDate: today },
+          // All time: the days start at the store's first quarter, and untimestamped usage
+          // counts in the totals, models, tools, and messages.
+          { range: "all" },
+          { range: "all", sort: "tokens", offset: 3, selectedDays: [today] },
+          // A person picked in the overview sums in the same read; the picker keeps everyone.
+          { creatorKey: JSON.stringify(["profile", ada.id]) },
+          { range: "all", creatorKey: JSON.stringify(["agent", "main"]), sort: "cost" },
+          { creatorKey: '["unknown"]', selectedDays: [today] },
           // A chart click: the dates narrow the table, its sums, and the groups; the calendar
           // and the filter options keep the whole population.
           { selectedDays: [today] },
@@ -302,9 +343,14 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           worker.mockRestore();
           selection.mockRestore();
           const label = JSON.stringify({ groupBy, ...order });
-          // Both groupings sum in SQL; instance rows include unowned history as its own rows.
+          // Both groupings sum in SQL, each agent in one read; instance rows include unowned
+          // history as its own rows.
           expect(
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
+            label,
+          ).toHaveLength(2);
+          expect(
+            results.filter((result) => result.kind === "overview-sql"),
             label,
           ).toHaveLength(2);
           // Rows load for the table page and the selection only; a date selection with a
@@ -323,6 +369,12 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
       ]);
+      // Untimestamped usage is outside every bounded range and inside All time.
+      const allTime = await readUsage({ ...request, groupBy: "family", range: "all" });
+      expect(allTime.totals.totalTokens - families.totals.totalTokens).toBe(
+        [1, 7, 13].reduce((sum, index) => sum + 2 * (500 + index), 0),
+      );
+      expect(allTime.aggregates.tools.tools).toContainEqual({ name: "grep", count: 6 });
       const { projection: _projection, ...costRequest } = request;
       // Rows development builds wrote at version 14 (here with an older count of Code Mode
       // wrappers) are summed as stored by every reader, never hidden until a rescan.
@@ -831,19 +883,28 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           .mockImplementation((snapshot) => snapshot.load());
         const summedRead = async (params: Record<string, unknown>, client: GatewayClient) => {
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const walk = vi.spyOn(sessionUtilsList, "prepareSessionRowSelection");
           try {
             const result = await readUsage(
               params,
               client,
               usageRoleConfig(getRuntimeConfig(), role),
             );
+            // One SQL read per agent, a person picked in the overview included.
+            expect(
+              worker.mock.calls.filter(([, operation]) => operation.kind === "overview-sql"),
+            ).toHaveLength(1);
             const results = await Promise.all(worker.mock.results.map((item) => item.value));
             expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
               true,
             );
+            // The boundary applies in SQL to the rows the read sums: session rows are selected
+            // only for the page's candidates, never walked whole.
+            expect(walk.mock.calls.every((call) => call[2]?.candidateKeys)).toBe(true);
             return result;
           } finally {
             worker.mockRestore();
+            walk.mockRestore();
           }
         };
         const perSession = async (params: Record<string, unknown>, client: GatewayClient) => {
@@ -897,8 +958,13 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
                 sessionId === "ada-1" && !boundary.profile ? cronRun : key(sessionId),
               )
               .toSorted();
-            for (const groupBy of ["instance", "family"]) {
-              const params = { ...request, groupBy };
+            for (const [groupBy, range] of [
+              ["instance", "7d"],
+              ["family", "7d"],
+              ["instance", "all"],
+              ["family", "all"],
+            ]) {
+              const params = { ...request, groupBy, range };
               const summed = await summedRead(params, client);
               // The reset's earlier session has no instance owner; the parity check below covers it.
               expect(
@@ -908,6 +974,14 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
               expect(comparable(summed), boundary.name).toEqual(
                 comparable(await perSession(params, client)),
               );
+              // Each person in the picker sums in SQL exactly what the per-session rows show.
+              expect(summed.creatorOptions?.length, boundary.name).toBeGreaterThan(0);
+              for (const { key: creatorKey } of summed.creatorOptions ?? []) {
+                const picked = { ...params, creatorKey };
+                expect(comparable(await summedRead(picked, client)), boundary.name).toEqual(
+                  comparable(await perSession(picked, client)),
+                );
+              }
             }
           }
           for (const sessionId of ["ada-gone", "ada-draft-gone", "bob-gone"]) {
@@ -936,11 +1010,13 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           };
           for (const boundary of boundaries) {
             asRole(boundary.role);
-            const after = await summedRead(
-              { ...request, groupBy: "family" },
-              usageClient(boundary.profile),
-            );
-            expect(after.totals.totalTokens, boundary.name).toBe(totals[boundary.name]);
+            for (const range of ["7d", "all"]) {
+              const after = await summedRead(
+                { ...request, groupBy: "family", range },
+                usageClient(boundary.profile),
+              );
+              expect(after.totals.totalTokens, boundary.name).toBe(totals[boundary.name]);
+            }
           }
         } finally {
           uncached.mockRestore();
