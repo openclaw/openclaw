@@ -147,5 +147,7 @@ it("reports bounded page progress and retains the native checkpoint outcome", ()
   expect(result.freePagesBefore! - result.remainingFreePages!).toBeGreaterThan(0);
   expect(result.freePagesBefore! - result.remainingFreePages!).toBeLessThanOrEqual(5);
   admitted = false;
-  expect(() => maintenance.reclaimFreePages()).toThrow("reclamation owner is unavailable");
+  expect(() => maintenance.reclaimFreePages()).toThrow(
+    "The SQLite WAL maintenance wrapper declined page reclamation. Reclamation can resume when the wrapper allows it.",
+  );
 });
