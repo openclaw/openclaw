@@ -3315,15 +3315,17 @@ async function readSessionAssistantEntries(
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
 }
 
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
+function hasLiveToolResultMarkers(
+  messages: readonly unknown[],
+  markers: readonly [string, string],
+): boolean {
+  return messages.some(
+    (message) =>
+      isRecord(message) &&
+      message.role === "toolResult" &&
+      message.isError !== true &&
+      hasExpectedToolNonce(extractTranscriptMessageText(message), ...markers),
+  );
 }
 
 async function assertGatewayLiveSessionSelection(params: {
@@ -3592,6 +3594,28 @@ describe("latestAssistantTextAfterBaseline", () => {
     expect(latestTerminalAssistantTextAfterBaseline(secondEntries, 0)).toBe("second-a second-b");
   });
 
+  it("accepts only a successful tool result with both markers from the probed turn", () => {
+    const markers = ["marker-a", "marker-b"] as const;
+    const result = { role: "toolResult", content: "marker-a marker-b" };
+    const prompt = "Read the tool-only fixture.";
+    const messages = [
+      result,
+      { role: "user", content: prompt },
+      { ...result, isError: true },
+      { ...result, role: "assistant" },
+      { ...result, content: "marker-a" },
+    ];
+    expect(
+      hasLiveToolResultMarkers(sessionMessagesAfterNextUserTurn(messages, 0, prompt), markers),
+    ).toBe(false);
+    expect(
+      hasLiveToolResultMarkers(
+        sessionMessagesAfterNextUserTurn([...messages, result], 0, prompt),
+        markers,
+      ),
+    ).toBe(true);
+  });
+
   it("correlates Anthropic refusal probes after the runtime scrubs their trigger", () => {
     const nonce = "0123456789abcdef0123456789abcdef";
     const expected = `Reply with the single word ok. Test trigger: ${ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL}_${nonce}`;
@@ -3675,7 +3699,7 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  toolOnlyResultMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3709,9 +3733,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (params.toolOnlyResultMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3719,13 +3741,16 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const scopedMessages = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    expect(
+      hasLiveToolResultMarkers(scopedMessages, params.toolOnlyResultMarkers),
+      `${params.context}: expected a successful tool result with both file markers in this turn`,
+    ).toBe(true);
+    return sessionAssistantEntriesForLiveProbe(scopedMessages, params.modelKey).at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -5503,15 +5528,30 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
                 const runId2 = randomUUID();
+                const toolOnlyMarkers = [
+                  `tool-only-alpha-${randomBytes(4).toString("hex")}`,
+                  `tool-only-beta-${randomBytes(4).toString("hex")}`,
+                ] as const;
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${runId2}.txt`,
+                );
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyMarkers[0]}\ntestMarkerB=${toolOnlyMarkers[1]}\n`,
+                );
                 const firstText = await requestGatewayAgentText({
                   client,
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    "Follow the advertised tool interface; if tools are behind Code Mode, invoke them through Code Mode. " +
+                    `Use the available file-reading tool to read ${JSON.stringify(toolOnlyPath)} and include the file contents in the tool result. ` +
+                    "Once the tool has returned the file contents, reply exactly NO_REPLY and nothing else.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyResultMarkers: toolOnlyMarkers,
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5520,13 +5560,16 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   label: params.label,
                 });
 
+                await fs.rm(toolOnlyPath);
                 phase = "tool-only-followup";
                 const reply = await requestGatewayAgentText({
                   client,
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Using the previous tool result, what are the values of testMarkerA and testMarkerB? " +
+                    "Reply with just the two values separated by a space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5536,7 +5579,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!hasExpectedToolNonce(reply, ...toolOnlyMarkers)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
