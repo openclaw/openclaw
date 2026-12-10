@@ -1,7 +1,6 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import * as providerHooks from "../plugins/provider-hook-runtime.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -313,26 +312,6 @@ describe("buildAuthHealthSummary", () => {
     expect(summary.profiles[0]).toMatchObject({ status: "ok" });
     expect(summary.profiles[0]?.expiresAt).toBeUndefined();
   });
-
-  it.each([
-    { tokenEndpoint: undefined, expires: now + 3_600_000, status: "expiring" },
-    { tokenEndpoint: undefined, expires: now - 1, status: "expired" },
-    { tokenEndpoint: "https://account.minimax.io/oauth2/token", expires: now - 1, status: "ok" },
-  ])(
-    "honors provider renewal prerequisites for $status health",
-    ({ tokenEndpoint, expires, status }) => {
-      vi.spyOn(providerHooks, "resolveProviderRuntimePlugin").mockReturnValue({
-        id: "minimax-portal",
-        label: "MiniMax",
-        auth: [],
-        isOAuthRefreshConfigured: (profile) => profile.tokenEndpoint !== undefined,
-      });
-      const summary = health({
-        "minimax-portal:legacy": { ...oauth(expires, "minimax-portal"), tokenEndpoint },
-      });
-      expect(summary.profiles[0]?.status).toBe(status);
-    },
-  );
 
   it("does not normalize provider aliases when filtering and grouping profile health", () => {
     const summary = health(

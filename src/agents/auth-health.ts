@@ -7,7 +7,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
@@ -236,14 +235,7 @@ export function buildAuthHealthSummary(params: {
         } satisfies Partial<AuthProfileHealth>);
       }
 
-      if (
-        hasRefreshableOAuthGrant(effectiveCredential, now) &&
-        resolveProviderRuntimePlugin({
-          provider: effectiveCredential.provider,
-          config: cfg,
-          workspaceDir: params.authAliasLookupParams?.workspaceDir,
-        })?.isOAuthRefreshConfigured?.(effectiveCredential, cfg) !== false
-      ) {
+      if (hasRefreshableOAuthGrant(effectiveCredential, now)) {
         return effectiveCredential.refreshExpiresAt === undefined
           ? Object.assign({}, profile, { status: "ok" } satisfies Partial<AuthProfileHealth>)
           : expiringProfileHealth(effectiveCredential.refreshExpiresAt, warnAfterMs);
