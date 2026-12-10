@@ -37,8 +37,10 @@ const INCOMPLETE_TARGET_INVENTORY =
   "Target identities are unavailable. Retry listing tabs. If another debugger is using a tab, release it before retrying.";
 
 function targetDiscoveryDeadline() {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  const timer = setTimeout(() => resolve(undefined), TARGET_DISCOVERY_TIMEOUT_MS).unref();
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), TARGET_DISCOVERY_TIMEOUT_MS).unref();
+  });
   return { promise, [Symbol.dispose]: () => clearTimeout(timer) };
 }
 
