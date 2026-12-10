@@ -393,10 +393,20 @@ struct SettingsHubTests {
         let fixture = DashboardDocumentFixture()
         let navigation = try await fixture.load(hasEmbedMarker: false)
         let compatibility = DashboardEmbedCompatibility()
+        let cookie = try #require(HTTPCookie(properties: [
+            .originURL: fixture.url, .path: "/", .name: "CF_Authorization", .value: "fixture",
+        ]))
         let coordinator = AuthenticatedControlUIWebViewCoordinator(
-            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility)
+            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility, accessCookie: cookie)
         defer { AuthenticatedControlUIWebView.dismantleUIView(fixture.webView, coordinator: coordinator) }
 
+        coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
+        coordinator.webView(
+            fixture.webView,
+            didFailProvisionalNavigation: navigation,
+            withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == .navigation)
+        compatibility.reload()
         coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
         coordinator.webView(fixture.webView, didCommit: navigation)
         coordinator.webView(fixture.webView, didFinish: navigation)
@@ -411,7 +421,10 @@ struct SettingsHubTests {
             fixture.webView,
             didFailProvisionalNavigation: provisionalNavigation,
             withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == nil)
         #expect(compatibility.needsGatewayUpgrade)
+        coordinator.webViewWebContentProcessDidTerminate(fixture.webView)
+        #expect(compatibility.loadError == .navigation)
     }
 
     @Test func `late embed support and status clear the current settings upgrade warning`() async throws {
@@ -456,7 +469,7 @@ struct SettingsHubTests {
             #expect(body.contains(visibleText))
         } else {
             #expect(text == nil)
-            #expect(fixture.compatibility.httpErrorStatus == response.statusCode)
+            #expect(fixture.compatibility.loadError == .http(response.statusCode))
         }
     }
 }
@@ -663,7 +676,9 @@ final class SettingsHubVisualProofTests: XCTestCase {
         let bodyMarker = "Clawsweeper ingress settings fixture"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-        <body><main>\(bodyMarker)</main></body></html>
+        <body><main class="openclaw-native-embed">\(bodyMarker)</main><script>
+        addEventListener('load', () => window.webkit.messageHandlers.openclawDeviceSettings?.postMessage({type: 'status'}));
+        </script></body></html>
         """
         gateway.httpResponse = { request in
             guard ["/settings", "/focus/dashboard/main/~key/native-proof", "/focus/desktop", "/focus/terminal"]
@@ -796,6 +811,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
                         expectedURL: pageURL,
                         bodyMarker: bodyMarker,
                         gateway: gateway,
+                        checksSignInGuidance: name == "dashboard-page",
                         attachmentName: "settings-ingress-\(name)",
                         deadline: deadline)
                 } catch {
@@ -845,6 +861,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
         expectedURL: URL,
         bodyMarker: String,
         gateway: NativeGatewayWebSocketFixture,
+        checksSignInGuidance: Bool,
         attachmentName: String,
         deadline: ContinuousClock.Instant) async throws
     {
@@ -883,6 +900,14 @@ final class SettingsHubVisualProofTests: XCTestCase {
             else {
                 throw URLError(.userAuthenticationRequired)
             }
+            var signInGuidanceVisible: (() -> Bool)?
+            if checksSignInGuidance {
+                let bar = try XCTUnwrap(sequence(first: webView as UIResponder, next: { $0.next })
+                    .compactMap { ($0 as? UINavigationController)?.navigationBar }.first)
+                let displaced = { webView.convert(webView.bounds, to: bar).minY > bar.bounds.maxY + 1 }
+                try await waitForDashboardCondition(until: deadline, displaced)
+                signInGuidanceVisible = displaced
+            }
             let reply = try await webView.callAsyncJavaScript(
                 """
                 const reply = await window.webkit.messageHandlers.OpenClawNativeGatewayAuth.postMessage({
@@ -900,6 +925,16 @@ final class SettingsHubVisualProofTests: XCTestCase {
             XCTAssertEqual(device["nonce"] as? String, "settings-nonce")
             XCTAssertFalse(try XCTUnwrap(device["signature"] as? String).isEmpty)
             try await self.attach(controller.view, named: attachmentName, webView: webView)
+            if let signInGuidanceVisible {
+                XCTAssertFalse(
+                    signInGuidanceVisible(),
+                    "A page that requests native sign-in must regain the banner space")
+                webView.reload()
+                try await waitForDashboardCondition(until: deadline, signInGuidanceVisible)
+                _ = try await webView.evaluateJavaScript(
+                    "window.dispatchEvent(new Event('openclaw:native-gateway-auth-ready'))")
+                try await waitForDashboardCondition(until: deadline) { !signInGuidanceVisible() }
+            }
         } catch {
             try? await self.attach(
                 controller.view,

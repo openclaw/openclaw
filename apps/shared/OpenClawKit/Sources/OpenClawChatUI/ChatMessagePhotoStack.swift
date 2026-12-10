@@ -7,6 +7,10 @@ struct ChatMessagePhotoAlbum {
     struct Page {
         let item: ChatImageViewerItem
         let content: OpenClawChatMessageContent
+
+        var previewID: String {
+            self.content.confirmedAlbumPreviewID ?? self.item.artifactId
+        }
     }
 
     let pages: [Page]
@@ -21,6 +25,42 @@ struct ChatMessagePhotoAlbum {
         guard pages.count >= 5 else { return nil }
         self.pages = pages
     }
+
+    static func preservePreviewIDs(
+        in incoming: inout [OpenClawChatMessageContent],
+        from previous: [OpenClawChatMessageContent])
+    {
+        guard incoming.count >= 5, previous.count >= 5 else { return }
+        let confirmed = incoming.indices.filter { incoming[$0].mediaKind == .image }
+        let prior = previous.filter { $0.mediaKind == .image }
+        guard confirmed.count >= 5, confirmed.count == prior.count else { return }
+
+        var sources = Set<String>()
+        var previewIDs = Set<String>()
+        var carriedIDs: [String] = []
+        for (index, old) in zip(confirmed, prior) {
+            let new = incoming[index]
+            guard let source = OpenClawChatInboundMedia.canonicalSource(new.url),
+                  sources.insert(source).inserted
+            else { return }
+            let carriedID: String
+            if let oldSource = OpenClawChatInboundMedia.canonicalSource(old.url) {
+                guard oldSource == source, let previewID = old.confirmedAlbumPreviewID else { return }
+                carriedID = previewID
+            } else {
+                guard old.localImageData != nil, let name = old.fileName, !name.isEmpty,
+                      name == new.fileName, let size = old.sizeBytes, size == new.sizeBytes,
+                      old.mimeType == new.mimeType, let previewID = ChatUserImageSource.pageID(old)
+                else { return }
+                carriedID = previewID
+            }
+            guard previewIDs.insert(carriedID).inserted else { return }
+            carriedIDs.append(carriedID)
+        }
+        for (index, previewID) in zip(confirmed, carriedIDs) {
+            incoming[index].confirmedAlbumPreviewID = previewID
+        }
+    }
 }
 
 struct ChatMessagePhotoStack: View {
@@ -28,6 +68,7 @@ struct ChatMessagePhotoStack: View {
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.imageComment) private var imageComment
     @State private var previews: [String: UIImage] = [:]
+    @State private var removedPreviews: Set<String> = []
     @State private var failedPreviews: Set<String> = []
     @State private var retryGenerations: [String: Int] = [:]
     let album: ChatMessagePhotoAlbum
@@ -45,12 +86,22 @@ struct ChatMessagePhotoStack: View {
     var body: some View {
         let side = min(176, self.column.bubbleAndMediaMaxWidth - Self.peek)
         let ready = self.gateway?.isResolverReady() == true
+        let failed = self.album.pages.prefix(Self.cards.count).map(\.item.artifactId).filter {
+            self.failedPreviews.contains($0)
+        }
         VStack(spacing: 0) {
             self.galleryButton(side: side, ready: ready)
             // Separate controls: the full gallery remains available even if its cover didn’t load.
-            if !self.failedPreviews.isEmpty {
+            if self.album.pages.prefix(Self.cards.count)
+                .contains(where: { self.removedPreviews.contains($0.item.artifactId) })
+            {
+                Text(String(localized: "Image removed."))
+                    .font(OpenClawChatTypography.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if !failed.isEmpty {
                 ChatImageLoadFailure {
-                    for id in self.failedPreviews {
+                    for id in failed {
                         self.retryGenerations[id, default: 0] &+= 1
                     }
                 }
@@ -70,7 +121,8 @@ struct ChatMessagePhotoStack: View {
                     let page = self.album.pages[index]
                     let id = page.item.artifactId
                     let card = Self.cards[index]
-                    ChatImageViewerThumbnail(image: self.previews[id], artifactId: id, fillsProposal: true)
+                    ChatImageViewerThumbnail(image: self.previews[page.previewID], artifactId: id, fillsProposal: true)
+                        .id(id)
                         .frame(width: side, height: side)
                         .background(OpenClawChatTheme.assistantText.opacity(0.07), in: shape)
                         .background(Color(uiColor: OpenClawChatTheme.canvasUIColor), in: shape)
@@ -102,8 +154,20 @@ struct ChatMessagePhotoStack: View {
 
     private func loadPreview(_ page: ChatMessagePhotoAlbum.Page, ready: Bool) async {
         let id = page.item.artifactId
-        guard self.previews[id] == nil, !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
         let local = ChatUserImageSource(page.content)?.local
+        if local == nil, let display = self.gateway?.displayImage, await display(id, .thumbnail, { update in
+            guard !Task.isCancelled else { return }
+            switch update {
+            case let .image(pixels, _):
+                self.previews[page.previewID] = UIImage(cgImage: pixels)
+                self.removedPreviews.remove(id)
+                self.failedPreviews.remove(id)
+            case .removed: self.removePreview(id)
+            case .unavailable: self.markPreviewUnavailable(page)
+            }
+        }) { return }
+        guard self.previews[page.previewID] == nil else { return }
         let gateway = ready ? self.gateway : nil
         guard local != nil || gateway != nil else { return }
         let preview: UIImage?
@@ -116,10 +180,10 @@ struct ChatMessagePhotoStack: View {
         }
         guard !Task.isCancelled else { return }
         if let preview {
-            self.previews[id] = preview
+            self.previews[page.previewID] = preview
             self.failedPreviews.remove(id)
         } else {
-            self.failedPreviews.insert(id)
+            self.markPreviewUnavailable(page)
         }
     }
 
@@ -140,19 +204,40 @@ struct ChatMessagePhotoStack: View {
         }.value
     }
 
+    private func markPreviewUnavailable(_ page: ChatMessagePhotoAlbum.Page) {
+        let id = page.item.artifactId
+        if self.previews[page.previewID] == nil, !self.removedPreviews.contains(id) {
+            self.failedPreviews.insert(id)
+        }
+    }
+
+    private func removePreview(_ id: String) {
+        guard let page = self.album.pages.prefix(Self.cards.count).first(where: { $0.item.artifactId == id })
+        else { return }
+        self.previews.removeValue(forKey: page.previewID)
+        self.failedPreviews.remove(id)
+        self.removedPreviews.insert(id)
+    }
+
     private func openGallery() {
         let pages = self.album.pages
         let id = pages[0].item.artifactId
+        var thumbnails: [String: UIImage] = [:]
+        for page in pages.prefix(Self.cards.count) {
+            thumbnails[page.item.artifactId] = self.previews[page.previewID]
+        }
         ChatImageViewerController.present(
             items: pages.map(\.item),
             artifactId: id,
-            thumbnail: self.previews[id],
-            thumbnails: self.previews,
+            thumbnail: thumbnails[id],
+            thumbnails: thumbnails,
             usesReducedThumbnails: true,
             comment: self.imageComment,
             // Every page closes back into the cover: the cards behind it are partly hidden and
             // later pages have no card at all.
             zoomSourceID: id,
+            onReplacement: { self.retryGenerations[$0, default: 0] &+= 1 },
+            onRemoval: self.removePreview,
             stripLoad: { [gateway] id in
                 guard let page = pages.first(where: { $0.item.artifactId == id }) else { return nil }
                 return try? await Self.preview(
@@ -160,6 +245,7 @@ struct ChatMessagePhotoStack: View {
                     local: ChatUserImageSource(page.content)?.local,
                     gateway: gateway?.isResolverReady() == true ? gateway : nil)
             },
+            display: self.gateway?.displayImage,
             load: { [gateway] id in
                 if let page = pages.first(where: { $0.item.artifactId == id }),
                    let local = ChatUserImageSource(page.content)?.local { return .data(local) }

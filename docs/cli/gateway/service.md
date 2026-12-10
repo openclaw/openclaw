@@ -188,6 +188,12 @@ service-only values must be supplied again. If native service status is itself
 unavailable, uninstall also refuses: restore native manager access first instead
 of deleting state or bypassing inspection.
 
+For a Windows Startup-folder service, uninstall also verifies that the Gateway is
+stopped before removing its Startup entry. If `gateway.cmd` is missing or cannot
+be inspected, uninstall fails and keeps the entry. Restore the launcher from a
+backup, stop the Gateway, and retry uninstall; removing the entry alone does not
+stop an already running Gateway.
+
 ### Lifecycle requests from Gateway chat
 
 Gateway-hosted OpenClaw chat controls the exact Gateway serving that session.

@@ -54,7 +54,7 @@ export function selectAgentToolSurfaceRuntimeConfig(
   return { runtimeConfig, selectedToolConfig };
 }
 
-const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 8_000;
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 13_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 

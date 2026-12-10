@@ -52,6 +52,7 @@ export function featurePrincipal(
   write: boolean,
   operatorAgent: string | undefined,
   grants: GrantLookup,
+  requiredVisibility?: "private",
 ): () => Principal {
   return () => {
     if (context.source === "session-action") {
@@ -97,7 +98,13 @@ export function featurePrincipal(
     }
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
-    return audiencePrincipal(tool.memoryAudience, grants, write);
+    const principal = audiencePrincipal(tool.memoryAudience, grants, write);
+    if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
+      throw new Error(
+        "This conversation needs permission to save to the agent's private Knowledge.",
+      );
+    }
+    return principal;
   };
 }
 

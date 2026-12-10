@@ -358,6 +358,11 @@ it("retries failed discovery from the error action without refreshing models", a
   find("model-provider-toggle", "target:cliAgents")!.click();
   flush();
   await vi.waitFor(() => expect(find("model-target-retry", "cliAgents")).not.toBeNull());
+  expect(
+    draw().querySelector(
+      '[data-chat-model-target-group="cliAgents"] [data-chat-model-catalog-state="error"] .chat-controls__model-catalog-state-label',
+    )?.textContent,
+  ).toBe("Couldn’t load CLI agents.");
   control.loadCatalogTargets(context, "main", true);
   expect(catalogs).toHaveBeenCalledOnce();
   find("model-target-retry", "cliAgents")!.click();
@@ -438,7 +443,7 @@ it.each([true, false])("checks cloud execution support: %s", (supported) => {
   });
   expect(
     control.cloudRuntimeUnsupportedReason({ id: "aws", providerId: "crabbox", executionModes }),
-  ).toBe(supported ? undefined : "The codex runtime doesn’t support cloud devices.");
+  ).toBe(supported ? undefined : "The codex harness doesn’t support cloud devices.");
 });
 it.each([true, false])(
   "requires device-placement metadata despite a support flag: %s",
@@ -453,7 +458,7 @@ it.each([true, false])(
         : undefined,
     });
     expect(control.devicePlacementUnsupportedReason()).toBe(
-      supported ? undefined : "This runtime doesn’t support paired devices",
+      supported ? undefined : "This harness doesn’t support paired devices.",
     );
   },
 );

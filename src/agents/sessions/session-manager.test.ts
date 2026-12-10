@@ -70,7 +70,7 @@ async function expectRejectedAppend(
   append: () => unknown,
 ) {
   const before = [manager.getBranch(), await events()];
-  expect(append).toThrow("SQLite transcript changed while preparing rewrite");
+  expect(append).toThrow("Transcript changed while preparing rewrite");
   expect([manager.getBranch(), await events()]).toEqual(before);
 }
 
@@ -545,7 +545,7 @@ describe("SessionManager stale-parent rebase", () => {
     });
     try {
       expect(() => manager.appendMessage(rebaseAssistant("stale reply", 4))).toThrow(
-        "SQLite transcript changed while preparing rewrite",
+        "Transcript changed while preparing rewrite",
       );
     } finally {
       spy.mockRestore();

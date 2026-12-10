@@ -9,6 +9,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import * as toasts from "../lib/toast.ts";
 import { NotificationsSection } from "../pages/config/notifications-section.tsx";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -20,6 +21,10 @@ import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
+const manageDeniedMessage =
+  "You need Gateway write access to manage browser notifications. Ask an admin for access.";
+const vapidMismatchMessage =
+  "This browser’s notification subscription doesn’t match this Gateway. Use this Gateway’s own Control UI address, or ask whoever runs the mutually trusted Gateways to use matching notification keys.";
 
 const originalServiceWorkerDescriptor = Object.getOwnPropertyDescriptor(
   Navigator.prototype,
@@ -201,16 +206,62 @@ describe("web push Gateway reconciliation", () => {
         webPush: capability,
       });
       expect(requestPermission).not.toHaveBeenCalled();
-      await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
+      await expect(capability.run({ kind: "enable" })).rejects.toThrow(manageDeniedMessage);
       expect(requestPermission).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
       const { container } = mountSolid(() => (
         <NotificationsSection {...webProps} webPush={capability.snapshot} />
       ));
       expect(container.textContent).toContain("Unavailable");
+      expect(container.textContent).toContain(
+        "You need write access to this Gateway to manage browser notifications.",
+      );
       expect(container.textContent).not.toContain("Enable notifications");
       expect(container.textContent).not.toContain("Test all browsers");
     } finally {
+      capability.dispose();
+    }
+  });
+
+  it("does not show a Settings error when automatic Web Push setup fails after a chat send", async () => {
+    const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+    vi.stubGlobal("Notification", {
+      permission: "default",
+      requestPermission: vi.fn().mockResolvedValue("granted"),
+    });
+    const registration = { pushManager: { getSubscription: async () => null } };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(registration),
+        getRegistration: async () => registration,
+      },
+    });
+    const request = vi.fn().mockRejectedValue(new Error("Synthetic Gateway failure"));
+    const harness = gatewayHarness();
+    harness.connect({ request } as unknown as GatewayBrowserClient);
+    const capability = createWebPushCapability(harness.gateway);
+    const run = vi.spyOn(capability, "run");
+    try {
+      await vi.waitFor(() => expect(capability.snapshot.subscription).toBe("missing"));
+      promptOnForegroundSend({
+        gateway: harness.gateway,
+        nativeNotifications: null,
+        webPush: capability,
+      });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      await expect(run.mock.results[0]?.value).rejects.toThrow("Synthetic Gateway failure");
+      expect(request).toHaveBeenCalledExactlyOnceWith("push.web.vapidPublicKey", {});
+      expect(toast).not.toHaveBeenCalled();
+
+      await expect(capability.run({ kind: "enable" })).rejects.toThrow("Synthetic Gateway failure");
+      expect(toast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: "Couldn’t start the notification change. Try again.",
+      });
+    } finally {
+      localStorage.removeItem("openclaw.control.notificationsAutoPrompt.v1");
+      toast.mockRestore();
       capability.dispose();
     }
   });
@@ -332,8 +383,8 @@ describe("web push Gateway reconciliation", () => {
           scope: "device",
           preferences: { enabled: false, label: "" },
         }),
-      ).rejects.toThrow("Gateway access");
-      await expect(capability.run({ kind: "test" })).rejects.toThrow("Gateway access");
+      ).rejects.toThrow(manageDeniedMessage);
+      await expect(capability.run({ kind: "test" })).rejects.toThrow(manageDeniedMessage);
       expect(request).not.toHaveBeenCalled();
       harness.disconnect();
       expect(capability.snapshot).toMatchObject({
@@ -380,7 +431,6 @@ describe("web push Gateway reconciliation", () => {
       permission.resolve("granted");
       await enable;
       expect(request).not.toHaveBeenCalled();
-      expect(capability.snapshot.command).toBeUndefined();
     } finally {
       permission.resolve("granted");
       capability.dispose();
@@ -570,6 +620,78 @@ describe("web push Gateway reconciliation", () => {
     expect(capability.snapshot.preferences?.user).toEqual(second);
     capability.dispose();
   });
+
+  it.for([
+    ["missing subscription", 0, "Enable notifications before changing notification preferences."],
+    ["failed browser lookup", 0, "Couldn’t start the notification change. Try again."],
+    ["lost write response", 1, "Couldn’t confirm the notification change."],
+    ["failed readback", 1, "Couldn’t confirm the notification change."],
+  ] as const)(
+    "reports the preference outcome after %s",
+    async ([failure, writes, message], { signal }) => {
+      const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+      const initial = notificationPreferences(true);
+      const subscription = existingSubscription([4, 1, 2, 3]);
+      const getSubscription = vi
+        .fn<() => Promise<PushSubscription | null>>()
+        .mockResolvedValue(subscription);
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: { getRegistration: async () => ({ pushManager: { getSubscription } }) },
+      });
+      const rawFailure = new Error("Synthetic private notification provider detail");
+      let setting = false;
+      const request = vi.fn(async (method: string) => {
+        if (method === "push.web.vapidPublicKey") {
+          return { vapidPublicKey: encodedVapidKey([4, 1, 2, 3]) };
+        }
+        if (method === "push.web.preferences.set") {
+          if (failure === "lost write response") {
+            throw rawFailure;
+          }
+          setting = true;
+        }
+        if (method === "push.web.preferences.get") {
+          if (setting && failure === "failed readback") {
+            throw rawFailure;
+          }
+          return preferenceResult(initial);
+        }
+        return {};
+      });
+      const harness = gatewayHarness();
+      const capability = createWebPushCapability(harness.gateway);
+      try {
+        const publication = nextPreferencesPublication(capability, signal);
+        harness.connect({ request } as unknown as GatewayBrowserClient);
+        await publication;
+        if (failure === "missing subscription") {
+          getSubscription.mockResolvedValue(null);
+        } else if (failure === "failed browser lookup") {
+          getSubscription.mockRejectedValue(rawFailure);
+        }
+        await expect(
+          capability.run({
+            kind: "set",
+            scope: "user",
+            preferences: notificationPreferences(false),
+          }),
+        ).rejects.toThrow(failure === "missing subscription" ? message : rawFailure.message);
+        expect(
+          request.mock.calls.filter(([method]) => method === "push.web.preferences.set"),
+        ).toHaveLength(writes);
+        expect(capability.snapshot.preferences?.user).toEqual(initial);
+        expect(toast).toHaveBeenCalledExactlyOnceWith({
+          severity: "error",
+          message: expect.stringContaining(message),
+        });
+        expect(toast.mock.calls[0]?.[0].message).not.toContain(rawFailure.message);
+      } finally {
+        capability.dispose();
+        toast.mockRestore();
+      }
+    },
+  );
 
   it("refreshes routed canonical profile defaults without publishing a stale invalidation", async ({
     signal,
@@ -820,13 +942,13 @@ describe("web push Gateway reconciliation", () => {
 
     secondKey.resolve(encodedVapidKey([4, 9, 8, 7]));
     await withinTest(Promise.resolve(secondRead), signal);
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
 
     firstKey.resolve(encodedVapidKey([4, 1, 2, 3]));
     await firstReconciliation;
     expect(first.request).not.toHaveBeenCalledWith("push.web.subscribe", expect.anything());
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
     capability.dispose();
     coordinator.reset();
@@ -928,12 +1050,12 @@ describe("web push Gateway reconciliation", () => {
     const queuedAction = capability.run({ kind: "set", scope: "user", preferences });
     await Promise.resolve();
     harness.connect(second.client);
-    await vi.waitFor(() => expect(capability.snapshot.error).toContain("another Gateway"));
+    await vi.waitFor(() => expect(capability.snapshot.error).toBe(vapidMismatchMessage));
 
     firstSave.resolve();
     await Promise.all([firstAction, queuedAction]);
 
-    expect(capability.snapshot.error).toContain("another Gateway");
+    expect(capability.snapshot.error).toBe(vapidMismatchMessage);
     expect(capability.snapshot.subscription).toBe("vapid-mismatch");
     capability.dispose();
   });
@@ -1013,7 +1135,7 @@ describe("web push Gateway reconciliation", () => {
           currentSubscription = mismatchedSubscription;
           button("Enable notifications")?.click();
         }
-        await vi.waitFor(() => expect(container.textContent).toContain("another Gateway"));
+        await vi.waitFor(() => expect(container.textContent).toContain(vapidMismatchMessage));
         expect(request).toHaveBeenCalledWith("push.web.unsubscribe", {
           endpoint: mismatchedSubscription.endpoint,
         });
@@ -1036,7 +1158,7 @@ describe("web push Gateway reconciliation", () => {
           endpoint: "https://push.example.test/subscription",
           keys: { p256dh: "p256dh", auth: "auth" },
         });
-        expect(container.textContent).not.toContain("another Gateway");
+        expect(container.textContent).not.toContain(vapidMismatchMessage);
       } finally {
         stop();
         capability.dispose();

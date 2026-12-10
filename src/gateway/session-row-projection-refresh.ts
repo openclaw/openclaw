@@ -13,7 +13,7 @@ import { isColdArchivedSessionRow as isCold } from "./session-row-projection-arc
 import { createSessionRowMaterializer } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
 import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
-import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
@@ -159,16 +159,7 @@ export function createSessionRowRefresh(
     let inputBytes = 0;
     for (let index = 0; index < queries.length; index++) {
       const query = queries[index]!;
-      if (
-        !fromSelection &&
-        isIncognitoSessionKey(
-          resolveStoredSessionKeyForAgentStore({
-            cfg,
-            sessionKey: query.key,
-            agentId: query.agentId,
-          }),
-        )
-      ) {
+      if (!fromSelection && resolveIncognitoSessionStoreKey(cfg, query.agentId, query.key)) {
         continue;
       }
       const row = selectedRows ? selectedRows[index] : owner.lookup(query);

@@ -7,10 +7,8 @@ import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { resolveParentForkSourceTranscript } from "./session-accessor.sqlite-parent-fork.js";
-import {
-  prepareTranscriptEventReadQuery,
-  readTranscriptEventAtSeqInTransaction,
-} from "./session-accessor.sqlite-read.js";
+import { prepareTranscriptEventReadQuery } from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";

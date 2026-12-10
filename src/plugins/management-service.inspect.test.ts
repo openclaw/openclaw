@@ -11,7 +11,7 @@ import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import {
   emptyMetadataSnapshot,
   hostedFeedDiffsEntry,
-  metadataSnapshot as managementMetadataSnapshot,
+  metadataSnapshot,
 } from "./management-service.test-helpers.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "./plugin-cache.js";
 import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-support.js";
@@ -47,15 +47,7 @@ vi.mock("./official-external-plugin-catalog.js", async (importOriginal) => ({
 }));
 
 const { clearManagedPluginCatalogCache } = await import("./management-catalog.js");
-const { inspectManagedPlugin } = await import("./management-service.js");
-
-function metadataSnapshot(params: Parameters<typeof managementMetadataSnapshot>[0]) {
-  const snapshot = managementMetadataSnapshot(params);
-  return {
-    ...snapshot,
-    manifestRegistry: { plugins: snapshot.plugins, diagnostics: snapshot.diagnostics },
-  };
-}
+const { inspectManagedPlugin, listManagedPlugins } = await import("./management-service.js");
 
 describe("managed plugin inspection", () => {
   afterEach(() => {
@@ -245,6 +237,10 @@ describe("managed plugin inspection", () => {
     const auth = [{ serverName: "docs", state: "unauthenticated" }];
     expect((await inspect()).mcpAuth).toEqual(auth);
     expect(config.mcp).toBeUndefined();
+    // The list row carries the same state, so a catalog card can offer sign-in uninspected.
+    const row = async () =>
+      (await listManagedPlugins({ config, env: {} })).plugins.find(({ id }) => id === "workboard");
+    expect((await row())?.mcpAuth).toEqual(auth);
 
     config.mcp = {
       servers: { docs: { url: "https://override.test/mcp", auth: "oauth" } },
@@ -254,6 +250,7 @@ describe("managed plugin inspection", () => {
     expect((await inspect()).mcpAuth).toEqual(auth);
     config.mcp.servers!.docs = { enabled: false };
     expect((await inspect()).mcpAuth).toBeUndefined();
+    expect(await row()).not.toHaveProperty("mcpAuth");
     delete config.mcp.servers!.docs;
     expect((await inspect()).mcpAuth).toEqual(auth);
   });
