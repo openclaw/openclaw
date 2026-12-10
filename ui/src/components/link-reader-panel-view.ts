@@ -88,7 +88,7 @@ export function createReaderReadyView(
 
 type PanelView =
   | { status: "idle" | "loading" }
-  | { status: "error"; message: string }
+  | { status: "error"; message: string; retrying?: true }
   | ReaderReadyView;
 export type ReaderTab = {
   id: string;

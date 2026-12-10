@@ -223,7 +223,6 @@ export function projectChatTranscript(
       !transcript.canFollowEnd &&
       getExplicitToolExpansion(expandedToolCards, completedWork.key) === undefined
     ) {
-      transcript.preserveReaderPosition();
       state.readerExpandedWork = {
         sessionKey: props.sessionKey,
         keys: new Set([...(state.readerExpandedWork?.keys ?? []), completedWork.key]),
@@ -530,7 +529,6 @@ export function projectChatTranscript(
   transcript.entryAnimations.project(chatItems);
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
-    showToolCalls: props.showToolCalls,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];

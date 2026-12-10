@@ -12,10 +12,11 @@ import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { PanelRefreshStatus } from "../../components/solid/panel-refresh-status.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerDashboardsEnglish } from "../../i18n/locales/en-dashboards.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
@@ -599,6 +600,7 @@ function DashboardGallerySkeleton(props: { view: DashboardGalleryFilters["view"]
 
 export function DashboardsView(props: {
   data?: DashboardsRouteData;
+  onRetry?: () => void;
   filters: DashboardGalleryFilters;
   handlers: DashboardGalleryHandlers;
   gatewaySnapshot?: ApplicationGatewaySnapshot;
@@ -637,15 +639,22 @@ export function DashboardsView(props: {
           </Show>
           <Show when={props.data?.error}>
             {(error) => (
-              <PanelRefreshStatus
-                status={{
-                  error: error(),
-                  hasLoaded: Boolean(props.data?.result),
-                  stale: Boolean(props.data?.result),
-                  awaitingGateway: false,
-                }}
-                errorMessage={t("dashboardsPage.loadError", { error: error() })}
-              />
+              <InlineAlert
+                tone="danger"
+                action={
+                  props.onRetry && (
+                    <button type="button" class="btn btn--sm" onClick={() => props.onRetry?.()}>
+                      {t("common.retry")}
+                    </button>
+                  )
+                }
+              >
+                <span>{formatUiError(t("dashboardsPage.loadError", { error: error() }))}</span>
+                <Show when={props.data?.result}>
+                  <br />
+                  <strong>{t("common.staleData")}</strong>
+                </Show>
+              </InlineAlert>
             )}
           </Show>
           <Show when={props.data?.result ? props.data : undefined}>
