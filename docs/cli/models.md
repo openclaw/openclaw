@@ -407,9 +407,10 @@ These commands manage **System / agent** credentials, not personal Gateway accou
 is running. The CLI sends the key to that state owner's authenticated Gateway;
 the Gateway saves the credential and refreshes its model catalog without a
 restart. Input still comes from a protected terminal prompt or standard input.
-`--agent` selects the same agent as in offline use. An explicit `--profile-id`
-is not supported by the Gateway API: omit it to use the Gateway's API-key profile,
-or stop the Gateway and run the command offline.
+`--agent` selects the same agent as in offline use. `--profile-id` updates that
+named profile through the running Gateway. A Gateway too old to support
+`--profile-id` refuses the command instead of writing a different profile: update
+and restart it, or stop it and run the command offline.
 
 Replacing a saved API key here or in **Settings → Models → Set API key** clears
 that profile's previous cooldown and failure counters, so the next request can
@@ -449,11 +450,14 @@ as this local CLI. Keep the command running while completing browser sign-in.
 An older Gateway without owner-bound login support receives no login request:
 update and restart it, or stop it and retry offline.
 
+`models auth list` and `models auth order get` read from the running Gateway when
+it owns the selected state, so you can inspect profiles and their order without
+stopping it. Without a running Gateway, they read the local store.
+
 Other `models auth` commands require exclusive offline ownership of the selected
 local state. Stop the Gateway through its service owner, wait for it to release
 ownership, then run the command. This includes `paste-token`, whose credential
-type and expiry cannot be represented by the API-key RPC, and `list` and
-`order get`, whose loaders can initialize persistent state. Ownership stays held
+type and expiry cannot be represented by the API-key RPC. Ownership stays held
 until the command's database work and cleanup finish.
 
 The CLI never writes around a live owner or retries a failed Gateway write
@@ -532,6 +536,30 @@ openclaw models auth paste-api-key --provider openai
 openclaw models auth list --provider openai
 openclaw models auth logout openai:manual --yes
 ```
+
+### Replace an API key
+
+A saved profile wins over an environment variable for the same provider (see
+[which credential a request uses](/auth-credential-semantics#which-credential-a-request-uses)).
+To rotate a key, update the saved profile in place. The Gateway can keep running.
+
+```bash
+# 1. Find the profile that holds the key. With the Gateway running, the output
+#    also notes an environment key that the profile hides.
+openclaw models auth list --provider openrouter
+
+# 2. Replace that profile's key. The command prompts for the key.
+openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:default
+
+# 3. Prove it with one real request through that provider.
+openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
+```
+
+In automation, pipe the key on stdin to step 2 instead of passing it as an argument.
+Do not put the new key in `env.vars` or an environment variable while a saved
+profile exists, because the saved profile keeps winning. Do not edit config or state
+files by hand. To use the environment key instead, stop the Gateway and remove the
+saved profile with `openclaw models auth logout <profileId> --yes`.
 
 Notes:
 
