@@ -51,6 +51,12 @@ import {
 } from "./sidebar-layout.ts";
 
 export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
+  // Ordinary props publication must not replace the authority captured by focus handoffs.
+  // Visibility still follows the pane's live state and presentation events.
+  private readonly chatPresentation = {
+    owner: this.element,
+    isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
+  };
   private readonly detailsElements: ChatDetailsElements = {
     getComposerInput: () => getChatComposerState(this.presentationId).composerInput,
     focusComposer: () => this.focusComposerInput(),
@@ -272,10 +278,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         : undefined,
       composerRecovery: recovery,
       pluginToolIcons: this.toolIcons,
-      presented: {
-        owner: this.element,
-        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
-      },
+      presented: this.chatPresentation,
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
     } satisfies Partial<ChatProps>);

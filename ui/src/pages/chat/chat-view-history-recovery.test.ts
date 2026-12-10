@@ -2,11 +2,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { setChatHistoryLoad, setChatHistoryRetrying } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   renderChatView,
@@ -43,11 +43,11 @@ describe("chat history recovery status", () => {
       const refresh = createDeferred();
       const successor = createDeferred();
       let refreshCount = 0;
-      let visible = true;
-      const presentationOwner = new EventTarget();
-      const presented = { owner: presentationOwner, isPresented: () => visible };
       try {
-        const state = makeChatHost({ sessionKey: "agent:main:retry-focus" });
+        const { pane, state } = createTestChatPane();
+        pane.active = true;
+        const presentation = () =>
+          expectDefined(pane.render().layout, "rendered pane layout").primary.chat.presented;
         const target = { sessionKey: state.sessionKey, requestAgentId: undefined, startup: true };
         setChatHistoryLoad(state, {
           ...target,
@@ -59,7 +59,7 @@ describe("chat history recovery status", () => {
           historyState: state,
           sessionKey: state.sessionKey,
           messages: [],
-          presented,
+          presented: presentation(),
           onRefresh: () => (++refreshCount === 1 ? refresh.promise : successor.promise),
         };
         const container = renderChatView(props);
@@ -70,7 +70,7 @@ describe("chat history recovery status", () => {
         retry.focus();
         retry.click();
         setChatHistoryLoad(state, { ...target, phase: "pending-presentation" });
-        renderChatInto(container, { ...props, loading: true });
+        renderChatInto(container, { ...props, presented: presentation(), loading: true });
         frame();
         const interim = requireElement(
           container,
@@ -83,6 +83,7 @@ describe("chat history recovery status", () => {
         setChatHistoryLoad(state, { phase: "idle" });
         const resolvedProps = {
           ...props,
+          presented: presentation(),
           messages: empty ? [] : [{ role: "assistant", content: "Recovered history" }],
         };
         renderChatInto(container, resolvedProps);
@@ -99,11 +100,9 @@ describe("chat history recovery status", () => {
           renderChatInto(container, { ...resolvedProps, sessionKey: "agent:main:successor" });
         }
         if (interruption === "presentation") {
-          visible = false;
-          presentationOwner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+          pane.presented = false;
           flush();
-          visible = true;
-          presentationOwner.dispatchEvent(new Event(PRESENTATION_CHANGED_EVENT));
+          pane.presented = true;
           flush();
           frame();
         }
