@@ -3,16 +3,9 @@ import { chromeEvent, storageArea } from "./browser.test-support.js";
 import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
-  inspectRelayHost,
   prepareRetiredCopilotState,
   requestRelayEnsure,
 } from "./native-bootstrap.js";
-
-const olderHostProof = vi.hoisted(() => ({ v2: vi.fn(), owner: vi.fn() }));
-vi.mock("./relay-connection.js", () => ({
-  verifyRelayAuthV2: olderHostProof.v2,
-  verifyLegacyRelayOwner: olderHostProof.owner,
-}));
 
 const CUSTODY_BLOCKED_KEY = "retiredCopilotCustodyBlockedV1";
 const RETAINED_LOCAL = {
@@ -248,7 +241,7 @@ describe("requestRelayEnsure", () => {
   });
 });
 
-describe("native relay host inspection", () => {
+describe("native bootstrap on an older host", () => {
   it("uses the exact legacy bootstrap envelope only after invalid_request", async () => {
     const local = storageArea();
     const requests: unknown[] = [];
@@ -284,77 +277,21 @@ describe("native relay host inspection", () => {
       expect.objectContaining({ pairing: expect.objectContaining({ authVersion: 2 }) }),
     );
   });
-
-  it("does not attempt v2 when the inspected owner supports v3", async () => {
-    const target = {
-      snapshot: "1".repeat(64),
-      relayUrl: "ws://127.0.0.1:18797/extension",
-      gatewayUrl: "",
-      owner: "2".repeat(64),
-      browserProfile: "chrome",
-      keyId: "a".repeat(22),
-      listener: "relay:18797",
-      localRelayPort: 18797,
-      authVersion: 3 as const,
-    };
-    const websocket = vi.fn();
-    vi.stubGlobal("WebSocket", websocket);
-    ensureChromeApi((request) => ({
-      v: 1,
-      ok: true,
-      nonce: request.nonce,
-      pairingString: `${target.relayUrl}#${"a".repeat(64)}`,
-    }));
-    await expect(
-      inspectRelayHost({ relayUrl: target.relayUrl, token: "a".repeat(64) }, target),
-    ).rejects.toThrow("not verified");
-    expect(websocket).not.toHaveBeenCalled();
-  });
 });
 
-it.each([false, true])(
-  "requires the actual old serving owner behind a released native host (healthyV3=%s)",
-  async (healthyV3) => {
-    const token = "a".repeat(64);
-    const pairing = { relayUrl: "ws://127.0.0.1:18797/extension", token, authVersion: 3 as const };
-    const target = {
-      snapshot: "1".repeat(64),
-      relayUrl: pairing.relayUrl,
-      gatewayUrl: "",
-      owner: "2".repeat(64),
-      browserProfile: "chrome",
-      keyId: "a".repeat(22),
-      listener: "relay:18797",
-      localRelayPort: 18797,
-      authVersion: 3 as const,
-    };
-    const requests: unknown[] = [];
-    olderHostProof.v2.mockResolvedValue(undefined);
-    if (healthyV3) {
-      olderHostProof.owner.mockRejectedValue(new Error("modern owner"));
-    } else {
-      olderHostProof.owner.mockResolvedValue(undefined);
-    }
-    ensureChromeApi((request) => {
-      requests.push(request);
-      return requests.length === 1
-        ? { v: 1, ok: false, code: "invalid_request" }
-        : { v: 1, ok: true, nonce: request.nonce, pairingString: `${pairing.relayUrl}#${token}` };
-    });
-    const result = inspectRelayHost(pairing, target);
-    if (healthyV3) {
-      await expect(result).rejects.toThrow("modern owner");
-    } else {
-      await expect(result).resolves.toEqual({
-        snapshot: target.snapshot,
-        authVersion: 2,
-        supportsV3: false,
-      });
-    }
-    expect(requests).toEqual([
-      { v: 1, op: "bootstrap", nonce: expect.any(String), authVersion: 3 },
-      { v: 1, op: "bootstrap", nonce: expect.any(String) },
-    ]);
-    expect(olderHostProof.owner).toHaveBeenCalledWith({ token, port: 18797, profile: "chrome" });
-  },
-);
+it("keeps a saved remote v2 pairing independent of the native host", async () => {
+  const connectNative = vi.fn();
+  vi.stubGlobal("chrome", { storage: { local: storageArea() }, runtime: { connectNative } });
+  const controller = createNativeBootstrapController({
+    getPairing: async () => ({
+      relayUrl: "wss://remote.example/browser/extension",
+      token: "a".repeat(64),
+      authVersion: 2,
+    }),
+    applyPairing: vi.fn(),
+  });
+  await expect(controller.attempt({ refreshExisting: true })).resolves.toEqual({
+    status: "existing",
+  });
+  expect(connectNative).not.toHaveBeenCalled();
+});

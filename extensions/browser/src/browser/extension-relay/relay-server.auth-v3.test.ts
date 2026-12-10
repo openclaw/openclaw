@@ -8,7 +8,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket, type RawData } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createExtensionRelayAuthClient } from "../../../chrome-extension/modules/relay-auth-v3.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import {
   createRelayProof,
@@ -291,88 +290,13 @@ describe("extension relay HTTP auth v3", { concurrent: false }, () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   });
 
-  it("rejects cross-listener forwarding and retired v2 while allowing a paired different-port tunnel", async () => {
+  it("requires the listener’s own audience for CDP discovery", async () => {
     handle = await startExtensionRelayServer({ port: 0, token: KEY, allowLegacyAuth: false });
-    const upstreamPort = handle.port;
-    const sockets = new Set<net.Socket>();
-    const forwarder = net.createServer((downstream) => {
-      const upstream = net.connect(upstreamPort, "127.0.0.1");
-      for (const socket of [downstream, upstream]) {
-        sockets.add(socket);
-        socket.on("error", () => {});
-        socket.once("close", () => sockets.delete(socket));
-      }
-      downstream.pipe(upstream).pipe(downstream);
-    });
-    onTestFinished(async () => {
-      for (const socket of sockets) {
-        socket.destroy();
-      }
-      await new Promise<void>((resolve) => {
-        forwarder.close(() => resolve());
-      });
-    });
-    forwarder.listen(0, "127.0.0.1");
-    await once(forwarder, "listening");
-    const address = forwarder.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected forwarding listener");
-    }
-    const relayUrl = `ws://127.0.0.1:${address.port}/extension`;
-    const open = async () => {
-      const ws = new WebSocket(relayUrl, EXTENSION_PROTOCOL, {
-        origin: "chrome-extension://relay-auth-v3-test",
-      });
-      ws.on("error", () => {});
-      onTestFinished(() => ws.terminate());
-      await once(ws, "open");
-      return ws;
-    };
-    const forwarded = await open();
-    const client = await createExtensionRelayAuthClient({ token: KEY, relayUrl });
-    const challenge = await messageAfter(forwarded, () => sendJson(forwarded, client.start()));
-    await expect(client.acceptChallenge(challenge)).rejects.toThrow("binding mismatch");
-    forwarded.terminate();
-
-    const paired = await open();
-    const tunnel = await createExtensionRelayAuthClient({
-      token: KEY,
-      relayUrl,
-      listener: `relay:${upstreamPort}`,
-    });
-    const tunnelChallenge = await messageAfter(paired, () => sendJson(paired, tunnel.start()));
-    const response = await tunnel.acceptChallenge(tunnelChallenge);
-    const accepted = await messageAfter(paired, () => sendJson(paired, response));
-    await expect(tunnel.acceptOk(accepted)).resolves.toBe(`relay:${upstreamPort}`);
-    paired.terminate();
-
-    const wrong = await RawHttpConnection.connect(address.port);
-    onTestFinished(() => wrong.close());
+    const client = await connect();
+    const otherPort = handle.port === 18797 ? 18798 : 18797;
     expect(
-      (await wrong.request("POST", CHALLENGE_PATH, JSON.stringify(httpHello(address.port)))).status,
+      (await client.request("POST", CHALLENGE_PATH, JSON.stringify(httpHello(otherPort)))).status,
     ).toBe(400);
-    const correct = await RawHttpConnection.connect(address.port);
-    onTestFinished(() => correct.close());
-    const httpChallenge = await correct.request(
-      "POST",
-      CHALLENGE_PATH,
-      JSON.stringify(httpHello(upstreamPort)),
-    );
-    expect(httpChallenge.status).toBe(200);
-    expect(
-      (
-        await correct.request(
-          "POST",
-          COMPLETE_PATH,
-          JSON.stringify(completion(JSON.parse(httpChallenge.body))),
-        )
-      ).status,
-    ).toBe(200);
-    const retired = await connect();
-    expect((await retired.request("POST", "/_openclaw/relay/auth/v2/challenge", "{}")).status).toBe(
-      426,
-    );
-    await expect(openExtensionSocket(handle, "openclaw-extension-relay.v2")).rejects.toThrow("426");
   });
 
   it("does not keep a one-shot process alive while it listens", async () => {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { signalProcessTree } from "../process/kill-tree.js";
-import { readProcessGroupMembers } from "../process/supervisor/service-child-group-ownership.js";
+import { readLinuxProcessUid } from "../process/supervisor/service-child-group-ownership.js";
 import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
@@ -48,19 +48,9 @@ export async function retirePluginRuntimeListenerV1(params: {
         return identity && !identity.exited ? identity.startTimeMicros : null;
       });
   const birth = readBirth();
+  const uid = process.getuid?.();
   const sameUser = linux
-    ? (() => {
-        const uid = process.getuid?.();
-        if (uid === undefined) {
-          return false;
-        }
-        for (const row of readProcessGroupMembers(2_000, { readDarwinCommand: () => undefined })) {
-          if (row.pid === pid) {
-            return row.command?.uid === uid;
-          }
-        }
-        return false;
-      })()
+    ? uid !== undefined && readLinuxProcessUid(pid) === uid
     : (await import("@openclaw/proc-safe/inspect"))
         .listProcesses({ timeoutMs: 2_000 })
         .some((row) => row.pid === pid && row.owner === "same");

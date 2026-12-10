@@ -22,7 +22,7 @@ contracts for [model request hooks](/plugins/hooks/prompt-and-session#final-mode
 plus `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, and
 `PluginMetricFamily` for [plugin metrics](/gateway/prometheus#plugin-metric-families).
 
-`gateway-config-runtime.resolveLocalHostIdentityV1(create)` projects only the durable non-secret identity of the existing local credential owner; pass `false` for an existing-only read. Browser pairing uses this history alias across relay-key rotation. `resolveAuthenticatedLocalGatewayTargetV1()` reuses the service-status owner and authenticated RPC probe to return the selected local listener without exposing service credentials or raw service configuration.
+`gateway-config-runtime.resolveLocalHostIdentityV1(create)` projects only the durable non-secret identity of the existing local credential owner; pass `false` for an existing-only read. V3 discovery includes that identity so CDP clients can recognize a host after its relay key rotates. `resolveAuthenticatedLocalGatewayTargetV1()` reuses the service-status owner and authenticated RPC probe to return the selected local listener without exposing service credentials or raw service configuration.
 
 Gateway adapters use the existing `core` or `gateway-runtime`
 `GatewayRequestHandlerOptions.context.githubPublicationService` contract for

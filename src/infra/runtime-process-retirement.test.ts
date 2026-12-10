@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   command: vi.fn(),
   birth: vi.fn(),
-  groups: vi.fn(),
+  uid: vi.fn(),
   identity: vi.fn(),
   classify: vi.fn(),
   signal: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("./gateway-lock-process.js", () => ({
   readGatewayLockProcessStartTime: mocks.birth,
 }));
 vi.mock("../process/supervisor/service-child-group-ownership.js", () => ({
-  readProcessGroupMembers: mocks.groups,
+  readLinuxProcessUid: mocks.uid,
 }));
 vi.mock("@openclaw/proc-safe/identity", () => ({ readProcessIdentity: mocks.identity }));
 vi.mock("./gateway-process-argv.js", () => ({
@@ -39,7 +39,7 @@ beforeEach(() => {
   mocks.list.mockReturnValue([
     { pid: 321, owner: "same", identity: { startTimeMicros: 123, exited: false } },
   ]);
-  mocks.groups.mockReturnValue([{ pid: 321, command: { uid: process.getuid?.() ?? 0 } }]);
+  mocks.uid.mockReturnValue(process.getuid?.());
   mocks.birth.mockReturnValue(123);
   mocks.command.mockReturnValue([
     "node",
@@ -72,7 +72,7 @@ it.each(["foreign", "reused", "different-listener", "different-entrypoint", "una
   "does not signal %s process evidence",
   async (reason) => {
     if (reason === "foreign") {
-      mocks.groups.mockReturnValue([{ pid: 321, command: { uid: -1 } }]);
+      mocks.uid.mockReturnValue(-1);
       mocks.list.mockReturnValue([
         { pid: 321, owner: "different", identity: { startTimeMicros: 123, exited: false } },
       ]);

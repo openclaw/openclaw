@@ -39,3 +39,4 @@ export {
 export { isWSL2Sync } from "../infra/wsl.js";
 
 export { createSubsystemLogger } from "../logging/subsystem.js";
+export { resolveRuntimeServiceBuiltAt } from "../version.js";

@@ -15,7 +15,7 @@ import {
   TEST_RELAY_KEY,
   REPLACEMENT_TEST_RELAY_KEY,
 } from "./background.test-harness.js";
-import { deriveRelayAuthKeyId } from "./modules/relay-auth-v3-crypto.js";
+import { deriveRelayAuthKeyId } from "./modules/relay-auth-crypto.js";
 
 const nativeSuccess = (request: unknown) => ({
   v: 1,
@@ -59,12 +59,15 @@ describe("native extension bootstrap", () => {
     pairingString: `ws://127.0.0.1:18789/browser/extension?schema=1&auth=3&owner=${"1".repeat(64)}&browserProfile=chrome&keyId=${await deriveRelayAuthKeyId(TEST_RELAY_KEY)}&relayPort=18797&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
   });
   it("migrates the same local old host through trusted native metadata without changing access", async () => {
+    const relayUrl = "wss://localhost:18797/extension";
     const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), groupColor: "blue" },
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
       nativeMessage: modernNativeSuccess,
     });
     await vi.waitFor(() =>
       expect(h.storageValues).toMatchObject({
+        relayUrl,
+        listener: "relay:18797",
         authVersion: 3,
         owner: "1".repeat(64),
         accessMode: "selected",
@@ -83,7 +86,7 @@ describe("native extension bootstrap", () => {
       runtime(restarted, "pair", { pairingString: nativeSuccess({}).pairingString }),
     ).resolves.toMatchObject({
       ok: false,
-      error: expect.stringContaining("requires Browser Relay Authentication v3"),
+      error: expect.stringContaining("pairing is out of date"),
     });
     await expect(pair(restarted, "selected")).resolves.toMatchObject({ ok: true });
   });
@@ -275,6 +278,27 @@ describe("relay pairing and authentication", () => {
     expect(h.relaySockets).toHaveLength(0);
     expect(h.storageValues).not.toHaveProperty("relayUrl");
   });
+  it("reconnects after transport refusal without reporting a failed authentication proof", async () => {
+    vi.useFakeTimers();
+    const h = await loadBackground({
+      storedConfig: {
+        ...relayConfig("selected"),
+        authVersion: 3,
+        listener: "relay:18797",
+      },
+    });
+    h.relaySockets[0]!.close();
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
+      state: "connecting",
+      authVersion: 3,
+      hint: "OpenClaw is unavailable. Reconnecting automatically.",
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
+    await h.authenticate(h.relaySockets[1]!);
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({ state: "on", authVersion: 3 });
+  });
+
   it("cancels the opening deadline when the socket-close fallback ends the relay", async () => {
     const h = await loadBackground({ relayNegotiatedProtocol: "unsupported" });
     const socket = h.relaySockets[0]!;
@@ -286,6 +310,10 @@ describe("relay pairing and authentication", () => {
     socket.open();
     await vi.waitFor(() => expect(socket.close).toHaveBeenCalledTimes(2));
     expect(h.clearAlarm).toHaveBeenCalledOnce();
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
+      state: "error",
+      hint: expect.stringContaining("couldn’t verify"),
+    });
   });
   it("revokes synchronously while an older manual pair is stalled", async () => {
     const h = await loadBackground({
@@ -424,7 +452,7 @@ describe("relay command authorization", () => {
       }),
     ).toMatchObject({
       ok: false,
-      error: expect.stringContaining("requires Browser Relay Authentication v3"),
+      error: expect.stringContaining("pairing is out of date"),
     });
     expect(harness.storageValues).toMatchObject(config);
     expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
@@ -439,19 +467,17 @@ describe("relay command authorization", () => {
     const harness = await ready("selected", [], { storedConfig: config });
     const blocked = createDeferred<void>();
     const readStorage = harness.storageGet.getMockImplementation()!;
-    let minimumReads = 0;
-    harness.storageGet.mockImplementation(async (keys) => {
-      const result = await readStorage(keys);
-      if (keys.includes("relayProtocolMinimumV1") && ++minimumReads === 3) {
-        await blocked.promise;
-      }
-      return result;
+    const entered = createDeferred<void>();
+    harness.storageGet.mockImplementationOnce(async (keys) => {
+      entered.resolve();
+      await blocked.promise;
+      return readStorage(keys);
     });
     const rejected = runtime(harness, "pair", {
       pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
       accessMode: "all",
     });
-    await vi.waitFor(() => expect(minimumReads).toBe(3));
+    await entered.promise;
     const replacing = runtime(harness, "unpair");
     await vi.waitFor(() => expect(harness.storageValues.nativeBootstrapDisabled).toBe(true));
     blocked.resolve();

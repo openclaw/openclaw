@@ -70,7 +70,6 @@ export type ExtensionRelayHandle = {
   port: number;
   token: string;
   allowLegacyAuth: boolean;
-  readonly retired: boolean;
   /** Process-only Basic credential for OpenClaw's own CDP client. Never persisted or printed. */
   internalToken: string;
   bridge: ExtensionRelayBridge;
@@ -219,13 +218,11 @@ export async function startExtensionRelayServer(params: {
   profileName?: string;
   token: string;
   allowLegacyAuth?: boolean;
-  onRetire?: () => void;
 }): Promise<ExtensionRelayHandle> {
   const allowLegacyAuth = params.allowLegacyAuth ?? true;
   const internalToken = crypto.randomBytes(32).toString("base64url");
   const owner = randomRelayId();
   let retired = false;
-  let closing: Promise<void> | undefined;
   if (readExtensionRelayToken() === params.token) {
     getBrowserRelayAuthV3Authority(params.token);
   }
@@ -524,10 +521,6 @@ export async function startExtensionRelayServer(params: {
                 ws,
                 bridge,
                 allowLegacyAuth,
-                retire: async () => {
-                  await closeRelay();
-                  params.onRetire?.();
-                },
                 isCurrent: () => !retired && readExtensionRelayToken() === params.token,
               });
               ownerConnections.set(ws, closeOwner);
@@ -656,8 +649,14 @@ export async function startExtensionRelayServer(params: {
     return typeof address === "object" && address ? address.port : params.port;
   };
 
-  function closeRelay(): Promise<void> {
-    return (closing ??= (async () => {
+  return {
+    ownership: "owned",
+    port: resolvedPort(),
+    token: params.token,
+    allowLegacyAuth,
+    internalToken,
+    bridge,
+    close: async () => {
       retired = true;
       try {
         await Promise.all([...ownerConnections.values()].map((closeOwner) => closeOwner()));
@@ -677,19 +676,6 @@ export async function startExtensionRelayServer(params: {
           server.close(() => resolve());
         });
       }
-    })());
-  }
-
-  return {
-    ownership: "owned",
-    port: resolvedPort(),
-    token: params.token,
-    allowLegacyAuth,
-    get retired() {
-      return retired;
     },
-    internalToken,
-    bridge,
-    close: closeRelay,
   };
 }

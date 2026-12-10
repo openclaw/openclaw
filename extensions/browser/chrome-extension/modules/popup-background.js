@@ -36,11 +36,11 @@ export function createPopupMessageHandler({
 }) {
   const chrome = globalThis.chrome;
   let pairingGeneration = 0;
-  let pairingRequest = 0;
+  let pairingRevocation = 0;
 
   const assertPairingCurrent = (generation) => {
-    if (generation !== pairingRequest) {
-      throw new Error("Pairing was superseded by a newer request.");
+    if (generation !== pairingRevocation) {
+      throw new Error("Pairing was canceled by disconnection.");
     }
   };
 
@@ -52,9 +52,9 @@ export function createPopupMessageHandler({
     expectedPairing,
     isCurrent = () => true,
   }) {
-    const generation = ++pairingRequest;
+    const generation = pairingRevocation;
     let connectionGeneration;
-    const requestIsCurrent = () => generation === pairingRequest && isCurrent();
+    const requestIsCurrent = () => generation === pairingRevocation && isCurrent();
     const pairingIsCurrent = () => connectionGeneration === pairingGeneration;
     const assertCurrent = () => {
       assertPairingCurrent(generation);
@@ -78,22 +78,6 @@ export function createPopupMessageHandler({
       parsed.authVersion === 3 &&
       parsed.pairingSchemaVersion === 1 &&
       parsed.token === current.token;
-    const initialPairing = await getConfig();
-    if (!requestIsCurrent()) {
-      return { ok: false };
-    }
-    if (
-      (source === "native" && initialPairing.relayUrl) ||
-      (source === "native-migration" && !canMigrate(initialPairing))
-    ) {
-      return { ok: false, existing: true };
-    }
-    if (source === "manual") {
-      await onManualPairing();
-    }
-    if (!requestIsCurrent()) {
-      return { ok: false };
-    }
     await accessReady;
     assertCurrent();
     return await runAccessMutation(async () => {
@@ -113,13 +97,16 @@ export function createPopupMessageHandler({
         parsed,
         source === "native-migration" ? currentPairing.groupColor : "orange",
         normalizedMode,
-        source === "native-migration" ? currentPairing : undefined,
       );
       if (!requestIsCurrent()) {
         if (source === "native" && !isCurrent()) {
           await pairingConfigStore.clear();
           return { ok: false };
         }
+        assertCurrent();
+      }
+      if (source === "manual") {
+        await onManualPairing();
         assertCurrent();
       }
       connectionGeneration = ++pairingGeneration;
@@ -150,7 +137,7 @@ export function createPopupMessageHandler({
 
   async function updatePairing(update) {
     await requireAutomationAllowed();
-    const generation = ++pairingRequest;
+    const generation = pairingRevocation;
     await runAccessMutation(async () => {
       assertPairingCurrent(generation);
       await update();
@@ -166,7 +153,7 @@ export function createPopupMessageHandler({
   }
 
   async function unpair() {
-    pairingRequest += 1;
+    pairingRevocation += 1;
     pairingGeneration += 1;
     const disabledPersisted = onUnpairStart();
     policy.setEnabled(false);
@@ -211,14 +198,7 @@ export function createPopupMessageHandler({
             await accessReady;
             const retiredCopilotCustodyBlocked = isRetiredCopilotCustodyBlocked();
             const nativeBootstrap = await getNativeBootstrapStatus();
-            const {
-              relayUrl,
-              accessMode,
-              authVersion,
-              rollbackAllowed,
-              rollbackTarget,
-              rollbackExpiresAt,
-            } = await getConfig();
+            const { relayUrl, accessMode, authVersion } = await getConfig();
             await reconcilePairingInvalidation();
             await policy.listAccessibleTabs();
             const hint = getRelayStatusHint();
@@ -227,9 +207,6 @@ export function createPopupMessageHandler({
               state: getRelayState(),
               accessMode,
               authVersion,
-              rollbackAllowed,
-              rollbackTarget,
-              rollbackExpiresAt,
               relayUrl: relayUrl ?? "",
               nativeBootstrap,
               retiredCopilotCustodyBlocked,
@@ -247,17 +224,6 @@ export function createPopupMessageHandler({
           case "refreshPairing":
             return sendResponse(
               await updatePairing(() => pairingConfigStore.refresh(msg.pairingString)),
-            );
-          case "allowRelayRollback":
-            if (msg.confirmed !== true) {
-              return sendResponse({ ok: false, error: "Confirm the temporary rollback first." });
-            }
-            return sendResponse(
-              await updatePairing(() => pairingConfigStore.allowRollback(msg.expectedSnapshot)),
-            );
-          case "revokeRelayRollback":
-            return sendResponse(
-              await updatePairing(() => pairingConfigStore.revokeRollback(msg.expectedSnapshot)),
             );
           case "unpair":
             return sendResponse(await unpair());

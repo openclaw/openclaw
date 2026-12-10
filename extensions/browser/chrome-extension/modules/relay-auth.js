@@ -1,8 +1,7 @@
-// Browser Relay Authentication v3 for the unpacked MV3 extension.
+// Browser Relay Authentication for the unpacked MV3 extension.
 // This module is intentionally browser-native ESM: no Node globals or bundling.
 
 import {
-  RELAY_AUTH_VERSION,
   canonicalRelayAuthProofBytes,
   computeRelayAuthProof,
   deriveRelayAuthKeyId,
@@ -11,15 +10,13 @@ import {
   randomRelayBase64Url,
   relayBytesFromBase64Url,
   requireRelayCrypto,
-} from "./relay-auth-v3-crypto.js";
+} from "./relay-auth-crypto.js";
 import {
   extensionRelayListenerKind,
   isRelayListenerAudience,
   storedExtensionRelayAudience,
 } from "./relay-listener.js";
 import { hasExactKeys, parseStrictJsonObject } from "./strict-json.js";
-
-export const EXTENSION_RELAY_V3_PROTOCOL = "openclaw-extension-relay.v3";
 
 const CHALLENGE_LIFETIME_MS = 10_000;
 const MAX_CLOCK_SKEW_MS = 30_000;
@@ -36,7 +33,6 @@ const CHALLENGE_KEYS = [
   "serverNonce",
   "issuedAtMs",
   "expiresAtMs",
-  "audience",
   "role",
   "transport",
   "method",
@@ -71,6 +67,7 @@ function assertSafeTimestamp(value, field) {
 export async function createExtensionRelayAuthClient({
   token,
   relayUrl,
+  authVersion,
   listener,
   cryptoApi = globalThis.crypto,
   now = () => Date.now(),
@@ -84,10 +81,12 @@ export async function createExtensionRelayAuthClient({
   const resource = extensionRelayAuthResource(relayUrl);
   const url = new URL(relayUrl);
   const listenerKind = extensionRelayListenerKind(url);
-  const expectedAudience = listener ?? storedExtensionRelayAudience(url);
+  const bound = authVersion === 3;
+  const challengeKeys = bound ? [...CHALLENGE_KEYS, "audience"] : CHALLENGE_KEYS;
+  const expectedAudience = bound ? (listener ?? storedExtensionRelayAudience(url)) : undefined;
   if (
     (expectedAudience !== undefined && !isRelayListenerAudience(expectedAudience, listenerKind)) ||
-    (expectedAudience === undefined && url.protocol !== "wss:")
+    (bound && expectedAudience === undefined && url.protocol !== "wss:")
   ) {
     throw new Error("Re-pair the extension to establish the browser relay listener.");
   }
@@ -106,7 +105,7 @@ export async function createExtensionRelayAuthClient({
         return fail(new Error("relay auth hello is out of sequence"));
       }
       state = "waiting-challenge";
-      return { type: "auth.hello", v: RELAY_AUTH_VERSION, keyId, clientNonce: nonce };
+      return { type: "auth.hello", v: authVersion, keyId, clientNonce: nonce };
     },
     async acceptChallenge(message) {
       if (state !== "waiting-challenge") {
@@ -114,14 +113,14 @@ export async function createExtensionRelayAuthClient({
       }
       state = "verifying-challenge";
       try {
-        if (!hasExactKeys(message, CHALLENGE_KEYS) || message.type !== "auth.challenge") {
+        if (!hasExactKeys(message, challengeKeys) || message.type !== "auth.challenge") {
           throw new Error("invalid relay auth challenge shape");
         }
         if (
-          message.v !== RELAY_AUTH_VERSION ||
+          message.v !== authVersion ||
           message.keyId !== keyId ||
           message.clientNonce !== nonce ||
-          !isRelayListenerAudience(message.audience, listenerKind) ||
+          (bound && !isRelayListenerAudience(message.audience, listenerKind)) ||
           (expectedAudience !== undefined && message.audience !== expectedAudience) ||
           message.role !== "extension" ||
           message.transport !== "websocket" ||
@@ -176,7 +175,7 @@ export async function createExtensionRelayAuthClient({
         state = "waiting-ok";
         return {
           type: "auth.response",
-          v: RELAY_AUTH_VERSION,
+          v: authVersion,
           sessionId: fields.sessionId,
           clientProof,
         };
@@ -193,7 +192,7 @@ export async function createExtensionRelayAuthClient({
         if (
           !hasExactKeys(message, OK_KEYS) ||
           message.type !== "auth.ok" ||
-          message.v !== RELAY_AUTH_VERSION ||
+          message.v !== authVersion ||
           message.sessionId !== challenge.sessionId
         ) {
           throw new Error("invalid relay auth ok binding");

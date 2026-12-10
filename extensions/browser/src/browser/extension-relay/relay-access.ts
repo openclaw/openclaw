@@ -1,5 +1,4 @@
 import type { RelayOwnerClient } from "./owner-client.js";
-import type { RelayOwnerStatus } from "./owner-protocol.js";
 import type { ExtensionRelayHandle } from "./relay-server.js";
 
 export type BorrowedRelayAccess = {
@@ -8,8 +7,6 @@ export type BorrowedRelayAccess = {
   token: string;
   /** The requesting profile's policy; the listener's policy is never changed. */
   allowLegacyAuth: boolean;
-  authStatus: RelayOwnerStatus;
-  readonly retired: boolean;
   client: RelayOwnerClient;
   close: () => Promise<void>;
 };

@@ -1,5 +1,4 @@
 export const RELAY_AUTH_LABEL: "openclaw.browser-relay.auth";
-export const RELAY_AUTH_VERSION: 2;
 export function requireRelayCrypto(cryptoApi: Crypto): Crypto;
 export function relayBytesFromBase64Url(
   value: unknown,
@@ -16,6 +15,7 @@ export type RelayAuthProofFields = {
   serverNonce: string;
   issuedAtMs: number;
   expiresAtMs: number;
+  audience?: import("./relay-listener.js").RelayListenerAudience;
   role: "extension" | "cdp";
   transport: "websocket" | "connection";
   method: "GET" | "SEQUENCE";

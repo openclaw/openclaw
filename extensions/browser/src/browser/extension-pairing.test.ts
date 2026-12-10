@@ -1,7 +1,7 @@
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parsePairingString } from "../../chrome-extension/modules/relay-core.js";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
-import { resolveRelayAuthRelease } from "../../scripts/relay-auth-release.mjs";
 import { relayKeyIdFromHex } from "./extension-relay/auth-v3-crypto.js";
 
 const gateway = vi.hoisted(() => ({
@@ -30,18 +30,7 @@ const RELAY_KEY = relayTestKey(5);
 const extensionProfile = (cdpPort: number) => ({ driver: "extension" as const, cdpPort });
 let buildPairing: typeof import("./extension-pairing.js").buildBrowserExtensionPairing;
 beforeEach(async () => {
-  vi.stubGlobal(
-    "BROWSER_RELAY_AUTH_RELEASE",
-    resolveRelayAuthRelease(
-      JSON.stringify({
-        phase: "rehearsal",
-        effectivePhase: "grace",
-        clockAt: "2030-01-01T00:00:00.000Z",
-        v2ExpiresAt: "2030-02-01T00:00:00.000Z",
-      }),
-    ),
-  );
-  vi.resetModules();
+  vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(new Date().toISOString());
   gateway.listenerPort = 19001;
   gateway.relayPort = 19197;
   gateway.profile = "chrome";
@@ -58,7 +47,7 @@ beforeEach(async () => {
   ({ buildBrowserExtensionPairing: buildPairing } = await import("./extension-pairing.js"));
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 it("preserves the Store 2.3 default pairing shape and selected profile", async () => {
@@ -125,8 +114,7 @@ it("requires explicit v3 after grace and a certificate hostname for legacy local
   await expect(buildPairing({ cfg: { gateway: { tls: { enabled: true } } } })).rejects.toThrow(
     "--gateway-url wss://<certificate-host>",
   );
-  vi.stubGlobal("BROWSER_RELAY_AUTH_RELEASE", resolveRelayAuthRelease());
-  vi.resetModules();
+  vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(null);
   ({ buildBrowserExtensionPairing: buildPairing } = await import("./extension-pairing.js"));
   await expect(buildPairing({ cfg: {} })).rejects.toThrow("v3 is required");
   expect(

@@ -6,7 +6,7 @@ import {
   sendRuntimeMessage,
   TEST_RELAY_KEY,
 } from "./background.test-harness.js";
-import { deriveRelayAuthKeyId } from "./modules/relay-auth-v3-crypto.js";
+import { deriveRelayAuthKeyId } from "./modules/relay-auth-crypto.js";
 
 beforeEach(() => vi.resetModules());
 afterEach(async () => {
@@ -62,27 +62,41 @@ describe("pairing replacement recovery", () => {
     },
   );
 
-  it("rejects a stale rollback confirmation without closing the replacement", async () => {
-    const h = await loadBackground();
-    expect(
-      await sendRuntimeMessage(h, { type: "pair", pairingString: await descriptor() }),
-    ).toMatchObject({ ok: true });
-    const first = await sendRuntimeMessage(h, { type: "getStatus" });
-    const target = first.rollbackTarget as { snapshot: string };
-    const replacement = "ws://127.0.0.1:18798/extension?listener=relay%3A18798#" + "b".repeat(64);
-    expect(await sendRuntimeMessage(h, { type: "pair", pairingString: replacement })).toMatchObject(
-      { ok: true },
-    );
-    const socket = h.relaySockets.at(-1)!;
-    expect(
-      await sendRuntimeMessage(h, {
-        type: "allowRelayRollback",
-        confirmed: true,
-        expectedSnapshot: target.snapshot,
+  it("keeps automatic setup disabled after a rejected manual pairing", async () => {
+    const h = await loadBackground({ storedConfig: { nativeBootstrapDisabled: true } });
+    await expect(
+      sendRuntimeMessage(h, {
+        type: "pair",
+        pairingString: await descriptor({ keyId: "z".repeat(22) }),
       }),
-    ).toMatchObject({ ok: false, error: expect.stringContaining("connection changed") });
-    expect(socket.close).not.toHaveBeenCalled();
-    expect(h.storageValues.authVersion).toBe(3);
+    ).resolves.toMatchObject({ ok: false });
+    expect(h.storageValues.nativeBootstrapDisabled).toBe(true);
+    expect(h.relaySockets).toHaveLength(0);
+  });
+
+  it("settles a committed replacement before a later invalid Pair request", async () => {
+    const h = await loadBackground();
+    await h.authenticate(h.relaySockets[0]!);
+    const release = h.deferNextStorageSet();
+    const first = sendRuntimeMessage(h, {
+      type: "pair",
+      pairingString: await descriptor(),
+      accessMode: "selected",
+    });
+    await vi.waitFor(() =>
+      expect(h.storageSet).toHaveBeenCalledWith(expect.objectContaining({ authVersion: 3 })),
+    );
+    await expect(
+      sendRuntimeMessage(h, { type: "pair", pairingString: "invalid" }),
+    ).resolves.toMatchObject({ ok: false });
+    release();
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await h.authenticate(h.relaySockets.at(-1)!);
+    expect(await sendRuntimeMessage(h, { type: "getStatus" })).toMatchObject({
+      state: "on",
+      authVersion: 3,
+      accessMode: "selected",
+    });
   });
 
   it("never fetches public HTTPS metadata while connecting or watching", async () => {

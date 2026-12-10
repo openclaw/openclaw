@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
-import { createRelayOwnerAuthClient } from "../../../chrome-extension/modules/relay-auth-v2.js";
 import { relayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
 import { parseStrictJsonObject } from "../../../chrome-extension/modules/strict-json.js";
 import {
@@ -55,24 +54,6 @@ export async function authenticateRelayOwner(params: {
   };
   try {
     await once(ws, "open", { signal });
-    if (version === 2) {
-      const client = await createRelayOwnerAuthClient(params);
-      const challengeRead = read();
-      ws.send(JSON.stringify(client.start()));
-      const challenge = await challengeRead;
-      const response = await client.acceptChallenge(challenge);
-      const acceptedRead = read();
-      ws.send(JSON.stringify(response));
-      await client.acceptOk(await acceptedRead);
-      signal.throwIfAborted();
-      return {
-        ws,
-        owner:
-          typeof challenge.resource === "string"
-            ? challenge.resource.slice(`${resource}&owner=`.length)
-            : "",
-      };
-    }
     const clientNonce = randomRelayNonce();
     const keyId = relayKeyIdFromHex(params.token);
     const challengeRead = read();

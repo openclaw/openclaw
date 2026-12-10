@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveRelayAuthRelease } from "../../scripts/relay-auth-release.mjs";
 import type { installChromeExtensionBootstrap } from "../browser/extension-install.js";
 import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v3-crypto.js";
 
@@ -79,18 +79,7 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.error).toHaveBeenCalledWith(expect.stringContaining(message));
   }
   beforeEach(async () => {
-    vi.stubGlobal(
-      "BROWSER_RELAY_AUTH_RELEASE",
-      resolveRelayAuthRelease(
-        JSON.stringify({
-          phase: "rehearsal",
-          effectivePhase: "grace",
-          clockAt: "2030-01-01T00:00:00.000Z",
-          v2ExpiresAt: "2030-02-01T00:00:00.000Z",
-        }),
-      ),
-    );
-    vi.resetModules();
+    vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(new Date().toISOString());
     configMocks.read.mockReset().mockReturnValue({});
     runtimeCapture = (
       await import("./browser-cli-extension.test-support.js")
@@ -107,7 +96,6 @@ describe("browser extension pairing Gateway URL", () => {
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     for (const mock of Object.values(installMocks)) {
       mock.mockReset();
@@ -234,42 +222,36 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.log).not.toHaveBeenCalled();
   });
 
-  it("prints the host-owned v3 requirement through the lazy root CLI", async () => {
+  it.each([2, 3] as const)("prints the exact v%i discovery contract", async (version) => {
     const port = 21117;
     configMocks.read.mockReturnValue({
       browser: { profiles: { custom: { driver: "extension", cdpPort: port, color: "#00AA00" } } },
     });
     const { registerBrowserCli } = await import("./browser-cli.js");
     const program = new Command();
-    registerBrowserCli(program, [
-      "node",
-      "openclaw",
-      "browser",
-      "extension",
-      "cdp",
-      "--json",
-      "--auth-version",
-      "3",
-    ]);
-
-    await program.parseAsync(["browser", "extension", "cdp", "--json", "--auth-version", "3"], {
-      from: "user",
-    });
+    const args = ["browser", "extension", "cdp", "--json"];
+    if (version === 3) {
+      args.push("--auth-version", "3");
+    }
+    registerBrowserCli(program, ["node", "openclaw", ...args]);
+    await program.parseAsync(args, { from: "user" });
 
     expect(output.json).toHaveBeenCalledWith({
-      schemaVersion: 1,
-      minimumAuthVersion: 2,
-      owner: expect.stringMatching(/^[0-9a-f]{64}$/),
-      profile: "custom",
+      ...(version === 3 && {
+        schemaVersion: 1,
+        minimumAuthVersion: 2,
+        owner: expect.stringMatching(/^[0-9a-f]{64}$/),
+        profile: "custom",
+      }),
       browserUrl: `http://127.0.0.1:${port}`,
       wsEndpoint: `ws://127.0.0.1:${port}/cdp`,
       auth: {
         label: "openclaw.browser-relay.auth",
-        version: 3,
+        version,
         keyId: relayKeyIdFromHex(relayMocks.relayKey),
-        audience: `relay:${port}`,
-        challengeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v3/challenge`,
-        completeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v3/complete`,
+        ...(version === 3 && { audience: `relay:${port}` }),
+        challengeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v${version}/challenge`,
+        completeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v${version}/complete`,
         role: "cdp",
         transport: "connection",
         method: "SEQUENCE",
@@ -280,29 +262,6 @@ describe("browser extension pairing Gateway URL", () => {
     expect(JSON.stringify(output.json.mock.calls[0]?.[0])).not.toContain("Bearer");
     expect(JSON.stringify(output.json.mock.calls[0]?.[0])).not.toContain(relayMocks.relayKey);
     expect(output.log).not.toHaveBeenCalled();
-  });
-
-  it("preserves the exact published v2 discovery shape", async () => {
-    await run(["cdp", "--json"]);
-    const result = output.json.mock.calls[0]?.[0];
-    expect(Object.keys(result).toSorted()).toEqual(["auth", "browserUrl", "wsEndpoint"]);
-    expect(Object.keys(result.auth).toSorted()).toEqual([
-      "challengeUrl",
-      "completeUrl",
-      "flow",
-      "keyId",
-      "label",
-      "method",
-      "resource",
-      "role",
-      "transport",
-      "version",
-    ]);
-    expect(result.auth).toMatchObject({
-      version: 2,
-      challengeUrl: expect.stringContaining("/v2/challenge"),
-      completeUrl: expect.stringContaining("/v2/complete"),
-    });
   });
 
   it("prints an explicit warned legacy bearer only while legacy auth is enabled", async () => {

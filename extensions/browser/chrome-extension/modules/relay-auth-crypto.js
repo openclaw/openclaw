@@ -3,7 +3,6 @@ import { normalizeRelayQuery } from "./relay-url.js";
 // Browser-native proof primitives shared by the extension auth client and its vectors.
 
 export const RELAY_AUTH_LABEL = "openclaw.browser-relay.auth";
-export const RELAY_AUTH_VERSION = 3;
 
 const RELAY_KEY_PATTERN = /^[0-9a-f]{64}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -73,7 +72,7 @@ export function canonicalRelayAuthProofBytes(proofKind, fields, clientProof) {
   }
   const values = [
     RELAY_AUTH_LABEL,
-    RELAY_AUTH_VERSION,
+    fields.audience === undefined ? 2 : 3,
     proofKind,
     fields.keyId,
     fields.instanceId,
@@ -82,7 +81,7 @@ export function canonicalRelayAuthProofBytes(proofKind, fields, clientProof) {
     fields.serverNonce,
     fields.issuedAtMs,
     fields.expiresAtMs,
-    fields.audience,
+    ...(fields.audience === undefined ? [] : [fields.audience]),
     fields.role,
     fields.transport,
     fields.method,

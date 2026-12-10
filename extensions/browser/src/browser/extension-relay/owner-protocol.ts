@@ -19,7 +19,6 @@ export const relayOwnerRequest = z.discriminatedUnion("op", [
   z.strictObject({ id, op: z.literal("ingress.open") }),
   z.strictObject({ id, op: z.literal("stream.close"), stream: id }),
   z.strictObject({ id, op: z.literal("close") }),
-  z.strictObject({ id, op: z.literal("retire") }),
 ]);
 export const relayOwnerFrame = z.strictObject({ stream: id, frame: z.string() });
 export const relayOwnerReply = z.strictObject({
@@ -28,7 +27,7 @@ export const relayOwnerReply = z.strictObject({
   error: z.string().optional(),
 });
 export const relayOwnerStreamClosed = z.strictObject({ stream: id, closed: z.literal(true) });
-const legacyRelayOwnerStatus = z.strictObject({
+export const v2RelayOwnerStatus = z.strictObject({
   ready: z.boolean(),
   allowLegacyAuth: z.boolean(),
   identity: z
@@ -40,19 +39,10 @@ const legacyRelayOwnerStatus = z.strictObject({
     .nullable(),
   generation: z.number().int().nonnegative(),
 });
-export const relayOwnerStatus = z
-  .union([
-    legacyRelayOwnerStatus.extend({
-      minimumAuthVersion: z.union([z.literal(2), z.literal(3)]),
-      v2ExpiresAt: z.string().datetime().nullable(),
-    }),
-    legacyRelayOwnerStatus,
-  ])
-  .transform((status) =>
-    "minimumAuthVersion" in status
-      ? { ...status, canRetire: true }
-      : { ...status, minimumAuthVersion: 2 as const, v2ExpiresAt: null, canRetire: false },
-  );
+export const relayOwnerStatus = v2RelayOwnerStatus.extend({
+  minimumAuthVersion: z.union([z.literal(2), z.literal(3)]),
+  v2ExpiresAt: z.string().datetime().nullable(),
+});
 export type RelayOwnerStatus = z.infer<typeof relayOwnerStatus>;
 
 export const relayOwnerRetired = z.strictObject({ retired: z.literal(true) });

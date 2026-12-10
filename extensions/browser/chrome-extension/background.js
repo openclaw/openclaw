@@ -5,7 +5,6 @@
 import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
-  inspectRelayHost,
   prepareRetiredCopilotState,
   requestRelayEnsure,
 } from "./modules/native-bootstrap.js";
@@ -34,7 +33,6 @@ const RELAY_ENSURE_MIN_INTERVAL_MS = 60_000;
 const RELAY_WATCHDOG_ALARM = "openclaw-relay-watchdog";
 const RELAY_OPENING_DEADLINE_ALARM = "openclaw-relay-opening-deadline";
 const RELAY_AUTH_TIMEOUT_MS = 10_000;
-const RELAY_ROLLBACK_EXPIRY_ALARM = "openclaw-relay-rollback-expiry";
 
 /** @type {WebSocket|null} */
 let relayWs = null;
@@ -46,8 +44,6 @@ let relayOpeningDeadlineTimer = null;
 let relayAuthenticatedSocket = null;
 let relaySocketOwner = null;
 let relaySocketAuthVersion;
-let rollbackExpiryAt = 0;
-let rollbackExpiryTimer;
 let relayStatusHint = "";
 let lastRelayEnsureAtMs = 0;
 let reconciledPairingInvalidationRevision = 0;
@@ -58,7 +54,7 @@ let nativeBootstrap = null;
 let retiredCopilotCustodyBlocked = true;
 let tabsSyncTimer = null;
 const runAccessMutation = createSerialQueue();
-const pairingConfigStore = createPairingConfigStore({ inspectRelayHost });
+const pairingConfigStore = createPairingConfigStore();
 const tabAccessPolicy = createTabAccessPolicy({
   getGroupColor: async () => (await getConfig()).groupColor,
 });
@@ -140,21 +136,6 @@ function setBadge(kind) {
 async function getConfig() {
   await tabAccessReady;
   const config = await pairingConfigStore.read();
-  const expiresAt = config.rollbackExpiresAt ?? 0;
-  if (expiresAt !== rollbackExpiryAt) {
-    rollbackExpiryAt = expiresAt;
-    clearTimeout(rollbackExpiryTimer);
-    void chrome.alarms.clear(RELAY_ROLLBACK_EXPIRY_ALARM);
-    if (expiresAt) {
-      chrome.alarms.create(RELAY_ROLLBACK_EXPIRY_ALARM, { when: expiresAt });
-      rollbackExpiryTimer = setTimeout(
-        () => {
-          void connectRelay();
-        },
-        Math.max(0, expiresAt - Date.now()),
-      );
-    }
-  }
   if (retiredCopilotCustodyBlocked || !config.relayUrl) {
     tabAccessPolicy.setEnabled(false);
   }
@@ -328,7 +309,7 @@ function failRelayAuthentication(ws, error) {
     return;
   }
   relayStatusHint =
-    "Browser relay authentication failed. Check the intended OpenClaw host and pairing key. If the host requires v3, update the extension and obtain a current pairing string.";
+    "The extension couldn’t verify this connection. Open Settings and select Learn more to pair again.";
   try {
     closeRelaySocket(
       4001,
@@ -461,7 +442,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
         relayAuthenticatedSocket = socket;
         relayStatusHint =
           authVersion === 2
-            ? "This connection uses older protection. Update OpenClaw and refresh its pairing in Settings before a future release requires it."
+            ? "Update OpenClaw and the extension to keep this browser connected. See Learn more in Settings."
             : "";
         clearRelayOpeningDeadline();
         reconnectAttempt = 0;
@@ -472,7 +453,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
         void handleRelayCommand(msg);
       },
       onAuthenticationFailure: failRelayAuthentication,
-      onClose: (socket, authenticated) => {
+      onClose: (socket) => {
         retireRelayOwner(owner);
         if (relayWs !== socket) {
           return;
@@ -480,13 +461,9 @@ async function connectRelay(isConnectionAllowed = () => true) {
         clearRelayOpeningDeadline();
         relaySocketOwner = null;
         relayWs = null;
-        if (authenticated) {
-          relayAuthenticatedSocket = null;
-        } else if (!relayStatusHint) {
-          relayStatusHint =
-            "Browser relay authentication failed. Check the intended OpenClaw host and pairing key. If the host requires v3, update the extension and obtain a current pairing string.";
-        }
-        setBadge("error");
+        relayAuthenticatedSocket = null;
+        relayStatusHint = "OpenClaw is unavailable. Reconnecting automatically.";
+        setBadge("connecting");
         scheduleReconnect();
       },
     });
@@ -519,9 +496,8 @@ function handleRelayOpeningDeadline() {
   } catch {
     // The socket may have changed state while the alarm event was queued.
   }
-  setBadge("error");
-  relayStatusHint =
-    "Browser relay authentication timed out. Check the intended OpenClaw host and pairing. If the host requires v3, update the extension and obtain a current pairing string.";
+  setBadge("connecting");
+  relayStatusHint = "OpenClaw didn’t respond. Reconnecting automatically.";
   scheduleReconnect();
 }
 
@@ -642,8 +618,6 @@ chrome.alarms.create(RELAY_WATCHDOG_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RELAY_WATCHDOG_ALARM) {
     void startAutomation();
-  } else if (alarm.name === RELAY_ROLLBACK_EXPIRY_ALARM) {
-    void connectRelay();
   } else if (alarm.name === RELAY_OPENING_DEADLINE_ALARM) {
     handleRelayOpeningDeadline();
   }

@@ -4,9 +4,6 @@
 export const OPENCLAW_TAB_GROUP_TITLE: string;
 export const ACCESS_MODE_ALL: "all";
 export const ACCESS_MODE_SELECTED: "selected";
-export class RelayProtocolMinimumError extends Error {
-  constructor();
-}
 export type BrowserRelayPairing = {
   relayUrl: string;
   token: string;
@@ -22,21 +19,7 @@ export type BrowserRelayPairing = {
 export function parsePairingString(
   raw: unknown,
 ): (BrowserRelayPairing & { authVersion: 2 | 3 }) | null;
-export type RelayRollbackTarget = {
-  snapshot: string;
-  relayUrl: string;
-  gatewayUrl: string;
-  owner: string | null;
-  browserProfile: string | null;
-  keyId: string;
-  listener: string | null;
-  localRelayPort: number | null;
-  authVersion: 2 | 3;
-};
-export type OlderRelayHostProof = { snapshot: string; authVersion: 2; supportsV3: false };
-export function createPairingConfigStore(options?: {
-  inspectRelayHost?(pairing: BrowserRelayPairing, target: RelayRollbackTarget): Promise<unknown>;
-}): {
+export function createPairingConfigStore(): {
   readonly invalidationRevision: number;
   read(): Promise<{
     relayUrl: string;
@@ -44,9 +27,6 @@ export function createPairingConfigStore(options?: {
     gatewayUrl: string;
     listener?: import("./relay-listener.js").RelayListenerAudience;
     authVersion?: 2 | 3;
-    rollbackAllowed?: boolean;
-    rollbackTarget?: RelayRollbackTarget;
-    rollbackExpiresAt?: number;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
@@ -55,7 +35,6 @@ export function createPairingConfigStore(options?: {
     pairing: BrowserRelayPairing,
     groupColor: string,
     accessMode?: "all" | "selected",
-    migratedFrom?: Pick<BrowserRelayPairing, "relayUrl" | "token">,
   ): Promise<void>;
   confirmAuthenticated(pairing: {
     relayUrl: string;
@@ -64,12 +43,11 @@ export function createPairingConfigStore(options?: {
     listener?: import("./relay-listener.js").RelayListenerAudience;
   }): Promise<boolean>;
   refresh(pairingString: string): Promise<void>;
-  allowRollback(expectedSnapshot: string): Promise<void>;
-  revokeRollback(expectedSnapshot: string): Promise<void>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };
 
+export function isLoopbackHost(hostname: string): boolean;
 export function directLoopbackRelayPort(raw: unknown): number | null;
 
 export function reconnectDelayMs(attempt: number): number;

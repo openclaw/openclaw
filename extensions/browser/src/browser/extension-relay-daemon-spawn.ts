@@ -1,27 +1,12 @@
 import { spawn } from "node:child_process";
-import net from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { resolveBrowserConfig, resolveProfile } from "./config.js";
 import type { BrowserNativeRelayEnsureStatus } from "./extension-native-protocol.js";
-import { reconcileExtensionRelayOwner } from "./extension-relay/owner-reconcile.js";
+import {
+  isRelayPortServed,
+  reconcileExtensionRelayOwner,
+} from "./extension-relay/owner-reconcile.js";
 import { readExtensionRelayToken } from "./extension-relay/relay-auth.js";
-
-const PORT_PROBE_TIMEOUT_MS = 750;
-
-/** True when something already accepts connections on the loopback port. */
-async function isRelayPortServed(port: number): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port });
-    const finish = (served: boolean): void => {
-      socket.destroy();
-      resolve(served);
-    };
-    socket.setTimeout(PORT_PROBE_TIMEOUT_MS, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
 
 /**
  * Ensure the standalone relay daemon serves the extension relay port. The
@@ -59,15 +44,8 @@ export async function ensureExtensionRelayDaemonProcess(params: {
       signal,
     });
     if (owner) {
-      await owner.client.close();
+      await owner.close();
       return "running";
-    }
-    const deadline = Date.now() + 5_000;
-    while (await isRelayPortServed(params.port)) {
-      if (Date.now() >= deadline) {
-        throw new Error("The previous relay owner has not released its listener");
-      }
-      await sleepWithAbort(25, signal);
     }
   }
   const child = spawn(process.execPath, [params.entryPath, "--port", String(params.port)], {

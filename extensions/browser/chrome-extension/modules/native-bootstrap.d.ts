@@ -15,7 +15,6 @@ export function createNativeBootstrapController(params: {
     relayUrl?: string;
     token?: string;
     authVersion?: 2 | 3;
-    rollbackAllowed?: boolean;
     accessMode?: "all" | "selected";
   } | null>;
   applyPairing(params: {
@@ -31,11 +30,6 @@ export function createNativeBootstrapController(params: {
   enable(options?: { attemptNow?: boolean }): Promise<NativeBootstrapResult>;
   status(): Promise<{ disabled: boolean; state: string; failureCode?: string }>;
 };
-
-export function inspectRelayHost(
-  pairing: import("./relay-core.js").BrowserRelayPairing,
-  target: import("./relay-core.js").RelayRollbackTarget,
-): Promise<import("./relay-core.js").OlderRelayHostProof>;
 
 export function requestRelayEnsure(relayPort: number): Promise<void>;
 

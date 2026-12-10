@@ -1,15 +1,12 @@
 import crypto from "node:crypto";
-import { canonicalRelayAuthProofBytes as canonicalV2ProofBytes } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import {
   canonicalRelayAuthProofBytes,
-  type RelayAuthProofFields as BrowserRelayProofFields,
-} from "../../../chrome-extension/modules/relay-auth-v3-crypto.js";
+  type RelayAuthProofFields,
+} from "../../../chrome-extension/modules/relay-auth-crypto.js";
+import type { RelayListenerAudience } from "../../../chrome-extension/modules/relay-listener.js";
 
-export {
-  RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL,
-  RELAY_AUTH_VERSION as BROWSER_RELAY_AUTH_VERSION,
-  type RelayAuthProofFields as BrowserRelayProofFields,
-} from "../../../chrome-extension/modules/relay-auth-v3-crypto.js";
+export { RELAY_AUTH_LABEL as BROWSER_RELAY_AUTH_LABEL } from "../../../chrome-extension/modules/relay-auth-crypto.js";
+export type BrowserRelayProofFields = RelayAuthProofFields & { audience: RelayListenerAudience };
 
 const KEY_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -81,9 +78,9 @@ export function createRelayProof(
   }
   return hmac
     .update(
-      (authVersion === 2 ? canonicalV2ProofBytes : canonicalRelayAuthProofBytes)(
+      canonicalRelayAuthProofBytes(
         proofKind,
-        fields,
+        authVersion === 2 ? { ...fields, audience: undefined } : fields,
         clientProof,
       ),
     )

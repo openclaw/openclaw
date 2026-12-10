@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { extensionRelayAuthResource, type RelayAuthProofFields } from "./relay-auth-v2-crypto.js";
-import { createExtensionRelayAuthClient, parseRelayAuthJson } from "./relay-auth-v2.js";
+import { extensionRelayAuthResource, type RelayAuthProofFields } from "./relay-auth-crypto.js";
+import { createExtensionRelayAuthClient, parseRelayAuthJson } from "./relay-auth.js";
 
 const fields = {
   keyId: "Yw3NKWbEM2aRElRIu7JbT_",
@@ -26,8 +26,10 @@ const challenge = (overrides: Record<string, unknown> = {}) => ({ ...frame, ...o
 function ok(proof = acceptProof) {
   return { type: "auth.ok", v: 2, sessionId, acceptProof: proof };
 }
-async function client(start = true) {
+async function client(start = true, authVersion: 2 | 3 = 2, listener?: `relay:${number}`) {
   const auth = await createExtensionRelayAuthClient({
+    authVersion,
+    listener,
     token: Array.from({ length: 32 }, (_, index) => index.toString(16).padStart(2, "0")).join(""),
     relayUrl: "ws://127.0.0.1:18797/extension?profile=chrome",
     clientNonce,
@@ -38,13 +40,36 @@ async function client(start = true) {
   }
   return auth;
 }
-describe("Browser Relay Authentication v2", () => {
+describe("Browser Relay Authentication", () => {
   it("verifies server and accept proofs around the client response", async () => {
     const auth = await client(false);
     expect(auth.start()).toEqual({ type: "auth.hello", v: 2, keyId, clientNonce });
     const response = { type: "auth.response", v: 2, sessionId, clientProof };
     await expect(auth.acceptChallenge(challenge())).resolves.toEqual(response);
     await expect(auth.acceptOk(ok())).resolves.toBeUndefined();
+  });
+  it("verifies the listener-bound v3 wire vector", async () => {
+    const auth = await client(false, 3);
+    expect(auth.start()).toEqual({ type: "auth.hello", v: 3, keyId, clientNonce });
+    const boundChallenge = challenge({
+      v: 3,
+      audience: "relay:18797",
+      serverProof: "gojEEFN5sYPwrK3moetx3ZsdX70H9_IRd1Xo0s8K7Bs",
+    });
+    const differentlyPaired = await client(true, 3, "relay:18798");
+    await expect(differentlyPaired.acceptChallenge(boundChallenge)).rejects.toThrow(
+      "binding mismatch",
+    );
+    const response = await auth.acceptChallenge(boundChallenge);
+    expect(response.clientProof).toBe("9IBFa4AWzcpqnBgvlTfxrFruJBDyi8ou6R5fbUxj1u8");
+    await expect(
+      auth.acceptOk({
+        type: "auth.ok",
+        v: 3,
+        sessionId,
+        acceptProof: "4NvCVN3KQbk53Xp1QTqXVZrf4-Yi2wqZfcMoAdrs4rw",
+      }),
+    ).resolves.toBe("relay:18797");
   });
   it("rejects a bad server proof without producing a client proof", async () => {
     const auth = await client();

@@ -46,13 +46,6 @@ function readInstallationIdentity(file: string): string | null | undefined {
  */
 export async function runExtensionRelayDaemon(params: {
   port: number;
-  /**
-   * Accept the legacy one-directional relay auth (Bearer/Basic/token
-   * subprotocol). Defaults to false: the standalone daemon is v3-only, so a
-   * process that squats the relay port cannot harvest the secret from a legacy
-   * client, and an operator's `extensionRelay.allowLegacyAuth=false` is never
-   * silently reverted. The extension and mcporter both speak v2.
-   */
   allowLegacyAuth?: boolean;
   /** File whose replacement or removal retires this daemon (the daemon entry). */
   installationPath?: string;
@@ -68,7 +61,6 @@ export async function runExtensionRelayDaemon(params: {
     );
   }
   const completion = createDeferred<RelayDaemonExitReason>();
-  const retirement = createDeferred<void>();
 
   const token = readExtensionRelayToken();
   if (!token) {
@@ -92,7 +84,6 @@ export async function runExtensionRelayDaemon(params: {
       token,
       allowLegacyAuth,
       profileName,
-      onRetire: () => retirement.resolve(),
     });
   } catch (error) {
     if (extractErrorCode(error) === "EADDRINUSE") {
@@ -132,8 +123,6 @@ export async function runExtensionRelayDaemon(params: {
       finish("idle");
     }
   }, IDLE_POLL_MS);
-
-  void retirement.promise.then(() => finish("superseded"));
 
   return {
     done: completion.promise,

@@ -2,27 +2,19 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { expect, it, vi } from "vitest";
-import { computeRelayAuthProof } from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
-import { createExtensionRelayAuthClient } from "../../../chrome-extension/modules/relay-auth-v2.js";
-import { resolveRelayAuthRelease } from "../../../scripts/relay-auth-release.mjs";
+import { computeRelayAuthProof } from "../../../chrome-extension/modules/relay-auth-crypto.js";
+import { createExtensionRelayAuthClient } from "../../../chrome-extension/modules/relay-auth.js";
 import { randomRelayNonce, relayKeyIdFromHex } from "./auth-v3-crypto.js";
 import { exchange, RawHttpConnection } from "./relay-http.test-support.js";
 
 it("accepts the published v2 extension and CDP sequence without bearer auth during grace", async () => {
-  vi.stubGlobal(
-    "BROWSER_RELAY_AUTH_RELEASE",
-    resolveRelayAuthRelease(
-      JSON.stringify({
-        phase: "rehearsal",
-        effectivePhase: "grace",
-        clockAt: "2030-01-01T00:00:00.000Z",
-        v2ExpiresAt: "2030-01-01T00:00:10.000Z",
-      }),
-    ),
+  const deadline = Date.now() + 3_000;
+  vi.spyOn(runtimeEnv, "resolveRuntimeServiceBuiltAt").mockReturnValue(
+    new Date(deadline - 14 * 86_400_000).toISOString(),
   );
-  vi.resetModules();
   const { invalidateBrowserRelayAuthV3Authority } = await import("./auth-v3.js");
   const { startExtensionRelayServer } = await import("./relay-server.js");
   const { RelayOwnerClient } = await import("./owner-client.js");
@@ -54,7 +46,7 @@ it("accepts the published v2 extension and CDP sequence without bearer auth duri
   let http: RawHttpConnection | undefined;
   try {
     await once(extension, "open");
-    const client = await createExtensionRelayAuthClient({ token, relayUrl });
+    const client = await createExtensionRelayAuthClient({ authVersion: 2, token, relayUrl });
     const challenge = await exchange(extension, client.start());
     expect(challenge.audience).toBeUndefined();
     await client.acceptOk(await exchange(extension, await client.acceptChallenge(challenge)));
@@ -101,7 +93,7 @@ it("accepts the published v2 extension and CDP sequence without bearer auth duri
     expect((await http.upgrade("/cdp")).status).toBe(101);
     expect(await owner.status()).toMatchObject({
       minimumAuthVersion: 2,
-      v2ExpiresAt: "2030-01-01T00:00:10.000Z",
+      v2ExpiresAt: new Date(deadline).toISOString(),
     });
     await once(extension, "close", { signal: AbortSignal.timeout(15_000) });
     await expect.poll(() => http!.socket.destroyed).toBe(true);
@@ -124,6 +116,6 @@ it("accepts the published v2 extension and CDP sequence without bearer auth duri
       process.env.OPENCLAW_STATE_DIR = previous;
     }
     await fs.rm(state, { recursive: true, force: true });
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   }
 }, 20_000);

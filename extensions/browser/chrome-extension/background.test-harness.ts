@@ -7,11 +7,7 @@ import {
   FakeWebSocket,
 } from "./background.test-support.js";
 import type { RuntimeMessageListener } from "./background.test-support.js";
-import { computeRelayAuthProof as computeV2Proof } from "./modules/relay-auth-v2-crypto.js";
-import {
-  computeRelayAuthProof,
-  type RelayAuthProofFields,
-} from "./modules/relay-auth-v3-crypto.js";
+import { computeRelayAuthProof, type RelayAuthProofFields } from "./modules/relay-auth-crypto.js";
 import { extensionRelayListenerKind, relayListenerAudience } from "./modules/relay-listener.js";
 import type { BrowserTabSnapshot } from "./modules/tab-eligibility.js";
 import { relayTestKey } from "./relay-key.test-support.js";
@@ -523,12 +519,12 @@ export async function loadBackground({
         flow: "extension",
       };
       const { audience: _audience, ...v2Fields } = fields;
-      const proof = hello.v === 3 ? computeRelayAuthProof : computeV2Proof;
+      const wireFields = hello.v === 3 ? fields : v2Fields;
       socket.receive({
         type: "auth.challenge",
         v: hello.v,
-        ...(hello.v === 3 ? fields : v2Fields),
-        serverProof: await proof(String(storageValues.token), "server", fields),
+        ...wireFields,
+        serverProof: await computeRelayAuthProof(String(storageValues.token), "server", wireFields),
       });
       await waitForBackgroundState(() => {
         expect(
@@ -546,10 +542,10 @@ export async function loadBackground({
         type: "auth.ok",
         v: hello.v,
         sessionId: AUTH_SESSION_ID,
-        acceptProof: await proof(
+        acceptProof: await computeRelayAuthProof(
           String(storageValues.token),
           "accept",
-          fields,
+          wireFields,
           response.clientProof,
         ),
       });

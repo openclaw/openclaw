@@ -303,12 +303,10 @@ Gateway `/browser/extension` routes and remote pairings never trigger local
 daemon wake-up. Browser-node pairings that use a direct loopback relay can use
 it even when their Gateway hint points to a remote host.
 
-An authenticated existing listener keeps ownership only when its effective
-authentication floor and deadline satisfy the current host. An incompatible
-modern owner retires through its authenticated owner protocol. A verified
-same-user older standalone daemon receives graceful termination; an unverified
-listener is left untouched with a restart instruction. Otherwise, the native host
-spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
+OpenClaw can reuse a running relay that meets its authentication requirements.
+During an upgrade, OpenClaw verifies an older v2-only standalone daemon and
+its pairing before asking it to stop. If verification fails, restart the
+installation that owns the relay. When the port is free, the native host spawns `dist/extensions/browser/relay-daemon-entry.js` as a detached process.
 The daemon uses the same per-host relay key and stays alive while an extension
 or CDP client is connected. After both disconnect, it exits following ten
 minutes of inactivity, checked every 30 seconds. Closing Chrome alone does not
@@ -318,8 +316,8 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v3 authentication**. A qualified grace
-build also accepts v2 until its absolute deadline, independently of the Gateway
+The standalone daemon defaults to **v3 authentication**. The migration build
+also accepts v2 for 14 days from build time, independently of the Gateway
 relay's legacy default. Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
@@ -335,9 +333,7 @@ connection, and other CDP clients running. Gateway-first automatic setup through
 
 Both the daemon and the Gateway must implement the owner-access protocol.
 A mismatched profile, port, or key produces an error. Gateway never borrows an
-owner with a broader authentication policy or later v2 deadline. It retires a
-verified incompatible owner before binding the replacement, without falling
-back to legacy credentials.
+owner with a broader authentication policy or later v2 deadline. When authentication settings conflict, the existing owner keeps its connections.
 
 ### Choose tab access
 
@@ -534,54 +530,26 @@ path without a path-rewriting proxy prefix.
 
 ## Relay authentication migration
 
-Update the Chrome extension and mcporter first. Matching native local pairings
-refresh automatically. For remote connections and plaintext tunnels, run
+You can update OpenClaw, the Chrome extension, and mcporter in either order
+during the grace period. Matching local pairings refresh automatically. For remote connections and plaintext tunnels, run
 `openclaw browser extension pair --auth-version 3` on the intended destination,
 paste that string in extension Settings, and choose
 **Refresh current connection**. This keeps the tunnel address, saved key, and
 browser access mode while recording the real destination listener.
 
-If you deliberately roll the host back, Settings offers **Temporarily use an
-older host** only after the intended local host positively proves it is an
-older v2-only host. Consent is bound to the exact saved connection, expires
-after one hour, and can be revoked. It does not erase the remembered v3
-requirement and is cleared after a successful v3 connection. Network or
-authentication failures never enable rollback automatically.
-
-`openclaw browser extension status --json`, Browser Doctor, and the security
-audit report the effective phase. Missing or unqualified release metadata
-defaults to strict v3. Release engineering must first publish compatible Chrome
-and mcporter clients, then qualify the host's grace record through the existing
-release plan and admission. Its absolute UTC deadline is at least 30 days after
-both compatible clients are publicly available. At that deadline the running
-host rejects new v2 authentication and closes existing v2 connections; v3 and
-independently enabled legacy authentication are unaffected. A later strict build
-cannot be qualified before the recorded deadline. See the
-[release-owned rollout procedure](/reference/RELEASING#browser-relay-authentication-rollout).
-This source change does not publish or activate that rollout.
-
-For local qualification before those publications exist, private builds accept
-`OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to
-a JSON object containing `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and
-(for grace) `v2ExpiresAt`. Run `pnpm build:runtime` with those inputs. This exercises the real admission path, reports
-`rehearsal: true`, and supplies no invented publication dates. Release-marked
-builds reject rehearsal input. To make an installable private rehearsal
-package without changing the built phase, run
-`scripts/package-openclaw-for-docker.mjs --runtime-only --skip-build` through
-Node. The canonical package lifecycle bundles workspace dependencies and marks
-the package private. A rehearsal artifact is not a release candidate for
-publication.
+For up to 14 days from the host build time, an older extension or external CDP
+client can reconnect with its existing pairing. Restarting the host does not
+extend the deadline. When it expires, the host closes v2 connections. Update
+the extension and external clients during this window.
 
 ## External CDP clients
 
 The relay supports Browser Relay Authentication v3 clients. During the migration
 release, existing v2 clients also work, independently of `allowLegacyAuth`.
-The unqualified `openclaw browser extension cdp --json` output keeps the exact
-v2 discovery shape for existing clients. Capable clients request
+During that period, `openclaw browser extension cdp --json` returns the
+published v2 discovery format. Capable clients request
 `openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. Once the grace deadline expires, or in an unqualified or
-strict build, v2 receives an update-required response; clients must not silently
-downgrade.
+listener metadata. After the deadline, the host requires v3.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not
@@ -725,13 +693,8 @@ digits `0` through `f` to letters `a` through `p`. The unpacked extension
 manifest has no `key`. Only these development IDs depend on approved
 OpenClaw-owned realpaths.
 
-Updated mcporter and extension clients keep using authenticated v2 with a trusted older OpenClaw host. A patched host publishes a versioned pairing and discovery descriptor and requires listener-bound v3. Release compatible clients first, then update the slower-moving OpenClaw host. Old clients cannot control a patched host until they update.
-
-Pairing and CDP discovery record the intended host listener separately from the connection URL, so an explicitly paired different-port tunnel or TLS proxy keeps working. The extension can upgrade an existing local pairing through trusted native-host metadata when the target and key match. It preserves the access mode, tab-group color, and paused tabs. For a remote host or different-port tunnel whose identity cannot be established automatically, run `openclaw browser extension pair` on the intended host and use its current pairing string.
-
-An established v3 requirement survives extension updates, service-worker or browser restarts, unpairing, re-pairing, and credential rotation. A failed v3 connection never retries v2. Restore or update the same host after a host downgrade; a genuinely separate older host remains usable.
-
-On a patched host, both peers must support v3. The persistent per-host key
+The relay uses connection-bound HMAC proofs. In v3, each proof also identifies
+the paired listener. The persistent per-host key
 is not sent in a URL, header, WebSocket subprotocol, or application frame during
 v3 authentication. On POSIX hosts, each key read rejects foreign-owned and
 non-regular files and tightens an owned group/other-accessible file to `0600`.

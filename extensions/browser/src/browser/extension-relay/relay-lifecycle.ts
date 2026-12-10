@@ -1,5 +1,4 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 /**
  * Extension relay lifecycle: one owned listener or authenticated borrowed lease
  * per extension-driver profile in the browser control runtime.
@@ -14,8 +13,7 @@ import {
   withProfileOperationLease,
 } from "../server-context.lifecycle.js";
 import type { BrowserServerState, ProfileRuntimeState } from "../server-context.types.js";
-import { browserRelayV2DeadlineDelay, effectiveBrowserRelayAuthRelease } from "./auth-release.js";
-import { reconcileExtensionRelayOwner, relayOwnerPolicyMatches } from "./owner-reconcile.js";
+import { reconcileExtensionRelayOwner } from "./owner-reconcile.js";
 import { registerBorrowedRelayCdpAccess, type ExtensionRelayResource } from "./relay-access.js";
 import { startExtensionRelayServer } from "./relay-server.js";
 
@@ -141,23 +139,19 @@ async function ensureDesiredRelay(params: {
       const actor = getProfileLifecycle(runtime);
       const existing = map.get(profile.name);
       if (existing) {
-        let matches =
-          !existing.retired &&
+        const matches =
           existing.port === profile.cdpPort &&
           existing.token === token &&
           existing.allowLegacyAuth === state.resolved.extensionRelay.allowLegacyAuth;
         if (matches && existing.ownership === "borrowed" && existing.client.connected) {
           try {
             // Reuse requires a response; an unread retirement notice can invalidate a live socket.
-            const status = await existing.client.status();
-            existing.authStatus = status;
-            matches = relayOwnerPolicyMatches(status, existing.allowLegacyAuth);
+            await existing.client.status();
           } catch (error) {
-            if (existing.client.connected && !existing.retired) {
+            if (existing.client.connected) {
               throw error;
             }
           }
-          matches &&= !existing.retired;
         }
         if (matches && (existing.ownership !== "borrowed" || existing.client.connected)) {
           const current = applyInternalRelayToken(
@@ -181,89 +175,47 @@ async function ensureDesiredRelay(params: {
       }
       let handle: ExtensionRelayResource | undefined;
       try {
-        const start = async () => {
-          try {
-            return await startExtensionRelayServer({
-              port: profile.cdpPort,
-              profileName: profile.name,
-              token,
-              allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
-            });
-          } catch (error) {
-            if (extractErrorCode(error) !== "EADDRINUSE") {
-              throw error;
-            }
-            return undefined;
+        const start = () =>
+          startExtensionRelayServer({
+            port: profile.cdpPort,
+            profileName: profile.name,
+            token,
+            allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
+          });
+        try {
+          handle = await start();
+        } catch (error) {
+          if (extractErrorCode(error) !== "EADDRINUSE") {
+            throw error;
           }
-        };
-        handle = await start();
+        }
         if (!handle) {
-          const owner = await reconcileExtensionRelayOwner({
+          const client = await reconcileExtensionRelayOwner({
             port: profile.cdpPort,
             profile: profile.name,
             token,
             allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
             signal,
           });
-          if (!owner) {
-            const deadline = Date.now() + 5_000;
-            do {
-              handle = await start();
-              if (handle) {
-                break;
-              }
-              await sleepWithAbort(25, signal);
-            } while (Date.now() < deadline);
-            if (!handle) {
-              throw new Error("The previous relay owner has not released its listener");
-            }
+          if (!client) {
+            handle = await start();
           } else {
-            const { client, status } = owner;
             let unregister = () => {};
-            let expiryTimer: NodeJS.Timeout | undefined;
-            let expired = false;
-            const borrowedHandle: import("./relay-access.js").BorrowedRelayAccess = {
+            handle = {
               ownership: "borrowed",
               port: profile.cdpPort,
               token,
               allowLegacyAuth: state.resolved.extensionRelay.allowLegacyAuth,
-              authStatus: status,
-              get retired() {
-                return expired || !relayOwnerPolicyMatches(this.authStatus, this.allowLegacyAuth);
-              },
               client,
               close: async () => {
-                if (expiryTimer) {
-                  clearTimeout(expiryTimer);
-                }
                 await client.close();
                 unregister();
               },
             };
-            handle = borrowedHandle;
             actor.cleanupRelays.add(handle);
-            const armExpiry = () => {
-              const delay = browserRelayV2DeadlineDelay();
-              if (delay === null || borrowedHandle.authStatus.minimumAuthVersion === 3) {
-                return;
-              }
-              expiryTimer = setTimeout(() => {
-                expiryTimer = undefined;
-                if (effectiveBrowserRelayAuthRelease().minimumAuthVersion === 2) {
-                  armExpiry();
-                  return;
-                }
-                expired = true;
-                void ensureExtensionRelayForProfile(state, profile).catch((error: unknown) =>
-                  log.warn("Relay authentication cutover failed: " + String(error)),
-                );
-              }, delay).unref();
-            };
-            armExpiry();
             const borrowed = handle;
             const assertCurrent = () => {
               if (
-                borrowed.retired ||
                 map.get(profile.name) !== borrowed ||
                 state.profiles.get(profile.name) !== runtime ||
                 actor.transitionReason ||

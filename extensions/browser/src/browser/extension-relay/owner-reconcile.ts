@@ -1,21 +1,22 @@
+import net from "node:net";
 import { retirePluginRuntimeListenerV1 } from "openclaw/plugin-sdk/process-runtime";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { effectiveBrowserRelayAuthRelease } from "./auth-release.js";
 import { RelayOwnerClient } from "./owner-client.js";
-import type { RelayOwnerStatus } from "./owner-protocol.js";
 
-export function relayOwnerPolicyMatches(
-  status: RelayOwnerStatus,
-  allowLegacyAuth: boolean,
-): boolean {
-  const desired = effectiveBrowserRelayAuthRelease();
-  return (
-    (allowLegacyAuth || !status.allowLegacyAuth) &&
-    status.minimumAuthVersion >= desired.minimumAuthVersion &&
-    (status.minimumAuthVersion === 3 ||
-      (status.v2ExpiresAt !== null &&
-        desired.v2ExpiresAt !== null &&
-        Date.parse(status.v2ExpiresAt) <= Date.parse(desired.v2ExpiresAt)))
-  );
+const PORT_PROBE_TIMEOUT_MS = 750;
+
+export async function isRelayPortServed(port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const finish = (served: boolean): void => {
+      socket.destroy();
+      resolve(served);
+    };
+    socket.setTimeout(PORT_PROBE_TIMEOUT_MS, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
 }
 
 export async function reconcileExtensionRelayOwner(params: {
@@ -24,51 +25,57 @@ export async function reconcileExtensionRelayOwner(params: {
   token: string;
   allowLegacyAuth: boolean;
   signal: AbortSignal;
-}): Promise<{ client: RelayOwnerClient; status: RelayOwnerStatus } | undefined> {
-  let client: RelayOwnerClient | undefined;
-  let status: RelayOwnerStatus;
+}): Promise<RelayOwnerClient | undefined> {
+  const checkLegacyAuth = (status: { allowLegacyAuth: boolean }) => {
+    if (!params.allowLegacyAuth && status.allowLegacyAuth) {
+      throw new Error(
+        "Existing relay permits legacy authentication; its owner must retire it before this stricter profile can use it.",
+      );
+    }
+  };
+  let client: RelayOwnerClient;
   try {
     client = await RelayOwnerClient.connect(params);
-    status = await client.status();
-  } catch (error) {
-    await client?.close();
-    client = undefined;
-    try {
-      status = await RelayOwnerClient.inspectLegacy(params);
-    } catch {
-      throw error;
-    }
-  }
-  if (client && relayOwnerPolicyMatches(status, params.allowLegacyAuth)) {
-    return { client, status };
-  }
-  try {
-    if (client && status.canRetire) {
-      await client.retire();
-      return undefined;
-    }
+  } catch (cause) {
     const retired = await retirePluginRuntimeListenerV1({
       runtime: "browserRelayDaemon",
       port: params.port,
       signal: params.signal,
       verifyOwner: async () => {
-        const current = client
-          ? await client.status()
-          : await RelayOwnerClient.inspectLegacy(params);
-        if (client) {
-          await client.close();
-          client = undefined;
-        }
-        return !current.canRetire && !relayOwnerPolicyMatches(current, params.allowLegacyAuth);
+        checkLegacyAuth(await RelayOwnerClient.inspectLegacy(params));
+        return true;
       },
     });
     if (!retired) {
-      throw new Error(
-        "The existing relay owner cannot enforce this authentication deadline. Restart its OpenClaw installation before using this profile.",
-      );
+      throw new Error("Restart the older OpenClaw relay to finish the upgrade.", { cause });
+    }
+    const deadline = Date.now() + 5_000;
+    while (await isRelayPortServed(params.port)) {
+      if (Date.now() >= deadline) {
+        throw new Error("The previous relay owner has not released its listener", { cause });
+      }
+      await sleepWithAbort(25, params.signal);
     }
     return undefined;
-  } finally {
-    await client?.close();
+  }
+  try {
+    const status = await client.status();
+    checkLegacyAuth(status);
+    const desired = effectiveBrowserRelayAuthRelease();
+    if (
+      status.minimumAuthVersion === 2 &&
+      (desired.minimumAuthVersion === 3 ||
+        !desired.v2ExpiresAt ||
+        !status.v2ExpiresAt ||
+        Date.parse(status.v2ExpiresAt) > Date.parse(desired.v2ExpiresAt))
+    ) {
+      throw new Error(
+        "The running relay allows older clients for longer than this installation. Restart its OpenClaw installation.",
+      );
+    }
+    return client;
+  } catch (error) {
+    await client.close();
+    throw error;
   }
 }

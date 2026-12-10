@@ -8,10 +8,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { redactCdpUrl, resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { resolveBrowserControlAuth } from "./browser/control-auth.js";
-import {
-  effectiveBrowserRelayAuthRelease,
-  browserRelayAuthStatus,
-} from "./browser/extension-relay/auth-release.js";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -51,17 +47,6 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
     return findings;
   }
 
-  if (effectiveBrowserRelayAuthRelease().minimumAuthVersion === 2) {
-    findings.push({
-      checkId: "browser.extension_relay_v2_grace",
-      severity: "warn",
-      title: "Browser relay migration is in progress",
-      detail: browserRelayAuthStatus(),
-      remediation:
-        "Update paired Chrome extensions and external CDP clients before the reported v2 deadline.",
-    });
-  }
-
   if (resolved.extensionRelay.allowLegacyAuth) {
     findings.push({
       checkId: "browser.extension_relay_legacy_auth",
@@ -70,7 +55,7 @@ export function collectBrowserSecurityAuditFindings(ctx: OpenClawPluginSecurityA
       detail:
         "browser.extensionRelay.allowLegacyAuth defaults to true for one migration window, so old relay Bearer, Basic, and token-subprotocol clients can still authenticate.",
       remediation:
-        "Update paired Chrome extensions and external CDP clients to Browser Relay Authentication v3, then set browser.extensionRelay.allowLegacyAuth=false.",
+        "Update paired Chrome extensions and external CDP clients to Browser Relay Authentication v2, then set browser.extensionRelay.allowLegacyAuth=false.",
     });
   }
 

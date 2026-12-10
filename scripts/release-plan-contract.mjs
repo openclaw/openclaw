@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { validateBrowserRelayAuthRecord } from "./lib/browser-relay-auth-record.mjs";
 import { canonicalAsciiJson, canonicalizeJsonValue, compareAscii } from "./lib/canonical-json.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
@@ -216,7 +215,6 @@ export function validateReleasePlan(value) {
       "tooling",
       "validation",
       "inventory",
-      ...(value.browser_relay_auth === undefined ? [] : ["browser_relay_auth"]),
     ],
     "release plan",
   );
@@ -287,9 +285,6 @@ export function validateReleasePlan(value) {
         "release plan validation allowed_groups",
       ),
     },
-    ...(value.browser_relay_auth === undefined
-      ? {}
-      : { browser_relay_auth: validateBrowserRelayAuthRecord(value.browser_relay_auth) }),
     inventory: {
       packages: validatePackages(value.inventory.packages),
       platforms: validatePlatforms(value.inventory.platforms),
