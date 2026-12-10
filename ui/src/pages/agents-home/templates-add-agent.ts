@@ -398,7 +398,6 @@ export async function addTemplateAgent(
               void apply();
             },
           };
-          // The retained chat already shows Retry setup; a background composer does not.
           if (
             composer.canDisplay() &&
             context.chatSubmissions.readCreateComposer(creation.sessionKey) === composer

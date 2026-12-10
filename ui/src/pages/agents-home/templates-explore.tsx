@@ -472,8 +472,6 @@ export function TemplatesExplore(
                       const matches = (entry: TemplateCatalogEntry) =>
                         entry.packageName === failure.entry.packageName;
                       const catalog = result();
-                      // Prefer the clicked shelf if it survived the return from chat.
-                      // Otherwise use the first matching card in display order.
                       let first = catalog.featured.some(matches) ? "featured" : undefined;
                       if (first && failure.catalogShelf === first) {
                         return first;
