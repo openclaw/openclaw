@@ -78,6 +78,33 @@ it("refreshes through the selected persisted OAuth owner and retains only same-s
   expect(() => prepared.assertCurrent()).toThrow("identity changed");
 });
 
+it("re-resolves on a rebuilt owner only for the original OAuth identity", async () => {
+  const auth = await create();
+  let retired = false;
+  owner.resolve.mockResolvedValueOnce(
+    resolved(credential(), () => {
+      if (retired) {
+        throw new Error("owner retired");
+      }
+      return credential();
+    }),
+  );
+  const first = await auth.resolve(false);
+  first.assertCurrent();
+  retired = true;
+  expect(first.assertCurrent).toThrow("owner retired");
+
+  const rotated = { ...credential(), access: "synthetic-rebuilt" };
+  owner.credential = rotated;
+  owner.resolve.mockResolvedValueOnce(resolved(rotated, () => rotated));
+  const rebuilt = await auth.resolve(false);
+  expect(rebuilt.token).toBe("synthetic-rebuilt");
+  rebuilt.assertCurrent();
+
+  owner.credential = credential("different-subject");
+  await expect(auth.resolve(false)).rejects.toThrow("identity changed");
+});
+
 it.each(["deleted", "sharing-declined"])(
   "rejects a %s grant after the awaited OAuth resolution",
   async (change) => {

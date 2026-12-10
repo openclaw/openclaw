@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { constants, type DatabaseSync } from "node:sqlite";
 import { MessageChannel } from "node:worker_threads";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSqlPublicationTestConnection } from "../../../test/helpers/sql-publication-connection.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
@@ -27,6 +27,7 @@ import * as machineStateWrites from "../../state/config-machine-state-write.js";
 import { machineStateOperations } from "../../state/config-machine-state.worker.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db.js";
+import * as stateDatabaseCache from "../../state/openclaw-state-db-cache.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
   openOpenClawStateDatabase,
@@ -35,8 +36,10 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
   authProfileCredentialPublication,
+  AuthProfileCredentialPublicationPendingError,
   beginAuthProfileCredentialBatch,
   captureAuthProfileCredentialAuthority,
+  waitForAuthProfileCredentialPublication,
   withAuthProfileCredentialWrite,
 } from "../../state/user-model-account-authority.js";
 import type { WorkerWriteOperationContext } from "../../state/worker-operation-registry.js";
@@ -333,6 +336,115 @@ describe.each(["shared-state", "agent"] as const)("%s credential authority", (ki
       () => restoreAuthProfileStorePersistenceSnapshot(baseline, applied, current.agentDir),
     );
     expectCredential(current, "original");
+  });
+});
+
+describe("credential publication wait", () => {
+  function beginPendingPublication() {
+    const current = fixture("shared-state");
+    const { admission } = current.context;
+    const publication = authProfileCredentialPublication.begin({
+      identity: `${admission.identity.key}:${admission.identity.birthtime ?? ""}`,
+      assertCurrent: admission.assertCurrent,
+    });
+    let pending = true;
+    const finish = () => {
+      if (pending) {
+        pending = false;
+        publication.finish(true, true);
+      }
+    };
+    onTestFinished(finish);
+    try {
+      current.read();
+    } catch (error) {
+      if (error instanceof AuthProfileCredentialPublicationPendingError) {
+        return { error, finish };
+      }
+      throw error;
+    }
+    throw new Error("expected pending credential publication");
+  }
+
+  function pendingSentinel() {
+    return new Promise<"still waiting">((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.once("message", () => {
+        port1.close();
+        port2.close();
+        resolve("still waiting");
+      });
+      port2.postMessage(null);
+    });
+  }
+
+  it("aborts a registered wait with its reason before settlement", async () => {
+    const { error, finish } = beginPendingPublication();
+    const controller = new AbortController();
+    const reason = new Error("cancel credential wait");
+    const register = stateDatabaseCache.registerOpenClawStateDatabaseAsyncResource;
+    const unregister = vi.fn<() => void>();
+    const registration = vi
+      .spyOn(stateDatabaseCache, "registerOpenClawStateDatabaseAsyncResource")
+      .mockImplementationOnce((resource) => unregister.mockImplementation(register(resource)));
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    const outcome = waitForAuthProfileCredentialPublication(error, {
+      signal: controller.signal,
+    }).then(
+      () => "settled",
+      (rejection: unknown) => rejection,
+    );
+    try {
+      controller.abort(reason);
+      expect(await Promise.race([outcome, pendingSentinel()])).toBe(reason);
+      expect(registration).toHaveBeenCalledOnce();
+      expect(unregister).toHaveBeenCalledOnce();
+      expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+      finish();
+      expect(await outcome).toBe(reason);
+    } finally {
+      registration.mockRestore();
+      removed.mockRestore();
+      finish();
+      await outcome;
+    }
+  });
+
+  it("rejects an already aborted signal before registering a wait", async () => {
+    const { error, finish } = beginPendingPublication();
+    const reason = new Error("credential wait already cancelled");
+    const registration = vi.spyOn(stateDatabaseCache, "registerOpenClawStateDatabaseAsyncResource");
+    const outcome = waitForAuthProfileCredentialPublication(error, {
+      signal: AbortSignal.abort(reason),
+    }).then(
+      () => "settled",
+      (rejection: unknown) => rejection,
+    );
+    try {
+      expect(await Promise.race([outcome, pendingSentinel()])).toBe(reason);
+      expect(registration).not.toHaveBeenCalled();
+    } finally {
+      registration.mockRestore();
+      finish();
+      await outcome;
+    }
+  });
+
+  it("returns false for an ordinary error with the pending-publication message", async () => {
+    const error = new Error(
+      "Auth profile credential authority is unavailable; retry after owner recovery",
+    );
+    await expect(
+      waitForAuthProfileCredentialPublication(error, { signal: AbortSignal.abort() }),
+    ).resolves.toBe(false);
+  });
+
+  it("waits for publication when the caller omits a signal", async () => {
+    const { error, finish } = beginPendingPublication();
+    const outcome = error.waitUntilCurrent().then(() => "settled");
+    expect(await Promise.race([outcome, pendingSentinel()])).toBe("still waiting");
+    finish();
+    await expect(outcome).resolves.toBe("settled");
   });
 });
 

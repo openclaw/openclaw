@@ -28,6 +28,11 @@ import { isJsonObject } from "./protocol.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 const transport = vi.hoisted(() => ({ origin: "" }));
+const waitForPublication = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (original) => ({
+  ...(await original<typeof import("openclaw/plugin-sdk/provider-auth-runtime")>()),
+  waitForAuthProfileCredentialPublication: waitForPublication,
+}));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
@@ -93,6 +98,7 @@ function receiveBody(reply = "synthetic completion") {
 }
 
 beforeEach(async () => {
+  waitForPublication.mockReset().mockResolvedValue(false);
   sockets = new Set();
   changed = new EventEmitter();
   handle = (_req, res) => res.end("synthetic");
@@ -129,16 +135,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function post(body = json(child), headers: Record<string, string> = {}) {
+function post(
+  body = json(child),
+  headers: Record<string, string> = {},
+  path = "/responses?cursor=synthetic%2Fa%5Cb%2Ec",
+) {
   const response = createDeferred<IncomingMessage>();
   const closed = createDeferred<void>();
   const req = request(
-    proxy.baseUrl + "/responses?cursor=synthetic%2Fa%5Cb%2Ec",
-    {
-      method: "POST",
-      agent: false,
-      headers,
-    },
+    proxy.baseUrl + path,
+    { method: "POST", agent: false, headers },
     response.resolve,
   );
   req.once("error", response.reject);
@@ -149,6 +155,28 @@ function post(body = json(child), headers: Record<string, string> = {}) {
   return { req, response: response.promise, closed: closed.promise };
 }
 
+async function oauthPost(
+  resolve: NonNullable<Parameters<typeof createCodexInferenceProxy>[0]["oauth"]>["resolve"],
+) {
+  proxy.close();
+  proxy = await createCodexInferenceProxy({
+    upstream: new URL("https://api.openai.com/v1"),
+    assertCurrent: () => {},
+    oauth: { resolve },
+  });
+  const registration = await register("root");
+  const bytes = json({
+    instructions: "native instructions",
+    input: [{ role: "developer", content: "catalog" }],
+    client_metadata: metadata({
+      request_kind: "turn",
+      thread_id: "root",
+      [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+    }),
+  });
+  return () => post(bytes, { "content-type": "application/json" }, "/responses");
+}
+
 async function waitForUpstreamClose() {
   while (sockets.size > 0) {
     await once(changed, "closed");
@@ -156,6 +184,69 @@ async function waitForUpstreamClose() {
 }
 
 describe("inference HTTP transport ownership", () => {
+  it("sends once after publication with the same prepared HTTPS request bytes", async () => {
+    const pending = new Error("credential publication pending");
+    const assertCurrent = vi.fn(() => {
+      throw pending;
+    });
+    const resolve = vi
+      .fn()
+      .mockResolvedValue({ token: "synthetic-steady", assertCurrent: () => {} });
+    const send = await oauthPost(resolve);
+    const wire: Array<{ body: Promise<Buffer>; authorization: string | undefined }> = [];
+    handle = (req, res) => {
+      const body = readBody(req);
+      wire.push({ body, authorization: req.headers.authorization });
+      void body.then(
+        () => res.end("synthetic completion"),
+        (error: unknown) => res.destroy(error instanceof Error ? error : undefined),
+      );
+    };
+    const steady = await send().response;
+    expect(steady.statusCode).toBe(200);
+    await readBody(steady);
+    expect(wire).toHaveLength(1);
+    const baseline = await wire.pop()?.body;
+
+    resolve
+      .mockResolvedValueOnce({ token: "synthetic-pending", assertCurrent })
+      .mockResolvedValue({ token: "synthetic-settled", assertCurrent: () => {} });
+    waitForPublication.mockImplementation(async (error) => error === pending);
+    const resumed = await send().response;
+    const body = await readBody(resumed);
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    expect(resumed.statusCode, `HTTPS stub requests: ${wire.length}`).toBe(200);
+    expect(body.toString()).toBe("synthetic completion");
+    expect(wire).toHaveLength(1);
+    expect(wire[0]?.authorization).toBe("Bearer synthetic-settled");
+    expect(await wire[0]?.body).toEqual(baseline);
+  });
+
+  it("never dispatches again when publication becomes pending after the HTTPS write", async () => {
+    const pending = new Error("credential publication pending");
+    let writes = 0;
+    const send = await oauthPost(async () => ({
+      token: "synthetic-access",
+      assertCurrent: () => {
+        if (writes > 0) {
+          throw pending;
+        }
+      },
+    }));
+    waitForPublication.mockResolvedValue(true);
+    handle = (req, res) => {
+      writes++;
+      void readBody(req).then(
+        () => res.end("synthetic completion"),
+        (error: unknown) => res.destroy(error instanceof Error ? error : undefined),
+      );
+    };
+    const response = await send().response;
+    await readBody(response);
+    expect(response.statusCode).toBe(502);
+    expect(writes).toBe(1);
+  });
+
   it.each(["client", "upstream"])(
     "classifies a streamed response closed by the %s",
     async (side) => {

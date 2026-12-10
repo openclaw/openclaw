@@ -446,9 +446,20 @@ export function createAuthProfileCredentialWriteAdmission(
 }
 
 export class AuthProfileCredentialPublicationPendingError extends Error {
-  constructor(readonly waitUntilCurrent: () => Promise<void>) {
+  constructor(readonly waitUntilCurrent: (signal?: AbortSignal) => Promise<void>) {
     super("Auth profile credential authority is unavailable; retry after owner recovery");
   }
+}
+
+export async function waitForAuthProfileCredentialPublication(
+  error: unknown,
+  options: { signal: AbortSignal },
+): Promise<boolean> {
+  if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
+    return false;
+  }
+  await error.waitUntilCurrent(options.signal);
+  return true;
 }
 
 export function captureAuthProfileCredentialAuthority(
@@ -493,7 +504,8 @@ export function captureAuthProfileCredentialAuthority(
       throw unavailable();
     }
   };
-  const waitUntilCurrent = async () => {
+  const waitUntilCurrent = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
     assertOwnerCurrent();
     while (root.pending.size || owner.pending.size) {
       const changed = createDeferredCore();
@@ -507,13 +519,18 @@ export function captureAuthProfileCredentialAuthority(
           }
         },
       });
+      const onAbort = () => changed.resolve();
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
+        signal?.throwIfAborted();
         await changed.promise;
       } finally {
+        signal?.removeEventListener("abort", onAbort);
         unregister();
         root.waiters.delete(changed.resolve);
         owner.waiters.delete(changed.resolve);
       }
+      signal?.throwIfAborted();
       assertOwnerCurrent();
     }
   };

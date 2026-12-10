@@ -6,6 +6,7 @@ import {
   runInDetachedAsyncContext,
 } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createNodeProxyAgent } from "openclaw/plugin-sdk/fetch-runtime";
+import { waitForAuthProfileCredentialPublication } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   fetchWithSsrFGuard,
   isBlockedHostnameOrIp,
@@ -266,18 +267,29 @@ export async function createCodexInferenceProxy(
         stage = "prepare";
         upload = await prepareHttp(req, path, signal, releasePermit, Boolean(params.oauth));
         const preparedUpload = upload;
+        const assertPublicationBudget = (budgetSignal: AbortSignal) => {
+          budgetSignal.throwIfAborted();
+          const remainingMs = deadlineAtMs - Date.now();
+          if (remainingMs <= 0) {
+            throw new DOMException("The operation timed out.", "TimeoutError");
+          }
+          return remainingMs;
+        };
         let body = upload.body;
-        for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
+        let publicationSignal: AbortSignal | undefined;
+        for (let attempt = 0; attempt < (params.oauth ? 2 : 1);) {
+          if (publicationSignal) {
+            assertPublicationBudget(publicationSignal);
+          }
           const headers: Record<string, string> = {
             ...relayHeaders(req.headers, cacheRoute),
             "content-length": String(upload.length),
           };
           stage = "authorization";
-          const auth = await params.oauth?.resolve(attempt === 1);
-          const assertAuthorized = () => {
-            preparedUpload.assertCurrent();
-            auth?.assertCurrent();
-          };
+          const auth = await params.oauth?.resolve(attempt === 1 && !publicationSignal);
+          if (publicationSignal) {
+            assertPublicationBudget(publicationSignal);
+          }
           if (auth) {
             for (const key of [
               "authorization",
@@ -299,20 +311,48 @@ export async function createCodexInferenceProxy(
             duplex: "half",
           };
           stage = "upstream";
-          guarded = await fetchWithSsrFGuard({
-            url: target.toString(),
-            init,
-            signal: upload.signal,
-            // Refresh and DNS/proxy preparation await; revalidate both owners at physical I/O.
-            beforeRequest: assertAuthorized,
-            requireHttps: true,
-            maxRedirects: 0,
-            capture: false,
-            mode: "trusted_env_proxy",
-            policy: upstreamPolicy,
-            auditContext: "codex-parent-local-inference",
-          });
-          assertAuthorized();
+          const pending: { error?: unknown } = {};
+          try {
+            guarded = await fetchWithSsrFGuard({
+              url: target.toString(),
+              init,
+              signal: upload.signal,
+              // Refresh and DNS/proxy preparation await; revalidate both owners at physical I/O.
+              beforeRequest: () => {
+                if (publicationSignal) {
+                  assertPublicationBudget(publicationSignal);
+                }
+                preparedUpload.assertCurrent();
+                try {
+                  auth?.assertCurrent();
+                } catch (error) {
+                  pending.error = error;
+                  throw error;
+                }
+              },
+              requireHttps: true,
+              maxRedirects: 0,
+              capture: false,
+              mode: "trusted_env_proxy",
+              policy: upstreamPolicy,
+              auditContext: "codex-parent-local-inference",
+            });
+          } catch (error) {
+            if (publicationSignal || !Object.hasOwn(pending, "error") || error !== pending.error) {
+              throw error;
+            }
+            const remainingMs = assertPublicationBudget(upload.signal);
+            publicationSignal = AbortSignal.any([upload.signal, AbortSignal.timeout(remainingMs)]);
+            const settled = await waitForAuthProfileCredentialPublication(error, {
+              signal: publicationSignal,
+            });
+            if (!settled) {
+              throw error;
+            }
+            continue;
+          }
+          preparedUpload.assertCurrent();
+          auth?.assertCurrent();
           if (!upload.retry || guarded.response.status !== 401 || attempt === 1) {
             upload.commit?.();
             break;
@@ -321,6 +361,8 @@ export async function createCodexInferenceProxy(
           await guarded.release();
           guarded = undefined;
           body = upload.retry();
+          publicationSignal = undefined;
+          attempt++;
         }
         if (!guarded) {
           throw new Error(FAILURE);
