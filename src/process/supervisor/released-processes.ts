@@ -5,7 +5,7 @@ import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-
 import { sleep } from "../../utils/sleep.js";
 import { readCommandProcessStartTime } from "../command-process-identity.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
-import type { ReleasedProcess } from "./types.js";
+import type { ProcessExtinctionResult, ReleasedProcess } from "./types.js";
 
 /** Gateway startup loads this: host stop can report after an update replaced its chunk. */
 export const loadSupervisorLogRuntime = createLazyRuntimeModule(
@@ -20,6 +20,7 @@ type AdoptedProcess = ReleasedProcess & {
   startTime?: number | Promise<number | undefined>;
   onExit: () => void;
   stopping?: Promise<StopOutcome>;
+  stopOwner?: () => Promise<StopOutcome>;
 };
 
 const state = resolveGlobalSingleton<{
@@ -164,6 +165,7 @@ export function adoptReleasedProcess(
   scopeKey: string,
   survivor: ReleasedProcess,
   onExit: () => void,
+  owner?: { stop: () => Promise<StopOutcome>; extinction: Promise<ProcessExtinctionResult> },
 ): { stop: () => Promise<StopOutcome> } | undefined {
   const startTime = startTimeOf(survivor.pid);
   if (startTime === undefined && isPidDefinitelyDead(survivor.pid)) {
@@ -171,8 +173,21 @@ export function adoptReleasedProcess(
   }
   // Publish custody before Linux birth I/O settles; shutdown and Stop join the same capture.
   // An already-exited Linux survivor may remain visible until the next reap confirms it.
-  const entry: AdoptedProcess = Object.assign({}, survivor, { scopeKey, startTime, onExit });
+  const entry: AdoptedProcess = Object.assign({}, survivor, {
+    scopeKey,
+    startTime,
+    onExit,
+    stopOwner: owner?.stop,
+  });
   state.adopted.add(entry);
+  void owner?.extinction.then(
+    (result) => {
+      if (!result || result.status === "confirmed") {
+        settle(entry);
+      }
+    },
+    () => {},
+  );
   state.reaper ??= setInterval(() => {
     void reap();
   }, REAP_INTERVAL_MS);
@@ -205,7 +220,15 @@ export async function forgetReleasedProcesses(scopeKey: string): Promise<Release
 /** Host stop: stop every adopted process and report those whose exit could not be confirmed. */
 export async function stopReleasedProcesses(): Promise<void> {
   const entries = [...state.adopted];
-  const outcomes = await Promise.all(entries.map(stopEntry));
+  const outcomes = await Promise.all(
+    entries.map(async (entry) => {
+      const outcome = await (entry.stopOwner ? entry.stopOwner() : stopEntry(entry));
+      if (outcome.status === "stopped") {
+        settle(entry);
+      }
+      return outcome;
+    }),
+  );
   const unconfirmed = entries.flatMap((entry, index) => {
     const outcome = outcomes[index]!;
     return outcome.status === "uncertain" ? [`pid ${entry.pid} (${outcome.reason})`] : [];

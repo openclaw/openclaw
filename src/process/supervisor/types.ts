@@ -2,7 +2,7 @@ import type { WindowsJobExtinction } from "../../../scripts/lib/managed-windows-
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 
-export type ReleasedProcess = { pid: number; command?: string };
+export type ReleasedProcess = { pid: number; command?: string; ownedBySupervisor?: boolean };
 
 /** Custody ended without signalling: these processes outlived their command. */
 export type ProcessRelease = { status: "released"; survivors: ReleasedProcess[] };
@@ -47,7 +47,9 @@ export type ManagedRun = {
   wait: () => Promise<RunExit>;
   /** Join cleanup; unavailable Windows Job certification resolves with an uncertain outcome. */
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
+  waitForSurvivors?: () => Promise<ReleasedProcess[] | undefined>;
   cancel: (reason?: TerminationReason) => void;
+  release?: () => Promise<ReleasedProcess[] | undefined>;
   /**
    * The owner hands off descendants when the root exits normally. Callers must
    * not cancel such a run after a normal exit; that would stop what was handed off.
@@ -116,6 +118,7 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   ) => void;
   wait: () => Promise<{ code: number | null; signal: WaitSignal }>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
+  waitForSurvivors?: () => Promise<ReleasedProcess[] | undefined>;
   /** Hand off a running root without signalling; undefined when cancellation already won. */
   release?: () => Promise<ReleasedProcess[] | undefined>;
   readonly cleanupResult?: ProcessCleanupResult;
@@ -190,6 +193,7 @@ export type SpawnInput =
        * A `required-all` scope owner keeps strict tree cleanup instead.
        */
       releaseOnRootExit?: true;
+      retainOwnerOnRootExit?: true;
       onStdoutRaw?: (chunk: Buffer) => void;
       onStderrRaw?: (chunk: Buffer) => void;
     })

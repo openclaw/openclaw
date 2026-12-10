@@ -14,6 +14,8 @@ import type { ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
+  ProcessExtinctionResult,
+  ReleasedProcess,
   TerminationReason,
 } from "../process/supervisor/types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
@@ -156,6 +158,12 @@ export interface ProcessSession {
   independentService?: true;
   /** An explicit service outlives ordinary Stop, but not its initiating person's access. */
   accessLossOwners?: readonly ExecRequestOwner[];
+  requestCleanup?: {
+    readonly active: boolean;
+    readonly extinction: Promise<ProcessExtinctionResult>;
+    stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
+    release: () => Promise<ReleasedProcess[] | undefined>;
+  };
   /** A process a completed command left running, tracked by identity instead of a run. */
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
@@ -607,7 +615,9 @@ export function settleExecSessionFinalization(session: ProcessSession): void {
   session.finalizing = false;
   const active = activeExecSessions.get(session.id);
   if (active?.session === session) {
-    activeExecSessions.delete(session.id);
+    if (!session.requestCleanup?.active) {
+      activeExecSessions.delete(session.id);
+    }
     active.settled?.resolve();
   }
 }
@@ -678,7 +688,7 @@ export function removeNotifyOnExit(record: { notifyOnExitRemoval?: NotifyOnExitR
 export function getActiveBackgroundExecSessionCount(): number {
   let count = 0;
   for (const { promoted, session } of activeExecSessions.values()) {
-    if (promoted && !session.durable) {
+    if (promoted && !session.durable && (!session.exited || session.finalizing)) {
       count += 1;
     }
   }
@@ -698,7 +708,10 @@ export async function waitForExecScope(scopeKey: string): Promise<void> {
     const pending = Array.from(activeExecSessions.values())
       .filter(
         ({ session }) =>
-          session.scopeKey === scopeKey && !session.adopted && !releasedSessions.has(session),
+          session.scopeKey === scopeKey &&
+          !session.adopted &&
+          (!session.exited || session.finalizing) &&
+          !releasedSessions.has(session),
       )
       .map((active) => (active.settled ??= createDeferredCore()).promise);
     if (pending.length === 0) {
@@ -721,7 +734,7 @@ export function listExecSessionsForCancellation(): ProcessSession[] {
 
 export async function waitForExecSession(session: ProcessSession): Promise<void> {
   const active = activeExecSessions.get(session.id);
-  if (active?.session === session) {
+  if (active?.session === session && (!session.exited || session.finalizing)) {
     await (active.settled ??= createDeferredCore()).promise;
   }
 }

@@ -55,12 +55,26 @@ export function registerOneShotExecScopeCleanup(
   options.registerRunCleanup(async () => {
     // Explicit services outlive the one-shot run. Hand them off first; the
     // scope cleanup then stops only in-flight work and whatever could not be handed off.
+    const retained = new Set(
+      listExecSessionsForCancellation()
+        .filter((session) => session.scopeKey === scopeKey)
+        .flatMap((session) => session.requestCleanup ?? []),
+    );
+    const retainedSurvivors = (
+      await Promise.all([...retained].map((owner) => owner.release()))
+    ).flatMap((survivors) => survivors ?? []);
     const services = await releaseIndependentExecServices(scopeKey);
     // Transport closure can precede backend finalization. Join both owners
     // before their local artifacts or the invocation state can be released.
     const settled = await Promise.allSettled([cleanupScope(), waitForExecScope(scopeKey)]);
     // The run ends here, so everything it left running keeps running without OpenClaw.
-    const handedOff = [...services, ...(await forgetReleasedProcesses(scopeKey))];
+    const handedOff = [
+      ...new Map(
+        [...retainedSurvivors, ...services, ...(await forgetReleasedProcesses(scopeKey))].map(
+          (survivor) => [survivor.pid, survivor],
+        ),
+      ).values(),
+    ];
     if (handedOff.length > 0) {
       process.stderr.write(
         `[openclaw] Left running after this run (OpenClaw no longer tracks them; stop with kill <pid>):\n${handedOff
@@ -150,7 +164,9 @@ async function drainExecSessions(
       assertCurrent();
       accepted.push(session);
       session.requestCancelled = true;
-      if (!session.exited && !session.finalizing) {
+      if (session.requestCleanup) {
+        adoptedStops.push(session.requestCleanup.stop());
+      } else if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
         if (session.adopted) {
           // Adopted processes have no run to join; the stop outcome is the confirmation.
@@ -211,7 +227,7 @@ export async function stopSessionExecProcesses(
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
-        (!session.exited || session.finalizing),
+        (!session.exited || session.finalizing || session.requestCleanup?.active),
     ),
     assertCurrent,
     "Session",
@@ -232,7 +248,9 @@ export function captureExecRequestCancellation(
   ];
   const residualOwners = [
     ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? sessionOwners(session) : [],
+      !session.exited || session.finalizing || session.requestCleanup?.active
+        ? sessionOwners(session)
+        : [],
     ),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
@@ -287,7 +305,11 @@ export function captureExecRequestCancellation(
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
       ].filter((session) => sessionOwners(session).some((owner) => stoppedOwners.has(owner)));
       const pending = sessions.map((session) =>
-        session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
+        session.requestCleanup
+          ? session.requestCleanup.stop().then(() => {})
+          : session.adopted
+            ? session.adopted.stop().then(() => {})
+            : waitForExecSession(session),
       );
       for (const owner of stoppedOwners) {
         for (const settlement of owner.pendingProcesses.keys()) {

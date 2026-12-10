@@ -546,7 +546,7 @@ export function describeReleasedProcesses(
   return rows
     .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
     .toSorted((left, right) => left.pid - right.pid)
-    .map(describeRow);
+    .map((row) => ({ ...describeRow(row), ownedBySupervisor: row.pgid === process.pid }));
 }
 
 function describeRow({ pid, command }: ProcessRow): ReleasedProcess {

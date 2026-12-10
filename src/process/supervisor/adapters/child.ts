@@ -105,6 +105,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   retainNativeCustody?: true;
   /** A tree owner hands off descendants after the root exits normally. */
   releaseOnRootExit?: true;
+  retainOwnerOnRootExit?: true;
   terminateOnHostLoss?: true;
   /** Preserve an owner-materialized Windows shell invocation without parsing it again. */
   windowsShell?: true;
@@ -205,6 +206,7 @@ export async function createChildAdapter(
       stdoutConsumption: params.stdoutConsumption,
       terminateOnHostLoss: params.terminateOnHostLoss,
       releaseOnRootExit: params.releaseOnRootExit,
+      retainOwnerOnRootExit: params.retainOwnerOnRootExit,
       retainNativeCustody: params.retainNativeCustody,
     });
   }

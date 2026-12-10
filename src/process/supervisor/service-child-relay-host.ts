@@ -42,7 +42,7 @@ import {
   retainServiceChildNativeCustody,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
+import type { AwaitedStdoutConsumer, ProcessAdapterStartup, ReleasedProcess } from "./types.js";
 
 type CommandTreeSignal = "SIGTERM" | "SIGKILL";
 type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
@@ -149,6 +149,10 @@ export async function createServiceChildRelayAdapter(
   }
 
   let state: "starting" | "active" | "closing" | "closed" | "identity-lost" = "starting";
+  let retainedOwner = false;
+  const survivors = createDeferredCore<ReleasedProcess[] | undefined>();
+  void cleanup.promise.then(() => survivors.resolve(undefined), survivors.reject);
+  void survivors.promise.catch(() => {});
   let commandPid: number | undefined;
   let anchorPid: number | undefined = useLinuxSubreaper ? child.pid : undefined;
   let outboundSequence = 0;
@@ -341,6 +345,7 @@ export async function createServiceChildRelayAdapter(
       }
     },
     canRetire: () =>
+      !retainedOwner &&
       (!useLinuxSubreaper || closingReceipt === "linux-subreaper") &&
       (!custody || custody.confirmed) &&
       state === "closing" &&
@@ -505,11 +510,17 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     inboundSequence = message.sequence;
-    if (
-      message.type === "prepared" &&
-      state === "starting" &&
-      (params.initiateSpawn || params.prepareTargetSpawn)
-    ) {
+    if (message.type === "prepared" && state === "starting" && start.type === "prepare") {
+      if (start.retainOwnerOnRootExit && !message.retainOwnerOnRootExit) {
+        cleanupDeadline.begin();
+        startup.reject(new Error("Process owner does not support retained command cleanup"));
+        void sendControlMessage({ type: "cancel", signal: "SIGKILL" }).catch(recordControlError);
+        return;
+      }
+      if (!params.initiateSpawn && !params.prepareTargetSpawn) {
+        void sendControlMessage({ type: "launch" }).catch((error) => loseIdentity(String(error)));
+        return;
+      }
       grantServiceChildLaunch({
         params,
         isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
@@ -560,7 +571,19 @@ export async function createServiceChildRelayAdapter(
     } else if (message.type === "output-end") {
       (message.stream === "stdout" ? stdoutRelay : stderrRelay).end();
       settleWait();
+    } else if (
+      message.type === "survivors" &&
+      preparation.releaseOnRootExit &&
+      params.retainOwnerOnRootExit &&
+      state === "active"
+    ) {
+      retainedOwner = true;
+      survivors.resolve(message.survivors);
     } else if (message.type === "released" && preparation.releaseOnRootExit && state === "active") {
+      if (start.retainOwnerOnRootExit && !handOff.requested) {
+        loseIdentity("retained process owner released without a hand-off request");
+        return;
+      }
       if (message.forced) {
         deliveredSignal = "SIGKILL";
       }
@@ -626,7 +649,7 @@ export async function createServiceChildRelayAdapter(
         // Dispatch forced cleanup through the retained anchor before revoking its authority.
         kill("SIGKILL");
         loseIdentity("control pipe pending line exceeded cap");
-        stopServiceChildOwner(child, useLinuxSubreaper);
+        stopServiceChildOwner(child, useLinuxSubreaper || retainedOwner);
       },
     );
     const finishControl = cleanup.bindAuthorityClose(finishPosixAuthority, (reason) => {
@@ -824,6 +847,9 @@ export async function createServiceChildRelayAdapter(
     },
     ...(useLinuxSubreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
     waitForExtinction: () => cleanup.promise.then(() => handOff.receipt),
+    ...(preparation.releaseOnRootExit && params.retainOwnerOnRootExit
+      ? { waitForSurvivors: () => survivors.promise }
+      : {}),
     ...(preparation.releaseOnRootExit && {
       release: () => handOff.request(state === "active", cleanup.outcome),
     }),

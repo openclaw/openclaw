@@ -380,6 +380,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 ...construction,
                 ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
                 ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                retainOwnerOnRootExit: input.retainOwnerOnRootExit,
                 retainNativeCustody:
                   requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
                 argv,
@@ -546,12 +547,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           cleanupSettled ||
           (cancelRequested &&
             reason !== "memory-limit" &&
-            (requireProcessTree || !(resultSettled && forceKillTimer)))
+            (requireProcessTree || adapter.waitForSurvivors || !(resultSettled && forceKillTimer)))
         ) {
           return;
         }
         cancelRequested = true;
-        if (resultSettled && !requireProcessTree) {
+        if (resultSettled && !requireProcessTree && !adapter.waitForSurvivors) {
           if (forceKillTimer) {
             clearTimeout(forceKillTimer);
             forceKillTimer = null;
@@ -626,7 +627,10 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const adapterRelease = adapter.release;
       if (adapterRelease) {
         owner.release = async () => {
-          const survivors = cleanupSettled || resultSettled ? undefined : await adapterRelease();
+          const survivors =
+            cleanupSettled || (resultSettled && !adapter.waitForSurvivors)
+              ? undefined
+              : await adapterRelease();
           // A handed-off root has no result: retire deadlines, memory accounting
           // and output so this cleanup join can settle.
           if (survivors && !resultSettled) {
@@ -656,10 +660,11 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         stdin: adapter.stdin,
         wait: () => waitPromise,
         waitForExtinction: () => cleanup.promise,
+        ...(adapter.waitForSurvivors ? { waitForSurvivors: adapter.waitForSurvivors } : {}),
         cancel: (reason = "manual-cancel") => {
           requestCancel(reason);
         },
-        ...(adapterRelease ? { releasesOnRootExit: true as const } : {}),
+        ...(adapterRelease ? { releasesOnRootExit: true as const, release: owner.release } : {}),
         detachOutput,
       };
 
@@ -761,9 +766,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         owner.cancel("manual-cancel");
       }
       // The admission fence is closed; this join includes pending starts and fails on live cleanup.
-      await waitForRuns(null, true);
       // A long-lived host still owns what its commands left running.
-      await stopReleasedProcesses();
+      await Promise.all([waitForRuns(null, true), stopReleasedProcesses()]);
       if (cleanupFailure) {
         const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
         warnProcessSupervisorFailure(`Earlier cleanup failed: ${String(cleanupFailure.error)}`);

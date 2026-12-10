@@ -31,6 +31,7 @@ export type ServiceChildStart = {
    * The host can also request this hand-off while the root runs.
    */
   releaseOnRootExit?: true;
+  retainOwnerOnRootExit?: true;
   treeOwnership?: "linux-subreaper";
   /** Strict native scopes retain an outside-anchor subreaper until kernel extinction. */
   retainNativeCustody?: true;
@@ -58,7 +59,7 @@ export type ServiceChildControlMessage = ServiceChildControlPayload & {
 };
 
 export type ServiceChildAnchorPayload =
-  | { type: "prepared" }
+  | { type: "prepared"; retainOwnerOnRootExit?: true }
   | { type: "stdin-closed" }
   | { type: "worker-message"; message: unknown }
   | {
@@ -91,6 +92,7 @@ export type ServiceChildAnchorPayload =
       descendantsReaped?: true;
       forced?: true;
     }
+  | { type: "survivors"; survivors: ReleasedProcess[] }
   | {
       type: "released";
       survivors: ReleasedProcess[];

@@ -51,6 +51,19 @@ export async function settleHostExecDescendants(
   let finalOutcome = outcome;
   let extinction: ProcessExtinctionResult | undefined;
   try {
+    if (handsOff && managedRun.waitForSurvivors) {
+      const survivors = await managedRun.waitForSurvivors();
+      if (survivors) {
+        const lines = adoptExecSurvivors(session, survivors, managedRun);
+        if (lines.length > 0) {
+          finalOutcome = withNote(session, finalOutcome, warnings, lines.join("\n"));
+        }
+        if (!session.requestCancelled) {
+          return finalOutcome;
+        }
+        managedRun.cancel();
+      }
+    }
     extinction = await managedRun.waitForExtinction?.();
   } catch (error) {
     if (outcome.status !== "completed" || session.requestCancelled) {

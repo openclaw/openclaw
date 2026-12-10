@@ -725,7 +725,12 @@ export async function runExecProcess({
         argv: spawnSpec.argv,
         stdinMode: spawnSpec.stdinMode,
         // Host commands own only their foreground; sandbox lifetimes stay with the backend.
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+        ...(opts.sandbox
+          ? {}
+          : {
+              releaseOnRootExit: true as const,
+              ...(!session.independentService ? { retainOwnerOnRootExit: true as const } : {}),
+            }),
       });
     }
     if (durable && requestSignal?.aborted) {

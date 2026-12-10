@@ -49,6 +49,8 @@ export function runServiceChildGroupAnchor(): void {
   let start: ServiceChildStart | undefined;
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
+  let retainedOwner = false;
+  let parentLineageClosed = false;
   let state: AnchorState = "starting";
   let sequence = 0;
   let lastHostSequence = 0;
@@ -96,6 +98,12 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
+  const closeParentLineage = () => {
+    if (!parentLineageClosed) {
+      parentLineageClosed = true;
+      closeFds(start?.parentLineageFds);
+    }
+  };
   // A group signal misses descendants that left the group (setsid, GNU timeout).
   // Signal only those, while the tree still links them to the command; group
   // members keep their single group signal. A double fork that reparented away
@@ -129,9 +137,7 @@ export function runServiceChildGroupAnchor(): void {
         throw new Error("native owner cannot close before descendant extinction");
       }
       state = "closed";
-      for (const fd of new Set(start.parentLineageFds ?? [])) {
-        closeSync(fd);
-      }
+      closeParentLineage();
       closingSequence = sequence + 1;
       await send({
         type: "closing",
@@ -346,7 +352,9 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (!forceCleanup) {
-      signalEscapedDescendants("SIGTERM");
+      if (!retainedOwner) {
+        signalEscapedDescendants("SIGTERM");
+      }
       // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
@@ -393,11 +401,13 @@ export function runServiceChildGroupAnchor(): void {
     }
     // Forced retirement needs the same bounded receipt join, even after TERM
     // grace expires. Only the outside-group host can certify extinction after KILL.
-    signalEscapedDescendants("SIGKILL");
+    if (!retainedOwner) {
+      signalEscapedDescendants("SIGKILL");
+    }
     await closeAuthority(reason, true);
   };
 
-  const settleDescendants = async () => {
+  const settleDescendants = async (release = false) => {
     if (!start || start.ownedWorker || !command || state !== "active") {
       return;
     }
@@ -439,12 +449,42 @@ export function runServiceChildGroupAnchor(): void {
       void requestCleanup("cancel");
       return;
     }
+    if (start.retainOwnerOnRootExit && !release && !payloadGroup) {
+      if (retainedOwner) {
+        return;
+      }
+      retainedOwner = true;
+      closeParentLineage();
+      await send({
+        type: "survivors",
+        survivors: subreaper
+          ? survivors.map((survivor) => ({ ...survivor, ownedBySupervisor: true }))
+          : survivors,
+      });
+      for (const release of releaseOutput) {
+        void release();
+      }
+      while (state === "active") {
+        descendantsReaped = subreaper?.drain() ?? false;
+        if (
+          rootExit &&
+          lineageClosed &&
+          pendingOutput.size === 0 &&
+          (subreaper ? descendantsReaped : hasLiveOwnedProcessGroupMembers() === false)
+        ) {
+          await closeAuthority("lineage-closed", false);
+          return;
+        }
+        await delay(1_000, true);
+      }
+      return;
+    }
     state = "closed";
     closingSequence = sequence + 1;
     await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
     // The receipt is consumed before transport closure, like a closing receipt.
     await Promise.race([retirementReady.promise, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
-    closeFds(start.parentLineageFds);
+    closeParentLineage();
     ownedLineage?.destroy();
     const drained = Promise.all(releaseOutput.map((release) => release()));
     command.unref();
@@ -498,7 +538,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (message.type === "release") {
-      void settleDescendants();
+      void settleDescendants(true);
       return;
     }
     if (message.type === "worker-close") {
@@ -606,7 +646,12 @@ export function runServiceChildGroupAnchor(): void {
       }
     }
     if (next.type === "prepare") {
-      await send({ type: "prepared" });
+      await send({
+        type: "prepared",
+        ...(next.retainOwnerOnRootExit && !next.detachedPayload
+          ? { retainOwnerOnRootExit: true }
+          : {}),
+      });
       await Promise.race([launchGrant.promise, retirementReady.promise]);
     }
     if (

@@ -6,7 +6,7 @@ import {
   retainExecRequestProcess,
 } from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
-import type { ReleasedProcess } from "../process/supervisor/types.js";
+import type { ManagedRun, ReleasedProcess } from "../process/supervisor/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import {
@@ -16,6 +16,7 @@ import {
   listRunningSessions,
   markExited,
   markCancellationRequested,
+  settleExecSessionFinalization,
   type ProcessSession,
 } from "./bash-process-registry.js";
 
@@ -74,7 +75,11 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
   return command ? `pid ${pid} (${command})` : `pid ${pid}`;
 }
 
-function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+function adoptSurvivor(
+  parent: ProcessSession,
+  survivor: ReleasedProcess,
+  requestCleanup?: ProcessSession["requestCleanup"],
+) {
   const requestOwners = readExecRequestOwners(parent);
   const accessLossOwners = forkExecRequestOwners(parent.accessLossOwners);
   const owners = accessLossOwners ?? requestOwners;
@@ -101,18 +106,23 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     truncated: false,
     backgrounded: true,
     accessLossOwners,
+    requestCleanup,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
   });
-  const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () =>
-    markExited(
-      session,
-      null,
-      null,
-      "completed",
-      session.cancellationRequested ? "manual-cancel" : "exit",
-    ),
+  const adopted = adoptReleasedProcess(
+    parent.scopeKey ?? "",
+    survivor,
+    () =>
+      markExited(
+        session,
+        null,
+        null,
+        "completed",
+        session.cancellationRequested ? "manual-cancel" : "exit",
+      ),
+    requestCleanup,
   );
   if (!adopted) {
     return undefined;
@@ -140,6 +150,13 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
       })),
   };
   addSession(session);
+  if (requestCleanup) {
+    if (parent.requestCancelled) {
+      session.requestCancelled = true;
+      markCancellationRequested(session);
+    }
+    return session;
+  }
   const signal = execRequestAbortSignal(owners);
   const cancel = () => {
     session.requestCancelled = true;
@@ -164,9 +181,92 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
 export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
+  retainedRun?: ManagedRun,
 ): string[] {
+  const sessions = [parent];
+  const owners = readExecRequestOwners(parent);
+  let requestCleanup: ProcessSession["requestCleanup"];
+  if (retainedRun) {
+    const extinction = retainedRun.waitForExtinction!();
+    let active = true;
+    let stopping: ReturnType<NonNullable<ProcessSession["requestCleanup"]>["stop"]> | undefined;
+    const markCleanupUncertain = () => {
+      for (const owner of owners ?? []) {
+        owner.cleanupUncertain = true;
+      }
+      for (const session of sessions) {
+        session.cleanupUncertain = true;
+      }
+    };
+    requestCleanup = {
+      extinction,
+      get active() {
+        return active;
+      },
+      stop: () =>
+        (stopping ??= (async () => {
+          for (const session of sessions) {
+            session.requestCancelled = true;
+            markCancellationRequested(session);
+          }
+          retainedRun.cancel();
+          try {
+            const result = await extinction;
+            if (result?.status === "released") {
+              throw new Error("Command ownership was released without stopping its survivors");
+            }
+            if (result?.status === "uncertain") {
+              throw new Error(result.reason);
+            }
+            return { status: "stopped" as const };
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            markCleanupUncertain();
+            for (const session of sessions) {
+              appendOutput(
+                session,
+                "stderr",
+                `\nCommand cleanup could not be confirmed: ${reason}\n`,
+              );
+            }
+            return { status: "uncertain" as const, reason };
+          }
+        })()),
+      release: () => retainedRun.release?.() ?? Promise.resolve(undefined),
+    };
+    parent.requestCleanup = requestCleanup;
+    const signal = execRequestAbortSignal(owners);
+    const cancel = () => {
+      void requestCleanup!.stop();
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    const settlement = extinction.then((result) => {
+      if (result?.status === "uncertain") {
+        markCleanupUncertain();
+        return;
+      }
+      active = false;
+      signal?.removeEventListener("abort", cancel);
+      for (const session of sessions) {
+        if (session.exited && !session.finalizing) {
+          settleExecSessionFinalization(session);
+        }
+      }
+    }, markCleanupUncertain);
+    retainExecRequestProcess(owners, settlement);
+    if (signal?.aborted) {
+      cancel();
+    }
+  }
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor);
+    const session = adoptSurvivor(
+      parent,
+      survivor,
+      survivor.ownedBySupervisor ? requestCleanup : undefined,
+    );
+    if (session?.requestCleanup) {
+      sessions.push(session);
+    }
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
   return adopted.length > 0
