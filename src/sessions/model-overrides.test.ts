@@ -58,9 +58,16 @@ describe("applyModelOverrideToSessionEntry", () => {
     model: anthropic.model,
     contextTokens: 160_000,
     contextBudgetStatus: contextBudgetStatusFixture(anthropic),
+    promptCacheExpiresAt: 1_800_000,
   };
   const override = { providerOverride: openai.provider, modelOverride: openai.model };
-  const runtimeFields = ["modelProvider", "model", "contextTokens", "contextBudgetStatus"] as const;
+  const runtimeFields = [
+    "modelProvider",
+    "model",
+    "contextTokens",
+    "contextBudgetStatus",
+    "promptCacheExpiresAt",
+  ] as const;
   const overrideFields = [
     "providerOverride",
     "modelOverride",
