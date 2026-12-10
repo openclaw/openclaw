@@ -196,6 +196,82 @@ it.each([
   },
 );
 
+it.each(["refused save", "failed list refresh"])(
+  "previews only the editor title and reconciles it after a %s",
+  async (outcome) => {
+    onTestFinished(installDialogPolyfill());
+    const { library, request, read, draft } = await openSkill();
+    library.edit((state) => {
+      state.list = { ...state.list!, entries: [read.entry] };
+    });
+    const save = nextRequest<SkillsLibraryReceipt>(request);
+    const mounted = mountLibrary(library);
+    flush();
+    await getRenderedModalDialog(mounted.container);
+    const dialog = mounted.container.querySelector(".skill-library-dialog")!;
+    const title = dialog.querySelector(".oc-dialog__title")!;
+    const row = mounted.container.querySelector(".settings-row__title")!;
+    const slug = dialog.querySelector<HTMLInputElement>('input[name="library-slug"]')!;
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    slug.value = "renamed-skill";
+    slug.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    expect(title.textContent).toBe(read.entry.slug);
+    expect(submit.disabled).toBe(false);
+    submit.click();
+    expect(request).toHaveBeenNthCalledWith(2, "skills.library.save", {
+      skillId: read.entry.skillId,
+      expectedRevision: read.entry.revision,
+      slug: "renamed-skill",
+      content: read.content,
+      files: [],
+      retainFiles: ["assets/image.png"],
+    });
+    await waitForFast(() => expect(title.textContent).toBe("renamed-skill"));
+    expect(row.textContent).toBe(read.entry.slug);
+    expect(draft.entry).toEqual(read.entry);
+    expect(library.entry()?.name).toBe(read.entry.name);
+    expect(library.isDirty()).toBe(true);
+    expect(submit.disabled).toBe(true);
+
+    if (outcome === "refused save") {
+      save.reject(new Error("Skill slug already exists"));
+      await waitForFast(() => {
+        expect(title.textContent).toBe(read.entry.slug);
+        expect(slug.value).toBe("renamed-skill");
+        expect(submit.disabled).toBe(false);
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+          "Skill slug already exists",
+        );
+      });
+      expect(library.isDirty()).toBe(true);
+      expect(request).toHaveBeenCalledTimes(2);
+    } else {
+      const refresh = nextRequest<SkillsLibraryListResult>(request);
+      const receipt: SkillsLibraryReceipt = {
+        ...savedReceipt(read),
+        entry: { ...read.entry, slug: "renamed-skill", name: "accepted-command", updatedAt: 2 },
+      };
+      save.resolve(receipt);
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
+      refresh.reject(new Error("Library refresh failed"));
+      await waitForFast(() => {
+        expect(title.textContent).toBe("renamed-skill");
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain(
+          "Library refresh failed",
+        );
+        expect(library.saving()).toBe(false);
+      });
+      expect(library.isDirty()).toBe(false);
+      expect(library.entry()?.name).toBe("accepted-command");
+      expect(submit.disabled).toBe(true);
+    }
+    expect(mounted.container.querySelector(".skill-library-dialog")).toBe(dialog);
+    expect(row.textContent).toBe(read.entry.slug);
+  },
+);
+
 it("keeps removal confirmation outside mutation presentation", async () => {
   const { library, request } = await openSkill();
   const confirm = vi.mocked(showConfirmDialog).mockResolvedValue(false);

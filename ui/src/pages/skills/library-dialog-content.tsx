@@ -88,7 +88,10 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
   return (
     <LibraryDialog
       library={props.library}
-      editor={{ title: entry()?.slug ?? t("skillLibrary.create"), disabled: disabled() }}
+      editor={{
+        title: props.library.editorSlug() ?? t("skillLibrary.create"),
+        disabled: disabled(),
+      }}
       footer={
         <Show when={props.library.canEdit()}>
           <openclaw-modal-actions class="oc-dialog__footer">

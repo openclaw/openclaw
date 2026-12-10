@@ -44,10 +44,14 @@ type LibraryListOutcome = {
   error: string | null;
 };
 export type LibraryDetailOutcome = { error: unknown } | null;
-type LibraryExpectedChange = {
+type LibraryPendingRename = {
   skillId: string;
-  values: Partial<Pick<SkillLibraryEntry, "enabled" | "shared">>;
+  expectedRevision: string;
+  slug: string;
 };
+type LibraryExpectedChange =
+  | LibraryPendingRename
+  | { skillId: string; values: Partial<Pick<SkillLibraryEntry, "enabled" | "shared">> };
 export type LibraryDraft = {
   importedFiles?: boolean;
   entry: SkillLibraryEntry | null;
@@ -172,7 +176,8 @@ export function createSkillLibrary(
     });
     const [entry, setEntry] = createOptimistic(() => acceptedEntry());
     const [saving, setSaving] = createOptimistic(false);
-    return { scope, entries, setEntries, entry, setEntry, saving, setSaving };
+    const [rename, setRename] = createOptimistic<LibraryPendingRename | null>(null);
+    return { scope, entries, setEntries, entry, setEntry, saving, setSaving, rename, setRename };
   });
   const presentMutation = action(function* (
     view: ReturnType<typeof presentation>,
@@ -182,7 +187,9 @@ export function createSkillLibrary(
   ) {
     if (isCurrent(view, retired)) {
       view.setSaving(true);
-      if (expected) {
+      if (expected && "slug" in expected) {
+        view.setRename(expected);
+      } else if (expected) {
         view.setEntries((rows) => {
           const entry = rows.find((row) => row.skillId === expected.skillId);
           if (entry) {
@@ -293,8 +300,7 @@ export function createSkillLibrary(
 
   async function perform(
     work: (connection: GatewayConnectionScope) => Promise<void>,
-    mutation = false,
-    expected?: LibraryExpectedChange,
+    mutation: boolean | LibraryExpectedChange = false,
   ) {
     if (data.busy || data.loading) {
       return;
@@ -305,6 +311,7 @@ export function createSkillLibrary(
       return;
     }
     const view = mutation ? presentation() : null;
+    const expected = typeof mutation === "object" ? mutation : undefined;
     const retired = lifetime.promise;
     data.busy = true;
     clearFeedback();
@@ -388,6 +395,15 @@ export function createSkillLibrary(
     canEdit,
     entries: () => presentation().entries,
     entry: () => presentation().entry(),
+    editorSlug() {
+      const entry = acceptedEntry();
+      const rename = presentation().rename();
+      return rename &&
+        entry?.skillId === rename.skillId &&
+        entry.revision === rename.expectedRevision
+        ? rename.slug
+        : entry?.slug;
+    },
     saving: () => presentation().saving(),
     retire,
     load,
@@ -462,6 +478,11 @@ export function createSkillLibrary(
       if (!draft || !canEdit() || !isDirty()) {
         return;
       }
+      const { entry, slug } = draft;
+      const mutation =
+        entry && entry.slug !== slug
+          ? { skillId: entry.skillId, expectedRevision: entry.revision, slug }
+          : true;
       await perform(async (connection) => {
         if (draft.importedFiles) {
           assertUploadsEnabled(config());
@@ -472,7 +493,7 @@ export function createSkillLibrary(
         const baseFiles = new Map(draft.baseFiles.map((file) => [file.path, file]));
         const retainFiles: string[] = [];
         const files = savedFiles.filter((file) => {
-          const base = draft.entry ? baseFiles.get(file.path) : undefined;
+          const base = entry ? baseFiles.get(file.path) : undefined;
           if (base && sameLibraryFile(file, base)) {
             retainFiles.push(file.path);
             return false;
@@ -483,9 +504,9 @@ export function createSkillLibrary(
           assertUploadsEnabled(config());
         }
         const receipt = await client.request<SkillsLibraryReceipt>("skills.library.save", {
-          ...(draft.entry ? { skillId: draft.entry.skillId } : {}),
-          expectedRevision: draft.entry?.revision ?? null,
-          slug: draft.slug,
+          ...(entry ? { skillId: entry.skillId } : {}),
+          expectedRevision: entry?.revision ?? null,
+          slug,
           content: savedContent,
           files,
           ...(retainFiles.length ? { retainFiles } : {}),
@@ -503,7 +524,7 @@ export function createSkillLibrary(
           ...draft.revisions.filter((item) => item.revision !== receipt.entry.revision),
         ];
         await recordReceipt(receipt);
-      }, true);
+      }, mutation);
     },
     async mutate(operation: SkillsLibraryMutateParams["action"]) {
       const draft = data.draft;
@@ -564,12 +585,11 @@ export function createSkillLibrary(
           }
           draft.entry = receipt.entry;
         },
-        true,
         operation === "enable" || operation === "disable"
           ? { skillId: entry.skillId, values: { enabled: operation === "enable" } }
           : operation === "share" || operation === "unshare"
             ? { skillId: entry.skillId, values: { shared: operation === "share" } }
-            : undefined,
+            : true,
       );
     },
     // Local reads may finish after uploads are disabled; publication and each request recheck policy.
