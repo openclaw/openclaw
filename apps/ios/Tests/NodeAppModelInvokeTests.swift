@@ -7719,6 +7719,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             if replay {
                 #expect(model.commitChatOfflineDataRemoval(gatewayID: gatewayID) == false)
                 try #require(await waitForMainActorWork { !databases.hasPendingGatewayRemoval(gatewayID: gatewayID) })
+                #expect(model.makeChatOfflineStore(for: gatewayID) != nil)
                 #expect(defaults.object(forKey: queueKey) == nil)
                 return
             }
@@ -7728,8 +7729,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let reopened = try #require(await relaunched.prepareClientDatabases())
             try #require(await waitForMainActorWork { !reopened.hasPendingGatewayRemoval(gatewayID: gatewayID) })
             #expect(defaults.object(forKey: queueKey) == nil)
-            relaunched.connectedGatewayID = gatewayID
-            #expect(relaunched.makeChatOfflineStore() != nil)
             let restored = try await relaunched.watchMessageJournal()
             let held = try #require(relaunched.heldWatchMessages
                 .first { $0.needsRecovery(beforeForgetting: gatewayID) })
