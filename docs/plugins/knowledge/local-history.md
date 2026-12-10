@@ -49,7 +49,7 @@ If you switch to a release that predates bulk publication while a group is still
 being saved, that release keeps it pending. Switch back to a version that
 supports bulk publication and resume using any source request ID. A group whose
 files were already published stays readable. If the older release finishes its
-Git checkpoint, resuming the group in the newer release updates the source receipts.
+Git checkpoint, each source receipt in the newer release points to that commit.
 
 ## What gets committed
 

@@ -186,29 +186,23 @@ export class StorageIngestion extends StorageLifecycle {
     // If a crash interrupted the original selection, an overlapping selection
     // can finish it using any member's ID, regardless of its position.
     const pending = this.store.withDatabase((db) => {
-      const root = db
-        .prepare("SELECT request,plan FROM mutations WHERE scope=? AND state!='published' LIMIT 1")
-        .get(scope);
-      if (!root) {
-        return undefined;
-      }
-      const plan: Plan | { bulk: true } = JSON.parse(String(root.plan));
-      const scopeRequest = String(root.request);
-      const owner = "bulk" in plan ? this.claimOwner(db, scope, scopeRequest) : scopeRequest;
-      const members = "bulk" in plan ? this.claimMembers(db, scope, owner) : [owner];
-      const lookup = db.prepare("SELECT intent FROM mutations WHERE scope=? AND request=?");
-      let overlaps = false;
-      for (const request of members) {
-        const claim = claims.get(request);
+      const unsettled = db
+        .prepare(`SELECT m.request,m.intent,c.publication FROM mutations m
+        LEFT JOIN claim_publications_v1 c ON c.scope=m.scope AND c.request=m.request
+        WHERE m.scope=? AND m.state!='published'`)
+        .all(scope);
+      let owner: string | undefined;
+      for (const row of unsettled) {
+        const claim = claims.get(String(row.request));
         if (!claim) {
           continue;
         }
-        if (lookup.get(scope, request)?.intent !== claim.intent) {
+        if (row.intent !== claim.intent) {
           throw new Error("Request ID already belongs to a different payload.");
         }
-        overlaps = true;
+        owner = String(row.publication ?? row.request);
       }
-      return overlaps ? owner : undefined;
+      return owner;
     });
     if (pending && this.resume(access, pending).state !== "published") {
       throw blocked();
@@ -230,8 +224,7 @@ export class StorageIngestion extends StorageLifecycle {
             if (row.state !== "published") {
               throw blocked();
             }
-            // SAFETY: the journal stores a serialized Receipt for each published mutation.
-            saved.set(request, JSON.parse(String(row.receipt)) as Receipt);
+            saved.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
           }
         }
         return saved;
@@ -271,7 +264,6 @@ export class StorageIngestion extends StorageLifecycle {
     ) {
       this.flushGit(access);
       saved = read();
-      this.store.withDatabase((db) => this.reconcileClaimCheckpoints(db, scope, saved.values()));
     }
     access.assertCurrent();
     return inputs.map((input) => saved.get(input.requestId)!);

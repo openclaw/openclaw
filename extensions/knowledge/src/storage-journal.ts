@@ -272,9 +272,7 @@ export class StorageJournal extends StorageBase {
       const row = db
         .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
         .get(scopeKey(access.scope), requested)!;
-      const receipt: Receipt = JSON.parse(String(row.receipt));
-      this.reconcileClaimCheckpoints(db, scopeKey(access.scope), [receipt]);
-      return receipt;
+      return this.sourceReceipt(db, scopeKey(access.scope), String(row.receipt));
     });
   }
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {

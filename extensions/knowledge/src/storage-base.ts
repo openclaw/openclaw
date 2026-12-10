@@ -137,53 +137,23 @@ export class StorageBase {
       .get(scope, publication)!;
     return decodeClaimPlan(String(row.plan), this.claimMembers(db, scope, publication));
   }
-  private claimCheckpoint(db: DatabaseSync, scope: string, receipt: Receipt) {
-    if (receipt.state !== "published" || receipt.git?.state === "committed") {
-      return undefined;
-    }
-    const link = db
-      .prepare(`SELECT c.publication,m.receipt FROM claim_publications_v1 c
-      JOIN mutations m ON m.scope=c.scope AND m.request=c.publication
-      WHERE c.scope=? AND c.request=? AND c.publication!=c.request`)
-      .get(scope, receipt.requestId);
-    if (!link) {
-      return undefined;
-    }
-    const group: Receipt = JSON.parse(String(link.receipt));
-    return { owner: String(link.publication), git: group.git };
-  }
   protected sourceReceipt(db: DatabaseSync, scope: string, raw: string): Receipt {
     const receipt: Receipt = JSON.parse(raw);
-    const shared = this.claimCheckpoint(db, scope, receipt);
-    if (shared) {
-      receipt.git = shared.git;
+    if (receipt.state === "published" && receipt.git?.state !== "committed") {
+      // A released worker can acknowledge the shared job through its owner.
+      const owner = db
+        .prepare(`SELECT m.receipt FROM claim_publications_v1 c
+        JOIN mutations m ON m.scope=c.scope AND m.request=c.publication
+        WHERE c.scope=? AND c.request=? AND c.publication!=c.request`)
+        .get(scope, receipt.requestId);
+      if (owner) {
+        const group: Receipt = JSON.parse(String(owner.receipt));
+        receipt.git = group.git;
+      }
     }
     return receipt;
   }
-  protected reconcileClaimCheckpoints(
-    db: DatabaseSync,
-    scope: string,
-    receipts: Iterable<Receipt>,
-  ) {
-    // A released worker acknowledges the group owner. A retry also makes that
-    // commit visible in each ordinary source receipt for the older reader.
-    const repaired = new Set<string>();
-    for (const receipt of receipts) {
-      const shared = this.claimCheckpoint(db, scope, receipt);
-      if (shared?.git?.state !== "committed") {
-        continue;
-      }
-      const { owner, git } = shared;
-      if (!repaired.has(owner)) {
-        runSqliteImmediateTransactionSync(db, () => this.acknowledgeGit(db, scope, owner, git), {
-          operationLabel: "knowledge.git.settle",
-        });
-        repaired.add(owner);
-      }
-      receipt.git = git;
-    }
-  }
-  protected acknowledgeGit(
+  private acknowledgeGit(
     db: DatabaseSync,
     scope: string,
     request: string,

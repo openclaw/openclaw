@@ -16,7 +16,7 @@ if (isMainThread) {
   const mode = process.argv[3] ?? "single";
   assert(Number.isSafeInteger(count) && count > 0 && ["single", "group"].includes(mode));
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: { count, mode, git: !process.argv.includes("--without-git") },
+    workerData: { count, mode },
   });
   worker.on("error", (error) => {
     console.error(error);
@@ -33,8 +33,8 @@ async function measure() {
   const { KnowledgeStorage } = await load("storage");
   const { VaultScanner } = await load("vault-scan");
   const { PublicationFiles } = await load("publication-files");
-  const { GitUnavailable, GitHistory } = await load("git-history");
-  const { count, mode, git } = workerData;
+  const { GitHistory } = await load("git-history");
+  const { count, mode } = workerData;
   const work = {
     catalogs: 0,
     catalogRecords: 0,
@@ -112,18 +112,7 @@ async function measure() {
     } finally {
       registry.close();
     }
-    const storage = new KnowledgeStorage(
-      { ...config, writesEnabled: true },
-      undefined,
-      undefined,
-      git
-        ? undefined
-        : {
-            checkpoint() {
-              throw new GitUnavailable("Isolated publication measurement");
-            },
-          },
-    );
+    const storage = new KnowledgeStorage({ ...config, writesEnabled: true });
     const access = { agentId: "main", scope: { visibility: "private" }, assertCurrent() {} };
     const inputs = [];
     const loadBefore = loadavg();
@@ -133,7 +122,6 @@ async function measure() {
       console.log(
         JSON.stringify({
           mode,
-          git,
           rows,
           ...work,
           ms: Math.round(performance.now() - start),
@@ -213,7 +201,6 @@ async function measure() {
         ...work,
         count,
         mode,
-        git,
       }),
     );
     const records = new Map(observed.records.map((r) => [r.id, r]));
@@ -226,9 +213,7 @@ async function measure() {
       for (const input of inputs) {
         const receipt = JSON.parse(published.get(input.requestId).receipt);
         assert.equal(receipt.state, "published");
-        if (git) {
-          assert.equal(receipt.git.state, "committed");
-        }
+        assert.equal(receipt.git.state, "committed");
         assert.equal(records.get(receipt.id).body, input.body);
         const bytes = await readFile(path.join(config.root, "private", input.evidence[0].path));
         assert.deepEqual(bytes, Buffer.from(input.body));
@@ -236,7 +221,7 @@ async function measure() {
     } finally {
       reader.close();
     }
-    console.log(JSON.stringify({ verified: count, mode, git }));
+    console.log(JSON.stringify({ verified: count, mode, git: true }));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
