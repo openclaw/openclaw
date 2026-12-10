@@ -53,7 +53,7 @@ function delivery(options: { crx?: Buffer; integrity?: string; redirect?: string
       expect(new URL(url).searchParams.get("x")).toBe(`id=${BROWSER_RELAY_STORE_ID}&uc`);
       return options.redirect
         ? new Response(null, { status: 302, headers: { location: options.redirect } })
-        : new Response(options.crx ?? crx);
+        : new Response(Uint8Array.from(options.crx ?? crx));
     }
     if (url === "https://registry.npmjs.org/mcporter") {
       return Response.json({
@@ -117,7 +117,15 @@ function selected(value: BrowserRelayAuthRecord, candidateSha = "a".repeat(40)) 
 }
 afterEach(() => vi.useRealTimers());
 it("gives the package build read-only access to its admitted qualification", () => {
-  const workflow = parse(readFileSync(".github/workflows/openclaw-npm-preflight.yml", "utf8"));
+  const workflow: {
+    permissions: Record<string, string>;
+    jobs: {
+      prepare_openclaw_npm: {
+        permissions?: Record<string, string>;
+        steps: { name?: string; env?: Record<string, string> }[];
+      };
+    };
+  } = parse(readFileSync(".github/workflows/openclaw-npm-preflight.yml", "utf8"));
   const buildJob = workflow.jobs.prepare_openclaw_npm;
   expect(buildJob.permissions ?? workflow.permissions).toEqual({
     actions: "read",
