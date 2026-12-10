@@ -62,13 +62,12 @@ export function AssistantPanelView(props: {
     <section
       class={["assistant-panel", `assistant-panel--${dock()}`]}
       style={style()}
-      data-right-only={frame().rightOnly ? "" : undefined}
       hidden={!visible()}
       aria-label={t("assistantPanel.title")}
       onPointerDown={() => state().claimInput("dock")}
       onFocusIn={() => state().claimInput("dock")}
     >
-      <Show when={state().dockLayout.resizer}>
+      <Show when={!(phone() && frame().rightOnly) && state().dockLayout.resizer}>
         {(geometry) => (
           <resizable-divider
             class={["assistant-panel-resizer", `assistant-panel-resizer--${dock()}`]}

@@ -84,17 +84,9 @@ openclaw-assistant-panel {
   }
 
   .assistant-panel--right {
-    right: 0;
+    inset-inline: 0;
     bottom: 0;
-
-    &[data-right-only] {
-      box-shadow: -1px 0 var(--border);
-    }
-
-    &:not([data-right-only]) {
-      left: 0;
-      width: auto !important;
-    }
+    width: auto !important;
   }
 }
 

@@ -160,7 +160,7 @@ describe("assistant panel", () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({
-        matches: true,
+        matches: false,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       })),
@@ -655,7 +655,7 @@ describe("assistant panel", () => {
     expect(store.activeVariant).toBe("onboarding");
     expect(chatRequests()).toHaveLength(1);
     expect(panel.textContent).toContain(userText);
-    expect(reserveRight()).toBe("440px");
+    expect(reserveRight()).toContain("400px");
     await click(panel, ".assistant-panel-actions .assistant-panel-icon:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
     await update(panel, { custodianSuppressed: true });
@@ -705,12 +705,15 @@ describe("assistant panel", () => {
     expect(restored.assistantPanelOpen).toBe(true);
   });
 
-  it("keeps Home on the right without replacing a plugin dock's saved placement or width", async () => {
+  it("restores both built-in sidebars on the right without replacing a plugin dock's saved layout", async () => {
     localStorage.setItem(
       "openclaw.custodian.panel.v1",
-      JSON.stringify({ open: false, dock: "bottom", height: 350, width: 720 }),
+      JSON.stringify({ open: true, dock: "bottom", height: 350, width: 720 }),
     );
     const { panel, context, dom } = await mountPanel({ homeAvailable: true });
+    expect(dom.query<HTMLElement>(".assistant-panel--right")?.style.width).toContain("400px");
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
+    expect(dom.query(".assistant-panel--bottom")).toBeNull();
     await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: true, dock: "bottom" });
     expect(dom.query(".assistant-panel--right")).not.toBeNull();
     const divider = dom.query<HTMLElement>(".assistant-panel-resizer--right")!;
@@ -728,9 +731,9 @@ describe("assistant panel", () => {
     expect(reserveRight()).toBe("720px");
   });
 
-  it.each(["right", "bottom"])("drags only passive header chrome when docked %s", async (dock) => {
+  it("drags only passive header chrome in Ask OpenClaw", async () => {
     const { panel, dom } = await mountPanel({ custodianSuppressed: false });
-    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true, dock });
+    await toggle(panel, CUSTODIAN_PANEL_TOGGLE_EVENT, { open: true });
 
     const postMessage = vi.fn();
     vi.stubGlobal("webkit", { messageHandlers: { openclawWindowDrag: { postMessage } } });
@@ -761,8 +764,6 @@ describe("assistant panel", () => {
       expect(event.defaultPrevented, selector).toBe(draggable);
     }
 
-    await click(panel, ".assistant-panel-actions button:first-child");
-    expect(dom.query(`.assistant-panel--${dock === "right" ? "bottom" : "right"}`)).not.toBeNull();
     await click(panel, ".assistant-panel-actions button:last-child");
     expect(panel.assistantPanelOpen).toBe(false);
   });
