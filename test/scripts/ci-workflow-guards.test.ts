@@ -56,7 +56,6 @@ import {
   MATURITY_SCORECARD_WORKFLOW,
   SETUP_GO_V6,
   UPLOAD_ARTIFACT_V7,
-  acceptsWorkflowPaths,
   evaluateWorkflowCondition,
   evaluateWorkflow as evaluateWorkflowExpression,
   evaluateWorkflowRunner,
@@ -1091,8 +1090,7 @@ AFTER_CD
       "contents-client-id": "${{ inputs.contents-client-id }}",
       "contents-private-key": "${{ inputs.contents-private-key }}",
       "pull-request-client-id": "${{ inputs.pull-request-client-id }}",
-      "pull-request-contents-permission":
-        "${{ (inputs.auto-merge == 'true' || inputs.merge-if-green == 'true') && 'write' || '' }}",
+      "pull-request-contents-permission": "${{ inputs.auto-merge == 'true' && 'write' || '' }}",
       "pull-request-private-key": "${{ inputs.pull-request-private-key }}",
     });
     const publish = publisher.runs.steps.find(
@@ -1415,12 +1413,8 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     options?: Parameters<typeof runGeneratedPublisherScenario>[1];
     invalidationOwner?: readonly [workflow: string, job: string];
     expected?: Partial<ReturnType<typeof runGeneratedPublisherScenario>>;
-    contains?: ReadonlyArray<
-      readonly ["mergeCalls" | "summary" | "publishOutput" | "githubOutput", string]
-    >;
-    excludes?: ReadonlyArray<
-      readonly ["mergeCalls" | "summary" | "publishOutput" | "githubOutput", string]
-    >;
+    contains?: ReadonlyArray<readonly ["mergeCalls" | "summary" | "publishOutput", string]>;
+    excludes?: ReadonlyArray<readonly ["mergeCalls" | "summary" | "publishOutput", string]>;
     head?: { reference: "initialBranch" | "mainHead"; equals: boolean };
     disablesAutoMerge?: boolean;
   };
@@ -1459,7 +1453,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "pr merge https://github.com/openclaw/openclaw/pull/1"],
         ["mergeCalls", "--auto --squash --match-head-commit"],
         ["summary", "Requested squash merge for exact generated head"],
-        ["githubOutput", "result=published"],
       ],
     },
     {
@@ -1482,10 +1475,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       name: "preserves inherited auto-merge while replacing a generated pull request head",
       options: inheritedAutoMerge,
       expected: { generatedA: "desired-a", mergeCalls: "" },
-      contains: [
-        ["summary", "Squash auto-merge already enabled for generated pull request"],
-        ["githubOutput", "result=published"],
-      ],
+      contains: [["summary", "Squash auto-merge already enabled for generated pull request"]],
     },
     {
       name: "accepts inherited auto-merge completing immediately after publication",
@@ -1612,14 +1602,8 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       },
       expected: { generatedA: "desired-a" },
       head: { reference: "mainHead", equals: false },
-      contains: [
-        ["summary", "Deferred stale generated output"],
-        ["githubOutput", "result=deferred"],
-      ],
-      excludes: [
-        ["mergeCalls", "--auto --squash"],
-        ["githubOutput", "result=published"],
-      ],
+      contains: [["summary", "Deferred stale generated output"]],
+      excludes: [["mergeCalls", "--auto --squash"]],
       disablesAutoMerge: inherited,
     })),
     {
@@ -1627,134 +1611,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       options: { ...inheritedAutoMerge, noGeneratedChange: true },
       expected: { generatedA: "stale-pr-a", mergeCalls: "", summary: "" },
       head: preservedHead,
-      contains: [["githubOutput", "result=noop"]],
-      excludes: [["githubOutput", "result=published"]],
-    },
-    {
-      name: "publishes a control ui locale tip without requesting squash auto-merge",
-      options: { autoMerge: false, headBranch: "automation/control-ui-locale-refresh" },
-      expected: { branchExists: true, generatedA: "desired-a" },
-      contains: [
-        ["githubOutput", "result=published"],
-        ["summary", "Generated pull request:"],
-      ],
-      excludes: [
-        ["mergeCalls", "--auto"],
-        ["summary", "Requested squash merge"],
-        ["summary", "Squash auto-merge already enabled"],
-      ],
-    },
-    {
-      name: "disables inherited auto-merge and still replaces the control ui locale tip",
-      options: {
-        autoMerge: false,
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        headBranch: "automation/control-ui-locale-refresh",
-      },
-      expected: { generatedA: "desired-a" },
-      contains: [
-        ["githubOutput", "result=published"],
-        ["mergeCalls", "--disable-auto"],
-      ],
-      excludes: [
-        ["mergeCalls", "--auto --squash"],
-        ["summary", "Requested squash merge"],
-        ["summary", "Squash auto-merge already enabled"],
-      ],
-    },
-    {
-      name: "squash-merges a green locale candidate without arming auto-merge",
-      options: {
-        autoMerge: false,
-        commitStatus: "success",
-        commitStatusSha: "head",
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        mergeIfGreen: true,
-        mode: "reconcile-stale",
-        noGeneratedChange: true,
-      },
-      contains: [
-        ["mergeCalls", "--disable-auto"],
-        ["mergeCalls", "--squash --match-head-commit"],
-      ],
-      excludes: [
-        ["mergeCalls", "--auto --squash"],
-        ["publishOutput", "NameError"],
-      ],
-    },
-    {
-      name: "does not merge a locale candidate when only the actions job is green",
-      options: {
-        autoMerge: false,
-        ciGateJob: "success",
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        mergeIfGreen: true,
-        mode: "reconcile-stale",
-        noGeneratedChange: true,
-      },
-      contains: [["mergeCalls", "--disable-auto"]],
-      excludes: [
-        ["mergeCalls", "--squash"],
-        ["mergeCalls", "--auto --squash"],
-        ["publishOutput", "NameError"],
-      ],
-    },
-    {
-      name: "does not merge a green locale candidate whose parent diff is dirty",
-      options: {
-        autoMerge: false,
-        commitStatus: "success",
-        commitStatusSha: "head",
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        mergeIfGreen: true,
-        mode: "reconcile-stale",
-        noGeneratedChange: true,
-        updateSource: true,
-      },
-      contains: [["mergeCalls", "--disable-auto"]],
-      excludes: [
-        ["mergeCalls", "--squash"],
-        ["mergeCalls", "--auto --squash"],
-        ["publishOutput", "NameError"],
-      ],
-    },
-    {
-      name: "does not merge a locale candidate whose ci-gate status is for an older sha",
-      options: {
-        autoMerge: false,
-        commitStatus: "success",
-        commitStatusSha: "0000000000000000000000000000000000000000",
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        mergeIfGreen: true,
-        mode: "reconcile-stale",
-        noGeneratedChange: true,
-      },
-      contains: [["mergeCalls", "--disable-auto"]],
-      excludes: [["mergeCalls", "--squash"]],
-    },
-    {
-      name: "keeps the push green when locale squash merge is rejected",
-      options: {
-        autoMerge: false,
-        commitStatus: "success",
-        commitStatusSha: "head",
-        existingAutoMergeMethod: "SQUASH",
-        existingPr: true,
-        mergeIfGreen: true,
-        mode: "reconcile-stale",
-        noGeneratedChange: true,
-        rejectMerge: true,
-      },
-      contains: [
-        ["mergeCalls", "--squash --match-head-commit"],
-        ["publishOutput", "squash was rejected"],
-      ],
-      excludes: [["mergeCalls", "--auto --squash"]],
     },
     {
       name: "does not overwrite a successor that moves while stale auto-merge is disabled",
@@ -1804,7 +1660,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     (sourcePath) => {
       const nativeWorkflow = readWorkflow(NATIVE_APP_LOCALE_REFRESH_WORKFLOW);
       const controlUiWorkflow = readWorkflow(CONTROL_UI_LOCALE_REFRESH_WORKFLOW);
-      expect(controlUiWorkflow.on.push.paths).toBeUndefined();
       const results = [nativeWorkflow, controlUiWorkflow].map((workflow) => {
         const publisher = expectDefined(
           workflow.jobs.finalize.steps.find(
@@ -1812,12 +1667,6 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
           ),
           "locale publisher",
         );
-        if (workflow === controlUiWorkflow) {
-          const invalidationPaths = String(publisher.with["invalidation-paths"]).split("\n");
-          expect(acceptsWorkflowPaths(invalidationPaths, [sourcePath])).toBe(true);
-          expect(invalidationPaths).toContain("src/shared/fnv1a.ts");
-          expect(invalidationPaths).toContain("src/config/schema*.ts");
-        }
         return runGeneratedPublisherScenario(null, {
           autoMerge: true,
           invalidationPaths: publisher.with["invalidation-paths"],
@@ -7317,30 +7166,8 @@ it("pins generated publisher and maturity owners before credentials and selected
     const finalPublishers = publishers.filter(
       ({ mode }) => mode === undefined || mode === "publish",
     );
-    if (file === CONTROL_UI_LOCALE_REFRESH_WORKFLOW) {
-      expect(finalPublishers, file).toHaveLength(4);
-      const steps = workflow.jobs.finalize.steps as WorkflowStep[];
-      let previousPublish: string | undefined;
-      for (const step of steps) {
-        const mode = step.with?.mode;
-        const isPublish =
-          step.uses === "./.github/actions/publish-generated-pr" &&
-          (mode === undefined || mode === "publish");
-        if (previousPublish) {
-          expect(String(step.if), `${file}:${step.id ?? step.name}`).toContain(
-            `steps.${previousPublish}.outputs.result == 'deferred'`,
-          );
-        }
-        if (isPublish) {
-          expect(step.id, file).toBeTruthy();
-          previousPublish = step.id;
-        }
-      }
-      expect(previousPublish).toBe("publish_4");
-    } else {
-      expect(finalPublishers, file).toHaveLength(1);
-      expect(finalPublishers[0]?.index, file).toBe(finalPublishers[0]!.length - 1);
-    }
+    expect(finalPublishers, file).toHaveLength(1);
+    expect(finalPublishers[0]?.index, file).toBe(finalPublishers[0]!.length - 1);
     if (
       file === CONTROL_UI_LOCALE_REFRESH_WORKFLOW ||
       file === NATIVE_APP_LOCALE_REFRESH_WORKFLOW

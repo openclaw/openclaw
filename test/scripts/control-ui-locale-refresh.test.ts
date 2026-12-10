@@ -235,26 +235,11 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
   ).rejects.toThrow("checkout differs");
 });
 
-it("publishes one replaced candidate and reconciles pushes without a matrix", () => {
+it("uses only same-run transport and the unchanged terminal publisher", () => {
   expect(workflow.permissions).toEqual({ contents: "read" });
-  expect(workflow.on.push.branches).toEqual(["main"]);
-  expect(workflow.on.push.paths).toBeUndefined();
+  expect(Object.keys(workflow.on).sort()).toEqual(["release", "schedule", "workflow_dispatch"]);
+  expect(workflow.on.release.types).toEqual(["published"]);
   expect(workflow.on.schedule).toEqual([{ cron: "23 4 * * *" }]);
-  expect(workflow.on.release).toEqual({ types: ["published"] });
-  expect(workflow.on.workflow_dispatch.inputs.full_refresh).toBeDefined();
-  expect(workflow.on.workflow_dispatch.inputs.token_preflight_only).toBeDefined();
-  expect(workflow.on.workflow_dispatch.inputs.full_refresh.description).toContain(
-    "sync --write --force",
-  );
-  expect(workflow.on.workflow_dispatch.inputs.full_refresh.description).toContain(
-    "does not squash",
-  );
-  expect(String(workflow.jobs.refresh.if)).toContain("github.event_name != 'push'");
-  expect(String(workflow.jobs.finalize.if)).toContain("github.event_name != 'push'");
-  expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
-  expect(workflow.concurrency.group).toContain("control-ui-locale-refresh-disarm");
-  expect(workflow.concurrency.group).toContain("control-ui-locale-token-preflight-");
-  expect(workflow.concurrency.group).toContain("'control-ui-locale-refresh'");
   const finalize: WorkflowStep[] = workflow.jobs.finalize.steps;
   expect(finalize.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
     "${{ github.event.repository.default_branch }}",
@@ -263,73 +248,10 @@ it("publishes one replaced candidate and reconciles pushes without a matrix", ()
   expect(download.with).not.toHaveProperty("github-token");
   expect(download.with).not.toHaveProperty("run-id");
   expect(download.with).not.toHaveProperty("repository");
-  const publishes = finalize.filter(
-    (step) => step.uses === "./.github/actions/publish-generated-pr",
-  );
-  expect(publishes).toHaveLength(4);
-  for (const step of publishes) {
-    expect(step.with?.mode).toBe("publish");
-    expect(step.with?.["auto-merge"]).toBe("false");
-    expect(step.with?.["merge-if-green"]).toBeUndefined();
-    expect(step.with?.["head-branch"]).toBe("automation/control-ui-locale-refresh");
-    expect(String(step.with?.["generated-paths"])).toContain("ui/src/i18n/.i18n/*.tm.jsonl");
-    expect(String(step.with?.["invalidation-paths"])).toContain("extensions/**/*.ts");
-  }
-  expect(publishes[0]?.id).toBe("publish");
-  expect(publishes[1]?.id).toBe("publish_2");
-  expect(publishes[2]?.id).toBe("publish_3");
-  expect(publishes[3]?.id).toBe("publish_4");
-  const preflight = workflow.jobs["publisher-preflight"].steps.find(
-    (step: WorkflowStep) => step.uses === "./.github/actions/publish-generated-pr",
-  );
-  expect(preflight.with["auto-merge"]).toBe("false");
-  expect(preflight.with["merge-if-green"]).toBe("true");
-  expect(preflight.with.mode).toContain("reconcile-stale");
-  const attempt1 = finalize.find((step) => step.id === "attempt_1");
-  expect(attempt1?.run).toContain('echo "attempt=1"');
-  expect(attempt1?.run).toContain("git rev-parse HEAD");
-  const attempt2 = finalize.find((step) => step.id === "attempt_2");
-  expect(attempt2?.if).toContain("steps.publish.outputs.result == 'deferred'");
-  expect(attempt2?.run).toContain('"${RUNNER_TEMP:?}"');
-  expect(attempt2?.run).toContain('"${DEFAULT_BRANCH:?}"');
-  expect(attempt2?.run).toContain("git checkout --detach --force");
-  expect(attempt2?.run).toContain("node --import tsx scripts/control-ui-i18n.ts sync --write");
-  expect(attempt2?.run).toContain(
-    "node --import tsx scripts/control-ui-i18n.ts sync --write --force",
-  );
-  expect(attempt2?.run).toContain("node --import tsx scripts/control-ui-i18n.ts check");
-  expect(attempt2?.run).not.toContain("git archive");
-  expect(finalize.find((step) => step.id === "attempt_3")?.if).toContain(
-    "steps.publish_2.outputs.result == 'deferred'",
-  );
-  expect(finalize.find((step) => step.id === "attempt_4")?.if).toContain(
-    "steps.publish_3.outputs.result == 'deferred'",
-  );
-  const warning = finalize.at(-1);
-  expect(warning?.if).toContain("steps.publish_4.outputs.result == 'deferred'");
-  expect(warning?.run).toContain("Next generator is the 04:23 UTC schedule or workflow_dispatch.");
-  const action = readWorkflow(".github/actions/publish-generated-pr/action.yml");
-  const tokens = action.runs.steps.find((step: WorkflowStep) => step.id === "tokens");
-  expect(tokens.with["pull-request-contents-permission"]).toContain("inputs.merge-if-green");
-  expect(tokens.with["pull-request-contents-permission"]).toContain("'write'");
-  expect(tokens.with["pull-request-contents-permission"]).not.toBe(
-    "${{ inputs.auto-merge == 'true' && 'write' || '' }}",
-  );
-  const source = readFileSync(".github/workflows/control-ui-locale-refresh.yml", "utf8");
-  expect(source).not.toContain("actions: write");
-  expect(source).not.toContain("gh workflow run");
-  expect(source).not.toContain("gh pr merge");
-  expect(source).not.toContain("merge_pr");
+  expect(finalize.at(-1)?.uses).toBe("./.github/actions/publish-generated-pr");
   for (const job of [workflow.jobs.refresh, workflow.jobs.finalize]) {
     expect(
       (job.steps as WorkflowStep[]).some((step) => step.uses?.startsWith("actions/cache")),
     ).toBe(false);
   }
-  const firstSync = finalize.find(
-    (step) => step.name === "Finalize control UI generated artifacts",
-  );
-  expect(firstSync?.run).toContain(
-    'node --import tsx scripts/control-ui-i18n.ts sync --locale "${locale}" --write --force',
-  );
-  expect(firstSync?.run).toContain("node --import tsx scripts/control-ui-i18n.ts sync --write");
 });
