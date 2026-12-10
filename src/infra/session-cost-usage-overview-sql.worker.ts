@@ -225,9 +225,6 @@ function readOverviewEntries(
   const entries = new Map<string, OverviewEntry>();
   const decode = (query: ReturnType<typeof sessionNodeUsageFactsQuery>) => {
     for (const row of runStatement(db, query)) {
-      if (row.facts === null) {
-        continue;
-      }
       try {
         entries.set(
           row.session_key,

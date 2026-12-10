@@ -66,7 +66,7 @@ export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly stri
       ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
       : sql`facts ->> ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId")}]`} IN ${sqliteStringSet(sessionIds)}`;
   /* kysely-allow-raw: the indexed facts expression is a schema constant. */
-  return sql<{ session_key: string; facts: string | null }>`SELECT session_key, facts
+  return sql<{ session_key: string; facts: string }>`SELECT session_key, facts
     FROM (SELECT session_key, ${sql.raw(SESSION_NODE_USAGE_FACTS_SQL)} AS facts FROM session_nodes)
     WHERE ${where}`;
 }

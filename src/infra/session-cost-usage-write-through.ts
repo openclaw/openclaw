@@ -603,7 +603,7 @@ export function repairTranscriptUsageTailInTransaction(db: EngineConnection, sou
     return;
   }
   const sessionId = source.session_id;
-  const cursor: TranscriptUsageCursor = { sourceId };
+  const cursor: TranscriptUsageCursor = {};
   let after = source.applied_seq;
   try {
     runSqliteImmediateTransactionSync(db, () => {
