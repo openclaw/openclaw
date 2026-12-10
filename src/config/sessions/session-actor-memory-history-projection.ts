@@ -104,6 +104,9 @@ export function readSessionActorMemoryRawDelta(
     if (row.rawSeq <= cursor.lastSeq) {
       continue;
     }
+    if (row.rawSeq !== lastSeq + 1) {
+      return reset("invalid_cursor");
+    }
     const bytes = Buffer.byteLength(row.eventJson) + 1;
     if (events.length >= maxEvents || serializedBytes + bytes > maxBytes) {
       hasMore = true;

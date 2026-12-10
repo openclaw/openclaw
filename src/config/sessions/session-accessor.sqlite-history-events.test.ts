@@ -27,7 +27,9 @@ import {
   readSessionTranscriptHistoryAnchorPage,
   useHistoryEventScope,
 } from "./session-accessor.sqlite-history.test-support.js";
+import { readRawDeltaInTransaction } from "./session-accessor.sqlite-raw-delta-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { parseRawTranscriptCursor } from "./session-transcript-raw-cursor.js";
 import { transcriptMessage } from "./transcript-message.test-support.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
 
@@ -154,6 +156,34 @@ describe("SQLite transcript history events", () => {
     expect(readTranscriptDisplayDelta(scope, { cursor: delta.cursor })).toMatchObject({
       kind: "reset",
       reason: "generation_mismatch",
+    });
+  });
+
+  it("rejects a cursor when an unread raw event is missing before the frontier", async () => {
+    await persist([message("cached", null, "user", "cached")]);
+    const { deltaCursor } = recent(20);
+    assert(deltaCursor);
+    await appendTranscriptEvent(scope, message("lost", "cached", "user", "lost"));
+    await appendTranscriptEvent(scope, message("after", "lost", "assistant", "after"));
+    const cached = parseRawTranscriptCursor(deltaCursor);
+    assert(cached);
+    const result = runOpenClawAgentWriteTransaction(
+      (database) => {
+        const lostSeq = cached.lastSeq + 1;
+        const deleted = database.db
+          .prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = ?")
+          .run(scope.sessionId, lostSeq);
+        expect(Number(deleted.changes)).toBe(1);
+        return readRawDeltaInTransaction(database.db, scope, deltaCursor, 20, 65_536, undefined, {
+          generation: cached.generation,
+          indexedSeq: lostSeq + 1,
+        });
+      },
+      { agentId: scope.agentId, env: scope.env },
+    );
+    expect(result).toMatchObject({
+      kind: "reset",
+      reason: "invalid_cursor",
     });
   });
 

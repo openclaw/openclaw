@@ -132,6 +132,9 @@ export function readRawDeltaInTransaction(
         metadataQuery.where("seq", ">", lastSeq).limit(limit),
       ).rows;
       for (const row of metadata) {
+        if (sqliteNumber(row.seq) !== lastSeq + 1) {
+          return reset("invalid_cursor");
+        }
         const rowBytes = sqliteNumber(row.serialized_bytes);
         if (selectedCount >= maxEvents || serializedBytes + rowBytes > maxBytes) {
           hasMore = true;
@@ -148,6 +151,9 @@ export function readRawDeltaInTransaction(
         break;
       }
     }
+  }
+  if (!hasMore && lastSeq < maxSeq) {
+    return reset("invalid_cursor");
   }
   const payloadSource = snapshot ?? {};
   const rows =

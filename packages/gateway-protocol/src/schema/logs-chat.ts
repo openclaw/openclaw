@@ -230,6 +230,7 @@ export const ChatHistoryDeltaResultSchema = closedObject({
 /** Normal cursor discontinuity; clients recover with a fresh tail request. */
 export const ChatHistoryResetResultSchema = closedObject({
   kind: Type.Literal("reset"),
+  replaceWindow: Type.Optional(Type.Literal(true)),
 });
 
 /** Closed cursor outcome union. */
