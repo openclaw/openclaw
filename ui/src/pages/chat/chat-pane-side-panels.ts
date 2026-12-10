@@ -189,7 +189,16 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         // last content while it slides out, and the rest of the close settles after.
         this.mobilePresentation.open = false;
         this.mobilePresentation.reservedHeight = 0;
-        this.mobilePresentation.source?.focus({ preventScroll: true });
+        const source = this.mobilePresentation.source;
+        const active = source?.ownerDocument.activeElement;
+        if (
+          source?.isConnected &&
+          (this.mobilePresentation.destination.slot !== "link-reader" ||
+            active === source ||
+            active?.closest(".chat-mobile-host")?.closest("openclaw-chat-pane") === this.element)
+        ) {
+          source.focus({ preventScroll: true });
+        }
         if (exitMs > 0) {
           this.mobilePresentation.exiting = true;
           this.mobileExitTimer = setTimeout(this.finishMobileClose, exitMs);

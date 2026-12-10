@@ -1080,6 +1080,33 @@ CLI
     },
   );
 
+  it.each(["node", "bun"])("preserves strict %s Gateway probe diagnostics", (runtime) => {
+    const result = runInstallShell(
+      `
+      source "${SCRIPT_PATH}"
+      VERIFY_INSTALL=1; OPENCLAW_BIN=claw
+      claw() {
+        if [[ "$1" == --version ]]; then echo 1.0.0; return; fi
+        echo 'status subprocess warning' >&2
+        if [[ "$INSTALL_RUNTIME" == bun ]]; then
+          echo '{"ok":false,"error":{"type":"cli_error","message":"Gateway status failed: configuration is unreadable"}}'
+          return 1
+        fi
+        echo '{"rpc":{"ok":true,"server":{"buildId":"installed"}}}'
+      }
+      NPM_GATEWAY_RELEASE='{"buildId":"installed"}' verify_installation true resume
+    `,
+      { OPENCLAW_RUNTIME: runtime, OPENCLAW_BUN_PATH: process.execPath },
+    );
+    if (runtime === "bun") {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Gateway status failed: configuration is unreadable");
+    } else {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("status subprocess warning");
+    }
+  });
+
   it("requires a legacy Gateway listener to belong to the replacement service", () => {
     const root = tempDirs.make("openclaw-legacy-listener-");
     const { dev, ino } = statSync(root, { bigint: true });
@@ -4191,7 +4218,7 @@ describe("install.sh duplicate OpenClaw install detection", () => {
 
 describe("install.sh final Gateway readiness", () => {
   it.runIf(process.platform === "linux").each(["ready", "timeout"])(
-    "verifies a systemd Gateway without activating it (%s)",
+    "leaves the systemd Gateway verification deadline to the CLI (%s)",
     (outcome) => {
       const result = runInstallShell(`
         source "${SCRIPT_PATH}"
@@ -4201,7 +4228,7 @@ describe("install.sh final Gateway readiness", () => {
             --version) return 0 ;;
             'daemon status --no-probe --json')
               echo '{"service":{"loaded":true,"runtime":{"state":"activating","subState":"auto-restart","systemd":{"scope":"user","unit":"openclaw-gateway-work.service"}}},"gateway":{"port":28789}}' ;;
-            'gateway status --deep --require-rpc --timeout 45000')
+            'gateway status --deep --require-rpc')
               echo 'RPC verification' >&2
               return ${outcome === "timeout" ? 1 : 0} ;;
             *) touch "$HOME/gateway-mutated"; return 77 ;;
@@ -4209,9 +4236,6 @@ describe("install.sh final Gateway readiness", () => {
         }
         curl() { touch "$HOME/downloader-used"; return 127; }
         wget() { touch "$HOME/downloader-used"; return 127; }
-        sleep() {
-          if [[ "$1" == 0.5 ]]; then SECONDS=$((SECONDS + 60)); else exec sleep "$@"; fi
-        }
         systemctl() { echo "unit status: $*"; return 3; }
         journalctl() { echo "journal tail: $*"; }
         rc=0
@@ -4222,7 +4246,9 @@ describe("install.sh final Gateway readiness", () => {
       expect(result.status, result.stderr + result.stdout).toBe(outcome === "timeout" ? 1 : 0);
       if (outcome === "timeout") {
         expect(result.stderr).toContain("RPC verification");
-        expect(result.stderr).toContain("unit status: --user status");
+        expect(result.stderr).toContain(
+          "unit status: --user status --no-pager --lines=0 -- openclaw-gateway-work.service",
+        );
         expect(result.stderr).toContain("journal tail: --user -u openclaw-gateway-work.service");
       } else {
         expect(result.stdout).toContain("Install verify complete");

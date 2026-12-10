@@ -26,6 +26,7 @@ export const browserContract = {
     plan_conversations: { kind: "query" },
     finish_conversation: { kind: "action" },
     memory_import_progress: { kind: "action" },
+    scribe_checkpoint: { kind: "action" },
     remember: { kind: "action" },
     relink: { kind: "action" },
     create_claim: { kind: "action" },
