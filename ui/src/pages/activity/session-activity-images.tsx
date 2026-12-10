@@ -100,7 +100,7 @@ export function ActivitySessionImages(props: {
           <For each={thumbnails()} keyed={(image) => image.id}>
             {(image) => (
               <span class="activity-feed__thumb">
-                <img src={image().url} alt="" loading="lazy" decoding="async" />
+                <img src={image().url} alt="" decoding="async" />
               </span>
             )}
           </For>

@@ -1,5 +1,5 @@
 import { createMemo as createActivityMemo } from "@solidjs/signals";
-import { dynamic } from "@solidjs/web";
+import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -46,6 +46,22 @@ import { sessionActivityOwner } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 registerEnglishCatalog(registerSessionOrganizationEnglish);
+
+function FactList(props: { facts: SessionFact[]; children?: JSX.Element }) {
+  return (
+    <span class="session-row__facts">
+      <For each={props.facts} keyed={(fact) => fact.key}>
+        {(fact) => (
+          <span class={["session-row__fact", { "session-row__fact--mono": fact().mono }]}>
+            <Show when={fact().icon}>{(icon) => <Icon name={icon()} />}</Show>
+            {fact().text}
+          </span>
+        )}
+      </For>
+      {props.children}
+    </span>
+  );
+}
 
 export function SessionLinkView(props: {
   elementRef?: (key: string) => (element: HTMLDivElement) => void;
@@ -208,7 +224,12 @@ export function SessionLinkView(props: {
       }}
     >
       <div class="activity-feed__session" data-activity-session={props.row.key}>
-        <span class={["session-row__lead", { "session-row__lead--creator": creator() !== null }]}>
+        <span class="activity-feed__lead">
+          <SessionAgentAvatar
+            agentId={agentId()}
+            agents={agents.read().agentsList?.agents ?? []}
+            agentIdentityById={agentIdentityById()}
+          />
           <Show
             when={!isUnresolvedPerson(owner()) || owner().avatarUrl}
             fallback={<UnknownPersonAvatar />}
@@ -217,11 +238,6 @@ export function SessionLinkView(props: {
               {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
             </Show>
           </Show>
-          <SessionAgentAvatar
-            agentId={agentId()}
-            agents={agents.read().agentsList?.agents ?? []}
-            agentIdentityById={agentIdentityById()}
-          />
         </span>
         <span class="activity-feed__session-main">
           <SessionLink
@@ -238,28 +254,21 @@ export function SessionLinkView(props: {
             {resolveSessionDisplayName(props.row.key, props.row)}
           </SessionLink>
           <span class="activity-feed__session-meta">
-            <span class="session-row__facts">
-              <For each={facts()} keyed={(fact) => fact.key}>
-                {(fact) => (
-                  <span class={["session-row__fact", { "session-row__fact--mono": fact().mono }]}>
-                    <Show when={fact().icon}>{(icon) => <Icon name={icon()} />}</Show>
-                    {fact().text}
-                  </span>
-                )}
-              </For>
-              <Show when={props.viewing}>
-                <span class="session-row__fact activity-feed__session-viewing">
-                  <Icon name="eye" />
-                  {t("activity.profile.viewing")}
-                </span>
-              </Show>
-            </span>
+            <FactList facts={facts().filter((fact) => fact.key === "group")} />
             <ActivitySessionGit
               context={context}
               sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
               agentId={agentId()}
               fallbackBranch={branch()}
             />
+            <FactList facts={facts().filter((fact) => fact.key !== "group")}>
+              <Show when={props.viewing}>
+                <span class="session-row__fact activity-feed__session-viewing">
+                  <Icon name="eye" />
+                  {t("activity.profile.viewing")}
+                </span>
+              </Show>
+            </FactList>
           </span>
         </span>
         <span class="session-row__end activity-feed__session-end">
