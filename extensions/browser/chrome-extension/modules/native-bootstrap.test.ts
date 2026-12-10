@@ -358,3 +358,80 @@ it.each([false, true])(
     expect(olderHostProof.owner).toHaveBeenCalledWith({ token, port: 18797, profile: "chrome" });
   },
 );
+
+describe("native local pairing migration", () => {
+  const token = "a".repeat(64);
+  const owner = "b".repeat(64);
+  const descriptor = (kind: "relay" | "gateway", port: number) => {
+    const url = new URL(
+      `ws://127.0.0.1:${port}/${kind === "relay" ? "extension" : "browser/extension"}`,
+    );
+    for (const [key, value] of Object.entries({
+      schema: "1",
+      auth: "3",
+      owner,
+      browserProfile: "work",
+      keyId: "c".repeat(22),
+      relayPort: "18797",
+      listener: `${kind}:${port}`,
+    })) {
+      url.searchParams.set(key, value);
+    }
+    return `${url}#${token}`;
+  };
+  it.each([
+    ["ws://localhost:18797/extension?profile=work", "relay", 18797, true],
+    ["ws://[::1]:18797/extension", "relay", 18797, true],
+    ["wss://localhost:18797/extension", "relay", 18797, true],
+    ["ws://127.3.2.1:18797/extension", "relay", 18797, true],
+    ["ws://[::ffff:127.0.0.1]:18797/extension", "relay", 18797, true],
+    ["wss://localhost:18789/browser/extension?profile=work", "gateway", 18789, true],
+    ["ws://[::1]:18789/browser/extension", "gateway", 18789, true],
+    ["ws://localhost:18798/extension", "relay", 18797, false],
+    ["ws://localhost:18797/extension?profile=other", "relay", 18797, false],
+    ["ws://localhost:18790/browser/extension", "gateway", 18789, false],
+    ["wss://remote.example:18789/browser/extension", "gateway", 18789, false],
+  ] as const)(
+    "matches only the trusted local relationship %s",
+    async (relayUrl, kind, port, matches) => {
+      const pairing = { relayUrl, token, authVersion: 2 as const, accessMode: "selected" as const };
+      const applyPairing = vi.fn(async () => ({ ok: true }));
+      vi.stubGlobal("chrome", {
+        storage: { local: storageArea() },
+        runtime: {
+          connectNative: vi.fn(() =>
+            nativePort((request) => ({
+              v: 1,
+              ok: true,
+              nonce: request.nonce,
+              pairingString: descriptor(kind, port),
+            })),
+          ),
+        },
+      });
+      const controller = createNativeBootstrapController({
+        getPairing: async () => pairing,
+        applyPairing,
+      });
+      await expect(controller.attempt({ refreshExisting: true })).resolves.toEqual({
+        status: matches ? "paired" : "existing",
+      });
+      if (matches) {
+        expect(applyPairing).toHaveBeenCalledWith(
+          expect.objectContaining({
+            source: "native-migration",
+            accessMode: "selected",
+            expectedPairing: { relayUrl, token },
+            pairing: expect.objectContaining({
+              authVersion: 3,
+              listener: `${kind}:${port}`,
+              browserProfile: "work",
+            }),
+          }),
+        );
+      } else {
+        expect(applyPairing).not.toHaveBeenCalled();
+      }
+    },
+  );
+});

@@ -472,7 +472,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
         void handleRelayCommand(msg);
       },
       onAuthenticationFailure: failRelayAuthentication,
-      onClose: (socket, authenticated) => {
+      onClose: (socket) => {
         retireRelayOwner(owner);
         if (relayWs !== socket) {
           return;
@@ -480,13 +480,9 @@ async function connectRelay(isConnectionAllowed = () => true) {
         clearRelayOpeningDeadline();
         relaySocketOwner = null;
         relayWs = null;
-        if (authenticated) {
-          relayAuthenticatedSocket = null;
-        } else if (!relayStatusHint) {
-          relayStatusHint =
-            "Browser relay authentication failed. Check the intended OpenClaw host and pairing key. If the host requires v3, update the extension and obtain a current pairing string.";
-        }
-        setBadge("error");
+        relayAuthenticatedSocket = null;
+        relayStatusHint = "OpenClaw relay unavailable. Reconnecting automatically.";
+        setBadge("connecting");
         scheduleReconnect();
       },
     });
@@ -519,9 +515,9 @@ function handleRelayOpeningDeadline() {
   } catch {
     // The socket may have changed state while the alarm event was queued.
   }
-  setBadge("error");
+  setBadge("connecting");
   relayStatusHint =
-    "Browser relay authentication timed out. Check the intended OpenClaw host and pairing. If the host requires v3, update the extension and obtain a current pairing string.";
+    "OpenClaw relay connection timed out. Reconnecting automatically. Check whether the intended host is running.";
   scheduleReconnect();
 }
 

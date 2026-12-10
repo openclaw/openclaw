@@ -70,6 +70,7 @@ export function createPairingConfigStore(options?: {
   clear(): Promise<void>;
 };
 
+export function isLoopbackHost(hostname: string): boolean;
 export function directLoopbackRelayPort(raw: unknown): number | null;
 
 export function reconnectDelayMs(attempt: number): number;

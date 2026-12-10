@@ -1,6 +1,6 @@
 import { randomRelayBase64Url } from "./relay-auth-v3-crypto.js";
 import { verifyLegacyRelayOwner, verifyRelayAuthV2 } from "./relay-connection.js";
-import { ACCESS_MODE_ALL, parsePairingString } from "./relay-core.js";
+import { ACCESS_MODE_ALL, isLoopbackHost, parsePairingString } from "./relay-core.js";
 import { extensionRelayListenerKind, relayListenerAudience } from "./relay-listener.js";
 import { hasExactKeys } from "./strict-json.js";
 
@@ -273,22 +273,31 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       }
       if (oldPairing) {
         checkedOldPairing = oldKey;
-        const oldUrl = new URL(oldPairing.relayUrl);
-        const nextUrl = new URL(parsed.pairing.relayUrl);
-        const sameLocalTarget =
-          oldUrl.protocol === "ws:" &&
-          oldUrl.hostname === "127.0.0.1" &&
-          ((oldUrl.pathname === "/extension" &&
-            Number(oldUrl.port || 80) === parsed.pairing.localRelayPort) ||
-            (oldUrl.pathname === "/browser/extension" &&
-              oldUrl.origin === nextUrl.origin &&
-              oldUrl.search === nextUrl.search));
         if (
           parsed.pairing.authVersion !== 3 ||
           parsed.pairing.pairingSchemaVersion !== 1 ||
-          oldPairing.token !== parsed.pairing.token ||
-          !sameLocalTarget
+          oldPairing.token !== parsed.pairing.token
         ) {
+          return { status: "existing" };
+        }
+        const oldUrl = new URL(oldPairing.relayUrl);
+        const nextUrl = new URL(parsed.pairing.relayUrl);
+        const oldListener = relayListenerAudience(
+          extensionRelayListenerKind(oldUrl),
+          Number(oldUrl.port || (oldUrl.protocol === "wss:" ? 443 : 80)),
+        );
+        const expectedListener =
+          oldUrl.pathname === "/extension"
+            ? relayListenerAudience("relay", parsed.pairing.localRelayPort)
+            : parsed.pairing.listener;
+        const sameLocalTarget =
+          isLoopbackHost(oldUrl.hostname) &&
+          isLoopbackHost(nextUrl.hostname) &&
+          oldListener === expectedListener &&
+          (!oldPairing.listener || oldPairing.listener === expectedListener) &&
+          (!oldUrl.searchParams.has("profile") ||
+            oldUrl.searchParams.get("profile") === parsed.pairing.browserProfile);
+        if (!sameLocalTarget) {
           return { status: "existing" };
         }
       }

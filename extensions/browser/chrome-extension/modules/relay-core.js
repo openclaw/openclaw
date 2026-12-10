@@ -39,7 +39,7 @@ const UNSUPPORTED_PROXY_PREFIX_STATUS = "proxy-prefix-unsupported";
 const UNSUPPORTED_PROXY_PREFIX_HINT =
   "Stored proxy-prefixed browser relay pairing is no longer supported. Re-run `openclaw browser extension pair` with a Gateway URL that has no path prefix.";
 
-function isLoopbackHost(hostname) {
+export function isLoopbackHost(hostname) {
   const normalized = hostname
     .toLowerCase()
     .replace(/^\[|\]$/g, "")

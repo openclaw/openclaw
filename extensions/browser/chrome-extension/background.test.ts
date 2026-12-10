@@ -275,6 +275,27 @@ describe("relay pairing and authentication", () => {
     expect(h.relaySockets).toHaveLength(0);
     expect(h.storageValues).not.toHaveProperty("relayUrl");
   });
+  it("reconnects after transport refusal without reporting a failed authentication proof", async () => {
+    vi.useFakeTimers();
+    const h = await loadBackground({
+      storedConfig: {
+        ...relayConfig("selected"),
+        authVersion: 3,
+        listener: "relay:18797",
+      },
+    });
+    h.relaySockets[0]!.close();
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
+      state: "connecting",
+      authVersion: 3,
+      hint: "OpenClaw relay unavailable. Reconnecting automatically.",
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
+    await h.authenticate(h.relaySockets[1]!);
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({ state: "on", authVersion: 3 });
+  });
+
   it("cancels the opening deadline when the socket-close fallback ends the relay", async () => {
     const h = await loadBackground({ relayNegotiatedProtocol: "unsupported" });
     const socket = h.relaySockets[0]!;
@@ -286,6 +307,10 @@ describe("relay pairing and authentication", () => {
     socket.open();
     await vi.waitFor(() => expect(socket.close).toHaveBeenCalledTimes(2));
     expect(h.clearAlarm).toHaveBeenCalledOnce();
+    await expect(runtime(h, "getStatus")).resolves.toMatchObject({
+      state: "error",
+      hint: expect.stringContaining("authentication failed"),
+    });
   });
   it("revokes synchronously while an older manual pair is stalled", async () => {
     const h = await loadBackground({
