@@ -556,25 +556,18 @@ from their original submission, not the most recent retry. Expiration stops
 automatic delivery and reply replay; it does not cancel remote work or delete
 the Gateway conversation. Expired app-local copies are removed on the next
 delivery operation or when the delivery list opens, not by a background timer.
-Messages marked **Needs review** stay on iPhone until you discard them, forget
-their Gateway, or an older app records their ID as retired.
+When an older Watch message conflicts with a saved copy, the iPhone keeps its
+text in **Settings → Accessories → Apple Watch → Message Delivery → Unsent older
+copies**. It can receive later messages while you decide what to do. Copy the
+text into Chat to send it yourself, or confirm **Discard** to remove that copy.
+Removing the original leaves the disputed copy available. An unseen message from
+a forgotten connection can be recovered here too.
 
-The phone retains hash-only import markers after Discard or Forget so an older
-app's saved queue cannot restore identical deleted text on a later upgrade.
-The iPhone clears a matching replay or an ID the older app retired. If the ID
-matches but the contents differ, the iPhone keeps the older copy and processes
-the rest of the queue. In **Settings → Accessories → Apple Watch → Message Delivery**, look under
-**Unsent older copies** to copy the text or discard that copy. You can
-paste it into Chat to send it yourself. An unseen message from a forgotten
-connection stays available there too.
-
-If an older copy needs attention before Forget, **Recover Watch messages**
-appears under the affected saved connection. If an old Watch prompt still
-links to that connection, you can remove its reply link there while keeping
-messages from other connections.
-**Reset Onboarding** deliberately erases all local
-client state, including the old queue and its import markers; it is not a
-targeted message deletion.
+**Recover Watch messages** appears under a saved connection when its older
+copies need attention before Forget. Confirming Forget also clears older Watch
+reply links for that connection. The older app keeps its recent message IDs
+after the last copy is removed. **Reset Onboarding** clears the local journal
+and the old Watch preferences.
 
 Only the reply belonging to the submitted turn is read aloud. Switching the
 Gateway or chat on iPhone retires the pending spoken reply and clears the old

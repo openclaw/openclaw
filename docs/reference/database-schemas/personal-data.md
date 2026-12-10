@@ -66,33 +66,30 @@ IDs and imported content, never the text or Gateway ID. A nullable content hash
 records the older app's ID-only recent-message suppression policy; it is not
 proof of a matching body or successful execution.
 
-Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
-whenever the phone prepares its journal. Imported rows and their hash receipts
-commit together before cleanup checks that both source blobs are unchanged.
-This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. A matching legacy fingerprint or an explicit ID retirement suppresses replay.
-A different fingerprint, a collision with a modern delivery, or an unseen
-message from a forgotten Gateway leaves the affected entries in the old queue.
-Other entries commit in the same transaction. If a modern row expires and is
-pruned, a later import can save the remaining text as **Needs review** when no
-receipt or Forget marker prevents it. While any entry remains, the
-phone keeps the old metadata, including its recent IDs, for the older reader.
-Message Delivery can copy or discard retained text without dispatching it. When
-incoming text conflicts with a saved legacy message, a recent ID alone cannot
-retire either copy.
+The iPhone captures both old Watch UserDefaults blobs before importing the
+queue. Ordinary unsent text becomes a non-dispatchable **Needs review** row.
+A conflicting body or an unseen body from a forgotten connection gets a separate
+`needsReview` row with a local UUID, `kind = legacyRecovery`, the original owner
+when known, text and submission time. The row has no command, route generation
+or expiry. Copy and confirmed Discard act on that row independently of the
+original delivery.
 
-Forget checks the exact queue and metadata against the reconciled snapshot.
-A retained message with no identified connection or a message for the connection
-being forgotten needs recovery before removal. Old prompt routes for that
-connection can be cleared separately. Other routes, recent IDs, and unrelated
-messages stay intact during that action. A later legacy write
-must be reconciled before irreversible cleanup.
+The same transaction records a `held:<content hash>` receipt for each distinct
+recovered body. Reopening the journal or restoring stale preferences cannot
+recreate a discarded copy. When a recent ID accompanies a contradictory body,
+a `disputed-retirement:<ID hash>` receipt keeps repeated metadata from retiring
+another saved message. A later retirement accompanied by the matching original
+body can retire that original independently. These tagged keys share the existing receipt table with
+ordinary ID hashes. All receipts contain hashes only and survive targeted Forget.
 
-Discard, Gateway Forget, and an old recent-ID record can retire imported text.
-Its hash-only receipt has no timed expiry and survives retirement, so an identical old
-snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
-removed only by a full onboarding reset, which clears the old UserDefaults
-before deleting client state. New commands and their reply replay instead have
+After commit the phone checks both captured blobs and clears the executable
+queue. The recent-ID metadata stays readable by the older app across cleanup
+and Discard. Confirmed Forget removes only that connection's old prompt links;
+held messages for the connection or with unknown ownership are recoverable
+before removal. A newly written queue must be reconciled before irreversible
+cleanup. Full onboarding reset clears both old preference keys and client state.
+
+New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing
 its receipt, acknowledgment state or deadline; active deliveries cannot be
 discarded or dismissed.

@@ -759,7 +759,7 @@ final class NodeAppModel {
     }
 
     @ObservationIgnored private var watchReplyCoordinator: WatchReplyCoordinator?
-    private(set) var retainedWatchSource = WatchMessageLegacyDefaults.Snapshot.empty
+    private(set) var heldWatchMessages: [OpenClawWatchMessageEntry] = []
     @ObservationIgnored private var preparedWatchJournal: OpenClawWatchMessageJournal?
     @ObservationIgnored private let appleReviewDemoChatTransport = LocalFixtureChatTransport(fixture: .appleReviewDemo)
     @ObservationIgnored private var clientDatabases: OpenClawClientDatabases?
@@ -1157,7 +1157,7 @@ final class NodeAppModel {
             // Account for any old-app source before Forget makes its deletion irreversible.
             _ = try await self.refreshWatchMessageJournal()
             guard self.clientDatabases === clientDatabases else { throw CancellationError() }
-            guard try self.canForgetWithWatchSource(gatewayID) else { return false }
+            guard !self.hasHeldWatchMessages(for: gatewayID) else { return false }
             try clientDatabases.stageGatewayRemoval(gatewayID: gatewayID)
             if GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID) == gatewayKey {
                 self.invalidateChatSessionRoutingRestore()
@@ -1177,7 +1177,9 @@ final class NodeAppModel {
               let clientDatabases
         else { return false }
         do {
-            guard try self.canForgetWithWatchSource(gatewayID) else {
+            guard !self.hasHeldWatchMessages(for: gatewayID),
+                  try WatchMessageLegacyDefaults.finishForget(gatewayID, defaults: .standard)
+            else {
                 throw WatchMessagingError.admissionUnavailable
             }
             try clientDatabases.commitGatewayRemoval(gatewayID: gatewayID)
@@ -6927,8 +6929,11 @@ extension NodeAppModel {
             includeChat: true)
     }
 
-    private func canForgetWithWatchSource(_ gatewayID: String) throws -> Bool {
-        try self.retainedWatchSource.matches(.standard) && !self.retainedWatchSource.blocksForget(gatewayID)
+    func hasHeldWatchMessages(for gatewayID: String) -> Bool {
+        self.heldWatchMessages.contains { entry in
+            guard let owner = entry.owner else { return true }
+            return GatewayStableIdentifier.matches(owner.gatewayStableID, gatewayID)
+        }
     }
 
     func refreshWatchMessageJournal() async throws -> OpenClawWatchMessageJournal {
@@ -6936,25 +6941,14 @@ extension NodeAppModel {
         return try await self.watchMessageJournal()
     }
 
-    func discardRetainedWatchMessage(in snapshot: WatchMessageLegacyDefaults.Snapshot, at index: Int) throws -> Bool {
-        var keep = IndexSet(integersIn: snapshot.legacyImport.messages.indices)
-        guard self.preparedWatchJournal != nil, keep.remove(index) != nil else { return false }
-        guard let remaining = try WatchMessageLegacyDefaults.finish(snapshot, retaining: keep, defaults: .standard)
-        else {
-            return false
-        }
-        self.retainedWatchSource = remaining
-        return true
-    }
-
-    func removeLegacyWatchPromptRoutes(for gatewayID: String, in snapshot: WatchMessageLegacyDefaults.Snapshot)
-        throws -> Bool
+    func discardWatchMessage(_ entry: OpenClawWatchMessageEntry, in journal: OpenClawWatchMessageJournal)
+        async throws -> OpenClawWatchMessageMutation
     {
-        guard self.preparedWatchJournal != nil, let remaining = try WatchMessageLegacyDefaults.removePromptRoutes(
-            for: gatewayID, in: snapshot, defaults: .standard)
-        else { return false }
-        self.retainedWatchSource = remaining
-        return true
+        let result = try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
+        if self.preparedWatchJournal === journal, result != .superseded {
+            self.heldWatchMessages.removeAll { $0.id == entry.id }
+        }
+        return result
     }
 
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
@@ -6972,14 +6966,10 @@ extension NodeAppModel {
                 guard self.clientDatabases === databases else { throw CancellationError() }
                 // Another caller may have completed this same preparation while import awaited.
                 guard self.preparedWatchJournal !== journal else { return journal }
-                guard let remaining = try WatchMessageLegacyDefaults.finish(
-                    snapshot,
-                    retaining: retained,
-                    defaults: .standard)
-                else {
+                guard try WatchMessageLegacyDefaults.finish(snapshot, defaults: .standard) else {
                     throw WatchMessagingError.admissionUnavailable
                 }
-                self.retainedWatchSource = remaining
+                self.heldWatchMessages = retained
                 self.preparedWatchJournal = journal
                 self.clearWatchChatStorageWarning(for: journal)
             }
@@ -7009,7 +6999,7 @@ extension NodeAppModel {
     private func retireWatchMessageJournal() {
         self.watchReplyCoordinator?.stop()
         self.watchReplyCoordinator = nil
-        self.retainedWatchSource = .empty
+        self.heldWatchMessages = []
         self.preparedWatchJournal = nil
     }
 

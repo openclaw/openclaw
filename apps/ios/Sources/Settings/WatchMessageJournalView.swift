@@ -7,14 +7,15 @@ struct WatchMessageJournalView: View {
     @Environment(NodeAppModel.self) private var appModel
     @State private var journal: OpenClawWatchMessageJournal?
     @State private var entries: [OpenClawWatchMessageEntry] = []
-    @State private var pendingDiscard: (() -> Void)?
+    @State private var pendingDiscard: OpenClawWatchMessageEntry?
     @State private var isUpdating = false
     @State private var didLoad = false
     @State private var notice: String?
     @State private var refreshID = 0
 
     var body: some View {
-        let source = self.appModel.retainedWatchSource
+        let held = self.appModel.heldWatchMessages
+        let heldIDs = Set(held.map(\.id))
         Form {
             if let warning = self.appModel.watchChatDeliveryWarning {
                 Section {
@@ -38,25 +39,14 @@ struct WatchMessageJournalView: View {
             if !self.didLoad {
                 ProgressView()
             } else if self.journal != nil {
-                let indices = source.legacyImport.messages.indices.filter { index in
-                    self.recoveringFor.map { source.concerns($0, at: index) } ?? true
+                let copies = held.filter { entry in
+                    guard let gatewayID = self.recoveringFor, let owner = entry.owner else { return true }
+                    return GatewayStableIdentifier.matches(owner.gatewayStableID, gatewayID)
                 }
-                if !indices.isEmpty {
+                if !copies.isEmpty {
                     Section {
-                        ForEach(indices, id: \.self) { index in
-                            let text = source.legacyImport.messages[index].text
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(verbatim: text)
-                                    .font(OpenClawType.body)
-                                    .lineLimit(8)
-                                    .textSelection(.enabled)
-                                self.messageActions(text: text, discard: {
-                                    self.updateSource {
-                                        try self.appModel.discardRetainedWatchMessage(in: source, at: index)
-                                    }
-                                })
-                            }
-                            .padding(.vertical, 4)
+                        ForEach(copies) { entry in
+                            self.message(entry, isHeldCopy: true)
                         }
                     } header: {
                         Text("Unsent older copies").font(OpenClawType.subheadSemiBold)
@@ -64,30 +54,16 @@ struct WatchMessageJournalView: View {
                         Text("Copy the text into Chat to send it, or save it elsewhere before discarding this copy.")
                             .font(OpenClawType.footnote)
                     }
-                }
-                if let gatewayID = self.recoveringFor, source.hasPromptRoutes(for: gatewayID) {
-                    Section {
-                        Button {
-                            self.updateSource {
-                                try self.appModel.removeLegacyWatchPromptRoutes(for: gatewayID, in: source)
-                            }
-                        } label: {
-                            Text("Remove old Watch reply links").font(OpenClawType.body)
-                        }
-                    } footer: {
-                        Text("Older Watch prompts link to this connection. Remove their links before forgetting it.")
-                            .font(OpenClawType.footnote)
-                    }
-                } else if indices.isEmpty, self.recoveringFor != nil {
+                } else if self.recoveringFor != nil {
                     Text("You can forget this connection now.").font(OpenClawType.body)
-                } else if indices.isEmpty, self.entries.isEmpty {
+                } else if self.entries.isEmpty {
                     Text("No saved Watch messages")
                         .font(OpenClawType.body)
                         .foregroundStyle(.secondary)
                 }
             }
             if self.recoveringFor == nil {
-                ForEach(self.entries) { entry in
+                ForEach(self.entries.filter { !heldIDs.contains($0.id) }) { entry in
                     Section {
                         self.message(entry)
                     }
@@ -111,8 +87,10 @@ struct WatchMessageJournalView: View {
                 get: { self.pendingDiscard != nil },
                 set: { if !$0 { self.pendingDiscard = nil } }),
             presenting: self.pendingDiscard)
-        { discard in
-            Button(role: .destructive, action: discard) {
+        { entry in
+            Button(role: .destructive) {
+                Task { await self.remove(entry) }
+            } label: {
                 Text("Discard")
                     .font(OpenClawType.body)
             }
@@ -122,10 +100,11 @@ struct WatchMessageJournalView: View {
         }
     }
 
-    private func message(_ entry: OpenClawWatchMessageEntry) -> some View {
+    private func message(_ entry: OpenClawWatchMessageEntry, isHeldCopy: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Self.statusTitle(entry))
-                .font(OpenClawType.subheadSemiBold)
+            if !isHeldCopy {
+                Text(Self.statusTitle(entry)).font(OpenClawType.subheadSemiBold)
+            }
             if let text = entry.displayText, !text.isEmpty {
                 Text(verbatim: text)
                     .font(OpenClawType.body)
@@ -137,13 +116,13 @@ struct WatchMessageJournalView: View {
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
             }
-            if let gatewayID = entry.owner?.gatewayStableID {
+            if !isHeldCopy, let gatewayID = entry.owner?.gatewayStableID {
                 Text(verbatim: gatewayID)
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if let explanation = Self.explanation(entry) {
+            if !isHeldCopy, let explanation = Self.explanation(entry) {
                 Text(explanation)
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
@@ -158,52 +137,37 @@ struct WatchMessageJournalView: View {
                         .font(OpenClawType.captionSemiBold)
                 }
             }
-            self.messageActions(
-                text: entry.displayText,
-                discard: entry.phase == .needsReview ? { Task { await self.remove(entry) } } : nil,
-                dismiss: entry.receipt?.terminal == nil ? nil : { Task { await self.remove(entry) } })
+            HStack {
+                if let text = entry.displayText, !text.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = text
+                    } label: {
+                        Label("Copy message", systemImage: "doc.on.doc")
+                            .font(OpenClawType.captionSemiBold)
+                    }
+                }
+                Spacer()
+                if entry.phase == .needsReview {
+                    Button(role: .destructive) {
+                        self.pendingDiscard = entry
+                    } label: {
+                        Label("Discard…", systemImage: "trash")
+                            .font(OpenClawType.captionSemiBold)
+                    }
+                    .disabled(self.isUpdating)
+                } else if entry.receipt?.terminal != nil {
+                    Button {
+                        Task { await self.remove(entry) }
+                    } label: {
+                        Label("Dismiss", systemImage: "xmark")
+                            .font(OpenClawType.captionSemiBold)
+                    }
+                    .disabled(self.isUpdating)
+                }
+            }
+            .buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
-    }
-
-    private func messageActions(text: String?, discard: (() -> Void)?, dismiss: (() -> Void)? = nil) -> some View {
-        HStack {
-            if let text, !text.isEmpty {
-                Button {
-                    UIPasteboard.general.string = text
-                } label: {
-                    Label("Copy message", systemImage: "doc.on.doc")
-                        .font(OpenClawType.captionSemiBold)
-                }
-            }
-            Spacer()
-            if let discard {
-                Button(role: .destructive) {
-                    self.pendingDiscard = discard
-                } label: {
-                    Label("Discard…", systemImage: "trash")
-                        .font(OpenClawType.captionSemiBold)
-                }
-                .disabled(self.isUpdating)
-            } else if let dismiss {
-                Button(action: dismiss) {
-                    Label("Dismiss", systemImage: "xmark")
-                        .font(OpenClawType.captionSemiBold)
-                }
-                .disabled(self.isUpdating)
-            }
-        }
-        .buttonStyle(.borderless)
-    }
-
-    private func updateSource(_ change: () throws -> Bool) {
-        do {
-            if try !change() {
-                self.notice = String(localized: "The message changed. Refresh its delivery status before trying again.")
-            }
-        } catch {
-            self.notice = String(localized: "Couldn’t update the message. Refresh and try again.")
-        }
     }
 
     static func statusTitle(_ entry: OpenClawWatchMessageEntry) -> String {
@@ -275,7 +239,7 @@ struct WatchMessageJournalView: View {
         defer { self.isUpdating = false }
         do {
             let result = if entry.phase == .needsReview {
-                try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
+                try await self.appModel.discardWatchMessage(entry, in: journal)
             } else {
                 try await journal.dismiss(id: entry.commandId, exactOwner: entry.owner)
             }

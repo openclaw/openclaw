@@ -544,7 +544,7 @@ extension SettingsProTab {
             } else {
                 ForEach(self.gatewayRegistry.entries) { entry in
                     self.pairedGatewayRow(entry)
-                    if self.appModel.retainedWatchSource.blocksForget(entry.stableID) {
+                    if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
                         NavigationLink {
                             WatchMessageJournalView(recoveringFor: entry.stableID)
                         } label: {
@@ -659,7 +659,7 @@ extension SettingsProTab {
                 } label: {
                     Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
                 }
-                .disabled(self.appModel.retainedWatchSource.blocksForget(entry.stableID))
+                .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(SettingsType.label.weight(.semibold))
@@ -684,7 +684,7 @@ extension SettingsProTab {
                     Image(systemName: "trash")
                 }
             }
-            .disabled(self.appModel.retainedWatchSource.blocksForget(entry.stableID))
+            .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
         }
     }
 
