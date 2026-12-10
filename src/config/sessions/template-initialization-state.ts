@@ -62,6 +62,13 @@ type RecoverableInitializationEntry = Partial<
   >
 >;
 
+function hasInitializationCheckpoint(entry: RecoverableInitializationEntry): boolean {
+  return (
+    entry.templateInitialization?.preparing !== undefined ||
+    entry.templateInitialization?.configured !== undefined
+  );
+}
+
 /**
  * True when the pending marker has no continuation an Add could resume from and
  * no live owner in this process. Such a row can never settle on its own; session
@@ -77,6 +84,7 @@ export function isRecoverableOrphanedTemplateInitialization(
   return (
     entry?.initializationPending === true &&
     entry.templateInitialization !== undefined &&
+    !hasInitializationCheckpoint(entry) &&
     entry.templateSetup === undefined &&
     !isTemplateInitializationActive(agentId, now) &&
     (!hasUpdatedAt || now - (updatedAt ?? 0) >= TEMPLATE_INITIALIZATION_RECOVERY_GRACE_MS)

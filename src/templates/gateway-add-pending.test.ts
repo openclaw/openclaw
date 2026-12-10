@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { assertAgentInitializationCompleteInWorker } from "../config/sessions/agent-initialization.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   deleteSessionEntryLifecycle,
@@ -11,6 +12,7 @@ import {
   loadTranscriptEvents,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { resolveSessionWorkStartError } from "../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -63,6 +65,7 @@ it.each([
   "admitted-session-replaced",
   "admitted-source-retry",
   "admitted-runtime-retry",
+  "admitted-chat-runtime-retry",
   "admitted-config-retry",
   "admitted-reviewed-chat-retry",
 ] as const)(
@@ -264,6 +267,7 @@ it.each([
         cronGateway:
           scheduler && createTemplateCronGateway(scheduler.cron, () => config, assertCurrent),
         source: { packageName: "@fixture/template-first", version: "1.0.0" },
+        ...(outcome === "admitted-chat-runtime-retry" ? { mode: "chat" as const } : {}),
         ...(outcome.startsWith("admitted-")
           ? { agentId: "fixture-first", planIntegrity: review!.planIntegrity }
           : {}),
@@ -315,7 +319,9 @@ it.each([
             current = false;
           }
           if (
-            (outcome === "admitted-runtime-retry" || outcome === "admitted-reviewed-chat-retry") &&
+            (outcome === "admitted-runtime-retry" ||
+              outcome === "admitted-chat-runtime-retry" ||
+              outcome === "admitted-reviewed-chat-retry") &&
             !runtimeFailed
           ) {
             runtimeFailed = true;
@@ -326,6 +332,86 @@ it.each([
         onAgentReady,
       } satisfies Parameters<typeof applyTemplateAddForGateway>[0];
       let result = await applyTemplateAddForGateway(applyInput);
+      if (outcome === "admitted-chat-runtime-retry") {
+        expect(result).toMatchObject({
+          status: "partial",
+          agentRetained: true,
+          initializationPending: true,
+        });
+        const retained = loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })!;
+        expect(retained.templateInitialization?.configured).toMatchObject({
+          planDigest: expect.any(String),
+          sourceIntegrity: expect.any(String),
+        });
+        expect(retained.templateSetup).toBeUndefined();
+        expect(resolveSessionWorkStartError(sessionKey, retained)).toContain("still initializing");
+        if (process.env.OPENCLAW_TEMPLATE_RECOVERY_EVIDENCE === "1") {
+          console.info(
+            "[template-recovery-harness] add=interrupted runtime=activation-failed result=partial pending=true checkpoint=configured setup=absent",
+          );
+        }
+
+        // Restart the isolated Gateway owner before retrying. The configured
+        // checkpoint must remain the hand-off back into the installer.
+        await closeOpenClawStateDatabaseAsync();
+        const restartedConfig = (await readConfigFileSnapshot()).config;
+        await expect(
+          assertAgentInitializationCompleteInWorker(restartedConfig, "fixture-first"),
+        ).rejects.toThrow("still initializing");
+        const afterRestart = await readSessionEntryReadOnlyInWorker({
+          agentId: "fixture-first",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(restartedConfig.session?.store, {
+            agentId: "fixture-first",
+          }),
+        });
+        expect(afterRestart?.templateInitialization?.configured).toEqual(
+          retained.templateInitialization?.configured,
+        );
+        expect(afterRestart?.templateSetup).toBeUndefined();
+        if (process.env.OPENCLAW_TEMPLATE_RECOVERY_EVIDENCE === "1") {
+          console.info(
+            "[template-recovery-harness] restart=complete work-admission=blocked checkpoint=configured",
+          );
+        }
+
+        result = await applyTemplateAddForGateway({ ...applyInput, resume: true });
+        expect(result, JSON.stringify(result)).toMatchObject({
+          status: "complete",
+          sessionKey,
+        });
+        expect(runtimeFailed).toBe(true);
+        expect(
+          (
+            await readSessionEntryReadOnlyInWorker({
+              agentId: "fixture-first",
+              sessionKey,
+              storePath: resolveSessionStorePathCore(restartedConfig.session?.store, {
+                agentId: "fixture-first",
+              }),
+            })
+          )?.initializationPending,
+        ).toBeUndefined();
+        const effect = await beginSessionEffect({
+          agentId: "fixture-first",
+          scope: "agent:fixture-first",
+          identities: [sessionKey],
+          run: { runId: "template-recovery-chat-run" },
+        }).then(
+          (value) => {
+            value.release();
+            return "admitted";
+          },
+          (error: unknown) => error,
+        );
+        expect(effect).toBe("admitted");
+        if (process.env.OPENCLAW_TEMPLATE_RECOVERY_EVIDENCE === "1") {
+          console.info(
+            "[template-recovery-harness] retry=complete session=<redacted-same-session> pending=false work-admission=admitted checkpoint=preserved",
+          );
+        }
+        return;
+      }
       if (outcome === "admitted-recreated") {
         expect(result).toMatchObject({ status: "complete", sessionKey });
         const previousSessionId = admittedSessionId;

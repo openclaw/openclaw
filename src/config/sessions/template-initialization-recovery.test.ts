@@ -115,6 +115,40 @@ describe("orphaned Template initialization recovery", () => {
     }
   });
 
+  it.each(["preparing", "configured"] as const)(
+    "keeps a resumable %s checkpoint after a restart",
+    async (checkpoint) => {
+      const initialization = pendingInitializationEntry(
+        Date.now() - 5 * 60_000,
+      ).templateInitialization!;
+      const entry = pendingInitializationEntry(Date.now() - 5 * 60_000, {
+        templateInitialization: {
+          ...initialization,
+          ...(checkpoint === "preparing"
+            ? {
+                preparing: {
+                  agentConfig: {},
+                  planDigest: "sha256:plan",
+                  sourceIntegrity: "sha256:source",
+                  workspaceAdditions: {},
+                },
+              }
+            : { configured: { planDigest: "sha256:plan", sourceIntegrity: "sha256:source" } }),
+        },
+      });
+      await withPendingSession(entry, async ({ agentId, cfg, scope }) => {
+        expect(isRecoverableOrphanedTemplateInitialization(entry, agentId)).toBe(false);
+        await expect(
+          assertAgentInitializationCompleteInWorker(cfg, agentId),
+        ).rejects.toBeInstanceOf(SessionWorkStartError);
+        expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({
+          initializationPending: true,
+          templateInitialization: entry.templateInitialization,
+        });
+      });
+    },
+  );
+
   it("never treats a resumable setup continuation as orphaned", async () => {
     const entry = pendingInitializationEntry(Date.now() - 5 * 60_000, {
       templateSetup: {

@@ -80,6 +80,7 @@ class KeptTemplateAgentError extends Error {
   constructor(
     readonly failure: { code: string; message: string },
     readonly configCommitted = false,
+    readonly runtimeActivationPending = false,
   ) {
     super(failure.message);
     this.name = "KeptTemplateAgentError";
@@ -222,6 +223,22 @@ export async function createTemplateAgentFromChat(
         },
       ],
     };
+    const waitForAgentRuntime = input.waitForAgentRuntime
+      ? async (
+          retainedAgent?: Parameters<
+            NonNullable<StatelessTemplateAddOptions["waitForAgentRuntime"]>
+          >[0],
+        ) => {
+          try {
+            const outcome = await input.waitForAgentRuntime!(retainedAgent);
+            runtimeActivationPending = outcome !== "applied";
+            return outcome;
+          } catch (error) {
+            runtimeActivationPending = true;
+            throw error;
+          }
+        }
+      : undefined;
     const options: StatelessTemplateAddOptions = {
       stateMode: "worker",
       assertCurrent,
@@ -245,7 +262,7 @@ export async function createTemplateAgentFromChat(
         ...(admitted.createdByRequest ? { discardOnFailure: true as const } : {}),
       },
       ...templateInitializationCheckpoints(admitted, input.source),
-      ...(input.waitForAgentRuntime ? { waitForAgentRuntime: input.waitForAgentRuntime } : {}),
+      ...(waitForAgentRuntime ? { waitForAgentRuntime } : {}),
       // Finalize only workspace preparation; dependency setup continues alongside the opening.
       ...(input.configWriteOptions ? { configWriteOptions: input.configWriteOptions } : {}),
       // No digest was reviewed in this path; the installer only requires its own plan's.
@@ -256,6 +273,7 @@ export async function createTemplateAgentFromChat(
       throw new KeptTemplateAgentError(
         core.error ?? { code: "add_failed", message: "Template Add did not finish." },
         core.configCommitted,
+        runtimeActivationPending,
       );
     }
     return options;
@@ -264,6 +282,7 @@ export async function createTemplateAgentFromChat(
   let preparedSource: VerifiedTemplateSource | undefined;
   let configured = false;
   let finished = false;
+  let runtimeActivationPending = false;
   const persistSetupContinuation = async (): Promise<boolean> => {
     try {
       await admitted.chat.complete?.({
@@ -337,10 +356,9 @@ export async function createTemplateAgentFromChat(
   } catch (error) {
     if (error instanceof KeptTemplateAgentError) {
       if (error.configCommitted) {
-        // The workspace and agent are committed, so the only safe settlement is a
-        // resumable setup receipt. Retry then continues instead of finding a bare
-        // initializationPending row with nothing to resume.
-        await persistSetupContinuation();
+        if (!error.runtimeActivationPending) {
+          await persistSetupContinuation();
+        }
       } else if (admitted.createdByRequest) {
         // Nothing resumable was installed by this request; release the barrier as
         // an ordinary chat.
