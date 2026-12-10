@@ -33,8 +33,12 @@ function normalizeRuntimeContextKey(params: ChannelRuntimeContextKey): {
   };
 }
 
-export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegistry {
+export function createChannelRuntimeContextRegistry(options?: {
+  overlay?: () => ChannelRuntimeContextRegistry | undefined;
+  donor?: () => ChannelRuntimeContextRegistry | undefined;
+}): ChannelRuntimeContextRegistry {
   const runtimeContexts = new Map<string, StoredRuntimeContext>();
+  let resolving = false;
   const runtimeContextWatchers = new Set<{
     filter: {
       channelId?: string;
@@ -66,7 +70,7 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       }
     }
   };
-  return {
+  const registry: ChannelRuntimeContextRegistry = {
     register: (params) => {
       const normalized = normalizeRuntimeContextKey(params);
       if (!normalized || params.abortSignal?.aborted) {
@@ -104,6 +108,33 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       if (!normalized) {
         return undefined;
       }
+      if (!resolving) {
+        resolving = true;
+        try {
+          if (options?.overlay) {
+            const overlay = options.overlay();
+            if (overlay && overlay !== registry) {
+              const scoped = overlay.get(params);
+              if (scoped !== undefined) {
+                return scoped as never;
+              }
+            }
+          }
+          const local = runtimeContexts.get(normalized.mapKey)?.context;
+          if (local !== undefined) {
+            return local as never;
+          }
+          if (options?.donor) {
+            const donor = options.donor();
+            if (donor && donor !== registry) {
+              return donor.get(params);
+            }
+          }
+          return undefined;
+        } finally {
+          resolving = false;
+        }
+      }
       return runtimeContexts.get(normalized.mapKey)?.context as never;
     },
     watch: (params) => {
@@ -121,4 +152,5 @@ export function createChannelRuntimeContextRegistry(): ChannelRuntimeContextRegi
       };
     },
   };
+  return registry;
 }
