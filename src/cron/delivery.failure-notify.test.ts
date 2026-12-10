@@ -4,6 +4,7 @@ import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
+  type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
@@ -44,6 +45,7 @@ function send(overrides: Partial<Parameters<typeof sendCronAnnouncePayloadStrict
 }
 
 describe("sendCronAnnouncePayloadStrict", () => {
+  let capturedQueueContext: ReturnType<typeof deliveryQueue.captureDeliveryQueueStateContext>;
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -51,21 +53,26 @@ describe("sendCronAnnouncePayloadStrict", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    capturedQueueContext = deliveryQueue.captureDeliveryQueueStateContext();
+    vi.spyOn(deliveryQueue, "captureDeliveryQueueStateContext").mockReturnValue(
+      capturedQueueContext,
+    );
     vi.spyOn(deliveryQueue, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
     });
     mocks.deliverOutboundPayloads
       .mockReset()
-      .mockImplementation(async (params: DeliverOutboundPayloadsParams) => {
-        for (const payload of params.payloads) {
-          params.onDeliveredPayload?.({
-            text: payload.text ?? "",
-            mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
-          });
-        }
-        return [{ ok: true }];
-      });
+      .mockImplementation(
+        async (params: DeliverOutboundPayloadsParams): Promise<OutboundDeliveryResult[]> =>
+          params.payloads.map((payload, index) => {
+            params.onDeliveredPayload?.({
+              text: payload.text ?? "",
+              mediaUrls: payload.mediaUrls ?? (payload.mediaUrl ? [payload.mediaUrl] : []),
+            });
+            return { channel: params.channel, messageId: `notification-${index + 1}` };
+          }),
+      );
   });
 
   it("sends all prepared payloads under one destination-scoped intent", async () => {
@@ -96,7 +103,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
         bestEffort: false,
         deliveryIntentId: "cron-direct-delivery:v1:cron:job-1:1000:telegram:bot-a:123:42",
       }),
-      undefined,
+      capturedQueueContext,
       undefined,
     );
   });
@@ -119,7 +126,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
             },
           ],
         }),
-        undefined,
+        capturedQueueContext,
         undefined,
       );
     },
