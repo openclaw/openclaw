@@ -1,7 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getContextWindowCaches, replaceDiscoveredContextTokenCache } from "./context-cache.js";
+import {
+  getContextWindowCaches,
+  providerContextTokenCacheKey,
+  replaceDiscoveredContextTokenCache,
+} from "./context-cache.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { CONTEXT_WINDOW_RUNTIME_STATE } from "./context-runtime-state.js";
 import {
@@ -106,7 +110,7 @@ describe("context cache lifecycle", () => {
     const other = { provider: "other", fallbackContextTokens: 200_000, ...sync };
     expectTokens(id, 200_000, other);
     expectTokens("estimated-only", 200_000, other);
-    expectTokens("estimated-only", 1_048_576, { provider: "fixture", ...sync });
+    expectTokens("estimated-only", 1_048_576, { provider: "Fixture", ...sync });
     expectTokens(id, 1_100_000, {
       provider,
       cfg: config("acp-antigravity", "gemini-4-neon", 1_100_000),
@@ -118,6 +122,48 @@ describe("context cache lifecycle", () => {
       ...sync,
     });
   });
+
+  it("finds the reported cap on a synthetic row through a mixed-case provider key", async () => {
+    const id = "gemini-4-neon";
+    const row = {
+      provider: "acp-antigravity",
+      id,
+      contextWindow: 1_048_576,
+      contextWindowSource: "synthetic" as const,
+      contextTokens: 384_000,
+    };
+    state.catalog = { entries: [row] };
+    await context.ensureContextWindowCacheLoaded();
+    const provider = "ACP-Antigravity";
+    expectTokens(id, 384_000, { provider, ...sync });
+    expect(
+      getContextWindowCaches().discoveredTokenCache.get(providerContextTokenCacheKey(provider, id)),
+    ).toBe(384_000);
+  });
+
+  it.each([
+    [256_000, 256_000],
+    [2_000_000, 1_048_576],
+  ])(
+    "bounds the Gemini family fallback by the same-route estimate %i",
+    async (estimate, expected) => {
+      const id = "gemini-4-neon";
+      const row = {
+        provider: "acp-antigravity",
+        id,
+        contextWindow: estimate,
+        contextWindowSource: "synthetic" as const,
+      };
+      state.catalog = { entries: [row] };
+      await context.ensureContextWindowCacheLoaded();
+      expectTokens(id, expected, { provider: "ACP-Antigravity", ...sync });
+      expectTokens(id, 1_048_576, {
+        provider: "ACP-Antigravity",
+        allowCacheLookup: false,
+        ...sync,
+      });
+    },
+  );
 
   it("uses a reported Antigravity catalog window ahead of the inferred limit", async () => {
     const provider = "acp-antigravity";

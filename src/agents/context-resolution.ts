@@ -292,10 +292,12 @@ export function resolveModelContextTokenProjectionFromCache(
     }
     const routeWindow =
       configuredContextWindow ??
-      resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow ??
-      (params.allowCacheLookup === false
-        ? undefined
-        : lookupContextTokens(providerContextTokenCacheKey(ref.provider, ref.model, "estimate")));
+      minPositiveContextTokens(
+        params.allowCacheLookup === false
+          ? undefined
+          : lookupContextTokens(providerContextTokenCacheKey(ref.provider, ref.model, "estimate")),
+        resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow,
+      );
     if (routeWindow !== undefined) {
       return { contextTokens: routeWindow, authoredContextTokens };
     }

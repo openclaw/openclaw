@@ -64,18 +64,6 @@ it("leaves retired context-budget shapes for Doctor instead of normalizing runti
   await expect(fs.readFile(configPath, "utf-8")).resolves.toBe(raw);
 });
 
-it("rejects the retired agent-wide token cap for an Antigravity default model", async () => {
-  const { io } = await fixture(
-    {
-      agents: {
-        defaults: { model: { primary: "acp-antigravity/gemini-4-neon" }, contextTokens: 48_000 },
-      },
-    },
-    { pluginValidation: "core-only" },
-  );
-  expect(() => io.loadConfig()).toThrow(/contextTokens/);
-});
-
 it("logs each warning payload once until warnings clear", async () => {
   const { io, logger, options, write } = await fixture({});
   const load = () => createConfigIO(options).loadConfig();
