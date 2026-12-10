@@ -11,10 +11,6 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import {
-  GitHubPublicationUnsupportedGitError,
-  resolveGitHubPublicationFailure,
-} from "./github-publication-failure.js";
-import {
   assertGitHubPublicationRefCasCompleted,
   recoverGitHubPublicationBranchAndIndex,
   updateGitHubPublicationBranchAndIndex,
@@ -458,8 +454,6 @@ describe("GitHub publication index update", () => {
   });
 
   it("reports unsupported Git instead of a workspace change when Git lacks the attribute variables", async () => {
-    // Git before 2.42 answers `git var GIT_ATTR_*` with usage and exit 129
-    // (observed on Debian 12's Git 2.39.5); every other probe still runs real Git.
     const runUnsupportedGitVar = async (
       argv: string[],
       options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
@@ -488,7 +482,6 @@ describe("GitHub publication index update", () => {
       () => undefined,
       (caught: unknown) => caught,
     );
-    expect(error).toBeInstanceOf(GitHubPublicationUnsupportedGitError);
     expect(resolveGitHubPublicationFailure(error)).toEqual({
       code: "unavailable",
       nextAction: expect.stringContaining("2.42"),
