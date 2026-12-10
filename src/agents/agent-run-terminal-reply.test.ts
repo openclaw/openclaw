@@ -3,6 +3,7 @@ import {
   filterAgentRunTerminalPayloadsForPresentation,
   prepareAgentRunTerminalReply,
 } from "./agent-run-terminal-reply.js";
+import { prepareTerminalAssistantReply } from "./assistant-terminal-reply.js";
 
 describe("prepareAgentRunTerminalReply", () => {
   it.each([
@@ -99,4 +100,38 @@ describe("prepareAgentRunTerminalReply", () => {
       terminalReply: { disposition: "visible", text: `${"A".repeat(4_095)}…` },
     });
   });
+});
+
+it("preserves native recap code literals without caching them as metadata", () => {
+  const annotation = "<openclaw_activity_recap>Literal example.</openclaw_activity_recap>";
+  const message = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Answer." },
+      { type: "text", text: "\n    " + annotation },
+    ],
+  };
+  const original = JSON.stringify(message);
+  const result = prepareTerminalAssistantReply(message);
+  expect(result.activityRecap).toBeUndefined();
+  expect(result.text).toContain(annotation);
+  expect(JSON.stringify(message)).toBe(original);
+});
+
+it("extracts a standalone native recap part without replacing the answer", () => {
+  const message = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Answer." },
+      {
+        type: "text",
+        text: "<openclaw_activity_recap>Verified the repair.</openclaw_activity_recap>",
+      },
+    ],
+  };
+  const original = JSON.stringify(message);
+  const result = prepareTerminalAssistantReply(message);
+  expect(result.activityRecap).toBe("Verified the repair.");
+  expect(result.text).toBe("Answer.");
+  expect(JSON.stringify(message)).toBe(original);
 });

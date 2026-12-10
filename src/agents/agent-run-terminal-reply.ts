@@ -83,10 +83,13 @@ function isSilentAfterClosedReasoning(rawText: string): boolean {
   );
 }
 
-export function prepareAgentRunTerminalReply(params: {
-  rawText?: string;
-}): PreparedAgentRunTerminalReply {
-  const { text: rawText, activityRecap } = parseAssistantActivityRecap(params.rawText ?? "");
+export function prepareAgentRunTerminalReply(
+  params: { rawText?: string } | { preparedText: ReturnType<typeof parseAssistantActivityRecap> },
+): PreparedAgentRunTerminalReply {
+  const { text: rawText, activityRecap } =
+    "preparedText" in params
+      ? params.preparedText
+      : parseAssistantActivityRecap(params.rawText ?? "");
   const tagged = readTaggedReplyControl(rawText);
   const text = tagged
     ? tagged.text

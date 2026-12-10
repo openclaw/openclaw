@@ -124,3 +124,11 @@ it("keeps a reasoning-only opener from consuming the ordinary answer", () => {
     });
   }
 });
+
+it("rejects private reasoning in either authored or host-field recap bodies", () => {
+  const body = "Verified the repair. <internal>Private analysis.</internal> Approval pending.";
+  expect(normalizeActivityRecap(body)).toBeUndefined();
+  expect(
+    parseAssistantActivityRecap("Answer.\n" + ACTIVITY_RECAP_OPEN + body + ACTIVITY_RECAP_CLOSE),
+  ).toEqual({ text: "Answer.\n" });
+});

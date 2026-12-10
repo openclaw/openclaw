@@ -2,7 +2,8 @@ import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { resolveRawAssistantAnswerText } from "../shared/assistant-answer-text.js";
 import {
   parseAssistantActivityRecap,
-  stripAssistantActivityRecapParts,
+  parseAssistantActivityRecapParts,
+  ACTIVITY_RECAP_OPEN,
 } from "../shared/text/activity-recap.js";
 import {
   prepareAgentRunTerminalReply,
@@ -17,25 +18,29 @@ import {
 /** Render native final-answer parts once for both terminal evidence and full completion text. */
 export function prepareTerminalAssistantReply(assistant: AssistantTextSource | undefined) {
   const authoredText = resolveRawAssistantAnswerText(assistant);
-  const rawText = parseAssistantActivityRecap(authoredText).text;
-  const reply = prepareAgentRunTerminalReply({ rawText: authoredText });
+  const nativeParts: string[] = [];
+  if (assistant) {
+    prepareAssistantVisibleText(assistant, (text) => {
+      nativeParts.push(text);
+      return text;
+    });
+  }
+  const parsed = nativeParts.length
+    ? parseAssistantActivityRecapParts(nativeParts)
+    : { ...parseAssistantActivityRecap(authoredText), parts: undefined };
+  const rawText = parsed.text;
+  const reply = prepareAgentRunTerminalReply({ preparedText: parsed });
   if (assistant && reply.terminalReply.disposition !== "silent") {
     // Preserve native part boundaries for either edge selected by the reply owner.
     const prefixOnly = rawText.endsWith(reply.text);
     let remainingPrefix = prefixOnly ? rawText.length - reply.text.length : 0;
     let remainingLength = prefixOnly ? Infinity : reply.text.length;
     let nativeSourceText = "";
-    let strippedParts: string[] | undefined;
-    if (authoredText !== rawText) {
-      const nativeParts: string[] = [];
-      prepareAssistantVisibleText(assistant, (text) => {
-        nativeParts.push(text);
-        return text;
-      });
-      strippedParts = stripAssistantActivityRecapParts(nativeParts);
-    }
+    const strippedParts = parsed.parts;
+    const preserveRecapCode = nativeParts.join("").includes(ACTIVITY_RECAP_OPEN);
+    const visibleParts: string[] = [];
     let partIndex = 0;
-    const render = prepareAssistantVisibleText(assistant, (sourceText) => {
+    const render = prepareAssistantVisibleText(assistant, (sourceText, final) => {
       const text = strippedParts ? (strippedParts[partIndex++] ?? "") : sourceText;
       if (!prefixOnly) {
         nativeSourceText += text;
@@ -44,6 +49,10 @@ export function prepareTerminalAssistantReply(assistant: AssistantTextSource | u
       remainingPrefix -= removed;
       const visible = text.slice(removed, removed + remainingLength);
       remainingLength -= visible.length;
+      if (preserveRecapCode) {
+        visibleParts.push(visible);
+        return final ? visibleParts.join("\n") : "";
+      }
       return visible;
     });
     reply.text =

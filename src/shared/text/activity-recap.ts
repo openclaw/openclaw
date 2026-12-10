@@ -1,4 +1,7 @@
-import { scanReasoningTags } from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
+import {
+  scanReasoningTags,
+  stripReasoningTagsFromMarkdown,
+} from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
 import {
   applyTextPartEdits,
   findCodeRegions,
@@ -14,7 +17,14 @@ export const ACTIVITY_RECAP_CLOSE = "</openclaw_activity_recap>";
 type RecapEdit = { start: number; end: number; text: string };
 
 export function normalizeActivityRecap(value: unknown): string | undefined {
-  if (typeof value !== "string") {
+  if (
+    typeof value !== "string" ||
+    stripReasoningTagsFromMarkdown(value, {
+      mode: "strict",
+      scope: "all",
+      recoverUnclosed: false,
+    }) !== value
+  ) {
     return undefined;
   }
   const text = value.replace(/\s+/gu, " ").trim();
@@ -24,7 +34,7 @@ export function normalizeActivityRecap(value: unknown): string | undefined {
 function projectActivityRecap(
   source: string,
   partial: boolean,
-  insideCode?: (offset: number) => boolean,
+  display?: { text: string; offset: (position: number, end?: boolean) => number },
 ) {
   const edits: RecapEdit[] = [];
   let activityRecap: string | undefined;
@@ -34,8 +44,10 @@ function projectActivityRecap(
   const reasoningTags = scanReasoningTags(source, !partial).tags;
   let reasoningIndex = 0;
   let reasoningDepth = 0;
+  const displayedSource = display?.text ?? source;
+  const displayedOffset = (index: number, end = false) => display?.offset(index, end) ?? index;
   const codeAt = (index: number) =>
-    insideCode ? insideCode(index) : isInsideCode(index, (regions ??= findCodeRegions(source)));
+    isInsideCode(displayedOffset(index), (regions ??= findCodeRegions(displayedSource)));
   for (;;) {
     const start = source.indexOf(ACTIVITY_RECAP_OPEN, from);
     if (start < 0) {
@@ -77,14 +89,27 @@ function projectActivityRecap(
       break;
     }
     const end = close + ACTIVITY_RECAP_CLOSE.length;
+    const displayedStart = displayedOffset(start);
+    const displayedEnd = displayedOffset(end, true);
     const lineStart =
-      Math.max(source.lastIndexOf("\n", start - 1), source.lastIndexOf("\r", start - 1)) + 1;
-    const nextBreak = source.slice(end).search(/[\r\n]/u);
-    const lineEnd = nextBreak < 0 ? source.length : end + nextBreak;
-    const standalone = !source.slice(lineStart, start).trim() && !source.slice(end, lineEnd).trim();
+      Math.max(
+        displayedSource.lastIndexOf("\n", displayedStart - 1),
+        displayedSource.lastIndexOf("\r", displayedStart - 1),
+      ) + 1;
+    const nextBreak = displayedSource.slice(displayedEnd).search(/[\r\n]/u);
+    const lineEnd = nextBreak < 0 ? displayedSource.length : displayedEnd + nextBreak;
+    const standalone =
+      !displayedSource.slice(lineStart, displayedStart).trim() &&
+      !displayedSource.slice(displayedEnd, lineEnd).trim();
     const value = source.slice(from, close);
     if (standalone && !value.includes(ACTIVITY_RECAP_OPEN)) {
-      activityRecap = normalizeActivityRecap(value);
+      const normalized = normalizeActivityRecap(value);
+      activityRecap =
+        display && normalized
+          ? normalizeActivityRecap(
+              displayedSource.slice(displayedOffset(from, true), displayedOffset(close)),
+            )
+          : normalized;
     }
     edits.push({ start, end, text: "" });
     from = end;
@@ -144,23 +169,37 @@ export function stripAssistantActivityRecapSuffix(source: string, suffix: string
   return text + source.slice(cursor);
 }
 
-export function stripAssistantActivityRecapParts(parts: readonly string[]): string[] {
-  if (!parts.some((part) => part.includes("<"))) {
-    return [...parts];
-  }
+export function parseAssistantActivityRecapParts(
+  parts: readonly string[],
+): ReturnType<typeof parseAssistantActivityRecap> & { parts: string[] } {
   const display = indexTextParts(parts);
-  const regions = findCodeRegions(display.text);
   let offset = 0;
   const spans = display.spans.map((span) => {
     const rawStart = offset;
     offset += span.end - span.start;
     return { ...span, rawStart };
   });
-  const result = projectActivityRecap(parts.join(""), false, (start) => {
-    const span = spans.findLast((candidate) => candidate.rawStart <= start);
-    return span !== undefined && isInsideCode(span.start + start - span.rawStart, regions);
+  const result = projectActivityRecap(parts.join(""), false, {
+    text: display.text,
+    offset(position, end) {
+      const span = spans.findLast((candidate) =>
+        end ? candidate.rawStart < position : candidate.rawStart <= position,
+      );
+      return span ? span.start + position - span.rawStart : position;
+    },
   });
-  return result.edits.length ? applyTextPartEdits(parts, result.edits, "") : [...parts];
+  const stripped = result.edits.length ? applyTextPartEdits(parts, result.edits, "") : [...parts];
+  return {
+    parts: stripped,
+    text: stripped.join(""),
+    ...(result.activityRecap ? { activityRecap: result.activityRecap } : {}),
+  };
+}
+
+export function stripAssistantActivityRecapParts(parts: readonly string[]): string[] {
+  return parts.some((part) => part.includes("<"))
+    ? parseAssistantActivityRecapParts(parts).parts
+    : [...parts];
 }
 
 export const activityRecapDisplayTextFilter: TextFilter = {
