@@ -104,8 +104,14 @@ Model IDs can contain slashes.
 {
   "path": null,
   "stores": [
-    { "agentId": "main", "path": "/home/user/.openclaw/agents/main/agent/openclaw-agent.sqlite" },
-    { "agentId": "work", "path": "/home/user/.openclaw/agents/work/agent/openclaw-agent.sqlite" }
+    {
+      "agentId": "main",
+      "path": "/home/user/.openclaw/agents/main/agent/openclaw-agent.sqlite"
+    },
+    {
+      "agentId": "work",
+      "path": "/home/user/.openclaw/agents/work/agent/openclaw-agent.sqlite"
+    }
   ],
   "allAgents": true,
   "count": 2,
@@ -319,6 +325,39 @@ Example mixed-result JSON:
   ]
 }
 ```
+
+## Search transcripts
+
+```bash
+openclaw sessions search "deploy failed"
+openclaw sessions search "rotation" --agent work
+openclaw sessions search "retry" --session "agent:main:incident"
+openclaw sessions search "certificate" --limit 20 --json
+```
+
+`openclaw sessions search <query>` runs a full-text search over the transcripts the
+Gateway has indexed and prints one block per match: relative age, message role,
+session key, and the matching snippet. It is the terminal counterpart of the
+Control UI transcript search and of the `sessions_search` agent tool, so all three
+return the same hits.
+
+The search runs on the Gateway (`sessions.search`, `operator.read`). When no
+Gateway is reachable, the command fails rather than silently scanning the local
+store, because the transcript index is maintained by the Gateway.
+
+Flags:
+
+| Flag                                 | Description                                                     |
+| ------------------------------------ | --------------------------------------------------------------- |
+| `--agent <id>`                       | Restrict to one agent; one agent per call.                      |
+| `--session <key>`                    | Restrict to specific session keys (repeatable, comma-tolerant). |
+| `--limit <count>`                    | Max matches to print (default `10`, max `25`).                  |
+| `--json`                             | Emit the raw `sessions.search` payload.                         |
+| `--url/--token/--password/--timeout` | Gateway connection overrides.                                   |
+
+Very recent turns can still be indexing. When the Gateway reports that indexing is
+in progress, the command writes a note to stderr so an empty result is not mistaken
+for "no such text".
 
 ## Tail trajectory progress
 

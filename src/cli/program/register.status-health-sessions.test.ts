@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   cleanup: vi.fn(),
   tail: vi.fn(),
   compact: vi.fn(),
+  search: vi.fn(),
   lifecycle: vi.fn(),
   exportTrajectory: vi.fn(),
   ownerLoaded: vi.fn(),
@@ -38,6 +39,11 @@ vi.mock("../../commands/sessions-tail.js", () => {
 vi.mock("../../commands/sessions-compact.js", () => {
   mocks.ownerLoaded();
   return { sessionsCompactCommand: mocks.compact };
+});
+// mock-isolation: Capture lazy loading without issuing a Gateway search.
+vi.mock("../../commands/sessions-search.js", () => {
+  mocks.ownerLoaded();
+  return { sessionsSearchCommand: mocks.search };
 });
 vi.mock("../../commands/sessions-lifecycle.js", async (importOriginal) => {
   mocks.ownerLoaded();
@@ -155,7 +161,13 @@ it.each([
   [
     `--agent work tail --session-key ${key} --tail 5 --follow`,
     mocks.tail,
-    { sessionKey: key, agent: "work", allAgents: false, follow: true, tail: "5" },
+    {
+      sessionKey: key,
+      agent: "work",
+      allAgents: false,
+      follow: true,
+      tail: "5",
+    },
   ],
   [
     `--json export-trajectory --session-key ${key} --workspace /workspace --output bug-123 --request-json-base64 ${request}`,
@@ -179,6 +191,36 @@ it.each([
 it("compact inherits parent agent and JSON options (#91378)", async () => {
   await run(`sessions --agent work --json compact ${key}`);
   expectOptions(mocks.compact, { key, agent: "work", json: true });
+});
+it("search forwards the query, scope and RPC options", async () => {
+  await run([
+    "sessions",
+    "search",
+    "deploy failed",
+    "--agent",
+    "work",
+    "--session",
+    key,
+    "--session",
+    "agent:work:ci",
+    "--limit",
+    "5",
+    "--json",
+  ]);
+  expectOptions(mocks.search, {
+    query: "deploy failed",
+    agent: "work",
+    session: [key, "agent:work:ci"],
+    limit: "5",
+    json: true,
+  });
+});
+it("search keeps a quoted multi-word query intact", async () => {
+  await run(["sessions", "search", "deploy failed after migration"]);
+  expectOptions(mocks.search, {
+    query: "deploy failed after migration",
+    json: false,
+  });
 });
 it("forwards archive keys, inherited scope and RPC options", async () => {
   await run(
