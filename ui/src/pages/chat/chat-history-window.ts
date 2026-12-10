@@ -1,4 +1,5 @@
 import {
+  readSessionProjectionResidencyMessages,
   reduceSessionProjection,
   type SessionProjectionState,
 } from "@openclaw/gateway-client/browser";
@@ -626,10 +627,7 @@ export function projectResidentChatHistory(
   const pinnedRunIds = pinnedRunId ? [pinnedRunId] : [];
   // Reserve the same lifecycle occurrences the final reducer will retain;
   // publication must not restore uncharged pins after fitting ordinary pages.
-  const pins = pages
-    ? reduceSessionProjection(projection, { type: "residencyChanged", messages: [], pinnedRunIds })
-        .messages
-    : [];
+  const pins = pages ? readSessionProjectionResidencyMessages(projection, pinnedRunIds) : [];
   const admitted = selectChatHistoryResidency(
     projection.messages,
     coverage,

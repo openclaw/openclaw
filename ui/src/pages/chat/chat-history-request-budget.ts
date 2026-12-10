@@ -1,7 +1,7 @@
 // Adaptive request envelopes belong to on-demand packet reads. Eager residency
 // must not import this owner and pull packet-only work into the boot closure.
 import {
-  reduceSessionProjection,
+  readSessionProjectionResidencyMessages,
   type SessionProjectionState,
 } from "@openclaw/gateway-client/browser";
 import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
@@ -30,11 +30,7 @@ function prepareChatHistoryRequestBudget(
   requiredSources: ReadonlySet<string>,
   pinnedRunId?: string | null,
 ): ChatHistoryRequestBudget | undefined {
-  const pins = reduceSessionProjection(projection, {
-    type: "residencyChanged",
-    messages: [],
-    pinnedRunIds: pinnedRunId ? [pinnedRunId] : [],
-  }).messages;
+  const pins = readSessionProjectionResidencyMessages(projection, pinnedRunId ? [pinnedRunId] : []);
   const mandatory = new Set(requiredSources);
   for (const message of pins) {
     const source = nativeHistoryMessageSourceIdentity(message);

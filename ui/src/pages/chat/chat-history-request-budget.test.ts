@@ -16,7 +16,7 @@ const source = (seq: number, content = "native") => ({
   __openclaw: { seq, id: `source-${seq}` },
 });
 
-it("reserves source fragments and repeated occurrences once across bridge and canonical pins", () => {
+it.each([false, true])("reserves source fragments and pins once (run-only: %s)", (runOnly) => {
   const fragment = source(1);
   const sibling = source(1, "another projection");
   const native = [...Array.from({ length: 100 }, () => fragment), sibling];
@@ -34,11 +34,13 @@ it("reserves source fragments and repeated occurrences once across bridge and ca
     runId: "active",
     message: live,
   });
-  reduceChatSessionProjection(host, {
-    type: "messagePersisted",
-    message: live,
-    envelope: { runId: "active" },
-  });
+  if (!runOnly) {
+    reduceChatSessionProjection(host, {
+      type: "messagePersisted",
+      message: live,
+      envelope: { runId: "active" },
+    });
+  }
   const failed = { role: "assistant", content: "error" };
   reduceChatSessionProjection(host, {
     type: "runTerminal",
@@ -46,20 +48,23 @@ it("reserves source fragments and repeated occurrences once across bridge and ca
     status: "error",
     message: failed,
   });
-  reduceChatSessionProjection(host, {
-    type: "messagePersisted",
-    message: failed,
-    envelope: { runId: "failed" },
-  });
+  if (!runOnly) {
+    reduceChatSessionProjection(host, {
+      type: "messagePersisted",
+      message: failed,
+      envelope: { runId: "failed" },
+    });
+  }
   const local = { role: "system", content: "local" };
   const projection = reduceChatSessionProjection(host, { type: "localOutput", message: local });
-  expect(projection.messages).toHaveLength(105);
+  expect(projection.messages).toHaveLength(runOnly ? 103 : 105);
   const budget = readChatHistoryRequestBudget(host, {
     messages: projection.messages,
     requiredSources: new Set(["id:source-1"]),
   });
   expect(budget?.limit).toBe(295);
-  expect(budget?.maxBytes).toBe(3 * 1024 * 1024 - JSON.stringify(projection.messages).length);
+  const retained = runOnly ? [...projection.messages, live, failed] : projection.messages;
+  expect(budget?.maxBytes).toBe(3 * 1024 * 1024 - JSON.stringify(retained).length);
 });
 
 it("uses the publication owner's terminal pin, independently of the active run owner", () => {

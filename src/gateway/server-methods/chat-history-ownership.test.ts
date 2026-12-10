@@ -20,6 +20,7 @@ import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { performGatewaySessionReset } from "../session-reset-service.js";
+import * as sharingPreparation from "../session-sharing-preparation.js";
 import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import {
   expectHistoryError,
@@ -256,6 +257,13 @@ it("refuses continuity into a retained physical session while preserving ordinar
     assert(typeof leaf === "string");
 
     await seed("main", key, "physical-new", "new selected history");
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: key },
+      {
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: "continuity-reader" },
+      },
+    );
     const request = historyRpc(await createHistoryReadContext(), key);
     const selector = { sessionId: "physical-old", messageId: "physical-old-message" };
     expectHistoryPayload(await request("chat.history", selector), {
@@ -269,16 +277,43 @@ it("refuses continuity into a retained physical session while preserving ordinar
       }),
       { historyOrigin: "current" },
     );
-    expectHistoryError(
-      await request("chat.history", {
-        ...selector,
-        continuity: { cursor: before.deltaCursor, activeLeafEntryId: leaf },
-      }),
-      {
-        code: "UNAVAILABLE",
-        message: "session changed while reading history; reload the conversation",
-      },
-    );
+    const client = identifiedClient("continuity-reader");
+    client.connect.scopes = ["operator.sessions.read"];
+    const prepare = sharingPreparation.prepareSessionMutationFacts;
+    const releases: Array<ReturnType<typeof vi.fn>> = [];
+    const cleanup: Array<() => void> = [];
+    using preparation = vi
+      .spyOn(sharingPreparation, "prepareSessionMutationFacts")
+      .mockImplementation(async (params) => {
+        const facts = await prepare(params);
+        cleanup.push(facts.release);
+        const release = vi.fn(facts.release);
+        releases.push(release);
+        return { ...facts, release };
+      });
+    try {
+      expectHistoryError(
+        await request(
+          "chat.history",
+          {
+            ...selector,
+            continuity: { cursor: before.deltaCursor, activeLeafEntryId: leaf },
+          },
+          { client },
+        ),
+        {
+          code: "UNAVAILABLE",
+          message: "session changed while reading history; reload the conversation",
+        },
+      );
+      expect(preparation).toHaveBeenCalledOnce();
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toHaveBeenCalledOnce();
+    } finally {
+      for (const release of cleanup) {
+        release();
+      }
+    }
   });
 });
 

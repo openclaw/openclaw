@@ -7,6 +7,30 @@ import {
 import { insertSessionProjectionEntry as insertEntry } from "./session-projection-order.js";
 import type { SessionProjectionEvent, SessionProjectionState } from "./session-projection.js";
 
+/** Charge all retained bodies without creating display entries or source coverage. */
+export function readSessionProjectionResidencyMessages(
+  state: SessionProjectionState,
+  pinnedRunIds: readonly string[] = [],
+): readonly unknown[] {
+  const retained = retainSessionProjectionResidency(state, {
+    type: "residencyChanged",
+    messages: [],
+    pinnedRunIds,
+  });
+  const seen = new Set(retained.messages);
+  let messages: unknown[] | undefined;
+  for (const run of Object.values(retained.runs)) {
+    for (const message of [run.message, run.inferredSnapshotTerminal?.entry.message]) {
+      if (message !== undefined && !seen.has(message)) {
+        seen.add(message);
+        messages ??= [...retained.messages];
+        messages.push(message);
+      }
+    }
+  }
+  return messages ?? retained.messages;
+}
+
 /** Retire display occurrences while preserving independently owned run and send bodies. */
 export function retainSessionProjectionResidency(
   state: SessionProjectionState,

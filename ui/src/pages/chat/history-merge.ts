@@ -1,6 +1,7 @@
 import {
   createSessionProjection,
   readSessionMessageIdentity,
+  readSessionProjectionResidencyMessages,
   reduceSessionProjection,
   type SessionProjectionEvent,
   type SessionMessageEnvelope,
@@ -59,6 +60,7 @@ const chatSessionProjections = new WeakMap<
     projection?: SessionProjectionState;
     runId?: string;
     readerSource?: string | null;
+    pinnedRunId?: string | null;
     publication?: symbol;
   }
 >();
@@ -270,15 +272,32 @@ export function prepareChatHistoryProjectionMessages(
     : current;
   const pins = scopeChanged
     ? []
-    : reduceSessionProjection(retained, {
-        type: "residencyChanged",
-        messages: [],
-        pinnedRunIds: owner.lastLocalTerminalReconcile?.runId
-          ? [owner.lastLocalTerminalReconcile.runId]
-          : [],
-      }).messages;
+    : readSessionProjectionResidencyMessages(
+        retained,
+        owner.lastLocalTerminalReconcile?.runId ? [owner.lastLocalTerminalReconcile.runId] : [],
+      );
   const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(retained.entries);
   return { messages: prepared, pins, ordinaryMessages, changedSources, acceptedRunIds };
+}
+
+// Sequence-only updates retain the same bodies; they must not refit every history row.
+function runResidencyChanged(previous: SessionProjectionState, next: SessionProjectionState) {
+  if (previous.runs === next.runs) {
+    return false;
+  }
+  return (
+    Object.keys(previous.runs).length !== Object.keys(next.runs).length ||
+    Object.values(next.runs).some((run) => {
+      const before = previous.runs[run.runId];
+      return (
+        !before ||
+        before.message !== run.message ||
+        before.messageRevision !== run.messageRevision ||
+        before.status !== run.status ||
+        before.inferredSnapshotTerminal !== run.inferredSnapshotTerminal
+      );
+    })
+  );
 }
 
 /** The only mutation boundary for the reducer and its rendered message array. */
@@ -346,16 +365,20 @@ export function publishChatSessionProjection(
     previous && !chatProjectionScopeChanged(previous.scope, projection.scope)
       ? owner.readTranscriptReaderSnapshot?.()?.anchor
       : null;
+  const pinnedRunId = owner.lastLocalTerminalReconcile?.runId ?? null;
   if (
     (owner.chatHistoryPagination?.segments ||
       projection.entries.some((entry) => entry.localOutput)) &&
-    (previous?.messages !== projection.messages || current?.readerSource !== readerSource)
+    (previous?.messages !== projection.messages ||
+      current?.readerSource !== readerSource ||
+      current?.pinnedRunId !== pinnedRunId ||
+      (previous && runResidencyChanged(previous, projection)))
   ) {
     const admitted = projectResidentChatHistory(
       projection,
       owner.chatHistoryPagination ?? { hasMore: false },
       readerSource,
-      owner.lastLocalTerminalReconcile?.runId,
+      pinnedRunId,
     );
     projection = admitted.projection;
     owner.chatHistoryPagination = admitted.pagination;
@@ -390,6 +413,7 @@ export function publishChatSessionProjection(
     projection,
     runId: retainedRunId,
     readerSource,
+    pinnedRunId,
     publication: chatSessionProjections.get(owner)?.publication ?? publication,
   });
   reconcileChatReasoning(owner, projection, current?.projection?.messages);

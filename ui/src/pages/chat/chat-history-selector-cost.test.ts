@@ -1,5 +1,6 @@
 import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { prepareChatHistoryAdmission } from "./chat-history-admission.ts";
 import {
   CHAT_RESIDENT_WEIGHT_TARGET,
@@ -14,6 +15,9 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
 import {
+  getChatSessionProjection,
+  prepareChatHistoryProjectionMessages,
+  publishChatSessionProjection,
   publishChatSessionProjectionMessages,
   reduceChatSessionProjection,
 } from "./history-merge.ts";
@@ -129,6 +133,106 @@ function residentHistory(packetSize: number, content = "history", count = 400) {
   expect(host.chatMessages).toEqual(messages);
   return { host, messages };
 }
+
+it.each(["delta", "error"] as const)(
+  "reserves resident capacity for a run-only Gateway %s body",
+  (state) => {
+    const { host, messages } = residentHistory(80);
+    handleChatGatewayEvent(host, {
+      state,
+      sessionKey: host.sessionKey,
+      runId: "run-only",
+      seq: 1,
+      message: { role: "assistant", content: "run-only body" },
+    });
+    const projection = getChatSessionProjection(host);
+    expect(projection.runs["run-only"]?.message).toMatchObject({ content: "run-only body" });
+    expect(projection.messages).not.toContain(projection.runs["run-only"]?.message);
+    expect(prepareChatHistoryProjectionMessages(host, projection.messages, []).pins).toContain(
+      projection.runs["run-only"]?.message,
+    );
+    expect(host.chatMessages).toEqual(messages.slice(80));
+    expect(host.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "before-81" });
+  },
+);
+
+it("refits growing run-only bodies but skips sequence-only Gateway updates", () => {
+  const { host, messages } = residentHistory(50, "x".repeat(4_000), 350);
+  const receive = (seq: number, message?: Record<string, unknown>) =>
+    handleChatGatewayEvent(host, {
+      state: "delta",
+      sessionKey: host.sessionKey,
+      runId: "growing",
+      seq,
+      ...(message ? { message } : {}),
+    });
+  receive(1, { role: "assistant", content: "initial" });
+  const stableMessages = host.chatMessages;
+  const stablePagination = host.chatHistoryPagination;
+  const initialRun = getChatSessionProjection(host).runs.growing;
+  receive(2);
+  expect(getChatSessionProjection(host).runs.growing).not.toBe(initialRun);
+  expect(host.chatMessages).toBe(stableMessages);
+  expect(host.chatHistoryPagination).toBe(stablePagination);
+
+  const grown = { role: "assistant", content: "y".repeat(1_800_000) };
+  receive(3, grown);
+  expect(host.chatMessages).toEqual(messages.slice(50));
+  expect(getChatSessionProjection(host).runs.growing?.message).toBe(grown);
+  expect(host.chatMessages).not.toContain(grown);
+  expect(
+    1 + [...host.chatMessages, grown].reduce<number>((sum, item) => sum + messageWeight(item), 0),
+  ).toBeLessThanOrEqual(CHAT_RESIDENT_WEIGHT_TARGET);
+  reduceChatSessionProjection(host, { type: "messagePersisted", message: grown });
+  expect(host.chatMessages).toEqual([...messages.slice(50), grown]);
+});
+
+it("releases completed run-only bodies when the explicit pin changes or clears", () => {
+  const { host } = residentHistory(80);
+  const first = { role: "assistant", content: "first completed body" };
+  Object.assign(host, { lastLocalTerminalReconcile: { runId: "first" } });
+  reduceChatSessionProjection(host, {
+    type: "runTerminal",
+    runId: "first",
+    status: "completed",
+    message: first,
+  });
+  expect(getChatSessionProjection(host).runs.first?.message).toBe(first);
+  const messages = host.chatMessages;
+  expect(messages).toHaveLength(320);
+  Object.assign(host, { lastLocalTerminalReconcile: { runId: "second" } });
+  publishChatSessionProjection(host, getChatSessionProjection(host));
+  expect(getChatSessionProjection(host).runs.first?.message).toBeUndefined();
+  expect(host.chatMessages).toBe(messages);
+
+  const second = { role: "assistant", content: "second completed body" };
+  reduceChatSessionProjection(host, {
+    type: "runTerminal",
+    runId: "second",
+    status: "completed",
+    message: second,
+  });
+  expect(getChatSessionProjection(host).runs.second?.message).toBe(second);
+  Object.assign(host, { lastLocalTerminalReconcile: null });
+  publishChatSessionProjection(host, getChatSessionProjection(host));
+  expect(getChatSessionProjection(host).runs.second?.message).toBeUndefined();
+  expect(host.chatMessages).toBe(messages);
+});
+
+it.each(["completed", "aborted"] as const)(
+  "retires run-only streaming custody on %s without changing displayed messages",
+  (status) => {
+    const { host } = residentHistory(80);
+    const message = { role: "assistant", content: "live body" };
+    reduceChatSessionProjection(host, { type: "runDelta", runId: "live", message });
+    expect(getChatSessionProjection(host).runs.live?.message).toBe(message);
+    const messages = host.chatMessages;
+    reduceChatSessionProjection(host, { type: "runTerminal", runId: "live", status });
+    expect(getChatSessionProjection(host).runs.live).toMatchObject({ status });
+    expect(getChatSessionProjection(host).runs.live?.message).toBeUndefined();
+    expect(host.chatMessages).toBe(messages);
+  },
+);
 
 it.each(["sendPending", "runDelta"] as const)(
   "reserves ordinary lifecycle cost when %s publishes into a full resident window",

@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { insertSessionProjectionEntry } from "./session-projection-order.js";
 import {
   hasSessionProjectionAcceptedFinal,
+  readSessionProjectionResidencyMessages,
   reduceSessionProjection,
   type SessionProjectionState,
 } from "./session-projection.js";
@@ -17,6 +18,21 @@ import {
 
 const admit = (state: SessionProjectionState, messages: readonly unknown[] = []) =>
   reduceSessionProjection(state, { type: "residencyChanged", messages });
+
+it("charges run-only bodies once without collapsing retained entry occurrences", () => {
+  const shared = savedReply("shared body", "shared", 1, { runId: "shared" });
+  const live = assistant("live body");
+  const failed = assistant("failed body");
+  let state = delta(projection([shared, shared]), "shared", shared);
+  state = delta(state, "live", live);
+  state = terminal(state, { runId: "failed", status: "error", message: failed });
+  state = delta(state, "duplicate-owner", live);
+  expect(readSessionProjectionResidencyMessages(state)).toEqual([shared, shared, live, failed]);
+  expect(state.messages).toEqual([shared, shared]);
+  const completed = terminal(projection(), { runId: "completed", message: live });
+  expect(readSessionProjectionResidencyMessages(completed)).toEqual([]);
+  expect(readSessionProjectionResidencyMessages(completed, ["completed"])).toEqual([live]);
+});
 
 it.each([false, true])("retains only admitted repeated occurrences (durable: %s)", (durable) => {
   const repeated = durable
@@ -265,6 +281,7 @@ it("pins both inference bodies until authority confirms or contradicts the match
     messages: [prompt, candidate],
   });
   expect(state.runs["run-1"]?.inferredSnapshotTerminal?.entry.message).toBe(original);
+  expect(readSessionProjectionResidencyMessages(state)).toEqual([candidate, original]);
   state = admit(state);
   expect(state.messages).toContain(candidate);
   expect(state.runs["run-1"]?.inferredSnapshotTerminal?.entry.message).toBe(original);

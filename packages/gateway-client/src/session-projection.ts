@@ -33,6 +33,7 @@ import {
 } from "./session-projection-order.js";
 import { retainSessionProjectionResidency } from "./session-projection-residency.js";
 import { retainSessionProjectionRuns } from "./session-projection-run-retention.js";
+export { readSessionProjectionResidencyMessages } from "./session-projection-residency.js";
 export {
   hasSessionProjectionAcceptedFinal,
   readSessionProjectionFinalMessageIdentity,

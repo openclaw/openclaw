@@ -303,6 +303,7 @@ export async function prepareChatHistorySessionRead({
   // Ordinary around reads may visit retained physical transcripts. Continuity
   // can only transfer custody within the logical session currently selected.
   if (requireCurrentSession && requestedSessionId !== entry?.sessionId) {
+    access?.release();
     unavailable("session changed while reading history; reload the conversation");
     return undefined;
   }
