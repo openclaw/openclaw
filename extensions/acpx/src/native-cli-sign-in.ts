@@ -78,7 +78,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * The agent environment policy, applied as for ACP agents: a configured allow list replaces
  * the sign-in names (plus the essential names), and a block list always removes names.
  */
-function signInEnvironment(policy: {
+export function signInEnvironment(policy: {
   allow?: readonly string[];
   block?: readonly string[];
 }): NodeJS.ProcessEnv {

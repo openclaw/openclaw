@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { signInEnvironment } from "./native-cli-sign-in.js";
 
 const SERVER_NAME = "openclaw";
 // agy 1.5.26 first takes HTTP tool servers from session/new in its default mode; older
@@ -33,17 +34,19 @@ export function forgetAntigravityToolsSession(resourceKey: string): boolean {
 }
 
 /** Throws when the launched agy is too old to take HTTP tool servers. */
-async function assertAgySupportsHttpTools(binary = "", logger?: Logger) {
+async function assertAgySupportsHttpTools(binary: string, env: NodeJS.ProcessEnv, logger?: Logger) {
   if (supportedBinaries.has(binary)) {
     return;
   }
+  // Under the agent environment policy, as for the sign-in command.
   const { stdout } = await promisify(execFile)(binary, ["--version"], {
     timeout: 10_000,
+    env,
   }).catch(() => ({ stdout: "" }));
   const [major = 0, minor = 0, patch = 0] =
     /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number) ?? [];
   if (!major) {
-    logger?.warn?.(`acpx-antigravity: could not read the agy version from "${stdout.trim()}"`);
+    logger?.warn?.("acpx-antigravity: could not read the agy version");
   } else if (major * 1e6 + minor * 1e3 + patch < MIN_AGY_VERSION) {
     throw new Error(
       `OpenClaw tools in Antigravity need agy 1.5.26 or newer (found ${major}.${minor}.${patch}). ` +
@@ -69,6 +72,8 @@ export async function prepareAntigravityToolsTurn(params: {
   hostCapabilities: HostCapabilities;
   enabled: boolean;
   includeShell: boolean;
+  /** The agent environment policy (agentProcessEnvAllow/Block). */
+  env?: { allow?: readonly string[]; block?: readonly string[] };
   resourceKey: string;
   command: string[];
   assertActive: () => void;
@@ -80,7 +85,11 @@ export async function prepareAntigravityToolsTurn(params: {
     params.logger?.warn?.("acpx-antigravity: this OpenClaw has no tool loopback; tools are off");
   }
   if (params.enabled && open) {
-    await assertAgySupportsHttpTools(params.command[0], params.logger);
+    await assertAgySupportsHttpTools(
+      params.command[0] ?? "",
+      signInEnvironment(params.env ?? {}),
+      params.logger,
+    );
     params.assertActive();
   }
   const loopback = !params.enabled
@@ -91,7 +100,14 @@ export async function prepareAntigravityToolsTurn(params: {
         // Core refuses a yield's resume run for a runtime without exact tool policy enforcement.
         excludedTools: ["sessions_yield"],
       });
-  params.assertActive();
+  try {
+    params.assertActive();
+  } catch (error) {
+    // The turn ended during the open: it never gets the handle, so revoke the grant here.
+    forgetAntigravityToolsSession(resourceKey);
+    await loopback?.close().catch(() => undefined);
+    throw error;
+  }
   if (!loopback) {
     return {
       mcpServers: [],

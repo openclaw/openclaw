@@ -198,6 +198,27 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledWith(false);
 });
 
+it("gives Antigravity no tool server on a turn core serves no tools", async () => {
+  toolsMock.close.mockReset().mockResolvedValue(undefined);
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  await runInHarnessToolAuthorityForTest(makeInput(), "acpx", async (prepared) =>
+    runAcpHarnessAttempt({
+      input: prepared as AgentHarnessAttemptParamsV2,
+      runtime,
+      agent: "fixture",
+      harnessId: "acp-fixture",
+      label: "Fixture ACP",
+      command: ["fixture"],
+      generationSignal: new AbortController().signal,
+      antigravityTools: { enabled: true, includeShell: false },
+    }),
+  );
+  expect(runtime.ensureSession).toHaveBeenCalledWith(
+    expect.objectContaining({ bridgeSession: expect.objectContaining({ mcpServers: [] }) }),
+  );
+});
+
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
   it("fires agent_end exactly once on success", async () => {
     const agentEnd = installAgentEndHook();

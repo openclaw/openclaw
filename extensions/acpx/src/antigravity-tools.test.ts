@@ -61,6 +61,57 @@ describe("prepareAntigravityToolsTurn", () => {
     forgetAntigravityToolsSession(resourceKey);
   });
 
+  it("checks the agy version without the Gateway's own environment", async () => {
+    const { agy, resourceKey, openToolLoopback } = setup();
+    // Reports an old version when it can see a Gateway-only variable.
+    fs.writeFileSync(agy, `#!/bin/sh\n[ -n "$OCX_GATEWAY_ONLY" ] && echo 1.5.1 || echo 1.5.26\n`);
+    vi.stubEnv("OCX_GATEWAY_ONLY", "1");
+    try {
+      await prepareAntigravityToolsTurn({
+        hostCapabilities: { openToolLoopback } as never,
+        enabled: true,
+        includeShell: false,
+        resourceKey,
+        command: [agy, "acp"],
+        assertActive: () => {},
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(openToolLoopback).toHaveBeenCalled();
+  });
+
+  it("revokes the grant when the turn ends during the open", async () => {
+    const { agy, resourceKey, openToolLoopback } = setup();
+    const close = vi.fn(async () => ({ didSendViaMessagingTool: false }));
+    let live = true;
+    openToolLoopback.mockImplementationOnce(async () => {
+      live = false;
+      return {
+        url: "http://127.0.0.1:4321/mcp",
+        headers: {},
+        bearer: "c".repeat(64),
+        toolNames: [],
+        catalogFingerprint: "catalog-1",
+        close,
+      };
+    });
+    const turn = prepareAntigravityToolsTurn({
+      hostCapabilities: { openToolLoopback } as never,
+      enabled: true,
+      includeShell: false,
+      resourceKey,
+      command: [agy, "acp"],
+      assertActive: () => {
+        if (!live) {
+          throw new Error("turn ended");
+        }
+      },
+    });
+    await expect(turn).rejects.toThrow("turn ended");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("refuses an agy too old for HTTP tool servers", async () => {
     const { openToolLoopback, turn } = setup("1.5.25");
     await expect(turn()).rejects.toThrow("need agy 1.5.26 or newer (found 1.5.25)");

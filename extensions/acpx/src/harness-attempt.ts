@@ -51,7 +51,11 @@ export async function runAcpHarnessAttempt(params: {
   command: string[];
   generationSignal: AbortSignal;
   /** Antigravity only: serve OpenClaw tools as the session's HTTP tool server. */
-  antigravityTools?: { enabled: boolean; includeShell: boolean };
+  antigravityTools?: {
+    enabled: boolean;
+    includeShell: boolean;
+    env?: { allow?: readonly string[]; block?: readonly string[] };
+  };
   logger?: { warn?: (message: string) => void; info?: (message: string) => void };
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
@@ -208,7 +212,10 @@ export async function runAcpHarnessAttempt(params: {
         agentId,
         sessionKey,
         native: true,
-        ...(toolsTurn?.mcpServers.length ? { mcpServers: toolsTurn.mcpServers } : {}),
+        // With the bridge on, a turn core serves no tools gets no tool server at all.
+        ...(params.antigravityTools?.enabled && toolsTurn
+          ? { mcpServers: toolsTurn.mcpServers }
+          : {}),
       },
       cwd: input.cwd ?? input.workspaceDir,
     };

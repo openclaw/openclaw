@@ -348,6 +348,7 @@ export function createAcpAgentHarness(params: {
               antigravityTools: {
                 enabled: config.nativeToolsMcpBridge,
                 includeShell: config.nativeToolsMcpBridgeIncludeShell,
+                env: { allow: config.agentProcessEnvAllow, block: config.agentProcessEnvBlock },
               },
             }
           : {}),
