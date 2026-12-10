@@ -3,6 +3,7 @@
  */
 import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   resolveMergedModelProviderConfig,
   resolveMergedModelProviderEntry,
@@ -31,7 +32,11 @@ import {
   isConfiguredAwsSdkAuthProfileForProvider,
   isStoredCredentialCompatibleWithAuthProvider,
 } from "./auth-profiles/order.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  OAuthCredential,
+} from "./auth-profiles/types.js";
 import { readInlineProviderApiKeyUsage } from "./auth-profiles/usage-state.js";
 import { resolveEnvApiKey, type EnvApiKeyResult } from "./model-auth-env.js";
 import {
@@ -41,6 +46,7 @@ import {
   SECRETREF_ENV_HEADER_MARKER_PREFIX,
 } from "./model-auth-markers.js";
 import {
+  OAUTH_ACCESS_HASH,
   resolveAwsSdkEnvVarName,
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
@@ -55,7 +61,7 @@ export function projectResolvedProfileAuth(params: {
   provider: string;
   store: AuthProfileStore;
   mode: ResolvedProviderAuth["mode"];
-  authFlow?: string;
+  oauth?: OAuthCredential;
   accountId?: string;
 }): ResolvedProviderAuth {
   const credential = params.store.profiles[params.profileId];
@@ -73,7 +79,8 @@ export function projectResolvedProfileAuth(params: {
     profileId: params.profileId,
     source: `profile:${params.profileId}`,
     mode: params.mode,
-    ...(params.authFlow ? { authFlow: params.authFlow } : {}),
+    ...(params.oauth?.access ? { [OAUTH_ACCESS_HASH]: sha256Hex(params.oauth.access) } : {}),
+    ...(params.oauth?.authFlow ? { authFlow: params.oauth.authFlow } : {}),
     ...(params.accountId ? { accountId: params.accountId } : {}),
   };
 }
@@ -502,7 +509,7 @@ export async function resolveProviderEntryApiKeyBinding(params: {
         provider: params.provider,
         store: params.store,
         mode: resolved.profileType ? profileTypeToAuthMode(resolved.profileType) : reference.mode,
-        authFlow: credential.type === "oauth" ? credential.authFlow : undefined,
+        oauth: credential.type === "oauth" ? credential : undefined,
       }),
     };
   } catch (err) {

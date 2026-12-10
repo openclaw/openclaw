@@ -3,8 +3,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { loadPersistedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import * as modelAuth from "../../model-auth.js";
-import { profileId, withRequestFixture } from "./auth-controller.request-auth.test-support.js";
+import {
+  profileId,
+  provider,
+  withRequestFixture,
+} from "./auth-controller.request-auth.test-support.js";
+import { createRetryController } from "./failover-retry-controller.test-support.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -66,6 +72,37 @@ it("waits for a peer run's in-flight OAuth refresh instead of failing the reques
     await expect(peer).resolves.toMatchObject({ apiKey: "synthetic-access-after" });
     await expect(outcome).resolves.toMatchObject({ auth: { apiKey: "synthetic-access-after" } });
     expect(fixture.refresh).toHaveBeenCalledOnce();
+  });
+});
+
+it("attributes a late OAuth rejection to the access token used by the request", async () => {
+  await withRequestFixture(async (fixture) => {
+    const retry = createRetryController({
+      agentDir: fixture.agentDir,
+      runtime: {
+        provider,
+        profileFailureStore: fixture.authStore,
+        getApiKeyInfo: () => fixture.authState.apiKeyInfo,
+      },
+    });
+    const rejectRequest = async () => {
+      retry.observeAttempt({});
+      await retry.maybeMarkAuthProfileFailure({ profileId, reason: "auth" });
+      return loadPersistedAuthProfileStore(fixture.agentDir)?.usageStats?.[profileId]
+        ?.cooldownReason;
+    };
+    await fixture.controller.initializeAuthProfile();
+    await expect(requestAuth(fixture)).resolves.toMatchObject({
+      auth: { apiKey: "synthetic-access-before" },
+    });
+    const { peer, release } = await holdPeerRefresh(fixture);
+    release();
+    await peer;
+    expect(await rejectRequest()).toBeUndefined();
+    await expect(requestAuth(fixture)).resolves.toMatchObject({
+      auth: { apiKey: "synthetic-access-after" },
+    });
+    expect(await rejectRequest()).toBe("auth");
   });
 });
 

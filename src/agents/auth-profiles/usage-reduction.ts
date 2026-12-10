@@ -1,8 +1,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { hasUsableOAuthCredential } from "./credential-state.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -139,6 +141,7 @@ export function reconcileWhamBlock(
 
 export type AuthProfileFailureReduction = {
   expectedProfile: AuthProfileCredential;
+  rejectedOAuthAccessHash?: string;
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
@@ -165,6 +168,15 @@ export function reduceAuthProfileFailure(
     return undefined;
   }
   const { expectedProfile, reason, modelId, retryAfterMs, whamResult } = input;
+  if (
+    reason === "auth" &&
+    input.rejectedOAuthAccessHash &&
+    profile.type === "oauth" &&
+    hasUsableOAuthCredential(profile, { now, refreshMarginMs: 0 }) &&
+    sha256Hex(profile.access) !== input.rejectedOAuthAccessHash
+  ) {
+    return undefined;
+  }
   const currentWhamResult =
     whamResult &&
     input.probeEligible &&
