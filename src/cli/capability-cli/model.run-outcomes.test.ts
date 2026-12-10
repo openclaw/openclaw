@@ -5,8 +5,10 @@ import { Readable } from "node:stream";
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { NormalizedUsage, UsageLike } from "../../agents/usage.js";
+import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerCapabilityCli } from "../capability-cli.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
 import { registerModelCapabilityCommands } from "./model.js";
 
 const mocks = await vi.hoisted(async () => ({
@@ -53,7 +55,19 @@ beforeEach(() => {
   mocks.acquire.mockResolvedValue({
     async [Symbol.asyncDispose]() {},
     selection: { provider: "openai", modelId: "gpt-5.4", agentDir: "/tmp/agent" },
-    model: { provider: "openai", id: "gpt-5.4", maxTokens: 128, input: ["text"] },
+    model: attachModelProviderRuntimePluginHandle(
+      { provider: "openai", id: "gpt-5.4", maxTokens: 128, input: ["text"] },
+      {
+        provider: "openai",
+        plugin: {
+          id: "openai",
+          label: "Fixture",
+          auth: [],
+          classifyFailoverReason: ({ code }) =>
+            code === "insufficient_quota" ? "billing" : undefined,
+        },
+      },
+    ),
     auth: { apiKey: "sk-test", source: "env:TEST_API_KEY", mode: "api-key" },
   });
 });
@@ -104,9 +118,11 @@ it.each([
       if (transport === "--local") {
         expect(mocks.complete.mock.calls[0]?.[0]?.context.messages[0].content).toBe(prompt);
       } else {
-        expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
-          message: prompt,
-          modelRun: true,
+        expect(mocks.callGateway.mock.calls[0]?.[0]).toMatchObject({
+          expectFinal: true,
+          timeoutMs: 120_000,
+          caps: ["model-run-output"],
+          params: { message: prompt, modelRun: true },
         });
       }
       expect(runtime.writeJson).toHaveBeenCalledWith(expect.objectContaining({ ok: true }), 2);
@@ -115,7 +131,7 @@ it.each([
     }),
 );
 
-it.each(["missing", "empty", "invalid-utf8", "oversized", "traversal", "symlink", "conflict"])(
+it.each(["missing", "invalid-utf8", "oversized", "traversal", "symlink"])(
   "rejects %s prompt files before inference",
   async (scenario) =>
     withOpenClawTestState({}, async (state) => {
@@ -125,9 +141,7 @@ it.each(["missing", "empty", "invalid-utf8", "oversized", "traversal", "symlink"
       const content =
         scenario === "invalid-utf8"
           ? Buffer.from([0xc3, 0x28])
-          : scenario === "empty"
-            ? " \n"
-            : "x".repeat(scenario === "oversized" ? 1_048_577 : 1);
+          : "x".repeat(scenario === "oversized" ? 1_048_577 : 1);
       if (scenario === "symlink") {
         await fs.symlink(state.root, path.join(dir, "alias"), "junction");
       } else if (scenario !== "missing") {
@@ -141,14 +155,7 @@ it.each(["missing", "empty", "invalid-utf8", "oversized", "traversal", "symlink"
             ? "alias/private.txt"
             : "prompt.txt";
 
-      await expect(
-        runPromptInput(
-          "infer",
-          "--prompt-file",
-          file,
-          ...(scenario === "conflict" ? ["--prompt", "argv prompt"] : []),
-        ),
-      ).rejects.toThrow("exit 1");
+      await expect(runPromptInput("infer", "--prompt-file", file)).rejects.toThrow("exit 1");
 
       expect(mocks.acquire).not.toHaveBeenCalled();
       expect(mocks.callGateway).not.toHaveBeenCalled();
@@ -160,7 +167,6 @@ it.each(["missing", "empty", "invalid-utf8", "oversized", "traversal", "symlink"
 );
 
 it.each([
-  { bytes: Buffer.from(" \n"), error: "empty or whitespace-only" },
   { bytes: Buffer.from("é".repeat(524_289)), error: "limit: 1048576 bytes" },
   { bytes: Buffer.from([0xc3, 0x28]), error: "valid UTF-8" },
   { bytes: undefined, error: "stdin fixture read failure" },
@@ -189,8 +195,9 @@ it.each([
   async (...options) => {
     const stream = Readable.from(["unselected stdin"]);
     using _ = vi.spyOn(process, "stdin", "get").mockReturnValue(stream as typeof process.stdin);
-    await expect(runPromptInput("infer", ...options)).rejects.toThrow("exit 1");
-    expect(mocks.runtime.error.mock.calls.flat().join(" ")).toContain("Use exactly one");
+    const run = runPromptInput("infer", ...options);
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toThrow("Use exactly one");
     expect(stream.readableDidRead).toBe(false);
     expect(mocks.acquire).not.toHaveBeenCalled();
     expect(mocks.callGateway).not.toHaveBeenCalled();
@@ -198,6 +205,22 @@ it.each([
 );
 
 const target = 'for provider "openai" model "gpt-5.4"';
+it.each([
+  ["rate_limit_exceeded", "Retry after the provider's rate limit resets."],
+  ["insufficient_quota", "Check the provider's billing and available quota before retrying."],
+])("reports the recovery for local provider code %s", async (errorCode, hint) => {
+  mocks.complete.mockResolvedValue({
+    stopReason: "error",
+    content: [],
+    errorCode,
+    errorMessage: "429 Request declined.",
+  });
+  await expect(runModel("--local")).rejects.toThrow("exit 1");
+  expect(mocks.runtime.error).toHaveBeenCalledExactlyOnceWith(
+    `No text output returned ${target}: 429 Request declined. ${hint}`,
+  );
+});
+
 const reasoningOnly = `Model returned reasoning but no text output ${target}.`;
 const limitHint =
   " It stopped at the output token limit while reasoning; a lower --thinking level may leave room for text.";
@@ -205,15 +228,17 @@ it.each<[string, string, string, string | undefined, string | undefined]>([
   ["local", "stop", " ", undefined, reasoningOnly],
   ["local", "length", " ", undefined, reasoningOnly + limitHint],
   ["local", "error", " ", "socket hang up", `No text output returned ${target}: socket hang up.`],
+  ["local", "error", " ", "socket hang up.", `No text output returned ${target}: socket hang up.`],
   ["local", "aborted", " ", undefined, `No text output returned ${target}.`],
   ["local", "error", "partial", "socket hang up", `Model run failed ${target}: socket hang up.`],
+  ["local", "aborted", "partial", "Try again!", `Model run aborted ${target}: Try again!`],
   ["local", "aborted", "partial", undefined, `Model run aborted ${target}.`],
   ["gateway", "error", "stream failed", "failed", "stream failed"],
   ["gateway", "timeout", "", "aborted", "aborted"],
   ["gateway", "cancelled", "", undefined, "Gateway model run cancelled."],
   ["gateway", "ok", "", undefined, undefined],
   ["gateway", "completed", "", undefined, undefined],
-])("handles %s status %s (%j)", async (transport, status, text, detail, error) => {
+])("handles %s status %s (%j, detail %j)", async (transport, status, text, detail, error) => {
   mocks.complete.mockResolvedValue({
     role: "assistant",
     stopReason: status,

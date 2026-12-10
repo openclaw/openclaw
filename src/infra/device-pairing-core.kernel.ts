@@ -1,4 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {
+  GATEWAY_CLIENT_IDS,
+  normalizeGatewayClientName,
+} from "../../packages/gateway-protocol/src/client-info.js";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -14,11 +18,10 @@ import {
   type NodePairingGeneration,
 } from "./device-pairing-identity.js";
 import { requestDevicePairingMutationAdmission } from "./device-pairing-mutation.worker.js";
+import { mergeDevicePairingRoles, normalizeDevicePairingRole } from "./device-pairing-roles.js";
 import {
   loadDevicePairingStateForMutation,
-  mergeDevicePairingRoles,
   mergeDevicePairingScopes,
-  normalizeDevicePairingRole,
   preserveDeviceRoleScopes,
   resolvePairingRequestExpiry,
   resolveRequestedDeviceRoles,
@@ -234,12 +237,25 @@ export function removePairedDeviceInWorker(
   return { deviceId: normalized };
 }
 
+// Browser profiles and desktop installs each keep their own device keypair,
+// even when they report the same client metadata.
+const PERSISTENT_IDENTITY_CLIENT_IDS = new Set<string>([
+  GATEWAY_CLIENT_IDS.CONTROL_UI,
+  GATEWAY_CLIENT_IDS.WEBCHAT_UI,
+  GATEWAY_CLIENT_IDS.BROWSER_COPILOT,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.LINUX_APP,
+]);
+
 // Silent pairings from the same client software on the same host mint a fresh
 // deviceId whenever their state dir (and thus keypair) is ephemeral. The cluster
 // key groups those records so a replacement pairing can retire its predecessors.
 function silentPairingClusterKey(
   device: Pick<PairedDevice, "clientId" | "clientMode" | "displayName">,
 ): string | null {
+  if (PERSISTENT_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")) {
+    return null;
+  }
   const clientId = device.clientId?.trim().toLowerCase() ?? "";
   const clientMode = device.clientMode?.trim().toLowerCase() ?? "";
   const displayName = device.displayName?.trim().toLowerCase() ?? "";
@@ -259,9 +275,9 @@ const PRUNE_RECENT_APPROVAL_GRACE_MS = 60_000;
  * pairing of the same client cluster. Only records whose latest approval was
  * same-host local ("silent") are eligible, as anchor and as victim: local
  * clients re-pair silently by construction and share the gateway host, so the
- * metadata cluster key cannot match a different machine. Currently connected
- * devices are skipped so concurrent sessions with distinct state dirs keep
- * their tokens while live.
+ * metadata cluster key cannot match a different machine.
+ * Currently connected devices are skipped so concurrent sessions with distinct
+ * state dirs keep their tokens while live.
  */
 export function pruneSupersededSilentPairedDevicesInWorker(params: {
   deviceId: string;

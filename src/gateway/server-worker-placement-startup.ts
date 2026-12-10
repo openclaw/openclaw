@@ -43,6 +43,7 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
+import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
   type NodeWorkerBundleRetention,
@@ -59,6 +60,9 @@ import type {
 } from "./worker-environments/placement-record.js";
 import { createPlacementSessionRetirement } from "./worker-environments/placement-session-retirement.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
+import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
+import { createRepositoryPublicationPreparation } from "./worker-environments/repository-publication-preparation.js";
+import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
@@ -77,6 +81,7 @@ type WorkerPlacementSidecar = { stop: () => Promise<void> };
 export type GatewayWorkerPlacementRuntimeParams = {
   githubPublicationRuntime?: ReturnType<typeof createGitHubPublicationRuntime>;
   scheduler: GatewayScheduler;
+  hasDesktopSession?: (environmentId: string, ownerEpoch: number) => boolean;
   placements: WorkerSessionPlacementStore;
   initialPlacements: readonly WorkerSessionPlacementRecord[];
   getCommittedRuntimeConfig: () => OpenClawConfig;
@@ -94,6 +99,7 @@ export type GatewayWorkerPlacementRuntimeParams = {
 export function createGatewayGitHubPublicationRuntime(params: {
   placements: WorkerSessionPlacementStore;
   environments?: Pick<WorkerEnvironmentService, "get" | "startTunnel" | "ensureRetainedRunning">;
+  prepareRepositoryIntegration?: import("./repository-publication-integration.js").PrepareRepositoryPublicationIntegration;
   getCommittedRuntimeConfig: () => OpenClawConfig;
   warn: (message: string) => void;
 }) {
@@ -114,6 +120,8 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     stopped || params.environments.isStopping() || getGatewayRestartDrainSignal().aborted;
   const isReconciliationPaused = () => isStopping() || isGatewayWorkAdmissionClosed();
   let scheduleDiskSpaceSweep: (() => void) | undefined;
+  let startupReconnects: Set<string> | undefined = new Set();
+  let recoverOnReconnect: ((nodeId: string) => void) | undefined;
   const runtimeRefresh = createWorkerRuntimeRefreshWaiter({
     environments: params.environments,
     isStopping: () => stopped,
@@ -151,6 +159,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     placements: params.placements,
     environments: params.environments,
     runnerAvailability,
+    hasCurrentRunner: (deviceId) => nodeWorkerSupervisorTransport?.hasCurrentRunner(deviceId),
     warn: params.warn,
   });
   const reclaimBarriers = createGatewayWorkerPlacementReclaimBarriers({
@@ -235,7 +244,20 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
             return activate(assertCurrent);
           },
         }),
-      onActivated: ({ sessionId }, placement) => {
+      onActivated: (request, placement) => {
+        const { sessionId } = request;
+        runInDetachedAsyncContext(() => {
+          void refreshRepositoryRefs({
+            identity: request,
+            placements: params.placements,
+            environments: params.environments,
+            resolveWorkspace,
+          }).catch(() => {
+            params.warn(
+              "Background repository main refresh was unavailable; session startup continues and publication will refresh its base.",
+            );
+          });
+        });
         const environment = params.environments.get(placement.environmentId);
         if (
           environment?.state === "attached" &&
@@ -318,6 +340,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     })(...args);
   };
   const placementIdleSweep = createWorkerPlacementIdleSweep({
+    hasDesktopSession: params.hasDesktopSession,
     placements: params.placements,
     environments: params.environments,
     dispatch: dispatchService,
@@ -387,7 +410,8 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     });
     const scope = scheduler.scope();
     const optionalWorkSignal = AbortSignal.any([scope.signal, getGatewayRestartDrainSignal()]);
-    const operations = new Map<"reconcile" | "disk-space" | "auto-suspend", Promise<void>>();
+    type Operation = "reconcile" | "disk-space" | "auto-suspend" | `reconnect:${string}`;
+    const operations = new Map<Operation, Promise<void>>();
     let reconcileIncludesActive = false;
     let reconciliationPhase: string | undefined;
     const reconcilePhase = (name: string, run: () => Promise<void>) => {
@@ -412,7 +436,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     const uninstallSessionMaintenancePreservation =
       sessionRetirement.installMaintenancePreservation(params.placements);
     const trackOperation = (
-      key: "reconcile" | "disk-space" | "auto-suspend",
+      key: Operation,
       current: Promise<void>,
       failureMessage?: string,
     ): Promise<void> => {
@@ -429,6 +453,56 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
         clearCurrent();
       });
       return current;
+    };
+    const reconnectedNodes = new Set<string>();
+    const recoverNodeResults = (nodeId: string) => {
+      const key: Operation = `reconnect:${nodeId}`;
+      if (isReconciliationPaused() || operations.has(key) || !reconnectedNodes.delete(nodeId)) {
+        return;
+      }
+      const next = () => recoverNodeResults(nodeId);
+      void trackOperation(
+        key,
+        runWithSpawnBroker(spawnBroker, async () => {
+          if (!nodeWorkerSupervisorTransport?.hasCurrentRunner(nodeId)) {
+            return;
+          }
+          const pending = await params.placements.listPendingWorkspaceResultsAsync();
+          for (const result of pending) {
+            if (isReconciliationPaused()) {
+              return;
+            }
+            const environment = params.environments.get(result.environmentId);
+            if (
+              (result.recoveryRequestedAtMs !== null ||
+                result.gatewayInstanceId !== params.placements.workspaceResultInstanceId()) &&
+              environment?.ownerEpoch === result.ownerEpoch &&
+              environment.attachedSessionIds.includes(result.sessionId) &&
+              getNodeBundleTunnelDeviceId(environment) === nodeId
+            ) {
+              await dispatchService.reconcileActive(result.environmentId);
+              // The waiting chat can change the session writer before or after file acceptance.
+              // Retry once from the durable receipt; persistent failures keep the periodic fallback.
+              if (
+                !isReconciliationPaused() &&
+                nodeWorkerSupervisorTransport?.hasCurrentRunner(nodeId)
+              ) {
+                const retained = await findPendingWorkerWorkspaceResult(params.placements, result);
+                if (
+                  retained?.environmentId === result.environmentId &&
+                  retained.ownerEpoch === result.ownerEpoch &&
+                  retained.placementGeneration === result.placementGeneration &&
+                  retained.gatewayInstanceId === result.gatewayInstanceId &&
+                  !isReconciliationPaused()
+                ) {
+                  await dispatchService.reconcileActive(result.environmentId);
+                }
+              }
+            }
+          }
+        }),
+        "Worker reconnect recovery failed; periodic reconciliation will retry",
+      ).then(next, next);
     };
     const reconcileActivePlacements = (includeActive = true): Promise<void> => {
       if (isReconciliationPaused()) {
@@ -618,11 +692,25 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       if (hooks.isClosePreludeStarted()) {
         return await stopBeforeReady();
       }
+      recoverOnReconnect = (nodeId) => {
+        reconnectedNodes.add(nodeId);
+        recoverNodeResults(nodeId);
+      };
+      for (const nodeId of startupReconnects ?? []) {
+        recoverOnReconnect(nodeId);
+      }
       void trackOperation(
         "reconcile",
         // Provider and Git/network recovery cannot hold Gateway readiness. Session
         // admission still serializes recovery, and shutdown drains the entire chain.
         reconcilePhase("startup.active", () => dispatchService.reconcile("startup"))
+          .finally(() => {
+            // Reconnect can precede the interrupted claim's handoff to startup recovery.
+            for (const nodeId of startupReconnects ?? []) {
+              recoverOnReconnect?.(nodeId);
+            }
+            startupReconnects = undefined;
+          })
           .then(() =>
             reconcilePhase("reconcile.session-retirement", () =>
               sessionRetirement.reconcile(optionalWorkSignal),
@@ -663,11 +751,24 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       markChanged(nodeId: string) {
         runnerAvailability.markChanged();
         metadata?.runnerChanged(nodeId);
+        if (!isReconciliationPaused() && nodeWorkerSupervisorTransport?.hasCurrentRunner(nodeId)) {
+          startupReconnects?.add(nodeId);
+          runInDetachedAsyncContext(() => recoverOnReconnect?.(nodeId));
+        }
         scheduleDiskSpaceSweep?.();
       },
     },
     placements: params.placements,
     githubPublication,
+    prepareRepositoryPublication: createRepositoryPublicationPreparation({
+      placements: params.placements,
+      environments: params.environments,
+      getConfig: getRuntimeConfig,
+      ensurePlacement: (request) => dispatchService.ensurePlacement(request),
+      resolveDevicePlacementRequirement,
+      waitForNode: runtimeRefresh.wait,
+      reconcileActive: (id) => dispatchService.reconcileActive(id),
+    }),
     repositoryWorkspaceMutationService: createRepositoryWorkspaceMutationService({
       placements: params.placements,
       environments: params.environments,

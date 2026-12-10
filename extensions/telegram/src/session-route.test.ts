@@ -170,13 +170,17 @@ describe("telegram session route", () => {
     },
   );
 
-  it.each(["direct-topic", "topic"])("keeps %s group routes distinct", async (scope) => {
-    const target = `-100:${scope}:99`;
+  it.each([
+    ["direct-topic:99", "telegram:-100:direct-topic:99", 99],
+    ["topic:99", "telegram:-100:topic:99", 99],
+    ["topic:1", "telegram:-100", 1],
+  ] as const)("routes group %s to its delivery target", async (scope, to, threadId) => {
+    const target = `-100:${scope}`;
     expect(await resolveRoute(target)).toMatchObject({
       sessionKey: `agent:main:telegram:group:${target}`,
       from: `telegram:group:${target}`,
-      to: `telegram:${target}`,
-      threadId: 99,
+      to,
+      threadId,
     });
   });
 
@@ -403,13 +407,17 @@ describe("telegramPlugin reply threading", () => {
     ["-100123:topic:77", "telegram:-100123:direct-topic:77", false],
     ["-100123:topic:77", "telegram:-100123:topic:78", false],
     ["-100456", "telegram:-100123", false],
+    // DM topic: the current channel is the bare chat and the topic rides in currentThreadTs.
+    ["1234:topic:77", "telegram:1234", true, "77"],
+    ["1234:topic:78", "telegram:1234", false, "77"],
+    ["1234", "telegram:1234", true, "77"],
   ] as const)(
-    "matches canonical target %s against current channel %s: %s",
-    (target, currentChannelId, expected) => {
+    "matches canonical target %s against current channel %s: %s (thread %s)",
+    (target, currentChannelId, expected, currentThreadTs?: string) => {
       expect(
         telegramPlugin.threading?.matchesToolContextTarget?.({
           target,
-          toolContext: { currentChannelId },
+          toolContext: { currentChannelId, currentThreadTs },
         }),
       ).toBe(expected);
     },
@@ -427,6 +435,19 @@ describe("telegramPlugin reply threading", () => {
         telegramPlugin.threading?.resolveAutoThreadId?.({ cfg, to, toolContext }),
       ),
     ).toEqual(["77", undefined]);
+    // Implicit reply targets must be native positive-integer ids; internal ids
+    // (e.g. cron turn UUIDs) project an explicit undefined that suppresses the
+    // shared generic message-id fallback without consuming the first-reply slot.
+    expect(Object.hasOwn(toolContext ?? {}, "currentMessageId")).toBe(true);
+    expect(toolContext?.currentMessageId).toBeUndefined();
+    for (const currentMessageId of ["3f2b8c1e-9d4a-4f6b-8e2d-cronturn", "0", "-1", "", "456"]) {
+      const projected = telegramPlugin.threading?.buildToolContext?.({
+        cfg,
+        accountId: "default",
+        context: { To: "telegram:-1001:topic:77", CurrentMessageId: currentMessageId },
+      });
+      expect(projected?.currentMessageId).toBe(currentMessageId === "456" ? "456" : undefined);
+    }
   });
 
   it.each([
@@ -446,8 +467,83 @@ describe("telegramPlugin reply threading", () => {
   );
 });
 
-describe("Telegram private-topic ACP bindings", () => {
+describe("Telegram conversation bindings", () => {
   const fixture = useTelegramThreadBindingsFixture();
+  it("keeps the admitted chat and topic owners after a Telegram binding moves", async () => {
+    const cfg = config(
+      {
+        accounts: defaultAccounts,
+        groups: {
+          "-100123": { topics: { "42": { agentId: "beta" } } },
+          "-100500": { topics: { "*": { agentId: "alpha" }, "1": { agentId: "beta" } } },
+        },
+      },
+      {
+        agents: { entries: { alpha: {}, beta: {} } },
+        bindings: [
+          { agentId: "beta", match: { channel: "telegram", accountId: "default" } },
+          {
+            agentId: "alpha",
+            match: {
+              channel: "telegram",
+              accountId: "default",
+              peer: { kind: "group", id: "-100123" },
+            },
+          },
+        ],
+      },
+    );
+    const manager = await fixture.createManager({ cfg, accountId: "default", persist: false });
+    const scoped = {
+      channel: "telegram",
+      accountId: "default",
+      conversationId: "-100123:topic:77",
+    };
+    await getSessionBindingService().bind({
+      conversation: scoped,
+      placement: "current",
+      targetSessionKey: "agent:beta:bound",
+      targetKind: "session",
+    });
+    await getSessionBindingService().bind({
+      conversation: { ...scoped, conversationId: "-100123:topic:88" },
+      placement: "current",
+      targetSessionKey: "agent:beta:bound",
+      targetKind: "session",
+      metadata: { pluginBindingOwner: "plugin", pluginId: "fixture", pluginRoot: "/fixture" },
+    });
+    const capture = (claimActive: boolean) =>
+      messaging.captureBoundConversationPermissions!({
+        cfg,
+        accountId: "default",
+        agentId: "alpha",
+        hasActivePluginClaimOwner: () => claimActive,
+      });
+    const original = await capture(true);
+    await manager.unbindConversation({ conversationId: scoped.conversationId });
+    const current = await capture(false);
+    const mayPost = (
+      permissions: Record<string, boolean>,
+      to: string,
+      params: Record<string, unknown> = {},
+    ) =>
+      messaging.prepareOutboundConversationPermissionKeys!({ to, params })
+        .map((key) => permissions[key])
+        .find((decision) => decision !== undefined) === true;
+    expect(mayPost(original, "-100123")).toBe(true);
+    expect(mayPost(original, "-100123:topic:5")).toBe(true);
+    const native = { threadId: "5", messageThreadId: 42 };
+    expect(mayPost(original, "-100123:topic:5", native)).toBe(false);
+    expect(native.threadId).toBe("42");
+    expect(mayPost(original, "-100123:topic:77")).toBe(false);
+    expect(mayPost(current, "-100123:topic:77")).toBe(true);
+    expect(mayPost(original, "-100123:topic:88")).toBe(false);
+    expect(mayPost(current, "-100123:topic:88")).toBe(true);
+    expect(mayPost(current, "-100456")).toBe(false);
+    expect(mayPost(current, "-100500:topic:5")).toBe(true);
+    expect(mayPost(current, "-100500")).toBe(false);
+    expect(mayPost(current, "-100500:topic:1")).toBe(false);
+  });
   it.each([false, true])(
     "keeps the bound ACP target for private-topic inspection=%s",
     async (inspect) => {

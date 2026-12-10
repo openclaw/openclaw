@@ -14,6 +14,7 @@ export const STATEMENT_TYPES = [
   "RootReset",
   "NodeInviteCap",
   "NodeRedemption",
+  "ClawUnlink",
 ] as const;
 
 /** One of {@link STATEMENT_TYPES}. */
@@ -109,6 +110,8 @@ export const MEMBERSHIP_OPS = [
   "set_role",
   "revoke_device",
   "add_owner_device",
+  "add_member_device",
+  "set_member_recovery_kit",
   "deny_invite",
   "add_node",
   "remove_node",
@@ -125,6 +128,14 @@ export type MembershipTarget =
       peer_keys: IrohEndpointKey[];
       invite_id: string | null;
     }
+  | {
+      op: "add_member_device";
+      account_id: string;
+      peer_key: IrohEndpointKey;
+      device_pub: Ed25519PublicKey;
+      label: string;
+    }
+  | { op: "set_member_recovery_kit"; account_id: string; device_pub: Ed25519PublicKey | null }
   | { op: "add_node"; peer_key: IrohEndpointKey; label: string; invite_id: string }
   | { op: "remove_node"; peer_key: IrohEndpointKey }
   | { op: "remove"; account_id: string }
@@ -221,6 +232,7 @@ export type MembershipSnapshotBody = {
 
 /** An invitee's request to redeem an invite; signed by the invitee's new device key D_I. */
 export type InviteRedemptionBody = {
+  label: string;
   claw_id: string;
   invite_id: string;
   account_id: string;
@@ -243,6 +255,16 @@ export type RootResetBody = {
   /** The new binding's binding_seq: higher than the binding the reset replaces. */
   binding_seq: number;
   issued_at: UnixSeconds;
+};
+
+/**
+ * Unlinking a claw (OCF-281): the claw's own Gateway, with the K_gw of the current binding, ends
+ * the claw's link to OpenClaw ID. Discovery retires the hostname for good and deletes the claw.
+ * `binding_seq` names the binding it ends, so the statement is refused for any other binding.
+ */
+export type ClawUnlinkBody = {
+  claw_id: string;
+  binding_seq: number;
 };
 
 /** A single-use node invitation, registered directly with its proof key. */
@@ -293,6 +315,7 @@ export type StatementBodies = {
   RootReset: RootResetBody;
   NodeInviteCap: NodeInviteCapBody;
   NodeRedemption: NodeRedemptionBody;
+  ClawUnlink: ClawUnlinkBody;
 };
 
 /**

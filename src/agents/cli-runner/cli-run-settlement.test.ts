@@ -13,6 +13,14 @@ import {
 } from "../agent-bundle-mcp-manager.test-support.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "../agent-bundle-mcp-runtime-shared.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isCliBindingFlushed, runCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "../cli-session.js";
@@ -278,6 +286,19 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 
+it("hands a tool's sign-in button to the CLI run result for the reply", () => {
+  const latestMcpConnectAction = {
+    serverName: "linear",
+    authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+  };
+  const result = testRunResult({
+    context: replyContext("result-required"),
+    output: { text: "Tap Connect to sign in.", latestMcpConnectAction },
+  });
+
+  expect(result.latestMcpConnectAction).toEqual(latestMcpConnectAction);
+});
+
 it.each([
   ["blocked", "s1", "previous-native-session"],
   ["no-native-id", "s1", "previous-native-session"],
@@ -537,6 +558,97 @@ it("preserves completed result boundaries for independent final delivery", async
       assistantMessageIndex,
     });
   }
+});
+
+it.each([
+  {
+    name: "a later NO_REPLY result keeps the completed answers",
+    output: {
+      text: "First answer.\nSecond answer.\nNO_REPLY",
+      textParts: ["First answer.", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 1],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 1],
+    ],
+  },
+  {
+    name: "kept answers drop their own silent markers and keep their block index",
+    output: {
+      text: "NO_REPLY\nFirst answer.\nNO_REPLY\nSecond answer.\nNO_REPLY",
+      textParts: ["NO_REPLY\nFirst answer.", "NO_REPLY", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 2],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 2],
+    ],
+  },
+  {
+    name: "a required turn's progress send does not replace the kept answer",
+    expectation: "required" as const,
+    output: {
+      text: "Build green.\nNO_REPLY",
+      textParts: ["Build green.", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSourceReplyPayloads: [{ text: "Build started.", sourceReplyFinal: false }],
+    },
+    delivered: [["Build green.", 0]],
+  },
+  {
+    name: "narration in the NO_REPLY result stays silent",
+    output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
+    delivered: [],
+  },
+])("$name", async ({ expectation, output, delivered }) => {
+  const result = testRunResult({ context: replyContext(expectation), output });
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(
+    (result.payloads ?? []).map((payload) => [
+      payload.text,
+      getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+    ]),
+  ).toEqual(delivered);
+  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+});
+
+it.each([
+  ["a silent held result", ["NO_REPLY"], "NO_REPLY"],
+  ["an empty held result", ["NO_REPLY"], ""],
+  ["a held result without a final message", [], ""],
+])("keeps only the answer when narration ends in %s", (_name, finalMessage, heldResult) => {
+  const held = { type: "result", subtype: "success", openclaw_interim_result: true };
+  const message = (text: string, ...blocks: unknown[]) => [
+    claudeMessageStart(),
+    claudeTextDelta(text),
+    ...blocks,
+    claudeMessageStop(),
+  ];
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      ...message("Answer."),
+      { ...held, result: "Answer." },
+      ...message(
+        "Checking now.",
+        claudeBlockStart({ type: "tool_use", id: "t1", name: "Read" }, 1),
+      ),
+      ...finalMessage.flatMap((text) => message(text)),
+      { ...held, result: heldResult },
+      ...message("NO_REPLY"),
+      { type: "result", subtype: "success", result: "NO_REPLY" },
+      "",
+    ),
+  );
+  parser.finish();
+  const result = testRunResult({ context: replyContext(), output: parser.getOutput()! });
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["Answer."]);
 });
 
 it.each([false, true])("joins preparation cleanup with revoked authority %s", async (revoked) => {

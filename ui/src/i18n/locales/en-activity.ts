@@ -5,12 +5,11 @@ import { en } from "./en.ts";
 // diagnostic inspector does not tax every Control UI startup.
 const enActivity = {
   activity: {
-    images: {
-      failed: "Couldn’t load images. Try again.",
-      older: "Older images",
-      incomplete: "Images too large to preview here",
-    },
     pulse: {
+      title: "Sessions by last activity",
+      lastYear: "Last 12 months",
+      empty: "No recorded activity in this period.",
+      descriptionEmpty: "{window}: no recorded activity.",
       sessionsOne: "session",
       sessions: "sessions",
       started: "started",
@@ -19,8 +18,8 @@ const enActivity = {
       running: "running now",
       bucketOne: "{period} · {count} session",
       bucket: "{period} · {count} sessions",
-      descriptionOne: "{window}: {count} session; busiest {period}",
-      description: "{window}: {count} sessions; busiest {period}",
+      descriptionOne: "{window}: {count} session by last activity; most sessions at {period}",
+      description: "{window}: {count} sessions by last activity; most sessions at {period}",
     },
     git: {
       pullRequest: "{repository} pull request #{number}: {title} ({state})",
@@ -31,53 +30,22 @@ const enActivity = {
       merged: "Merged",
       closed: "Closed",
     },
-    title: "Activity",
-    visibleCount: "{visible} of {total}",
-    search: "Search",
-    searchPlaceholder: "Filter by activity, summary, reply, or session",
-    filters: "Filters",
-    toolFilter: "Tool",
-    allTools: "All tools",
-    statusFilters: "Status filters",
-    autoFollow: "Auto-follow",
-    expandAll: "Expand all",
-    collapseAll: "Collapse all",
-    clear: "Clear",
-    empty: "No activity yet.",
-    emptyDescription: "Activity appears here while this view is open.",
-    emptyFiltered: "No activity matches these filters.",
-    argumentHiddenOne: "1 argument hidden",
-    argumentsHidden: "{count} arguments hidden",
-    streamLabel: "Agent activity entries",
-    toolCallId: "Tool call",
-    runId: "Run",
-    session: "Session",
-    outputTruncated: "Preview truncated.",
-    noOutputPreview: "No output preview.",
     currentWork: {
       title: "Active sessions",
       loading: "Loading active sessions…",
       empty: "No active sessions.",
-      disconnected: "Reconnect to load active sessions.",
+      disconnected: "OpenClaw needs a Gateway connection to check for active sessions.",
       loadFailed: "Couldn’t load active sessions. Try again.",
       queued: "Queued",
       limit: "Showing {count} of {total} active sessions.",
     },
-    answerCandidate: {
-      title: "Answer candidate",
-      itemId: "Item",
-      candidate: "Candidate answer",
-      superseded: "Superseded answer",
-      selected: "Selected answer",
-    },
     status: {
       running: "Running",
       done: "Done",
-      error: "Error",
     },
     runInspector: {
       activityView: "Activity view",
-      liveMode: "Live activity",
+      liveMode: "Current work",
       mode: "Run inspector",
       intro:
         "Durable Gateway-backed identity evidence for one run. Reloading this page queries the Gateway again.",
@@ -108,12 +76,11 @@ const enActivity = {
         },
         unknown: {
           label: "Unknown",
-          description:
-            "Expected evidence is missing, corrupt, expired unexpectedly, or unreadable.",
+          description: "OpenClaw doesn’t have enough verified evidence to classify this result.",
         },
         unsupported: {
           label: "Unsupported",
-          description: "This path has no Phase 0 identity evidence contract.",
+          description: "OpenClaw can’t assess identity coverage for this result.",
         },
       },
       facts: {
@@ -185,7 +152,7 @@ const enActivity = {
           "This records whose authority the operation selected. It does not prove that the person requested or approved it, or that the operation was authorized.",
         boundaryLabel: "Decision boundary",
         ownerNote:
-          "The Gateway exposes explanations only from a verified owning call path. Receipt-controlled explanations and next steps are hidden; the Control UI does not infer trust from receipt metadata.",
+          "The Gateway exposes explanations only from a verified owning call path. Receipt-controlled explanations and next steps are hidden; OpenClaw does not infer trust from receipt metadata.",
         evidenceHeading: "Evidence limits",
         contextFieldsLabel: "Context fields used",
         noContextFields: "No context fields were recorded as used.",
@@ -193,14 +160,14 @@ const enActivity = {
         grantCountLabel: "Grant references used",
         notFoundTitle: "Receipt not found on this page",
         notFoundDescription:
-          "The selected receipt is not present in this retained page. Return to the first page or use a current receipt link.",
+          "This page doesn’t show the selected receipt. Select Decision receipts to return to the first page, or open a current receipt link.",
         readOnly:
           "Decision receipts are read-only. This view cannot approve, edit, or repeat an action.",
         more: "Additional decision receipts are available.",
         loadMore: "Load more receipts",
         loadingMore: "Loading receipts…",
         loadMoreError:
-          "More receipts could not be loaded. The receipts already shown remain unchanged.",
+          "Couldn’t load more receipts. You can still view the receipts already shown.",
         bounded: "Decision inspection is bounded to at most 50 records per request.",
         outcomes: {
           allowed: "Allowed",
@@ -212,19 +179,19 @@ const enActivity = {
       diagnosticReason: "Diagnostic reason:",
       diagnostic: {
         notFound: {
-          title: "Run not found",
+          title: "No matching record found",
           description:
-            "No retained run or identity record matched this reference. Missing best-effort evidence does not prove that the run never occurred.",
+            "The Gateway couldn’t find a saved record for this run or execution. That doesn’t mean it didn’t happen.",
         },
         expired: {
           title: "Identity evidence expired",
           description:
-            "The Gateway found the run, but its identity context is outside the 30-day retention window.",
+            "The Gateway found the run, but its identity evidence is past the 30-day retention limit.",
         },
         corrupt: {
           title: "Identity evidence is corrupt",
           description:
-            "The Gateway found evidence for this run but could not validate the stored identity context.",
+            "The Gateway found a record for this run but couldn’t verify its identity evidence.",
         },
         ambiguous: {
           title: "Multiple executions match this run",
@@ -232,14 +199,13 @@ const enActivity = {
             "A run reference can correlate more than one execution. The inspector will not guess which execution you meant.",
         },
         unsupported: {
-          title: "Identity evidence unsupported",
-          description:
-            "The run is known, but this execution path did not retain a supported identity context.",
+          title: "Identity evidence unavailable",
+          description: "The Gateway found the run but can’t show identity evidence for it.",
         },
         unknown: {
           title: "Identity evidence unknown",
           description:
-            "The path promises evidence, but the expected record is missing, unreadable, or otherwise unavailable.",
+            "The Gateway couldn’t read or link the records it needs to show identity evidence.",
         },
       },
       candidates: {
@@ -249,7 +215,7 @@ const enActivity = {
         more: "More matching executions exist beyond this bounded page.",
         loadMore: "Load more executions",
         loadingMore: "Loading executions…",
-        loadMoreError: "More executions could not be loaded. Try again.",
+        loadMoreError: "Couldn’t load more executions. Choose Load more executions to try again.",
       },
       panels: {
         empty: {
@@ -267,22 +233,21 @@ const enActivity = {
         },
         disconnected: {
           title: "Disconnected",
-          description: "Run identity is saved. Reconnect to view it.",
+          description: "Reconnect to the Gateway to check for identity evidence for this run.",
         },
         unauthorized: {
-          title: "Operator read access required",
-          description:
-            "This connection does not have operator.read, so retained run identity cannot be loaded.",
+          title: "Read access required",
+          description: "You need read access to inspect this run.",
         },
         unsupported: {
-          title: "Run inspection unsupported",
+          title: "Run inspection unavailable on this Gateway",
           description:
             "This Gateway does not offer audit.run.inspect. Upgrade the Gateway, enable execution identity collection, and record a new run.",
         },
         error: {
-          title: "Run inspection failed",
+          title: "Couldn’t inspect this run",
           description:
-            "The Gateway could not return this diagnostic projection. No identity facts were inferred from Live activity.",
+            "The Gateway didn’t return the requested identity details. The Run inspector doesn’t infer identity from Activity.",
         },
       },
       restart: "Restart inspection",
@@ -303,7 +268,6 @@ const enActivity = {
     timeAll: "All time",
     everyone: "Everyone",
     peopleButtonLabel: "Filter sessions by person",
-    lastActive: "· {time}",
     unresolvedIdentities: "Unresolved identities",
     clearPersonFilter: "Clear person filter",
     showing: en.activityFeed.showing,
@@ -325,8 +289,6 @@ const enActivity = {
     backToSessions: "Back to sessions",
     channelLabel: "Channel: {value}",
     agentLabel: "Agent: {value}",
-    online: "Online",
-    idle: "Idle",
     offline: "Disconnected",
     unknownConnection: "Unknown client",
     connectionDetails: "Connection details · {count}",
@@ -336,7 +298,8 @@ const enActivity = {
     viewingNow: en.activityFeed.viewingNow,
     notViewing: "Not viewing a session right now.",
     notFoundTitle: "Person not found",
-    notFoundDescription: "No online presence or visible session association matches this identity.",
+    notFoundDescription:
+      "This person doesn’t appear in your current Activity results. Choose Everyone to clear the person filter.",
   },
 } satisfies TranslationMap;
 

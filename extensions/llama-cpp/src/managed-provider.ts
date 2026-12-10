@@ -5,9 +5,11 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
-import llamaCppProviderDiscovery from "../provider-discovery.js";
+import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import { LLAMA_CPP_PROVIDER_ID, LLAMA_CPP_PROVIDER_LABEL } from "./defaults.js";
-import { LLAMA_SERVER_DEFAULT_ORIGIN } from "./external-server/defaults.js";
+import { LLAMA_CPP_SERVER, LLAMA_SERVER_DEFAULT_ORIGIN } from "./external-server/defaults.js";
+import { createLlamaServerAuthMethod } from "./external-server/registration.js";
+import { isLlamaCppModelCacheError } from "./runtime-error.js";
 
 function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const providerConfig = ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -62,32 +64,7 @@ export function registerLlamaCppProvider(
         runNonInteractive: async (ctx) =>
           (await import("./setup.js")).configureLlamaCppNonInteractive(ctx),
       },
-      {
-        id: "existing-server",
-        label: "Existing llama-server",
-        hint: "Connect to an existing local, private, or remote llama.cpp server",
-        kind: "custom",
-        wizard: {
-          choiceId: "llama-cpp-existing-server",
-          choiceLabel: "Existing llama-server",
-          choiceHint: "Connect to a llama.cpp server managed outside OpenClaw",
-          groupId: LLAMA_CPP_PROVIDER_ID,
-          groupLabel: "Local llama.cpp",
-          groupHint: "Managed or external llama.cpp server",
-          methodId: "existing-server",
-        },
-        appGuidedSetup: {
-          detect: async (ctx) =>
-            (await import("./external-server/setup.js")).detectLlamaServerSetup(ctx),
-          prepare: async (ctx) =>
-            (await import("./external-server/setup.js")).prepareLlamaServerSetup(ctx),
-        },
-        run: async (ctx) => (await import("./external-server/setup.js")).runLlamaServerSetup(ctx),
-        validateNonInteractive: async (ctx) =>
-          (await import("./external-server/setup.js")).validateLlamaServerNonInteractive(ctx),
-        runNonInteractive: async (ctx) =>
-          (await import("./external-server/setup.js")).configureLlamaServerNonInteractive(ctx),
-      },
+      createLlamaServerAuthMethod(LLAMA_CPP_SERVER),
       {
         id: "local-media",
         label: "Managed local OCR and vision",
@@ -108,6 +85,10 @@ export function registerLlamaCppProvider(
     },
     reconcileLocalService: async (ctx) =>
       (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+    classifyFailoverReason: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
+    formatUserFacingError: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? errorMessage : undefined,
     wrapSimpleCompletionStreamFn: wrapLlamaCppStream,
     wrapStreamFn: wrapLlamaCppStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),

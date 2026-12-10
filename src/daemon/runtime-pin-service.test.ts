@@ -40,6 +40,7 @@ vi.mock("./launchd.js", () => ({
   readLaunchAgentProgramArguments: vi.fn(async () => native.command),
   isLaunchAgentEnabled: vi.fn(),
   isLaunchAgentLoaded: native.loaded,
+  hasInstalledLaunchAgentDefinition: native.loaded,
   readLaunchAgentRuntime: native.runtime,
   restartLaunchAgent: native.restart,
   startLaunchAgent: native.start,

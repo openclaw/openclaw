@@ -7,6 +7,7 @@ import {
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -17,13 +18,22 @@ import {
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
+import { ChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/session-lifecycle-projection.js";
+import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
+import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
@@ -36,10 +46,14 @@ import {
   type EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
+import { createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import { createMockReplyOperation } from "./test-helpers.js";
 
 const { state, runTurn, runRawTurn, terminalEvents } = await setupExecutionSuite();
 
@@ -68,6 +82,36 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
   assert(result.kind === "final");
   return result.payload;
 }
+
+it.each([
+  { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
+  { reason: "auth", message: "Invalid API key", visible: /sign in/i },
+  { reason: "context_overflow", message: "Context window exceeded", visible: /context overflow/i },
+] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
+  const { replyOperation } = createMockReplyOperation();
+  state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+    // The person's message joins the automatic run, then the provider rejects it.
+    markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+    throw new FailoverError(failure.message, { reason: failure.reason });
+  });
+  const followupRun = createFollowupRun({
+    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    terminalReplyExpectation: "optional",
+    suppressNextUserMessagePersistence: true,
+  });
+  const execution = await runRawTurn(
+    createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+  );
+  assert(execution.outcome.kind === "rejected");
+  const decision = await resolveFollowupDeliveryDecision({
+    turn: createTurn({ runId: execution.runId, queued: followupRun, operation: replyOperation }),
+    execution,
+  });
+  expect(decision).toMatchObject({
+    kind: "deliver",
+    payloads: [{ text: expect.stringMatching(failure.visible), isError: true }],
+  });
+});
 
 it.each([
   { message: MISSING_REPLY_NOTICE_TEXT, expected: MISSING_REPLY_NOTICE_TEXT },
@@ -102,6 +146,73 @@ it.each([
     ]);
   },
 );
+
+it("records a revoked queued request for the owner without channel delivery", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const secret = "synthetic-revoked-request-secret";
+    const notice =
+      "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.";
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new ChannelRunAuthorizationError(
+        new Error("private policy detail", { cause: new Error(secret) }),
+      ),
+    );
+    const deliver = vi.fn(async () => {});
+    const deliverPrepared = vi.fn(async () => {});
+    const dispatcher = createReplyDispatcher({ deliver, deliverPrepared });
+    const result = await runRawTurn({
+      sessionKey: target.sessionKey,
+      followupRun: createFollowupRun(target),
+      sessionCtx: { Provider: "discord", ChatType: "channel", MessageSid: "queued-request" },
+      opts: {
+        onBlockReply: async (payload) => {
+          dispatcher.sendBlockReply(payload);
+        },
+        onPreparedBlockReply: async (plan) => {
+          dispatcher.sendPreparedReply("block", plan);
+        },
+        onToolResult: async (payload) => {
+          dispatcher.sendToolResult(payload);
+        },
+      },
+    });
+    assert(result.outcome.kind === "rejected");
+    const terminals = terminalEvents(result.runId);
+    expect(terminals).toHaveLength(1);
+    const terminal = { ...terminals[0]!, ts: 2_000 };
+    expect(terminal.data).toMatchObject({ phase: "error", errorNotice: notice });
+    dispatcher.sendFinalReply(result.outcome.payload);
+    await dispatcher.waitForIdle();
+
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: terminal });
+    expect(await reports()).toHaveLength(1);
+    await persistGatewaySessionLifecycleEvent({ ...target, event: terminal });
+    expect(await reports()).toEqual([
+      expect.objectContaining({
+        customType: "run-failed-before-reply",
+        display: true,
+        content: notice,
+        details: expect.objectContaining({ runId: result.runId }),
+      }),
+    ]);
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "revoked channel refusal" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+    expect(terminal.data.errorNotice).not.toContain(secret);
+    expect(JSON.stringify(history)).not.toContain(secret);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliverPrepared).not.toHaveBeenCalled();
+  });
+});
 
 it("preserves disabled retry exhaustion through returned provider payloads", async () => {
   const rawError = "429 rate limit exceeded. Please try again in 221ms.";
@@ -154,26 +265,32 @@ it("preserves retry exhaustion through external thrown failures", async () => {
   expect(payload.text).toContain("9 automatic retries");
 });
 
-it("surfaces billing guidance for mixed-cause fallback exhaustion", async () => {
-  state.runWithModelFallbackMock.mockRejectedValueOnce(
-    createTestFallbackSummaryError({
-      message:
-        "All models failed (2): anthropic/claude: 429 (rate_limit) | openai/gpt-5.4: 402 (billing)",
-      attempts: [
-        { provider: "anthropic", model: "claude", error: "429", reason: "rate_limit" },
-        { provider: "openai", model: "gpt-5.4", error: "402", reason: "billing" },
-      ],
-      soonestCooldownExpiry: Date.now() + 60_000,
-    }),
-  );
+it.each([
+  ["rate limit then billing", "rate_limit", "billing", undefined],
+  ["billing then listed-model rejection", "billing", "format", MODEL_CHAT_REJECTED_CODE],
+] as const)(
+  "surfaces billing guidance for mixed-cause fallback exhaustion: %s",
+  async (_label, firstReason, lastReason, code) => {
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError(`All models failed (2): first (${firstReason}) | last (${lastReason})`, {
+        reason: lastReason,
+        code,
+        attempts: [
+          { provider: "anthropic", model: "claude", error: "first failure", reason: firstReason },
+          { provider: "openai", model: "gpt-5.4", error: "last failure", reason: lastReason, code },
+        ],
+        soonestCooldownExpiry: Date.now() + 60_000,
+      }),
+    );
 
-  const payload = await finalPayload(createRunAgentTurnParams(createFollowupRun()));
+    const payload = await finalPayload(createRunAgentTurnParams(createFollowupRun()));
 
-  expect(payload.text).toBe(formatBillingErrorMessage());
-  expect(payload.text).not.toContain("All models failed");
-  expect(payload.text).not.toContain("402 (billing)");
-  expect(payload.text).not.toContain("Rate-limited");
-});
+    expect(payload.text).toBe(formatBillingErrorMessage());
+    expect(payload.text).not.toContain("All models failed");
+    expect(payload.text).not.toContain("last failure");
+    expect(payload.text).not.toContain("Rate-limited");
+  },
+);
 
 it("keeps the provider reset hint when the chain summary exceeds the length guard", async () => {
   // Ordinary provider text must survive the length guard that rejects raw HTML/JSON.
@@ -414,7 +531,7 @@ it.for([false, true])(
         ),
         signal,
       );
-      upstreamAbort.abort(createAgentRunDirectAbortError());
+      upstreamAbort.abort(createAgentRunDirectAbortError("rpc"));
       release.resolve();
       const result = await pending;
       expect(result.outcome).toMatchObject({ kind: "aborted", reason: "user" });
@@ -492,7 +609,7 @@ it("warns that interrupted CLI background work may have completed", () => {
 
   expect(payload?.text).toContain("Some work may have completed");
   expect(payload?.text).toContain("Check its results before trying again");
-  expect(payload?.text).toContain("task time limit in the Control UI settings");
+  expect(payload?.text).toContain("task time limit in the OpenClaw app settings");
 });
 
 it("surfaces Codex app-server bridge failures instead of generic copy", async () => {

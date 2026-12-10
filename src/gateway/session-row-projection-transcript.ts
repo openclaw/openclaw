@@ -1,6 +1,9 @@
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryPublicationSource } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
-import { readPreparedSessionTranscriptChange } from "../config/sessions/session-transcript-authority.js";
+import {
+  preservesTranscriptSearchRows,
+  readPreparedSessionTranscriptChange,
+} from "../config/sessions/session-transcript-authority.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
@@ -28,6 +31,8 @@ export function createSessionRowProjectionTranscriptUpdates(params: {
   read: (id: string) => Row | undefined;
   store: (path: string) => SessionRowStore | undefined;
   refresh: (id: string, retained?: PreparedSessionRowDatabaseFacts) => void;
+  /** Invalidate the sharing revision even when presentation refreshes are throttled. */
+  fence: () => void;
 }) {
   const windows = new Map<string, { timer: ReturnType<typeof setTimeout>; pending: boolean }>();
   let disposed = false;
@@ -102,9 +107,13 @@ export function createSessionRowProjectionTranscriptUpdates(params: {
         return;
       }
       const fact = readPreparedSessionTranscriptChange(change);
-      if (!fact || fact.kind === "unchanged") {
+      if (!fact || (fact.kind === "unchanged" && !change.factsInvalidated)) {
         return;
       }
+      // Only a certified postimage names a new transcript generation. `unknown` settlement and
+      // `absent` rows carry no value, so they keep conservative invalidation below instead of
+      // reading a generation that was never published.
+      const postimage = fact.kind === "postimage" ? fact.value : undefined;
       const source = readPreparedSessionEntryPublicationSource(change);
       for (const row of params.matching({ ...change, key: change.sessionKey })) {
         if (source.identity !== params.store(row.storeTarget.storePath)?.identity) {
@@ -114,25 +123,35 @@ export function createSessionRowProjectionTranscriptUpdates(params: {
         const facts = row.retainedDatabaseFacts ?? row.pendingDatabaseFacts;
         const retained =
           !change.factsInvalidated &&
-          fact.kind === "postimage" &&
-          fact.value.sessionId === facts?.entry?.sessionId &&
+          postimage !== undefined &&
+          postimage.sessionId === facts?.entry?.sessionId &&
           isPreparedSessionRowDatabaseFacts(facts)
             ? {
                 ...facts,
                 activitySummaryWatermark: {
-                  generation: fact.value.generation,
-                  maxSeq: fact.value.rawSeq,
+                  generation: postimage.generation,
+                  maxSeq: postimage.rawSeq,
                 },
-                transcriptPreview: fact.value.lastMessagePreview,
+                transcriptPreview: postimage.lastMessagePreview,
+                transcriptHasMessages: postimage.hasMessages,
                 transcriptAssistantMessage:
-                  fact.value.lastAssistantMessage === "unchanged"
+                  postimage.lastAssistantMessage === "unchanged"
                     ? facts.transcriptAssistantMessage
-                    : fact.value.lastAssistantMessage === undefined
+                    : postimage.lastAssistantMessage === undefined
                       ? "unknown"
-                      : fact.value.lastAssistantMessage,
-                transcriptTerminalModel: fact.value.terminalModel,
+                      : postimage.lastAssistantMessage,
+                transcriptTerminalModel: postimage.terminalModel,
               }
             : undefined;
+        // The index owner certifies that all old search rows survived this commit.
+        // This decision must precede any throttled presentation work.
+        if (
+          change.factsInvalidated ||
+          !preservesTranscriptSearchRows(postimage, facts?.activitySummaryWatermark?.generation) ||
+          (facts?.transcriptHasMessages === true && postimage?.hasMessages === false)
+        ) {
+          params.fence();
+        }
         row.retainedDatabaseFacts = retained;
         if (
           !retained ||

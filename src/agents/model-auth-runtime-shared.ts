@@ -17,6 +17,7 @@ const AWS_PROFILE_ENV = "AWS_PROFILE";
 export type ResolvedProviderAuth = {
   apiKey?: string;
   profileId?: string;
+  accountId?: string;
   source: string;
   mode: "api-key" | "oauth" | "token" | "aws-sdk";
   /** Provider-owned OAuth grant family; distinct from credential renewal mode. */
@@ -56,9 +57,9 @@ export class ProviderAuthError extends Error {
     code: ProviderAuthErrorCode,
     provider: string,
     message: string,
-    options?: { providerGuidance?: boolean },
+    options?: { providerGuidance?: boolean; cause?: unknown },
   ) {
-    super(message);
+    super(message, { cause: options?.cause });
     this.name = "ProviderAuthError";
     this.code = code;
     this.provider = provider;

@@ -7,10 +7,7 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
-import {
-  isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
-} from "../internal/google-model-family.js";
+import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import { googleFlashSupportsMinimalThinking } from "../transports/google-thinking-level.js";
@@ -44,7 +41,8 @@ export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-i
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
-  level?: `${ThinkingLevel}`;
+  /** `XHIGH` is Interactions-only; the GenerateContent SDK enum stops at HIGH. */
+  level?: `${ThinkingLevel}` | "XHIGH";
 };
 
 export type GoogleProviderOptions = StreamOptions & {
@@ -121,8 +119,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
-    requiresToolCallSignature:
-      model.provider !== "google-gemini-cli" && isGoogleGemini3ThinkingLevelModel(model.id),
+    requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
   const config: GenerateContentConfig = {
@@ -183,6 +180,7 @@ export function buildGoogleGenerationConfig(
           LOW: "low",
           MEDIUM: "medium",
           HIGH: "high",
+          XHIGH: "high",
           THINKING_LEVEL_UNSPECIFIED: undefined,
         } as const;
         const level = effort[thinking.level];
@@ -271,6 +269,9 @@ function buildGoogleThinking(
   if (clampedReasoning === "off") {
     return disabled();
   }
+  if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
+    return { enabled: true, level: "XHIGH" };
+  }
   const effort = (
     clampedReasoning === "max" ? "high" : clampedReasoning
   ) as ClampedGoogleThinkingLevel;
@@ -319,9 +320,6 @@ function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConf
   // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
   // do not support full thinking-off either. For Gemini 3 and 4, use the lowest supported
   // thinkingLevel without includeThoughts so hidden thinking remains invisible to OpenClaw.
-  if (isGoogleGemini3ProModel(model.id)) {
-    return { thinkingLevel: ThinkingLevel.LOW };
-  }
   if (isGoogleGemini3ThinkingLevelModel(model.id)) {
     return {
       thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
@@ -346,12 +344,8 @@ function getGoogleThinkingLevel(
   effort: ClampedGoogleThinkingLevel,
   model: Pick<Model, "id">,
 ): ThinkingLevel {
-  const lowEffort = effort === "minimal" || effort === "low";
-  if (isGoogleGemini3ProModel(model.id)) {
-    return lowEffort ? ThinkingLevel.LOW : ThinkingLevel.HIGH;
-  }
   if (isGemma4Model(model)) {
-    return lowEffort ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
+    return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
   }
   switch (effort) {
     case "minimal":

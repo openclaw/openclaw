@@ -64,9 +64,13 @@ it("uses live evidence when a failed-job rerun retains an earlier preview", () =
     "${{ steps.prepared_plan.outputs.evidence_attempt }}",
   );
   expect(step(jobs.preview_plugins_npm, "Read qualified npm preparation").run).toContain(
-    'echo "evidence_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
+    '--evidence-output "$RUNNER_TEMP/plugin-npm-evidence.json"',
+  );
+  expect(step(jobs.preview_plugins_npm, "Upload immutable publication evidence").if).toBe(
+    "steps.prepared_plan.outputs.evidence_attempt != ''",
   );
   for (const [previewAttempt, currentAttempt, expectedId] of [
+    ["", "1", ""],
     ["1", "1", "900"],
     ["1", "2", ""],
     ["2", "2", "900"],
@@ -106,15 +110,53 @@ function step(job: Job | undefined, name: string): Step {
   return found;
 }
 
-function runPublishBranchPolicy(prelude: string, env: Record<string, string>, cwd = process.cwd()) {
-  const policy = readFileSync("scripts/plugin-npm-release-admission.py", "utf8");
-  return spawnSync("python3", ["-c", `${prelude}${policy}`], {
+function runPublishBranchPolicy(env: Record<string, string>, cwd = process.cwd()) {
+  const policy = join(process.cwd(), "scripts/plugin-npm-release-admission.py");
+  const fixture = `
+import fnmatch, os, runpy, subprocess, sys, types
+class GitFailure(Exception):
+    pass
+source = os.environ["SOURCE_REF"]
+main_tip = "c" * 40
+release_tip = "d" * 40
+branches = {
+    "refs/heads/main": main_tip,
+    "refs/heads/release/2026.8": release_tip,
+    "refs/heads/extended-stable/2026.8.33": os.environ["BRANCH_TIP"],
+}
+def git_output(_workspace, *args, **kwargs):
+    if args[0] == "rev-parse":
+        return source
+    assert args[:3] == ("ls-remote", "--heads", "origin"), args
+    return chr(10).join(f"{sha}{chr(9)}{ref}" for ref, sha in branches.items()
+                        if any(fnmatch.fnmatchcase(ref, pattern) for pattern in args[3:]))
+def compare(args, **kwargs):
+    prefix = "repos/openclaw/openclaw/compare/"
+    suffix = "?per_page=1&page=2"
+    assert args[-1].startswith(prefix) and args[-1].endswith(suffix)
+    base, tip = args[-1].removeprefix(prefix).removesuffix(suffix).split("...")
+    if base == os.environ["WORKFLOW_SHA"]:
+        assert tip == main_tip
+        return types.SimpleNamespace(returncode=0, stdout="ahead" if os.environ["TOOLING_REACHABLE"] == "true" else "diverged")
+    assert base == source
+    assert tip in (main_tip, release_tip)
+    return types.SimpleNamespace(returncode=0, stdout=os.environ["MAIN_STATUS" if tip == main_tip else "RELEASE_STATUS"])
+subprocess.run = compare
+sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, git_output=git_output)
+runpy.run_path(sys.argv[1], run_name="__main__")
+`;
+  return spawnSync("python3", ["-c", fixture, policy], {
     cwd,
     encoding: "utf8",
     env: {
       PATH: process.env.PATH,
       GITHUB_WORKSPACE: cwd,
+      GITHUB_REPOSITORY: "openclaw/openclaw",
       WORKFLOW_SHA: "b".repeat(40),
+      TOOLING_REACHABLE: "true",
+      MAIN_STATUS: "ahead",
+      RELEASE_STATUS: "diverged",
+      BRANCH_TIP: env.SOURCE_REF ?? "a".repeat(40),
       TRUSTED_PUBLISHER_PREFLIGHT: "false",
       PREPARED_ARTIFACT: "",
       RELEASE_PUBLISH_RUN_ID: "",
@@ -147,34 +189,6 @@ function runTrustedPublisherPreflightPolicy({
   const root = tempDirs.make("plugin-trusted-publisher-preflight-");
   writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
   return runPublishBranchPolicy(
-    `
-import os, sys, types
-class GitFailure(Exception):
-    def __init__(self, code=1):
-        self.code = code
-target = os.environ["SOURCE_REF"]
-def git_output(_workspace, *args):
-    if args[0] == "rev-parse":
-        if args[1] == "refs/remotes/origin/extended-stable/2026.8.33":
-            return os.environ["BRANCH_TIP"]
-        return target
-    raise RuntimeError(f"unexpected git_output call: {args!r}")
-def run_git(_workspace, *args, **_kwargs):
-    if args[0] == "fetch":
-        return None
-    if args == ("merge-base", "--is-ancestor", os.environ["WORKFLOW_SHA"], "origin/main"):
-        if os.environ["TOOLING_REACHABLE"] != "true":
-            raise GitFailure(1)
-        return None
-    if args == ("merge-base", "--is-ancestor", "HEAD", "origin/main"):
-        return None
-    raise RuntimeError(f"unexpected run_git call: {args!r}")
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=git_output,
-    run_git=run_git,
-)
-`,
     {
       BRANCH_TIP: branchTip,
       NPM_DIST_TAG: npmDistTag,
@@ -682,46 +696,21 @@ fs.appendFileSync(process.env.EVENTS, JSON.stringify({ command: "npm", args, byt
 );
 
 it.each([
-  ["main-pinned transport", `refs/heads/release-ci/${"b".repeat(12)}-123`, true, true],
-  ["mismatched transport", `refs/heads/release-ci/${"c".repeat(12)}-123`, true, false],
-  ["untrusted tooling", `refs/heads/release-ci/${"b".repeat(12)}-123`, false, false],
+  ["main-pinned transport", `refs/heads/release-ci/${"b".repeat(12)}-123`, true, true, "a"],
+  ["candidate-owned transport", `refs/heads/release-ci/${"b".repeat(12)}-123`, false, true, "b"],
+  ["mismatched transport", `refs/heads/release-ci/${"c".repeat(12)}-123`, true, false, "a"],
+  ["untrusted tooling", `refs/heads/release-ci/${"b".repeat(12)}-123`, false, false, "a"],
 ])(
   "admits extended-stable FRV preflight through %s",
-  (_label, workflowRef, toolingReachable, admitted) => {
+  (_label, workflowRef, toolingReachable, admitted, sourcePrefix) => {
     const root = tempDirs.make("plugin-extended-stable-preflight-");
 
     writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
     const result = runPublishBranchPolicy(
-      `
-import os, sys, types
-class GitFailure(Exception):
-    def __init__(self, code=1):
-        self.code = code
-target = os.environ["SOURCE_REF"]
-def git_output(_workspace, *args):
-    if args[0] == "rev-parse":
-        return target
-    raise RuntimeError("unexpected git_output call")
-def run_git(_workspace, *args, **_kwargs):
-    if args[0] == "merge-base":
-        expected = ("merge-base", "--is-ancestor", os.environ["WORKFLOW_SHA"], "origin/main")
-        if args != expected:
-            raise RuntimeError(f"unexpected merge-base arguments: {args!r}")
-        if os.environ["TOOLING_REACHABLE"] != "true":
-            raise GitFailure(1)
-        return None
-    if args[0] == "fetch":
-        return None
-    raise RuntimeError("unexpected run_git call")
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=git_output,
-    run_git=run_git,
-)
-`,
       {
         REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
         WORKFLOW_REF: workflowRef,
+        SOURCE_REF: sourcePrefix.repeat(40),
         TOOLING_REACHABLE: String(toolingReachable),
         PREFLIGHT_ONLY: "true",
         NPM_DIST_TAG: "extended-stable",
@@ -876,11 +865,12 @@ it("binds preflight to an exact source SHA without release-publish approval", ()
     ).toBe(expected);
   }
   const sourceSetup = step(preview, "Setup Node environment");
-  const preparedSetup = step(preview, "Setup trusted Node for prepared publication");
+  const preparedSetup = step(preview, "Setup qualification verifier dependencies");
+  const preparedInstall = step(preview, "Install qualification verifier dependencies");
   const preparedPlan = step(preview, "Read qualified npm preparation");
   const toolingInstall = step(preview, "Install trusted plugin tooling dependencies");
   const preparationSteps = previewSteps.filter((candidate) =>
-    [sourceSetup, preparedSetup, preparedPlan, toolingInstall].includes(candidate),
+    [sourceSetup, preparedSetup, preparedInstall, preparedPlan, toolingInstall].includes(candidate),
   );
   for (const preparedArtifact of ["", "qualified-preparation"]) {
     const enabled = preparationSteps.filter(
@@ -890,17 +880,40 @@ it("binds preflight to an exact source SHA without release-publish approval", ()
     );
     expect(enabled.map((candidate) => candidate.name)).toEqual(
       preparedArtifact
-        ? ["Setup trusted Node for prepared publication", "Read qualified npm preparation"]
+        ? [
+            "Setup qualification verifier dependencies",
+            "Install qualification verifier dependencies",
+            "Read qualified npm preparation",
+          ]
         : ["Setup Node environment", "Install trusted plugin tooling dependencies"],
     );
   }
   expect(sourceSetup.uses).toBe("./.github/actions/setup-node-env");
   expect(sourceSetup.if).toBe("inputs.prepared_artifact == ''");
   expect(preparedSetup.if).toBe("inputs.prepared_artifact != ''");
+  expect(preparedSetup.uses).toBe("./.release-tooling/.github/actions/setup-pnpm-store-cache");
+  expect(preparedSetup.with).toMatchObject({
+    "cache-mode": "off",
+    "package-manager-file": ".release-tooling/package.json",
+    "lockfile-path": ".release-tooling/pnpm-lock.yaml",
+    "node-version": "${{ env.NODE_VERSION }}",
+  });
+  expect(preparedInstall.if).toBe(preparedSetup.if);
+  expect(preparedInstall["working-directory"]).toBe(".release-tooling");
+  expect(preparedInstall.env).toMatchObject({ CI: "true" });
+  expect(preparedInstall.run).toBe(
+    "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+  );
   expect(preparedPlan.if).toBe(preparedSetup.if);
+  expect(preparedInstall.if).toBe(preparedSetup.if);
+  expect(preparedInstall["working-directory"]).toBe(".release-tooling");
+  expect(preparedSetup.uses).toBe("./.release-tooling/.github/actions/setup-pnpm-store-cache");
   expect(previewSteps.indexOf(sourceSetup)).toBeGreaterThan(trustedIndex);
   expect(previewSteps.indexOf(preparedSetup)).toBeGreaterThan(trustedIndex);
-  expect(previewSteps.indexOf(preparedPlan)).toBeGreaterThan(previewSteps.indexOf(preparedSetup));
+  expect(previewSteps.indexOf(preparedInstall)).toBeGreaterThan(
+    previewSteps.indexOf(preparedSetup),
+  );
+  expect(previewSteps.indexOf(preparedPlan)).toBeGreaterThan(previewSteps.indexOf(preparedInstall));
   expect(trusted.env).toMatchObject({
     RELEASE_CANDIDATE_BRANCH:
       "${{ github.event_name == 'workflow_dispatch' && inputs.release_candidate_branch || '' }}",
@@ -945,24 +958,12 @@ it.each([
 ] as const)(
   "enforces npm-publish tag admission before planning: %s/%s/%s",
   (ref, preflight, oidc, admitted) => {
-    const result = runPublishBranchPolicy(
-      `
-import sys, types
-class GitFailure(Exception):
-    pass
-sys.modules["ci_git_owner"] = types.SimpleNamespace(
-    GitFailure=GitFailure,
-    git_output=lambda *args: "${"a".repeat(40)}",
-    run_git=lambda *args, **kwargs: None,
-)
-`,
-      {
-        REQUIRE_NPM_PUBLISH_ENVIRONMENT: String(!preflight || oidc),
-        WORKFLOW_REF: ref,
-        PREFLIGHT_ONLY: String(preflight),
-        TRUSTED_PUBLISHER_PREFLIGHT: String(oidc),
-      },
-    );
+    const result = runPublishBranchPolicy({
+      REQUIRE_NPM_PUBLISH_ENVIRONMENT: String(!preflight || oidc),
+      WORKFLOW_REF: ref,
+      PREFLIGHT_ONLY: String(preflight),
+      TRUSTED_PUBLISHER_PREFLIGHT: String(oidc),
+    });
     expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
     if (!admitted) {
       expect(result.stderr).toContain("--ref release-publish/");

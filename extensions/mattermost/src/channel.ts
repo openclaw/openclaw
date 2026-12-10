@@ -404,6 +404,7 @@ async function sendMattermostContent(
     cfg: ctx.cfg,
     accountId: ctx.accountId ?? undefined,
     mediaUrl: content.mediaUrl,
+    mediaAccess: ctx.mediaAccess,
     mediaLocalRoots: ctx.mediaLocalRoots ?? ctx.mediaAccess?.localRoots,
     mediaReadFile: ctx.mediaReadFile ?? ctx.mediaAccess?.readFile,
     ...(ctx.mediaAccess?.workspaceDir ? { workspaceDir: ctx.mediaAccess.workspaceDir } : {}),
@@ -769,4 +770,3 @@ export const mattermostPlugin: ChannelPlugin<ResolvedMattermostAccount> = create
   security: mattermostSecurityAdapter,
   outbound: mattermostOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

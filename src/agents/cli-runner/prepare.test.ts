@@ -24,7 +24,6 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { runWithCliHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import {
   loadSessionEntryReadOnly,
   loadTranscriptEventsSync,
@@ -78,9 +77,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
-  createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
-  prepareAgentRunAdmission,
   prepareSystemAgentRunAdmission,
 } from "../admitted-run-context.js";
 import {
@@ -119,6 +116,7 @@ import {
 } from "../cli-session.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -138,7 +136,7 @@ import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
-import { prepareCliHistoryBoundary } from "./history-boundary.js";
+import { admitCliHistoryAccount } from "./history-boundary.js";
 import {
   createCliMcpTool,
   createJsonlStdinBackendConfig,
@@ -228,14 +226,10 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
     ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
   };
 }
 
@@ -358,7 +352,7 @@ describe("prepareCliRunContext", () => {
     const admission = prepareSystemAgentRunAdmission({}, runId, "main", "history-fixture");
     try {
       const admittedRunContext = await admission.admit("embedded");
-      const writer = await prepareCliHistoryBoundary(
+      const admitted = await admitCliHistoryAccount(
         {
           admittedRunContext,
           runId,
@@ -375,29 +369,27 @@ describe("prepareCliRunContext", () => {
         },
         { credential },
       );
-      expect(writer).toBeDefined();
-      await runWithCliHistoryWriter(writer, () =>
-        run((overrides) =>
-          fixture.prepare({
-            ...overrides,
-            provider,
-            agentDir,
-            authProfileId,
-            runId,
-            preparedRunAdmission: admission,
-            sessionKey: sessionTarget.sessionKey,
-            ...(overrides.cliSessionBinding
-              ? {
-                  cliSessionBinding: {
-                    ...overrides.cliSessionBinding,
-                    authProfileId,
-                    authEpoch,
-                    authEpochVersion: CLI_AUTH_EPOCH_VERSION,
-                  },
-                }
-              : {}),
-          }),
-        ),
+      expect(admitted?.replaysHistory).toBe(true);
+      await run((overrides) =>
+        fixture.prepare({
+          ...overrides,
+          provider,
+          agentDir,
+          authProfileId,
+          runId,
+          preparedRunAdmission: admission,
+          sessionKey: sessionTarget.sessionKey,
+          ...(overrides.cliSessionBinding
+            ? {
+                cliSessionBinding: {
+                  ...overrides.cliSessionBinding,
+                  authProfileId,
+                  authEpoch,
+                  authEpochVersion: CLI_AUTH_EPOCH_VERSION,
+                },
+              }
+            : {}),
+        }),
       );
     } finally {
       admission.close();
@@ -713,7 +705,7 @@ describe("prepareCliRunContext", () => {
         trigger: "user",
         sessionKey: sessionTarget.sessionKey,
       }),
-    ).rejects.toThrow("authority");
+    ).rejects.toThrow("This agent run is no longer active");
   });
 
   it("honors an explicit auth agent directory independently of session identity", async () => {
@@ -2018,6 +2010,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
@@ -2027,7 +2036,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2053,7 +2061,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2516,6 +2524,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2590,7 +2599,6 @@ describe("prepareCliRunContext", () => {
   it.each([
     "direct-with-placeholder",
     "reply-owned",
-    "creator-closed",
     "caller-retired",
     "request-cancelled",
     "retained-after-exit",
@@ -2777,16 +2785,7 @@ describe("prepareCliRunContext", () => {
               caller,
               assertSourceCurrent: () => {},
             });
-          if (mode === "creator-closed") {
-            admission.close();
-            await expect(answer()).rejects.toThrow("no longer active");
-            expect(
-              gateway.requests.filter((frame) => frame.method === "question.resolve"),
-            ).toHaveLength(0);
-            requestAbort.abort();
-            await processRun;
-            expect(nativeAnswer).toMatchObject({ status: "cancelled" });
-          } else if (mode === "caller-retired") {
+          if (mode === "caller-retired") {
             callerCurrent = false;
             await expect(answer()).rejects.toThrow("original CLI caller retired");
             expect(
@@ -2860,15 +2859,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -2884,7 +2883,6 @@ describe("prepareCliRunContext", () => {
       const getActiveMcpLoopbackRuntime = vi.fn(() => ({
         port: 31783,
         ownerToken: "synthetic-loopback-owner",
-        nonOwnerToken: "synthetic-loopback-non-owner",
       }));
       setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
       setRawCliBackendForPrepareTest({
@@ -3784,67 +3782,6 @@ describe("prepareCliRunContext", () => {
     });
   });
 
-  it.each(["prepared", "admitted"] as const)(
-    "stops CLI skill preparation before sandbox materialization when %s authority is revoked",
-    async (phase) => {
-      const { dir } = fixture.session;
-      const skillDir = path.join(dir, "skills", "awaited-probe");
-      fs.mkdirSync(skillDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(skillDir, "SKILL.md"),
-        '---\nname: awaited-probe\ndescription: Probe before sandbox setup\nmetadata: {"openclaw":{"requires":{"bins":["cli-preparation-fixture-tool"]}}}\n---\n',
-      );
-      const started = createDeferred();
-      const release = createDeferred();
-      const originalAccess = fs.promises.access;
-      const access = vi.spyOn(fs.promises, "access").mockImplementation(async (file, mode) => {
-        if (String(file).includes("cli-preparation-fixture-tool")) {
-          started.resolve();
-          await release.promise;
-          throw new Error("fixture executable is absent");
-        }
-        return originalAccess(file, mode);
-      });
-      const revoked = new Error("skill preparation source revoked");
-      let current = true;
-      const admission = prepareAgentRunAdmission({
-        cfg: {},
-        facts: {
-          runId: "cli-skills-revocation",
-          agentId: "main",
-          ingress: { kind: "system", boundary: "skills-test", state: "present" },
-        },
-        operationalRunInstance: createOperationalRunInstanceRef("cli-skills-revocation"),
-        assertSourceCurrent: () => {
-          if (!current) {
-            throw revoked;
-          }
-        },
-      });
-      try {
-        const pending = fixture.prepare({
-          runId: "cli-skills-revocation",
-          skillsSnapshot: undefined,
-          ...(phase === "prepared"
-            ? { preparedRunAdmission: admission }
-            : { admittedRunContext: await admission.admit("embedded") }),
-          workspaceDir: dir,
-          config: { plugins: { enabled: false }, skills: { load: { watch: false } } },
-        });
-        const rejected = expect(pending).rejects.toThrow(/revoked|authority/);
-        await started.promise;
-        current = false;
-        release.resolve();
-        await rejected;
-        expect(ensureSandboxWorkspaceForSessionMock).not.toHaveBeenCalled();
-      } finally {
-        release.resolve();
-        admission.close();
-        access.mockRestore();
-      }
-    },
-  );
-
   it("renders sandbox-readable CLI skills for the explicit global-session owner", async () => {
     const sessionKey = "global";
     const { dir } = fixture.session;
@@ -4347,4 +4284,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

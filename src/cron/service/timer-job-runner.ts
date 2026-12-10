@@ -1,4 +1,7 @@
-import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import {
+  AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+  resolveAgentRunAbortLifecycleFields,
+} from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,7 +21,6 @@ import {
   registerActiveCronTaskRun,
   trackActiveCronTaskRunSettlement,
 } from "./active-run-cancellation.js";
-import { isDeferredCronAdmission } from "./admission-deferred.js";
 import {
   createCronAgentWatchdog,
   CRON_AGENT_SETUP_WATCHDOG_MS,
@@ -45,6 +47,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
   runId?: string;
@@ -53,6 +56,8 @@ type CronCoreRunOptions = {
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
   onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
+  providerRunSlot?: ExecuteJobCoreOptions["providerRunSlot"];
+  onProviderAttempt?: (provider: string) => void;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
 } & (
   | { runReceipt: CronRunReceiptHandle; runReceiptContext: OpenClawStateWorkerContext }
@@ -79,7 +84,8 @@ async function deliverPrimaryWebhook(
   if (
     plan.mode !== "webhook" ||
     result.triggerEval?.fired === false ||
-    isDeferredCronAdmission(job, result)
+    // A run that never started has status text, not output, even after a fired trigger.
+    (result.status !== "error" && result.executionStarted === false)
   ) {
     return result;
   }
@@ -237,6 +243,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
     runAbortController.signal.throwIfAborted();
@@ -276,6 +283,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     });
     if (settled) {
       return settled;
+    }
+    if (interruption !== "cancelled" && committedReminder) {
+      const reminderDeliveryError =
+        "The reminder reply was saved, but delivery timed out. Check the conversation and the destination before retrying.";
+      return {
+        ...committedReminder,
+        deliveryError: reminderDeliveryError,
+        deliveryState: {
+          status: "unknown",
+          error: reminderDeliveryError,
+          failureNotification: { status: "not-requested" },
+        },
+      };
     }
     if (interruption !== "cancelled") {
       await settleTimedOutCronRun(state, job, interruption.timeoutMs, execution, commandSettlement);
@@ -378,6 +398,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       watchdog?.noteLaneWait();
     };
     const noteRunnerStarted = (info?: CronAgentExecutionStarted) => {
+      if (info?.provider) {
+        opts?.onProviderAttempt?.(info.provider);
+      }
       if (watchdog) {
         watchdog.noteRunnerStarted(info);
       } else {
@@ -386,7 +409,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
     };
     const trackExecution = !watchdog || deferTimeoutUntilExecutionStart;
     const executionIdentity = opts?.executionIdentity;
+    const providerRunSlot = opts?.providerRunSlot;
     const coreOptions: ExecuteJobCoreOptions = {
+      manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
       idleAdmission: opts?.idleAdmission,
       deliveryAttemptFence,
@@ -397,8 +422,25 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      onReplyCommitted:
+        job.schedule.kind === "at" && job.payload.kind === "systemEvent"
+          ? (result) => {
+              committedReminder = result;
+            }
+          : undefined,
       assertRunCurrent,
       onConditionFired: opts?.onConditionFired,
+      providerRunSlot: providerRunSlot && {
+        tryStart: providerRunSlot.tryStart,
+        wait: async (provider, signal) => {
+          noteLaneState({ waiting: true });
+          try {
+            await providerRunSlot.wait(provider, signal);
+          } finally {
+            noteLaneState({ waiting: false });
+          }
+        },
+      },
       executionIdentity: executionIdentity && {
         ...executionIdentity,
         onPostAdmission: (context) => {
@@ -507,6 +549,51 @@ export async function executeJobCoreWithTimeout(
   job: CronJob,
   opts?: CronCoreRunOptions,
 ) {
-  const result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  if (
+    job.payload.kind === "script" &&
+    result.interruptedByRestart &&
+    resolveCronDeliveryPlan(job).mode === "webhook" &&
+    result.deliveryState?.status === "not-delivered"
+  ) {
+    // The payload stays aborted. Its terminal notice belongs to the still-admitted
+    // scheduler run, with a short delivery budget inside the shutdown drain.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      const error = new Error("cron restart webhook delivery deadline exceeded");
+      error.name = "TimeoutError";
+      controller.abort(error);
+    }, 5_000);
+    timeout.unref?.();
+    try {
+      const fence = opts?.runReceipt
+        ? createCronCompletionDeliveryFence({
+            state,
+            job,
+            handle: opts.runReceipt,
+            activeJobMarker: opts.activeJobMarker,
+            signal: controller.signal,
+            settlingRestart: true,
+          })
+        : undefined;
+      result = await deliverPrimaryWebhook(
+        state,
+        job,
+        {
+          ...result,
+          error:
+            "Gateway restarted during the run. The script was not rerun. | " +
+            AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+        },
+        controller.signal,
+        {},
+        undefined,
+        opts?.activeJobMarker,
+        fence,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   return authorCronRunCompletion(job, result);
 }

@@ -1,9 +1,11 @@
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
+import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import {
@@ -27,6 +29,7 @@ export type IncompleteTurnAttempt = Pick<
   | "inputAlreadyDelivered"
   | "preparedTerminalReply"
   | "textToolCallAttempt"
+  | "textToolCallName"
   | "clientToolCalls"
   | "currentAttemptAssistant"
   | "currentAttemptCompletedAssistant"
@@ -63,7 +66,6 @@ function readAssistantSnapshotText(message: AgentMessage): string {
     : "";
 }
 
-/** Keeps pre-tool commentary distinct from a composed answer at both recovery gates. */
 export function hasComposedVisibleAnswerAfterSettledTools(params: {
   assistantTexts: readonly string[];
   messagesSnapshot: EmbeddedRunAttemptResult["messagesSnapshot"];
@@ -92,20 +94,30 @@ export function hasComposedVisibleAnswerAfterSettledTools(params: {
   if (lastToolResultIndex < 0) {
     return params.assistantTexts.some((text) => parseReplyDirectives(text).text.trim().length > 0);
   }
-  if (
-    currentMessages
-      .slice(lastToolResultIndex + 1)
-      .some((message) => readAssistantSnapshotText(message).length > 0)
-  ) {
-    return true;
-  }
-  // A repeated fragment is ambiguous; only whole commentary messages explain text.
-  const preToolTexts = new Set(
+  const commentaryTexts = new Set(
     currentMessages.slice(0, lastToolResultIndex).map(readAssistantSnapshotText),
   );
+  for (const message of currentMessages.slice(lastToolResultIndex + 1)) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const commentary: ReadonlySet<unknown> = new Set(
+      readAssistantTextBlocksForPhase(message, "commentary"),
+    );
+    const answer =
+      commentary.size === 0
+        ? message
+        : { ...message, content: message.content.filter((block) => !commentary.has(block)) };
+    if (readAssistantSnapshotText(answer)) {
+      return true;
+    }
+    if (commentary.size > 0) {
+      commentaryTexts.add(readAssistantSnapshotText(message));
+    }
+  }
   return params.assistantTexts.some((text) => {
     const trimmed = parseReplyDirectives(text).text.trim();
-    return trimmed.length > 0 && !preToolTexts.has(trimmed);
+    return trimmed.length > 0 && !commentaryTexts.has(trimmed);
   });
 }
 
@@ -156,7 +168,7 @@ export function countSettledTurnDeliveryPayloads(params: {
   }).length;
 }
 
-export function hasPositiveOutputTokenUsage(message: AssistantMessage | null): boolean {
+export function hasPositiveOutputTokenUsage(message: AssistantHistoryMessage | null): boolean {
   return asPositiveFiniteNumber(message?.usage?.output) !== undefined;
 }
 
@@ -200,17 +212,11 @@ export function isOllamaIncompleteTurnProvider(params: {
 }
 // Model APIs eligible for the non-visible turn retry guard.  OpenAI Responses
 // family can produce reasoning-only turns where usage.output > 0 but no visible
-// text is emitted; without the guard these pass through as successful. (#85364)
+// text is emitted; without the guard these pass through as successful.
 const RETRY_GUARD_MODEL_APIS = new Set([
   "openai-completions",
   "anthropic-messages",
   "bedrock-converse-stream",
-  "openai-responses",
-  "openai-chatgpt-responses",
-  "azure-openai-responses",
-  "openclaw-openai-responses-transport",
-  "openclaw-openai-chatgpt-responses-transport",
-  "openclaw-azure-openai-responses-transport",
 ]);
 export function joinAssistantTexts(assistantTexts?: readonly string[]): string {
   return (assistantTexts ?? []).join("\n\n");
@@ -231,6 +237,7 @@ export function shouldApplyNonVisibleTurnRetryGuard(params: {
     ) &&
       GEMINI_INCOMPLETE_TURN_MODEL_ID_PATTERN.test(stripProviderPrefix(params.modelId ?? ""))) ||
     RETRY_GUARD_MODEL_APIS.has(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
+    isOpenAIResponsesApi(normalizeLowercaseStringOrEmpty(params.modelApi ?? "")) ||
     isOllamaIncompleteTurnProvider(params)
   );
 }
@@ -276,6 +283,7 @@ export function classifyAssistantTurn(params: {
     assistant,
     visibleText,
     silent:
+      !params.attempt.textToolCallAttempt &&
       prepared.terminalReply.disposition === "silent" &&
       assistant?.stopReason === "stop" &&
       !assistant.content.some((block) => block.type === "toolCall"),

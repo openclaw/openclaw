@@ -27,10 +27,6 @@ const pluginApiMocks = vi.hoisted(() => ({
 
 vi.mock("./api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api.js")>()),
-  PAIRING_SETUP_BOOTSTRAP_PROFILE: {
-    roles: ["node", "operator"],
-    scopes: ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"],
-  },
   approveDevicePairing: vi.fn(),
   clearDeviceBootstrapTokens: pluginApiMocks.clearDeviceBootstrapTokens,
   definePluginEntry: vi.fn((entry) => entry),
@@ -51,10 +47,8 @@ vi.mock("./notify.js", () => ({
 import { approveDevicePairing, listDevicePairing, runPluginCommandWithTimeout } from "./api.js";
 import registerDevicePair from "./index.js";
 
-type ApproveDevicePairingResolved = Awaited<ReturnType<typeof approveDevicePairing>>;
-type ApprovedPairingResult = Extract<
-  NonNullable<ApproveDevicePairingResolved>,
-  { status: "approved" }
+type ManualPairing = NonNullable<
+  NonNullable<PluginCommandContext["runtimeContext"]>["devicePairingV1"]
 >;
 type RegisterPairOptions = {
   config?: OpenClawPluginApi["config"];
@@ -73,11 +67,18 @@ function gatewayOptions(
 }
 
 const INTERNAL_PAIRING_SCOPES = ["operator.write", "operator.pairing"];
+const INTERNAL_ADMIN_SCOPES = ["operator.admin"];
 const INTERNAL_SETUP_SCOPES = [...INTERNAL_PAIRING_SCOPES, "operator.talk.secrets"];
 const LIMITED_SETUP_REQUEST = {
   profile: {
     roles: ["node", "operator"],
-    scopes: ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"],
+    scopes: [
+      "operator.approvals",
+      "operator.questions",
+      "operator.read",
+      "operator.talk.secrets",
+      "operator.write",
+    ],
   },
 };
 const FULL_SETUP_REQUEST = {
@@ -86,6 +87,7 @@ const FULL_SETUP_REQUEST = {
     scopes: [
       "operator.admin",
       "operator.approvals",
+      "operator.questions",
       "operator.read",
       "operator.talk.secrets",
       "operator.write",
@@ -94,8 +96,8 @@ const FULL_SETUP_REQUEST = {
   },
 };
 const PAIRING_REQUIRED = "⚠️ This command requires operator.pairing.";
-const TALK_SECRETS_REQUIRED =
-  "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.";
+const SETUP_ADMIN_REQUIRED =
+  "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.";
 const SECURE_URL_REQUIRED = "Tailscale and public mobile pairing require a secure gateway URL";
 
 function registerPairCommand(params: RegisterPairOptions = {}): OpenClawPluginCommandDefinition {
@@ -181,27 +183,15 @@ const device = {
   displayName: "Victim Phone",
   platform: "ios",
 };
-function makeApprovedPairingResult(): ApprovedPairingResult {
+function manualPairing(): ManualPairing {
   return {
-    status: "approved",
-    requestId: "req-1",
-    device: { ...device, createdAtMs: Date.now(), approvedAtMs: Date.now() },
+    list: vi.fn(async () => ({
+      pending: [{ ...device, requestId: "req-1", ts: Date.now() }],
+      paired: [],
+    })),
+    approve: vi.fn(async (requestId) => ({ requestId, device })),
+    reject: vi.fn(async (requestId) => ({ requestId, deviceId: device.deviceId })),
   };
-}
-
-function makeForbiddenPairingResult(): ApproveDevicePairingResolved {
-  return {
-    status: "forbidden",
-    reason: "caller-missing-scope",
-    scope: "operator.admin",
-  };
-}
-
-function mockPendingPairingList() {
-  vi.mocked(listDevicePairing).mockResolvedValueOnce({
-    pending: [{ ...device, requestId: "req-1", ts: Date.now() }],
-    paired: [],
-  });
 }
 
 beforeEach(async () => {
@@ -283,7 +273,7 @@ describe("device-pair /pair qr", () => {
       return { messageId: "1" };
     });
     const result = await runPair(
-      { channel, ...context, gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+      { channel, ...context, gatewayClientScopes: INTERNAL_ADMIN_SCOPES },
       { runtime: createChannelRuntime(channel, sendMessage) },
     );
     const text = requireText(result);
@@ -320,7 +310,7 @@ describe("device-pair /pair qr", () => {
         {
           channel: "discord",
           senderId: "123",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+          gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
         },
         { runtime: createChannelRuntime("discord", sendMessage) },
       ),
@@ -341,7 +331,7 @@ describe("device-pair /pair qr", () => {
         {
           channel: "__proto__",
           senderId: "prototype-channel",
-          gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+          gatewayClientScopes: INTERNAL_ADMIN_SCOPES,
         },
         {
           runtime: {
@@ -372,6 +362,39 @@ describe("device-pair /pair qr", () => {
 });
 
 describe("device-pair /pair setup", () => {
+  it.each([
+    {
+      label: "original three-scope caller",
+      channel: "webchat",
+      gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+      senderIsOwner: false,
+    },
+    {
+      label: "caller with every limited-profile scope",
+      channel: "webchat",
+      gatewayClientScopes: ["operator.pairing", ...LIMITED_SETUP_REQUEST.profile.scopes],
+      senderIsOwner: false,
+    },
+    {
+      label: "owner-looking internal caller",
+      channel: "telegram",
+      gatewayClientScopes: INTERNAL_SETUP_SCOPES,
+      senderIsOwner: true,
+    },
+  ])(
+    "rejects setup issuance for $label",
+    async ({ channel, gatewayClientScopes, senderIsOwner }) => {
+      for (const args of ["", "qr"]) {
+        expect(await runPair({ channel, args, gatewayClientScopes, senderIsOwner })).toEqual({
+          text: SETUP_ADMIN_REQUIRED,
+        });
+      }
+      expect(pluginApiMocks.issueDeviceBootstrapToken).not.toHaveBeenCalled();
+      expect(pluginApiMocks.writeQrPngTempFile).not.toHaveBeenCalled();
+      expect(runPluginCommandWithTimeout).not.toHaveBeenCalled();
+    },
+  );
+
   const trustedProxy = {
     config: {
       gateway: {
@@ -406,16 +429,26 @@ describe("device-pair /pair setup", () => {
     absent?: string;
     noDiscovery?: boolean;
   };
+  const verifiedPhoneRoutes: RegisterPairOptions = {
+    ...gatewayOptions({
+      publicOrigin: "https://gateway.example.test",
+      roles: {
+        default: "member",
+        definitions: { member: { sessions: { others: "none" }, agents: ["main"], scopes: [] } },
+      },
+    }),
+    pluginConfig: { publicUrl: "https://nodes.example.test" },
+  };
   it.each`
     label                                                  | options                                                                                                          | context                                                                                                   | text                                                                                                 | issued                   | prepare                     | absent                                      | noDiscovery
     ${"trusted admin"}                                     | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted limited"}                                   | ${trustedProxy}                                                                                                  | ${{}}                                                                                                     | ${["Auth: trusted-proxy"]}                                                                           | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted non-admin"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_SETUP_SCOPES }}                                                         | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted owner"}                                     | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: true }}                            | ${["Auth: trusted-proxy"]}                                                                           | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted non-owner"}                                 | ${trustedProxy}                                                                                                  | ${{ channel: "discord", gatewayClientScopes: undefined, senderIsOwner: false }}                           | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted read-only"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: ["operator.read"] }}                                                             | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"trusted no Talk scope"}                             | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"trusted no admin scope"}                            | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                                                       | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted no scopes"}                                 | ${trustedProxy}                                                                                                  | ${{ gatewayClientScopes: undefined }}                                                                     | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"QR owner with no Talk scope"}                       | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${TALK_SECRETS_REQUIRED}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"QR owner with no admin scope"}                      | ${{}}                                                                                                            | ${{ args: "qr", channel: "telegram", senderIsOwner: true, gatewayClientScopes: INTERNAL_PAIRING_SCOPES }} | ${SETUP_ADMIN_REQUIRED}                                                                              | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"cleanup with no scopes"}                            | ${{}}                                                                                                            | ${{ args: "cleanup", gatewayClientScopes: undefined }}                                                    | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"external status with no scopes"}                    | ${{}}                                                                                                            | ${{ args: "status", channel: "telegram", gatewayClientScopes: undefined }}                                | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"unknown subcommand"}                                | ${{}}                                                                                                            | ${{ args: "foo", gatewayClientScopes: ["operator.write"] }}                                               | ${PAIRING_REQUIRED}                                                                                  | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -432,7 +465,8 @@ describe("device-pair /pair setup", () => {
     ${"IPv6 link-local upper"}                             | ${pub("ws://[febf::1]:18789")}                                                                                   | ${{}}                                                                                                     | ${["Gateway: ws://[febf::1]:18789"]}                                                                 | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
     ${"Tailscale Serve"}                                   | ${gatewayOptions({ tailscale: { mode: "serve" } })}                                                              | ${{}}                                                                                                     | ${["Gateway: wss://gateway.tailnet.ts.net"]}                                                         | ${1}                     | ${discoverDns}              | ${undefined}                                | ${false}
     ${"publicOrigin"}                                      | ${gatewayOptions({ bind: "loopback", publicOrigin: "https://gateway.example.test" })}                            | ${{}}                                                                                                     | ${["Gateway: wss://gateway.example.test"]}                                                           | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
-    ${"limited secure caller"}                             | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
+    ${"phone sign-in origin"}                              | ${verifiedPhoneRoutes}                                                                                           | ${{}}                                                                                                     | ${["Gateway: wss://gateway.example.test"]}                                                           | ${1}                     | ${undefined}                | ${undefined}                                | ${false}
+    ${"secure admin"}                                      | ${{}}                                                                                                            | ${{}}                                                                                                     | ${["Access: full"]}                                                                                  | ${FULL_SETUP_REQUEST}    | ${undefined}                | ${"Plaintext ws:// was limited for safety"} | ${false}
     ${"private LAN admin"}                                 | ${pub("ws://192.168.1.20:18789")}                                                                                | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Gateway: ws://192.168.1.20:18789", "Access: limited", "Plaintext ws:// was limited for safety"]} | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted private LAN admin"}                         | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://192.168.1.20:18789" } }}                                   | ${{ gatewayClientScopes: ["operator.admin"] }}                                                            | ${["Access: limited"]}                                                                               | ${LIMITED_SETUP_REQUEST} | ${undefined}                | ${undefined}                                | ${false}
     ${"trusted public plaintext"}                          | ${{ ...trustedProxy, pluginConfig: { publicUrl: "ws://gateway.example.test" } }}                                 | ${{}}                                                                                                     | ${[SECURE_URL_REQUIRED]}                                                                             | ${0}                     | ${undefined}                | ${undefined}                                | ${false}
@@ -457,7 +491,7 @@ describe("device-pair /pair setup", () => {
     async ({ options, context, text, issued, prepare, absent, noDiscovery }: SetupRow) => {
       prepare?.();
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES, ...context },
+        { args: "", gatewayClientScopes: INTERNAL_ADMIN_SCOPES, ...context },
         options,
       );
       if (typeof text === "string") {
@@ -530,7 +564,7 @@ describe("device-pair /pair setup", () => {
     "keeps /pair setup codes origin-only for a path-qualified %s",
     async (source) => {
       const result = await runPair(
-        { args: "", gatewayClientScopes: INTERNAL_SETUP_SCOPES },
+        { args: "", gatewayClientScopes: INTERNAL_ADMIN_SCOPES },
         {
           ...gatewayOptions(
             source === "remote" ? { remote: { url: "https://pair.example/extra" } } : {},
@@ -579,22 +613,66 @@ describe("device-pair notify pending formatting", () => {
 });
 
 describe("device-pair /pair approve", () => {
-  it.each`
-    name                                                                    | context                                                                                       | approved                      | expectedCall               | expectedText
-    ${"allows internal gateway callers with operator.pairing"}              | ${{ channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                       | ${makeApprovedPairingResult}  | ${INTERNAL_PAIRING_SCOPES} | ${"✅ Paired Victim Phone (ios)."}
-    ${"allows command owners to approve from non-gateway command surfaces"} | ${{ channel: "telegram", gatewayClientScopes: undefined, senderIsOwner: true }}               | ${makeApprovedPairingResult}  | ${["operator.pairing"]}    | ${"✅ Paired Victim Phone (ios)."}
-    ${"preserves gateway caller scopes for command-owner approvals"}        | ${{ channel: "telegram", gatewayClientScopes: INTERNAL_PAIRING_SCOPES, senderIsOwner: true }} | ${makeApprovedPairingResult}  | ${INTERNAL_PAIRING_SCOPES} | ${"✅ Paired Victim Phone (ios)."}
-    ${"rejects approvals that request scopes above the caller session"}     | ${{ channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES }}                       | ${makeForbiddenPairingResult} | ${INTERNAL_PAIRING_SCOPES} | ${"⚠️ This command requires operator.admin to approve this pairing request."}
-  `("$name", async ({ context, approved, expectedCall, expectedText }) => {
-    mockPendingPairingList();
-    vi.mocked(approveDevicePairing).mockResolvedValueOnce(approved());
+  it.each([
+    { channel: "webchat", gatewayClientScopes: INTERNAL_PAIRING_SCOPES },
+    { channel: "telegram", gatewayClientScopes: undefined, senderIsOwner: true },
+    { channel: "telegram", gatewayClientScopes: INTERNAL_PAIRING_SCOPES, senderIsOwner: true },
+  ])("uses the host's manual pairing capability for $channel", async (context) => {
+    const pairing = manualPairing();
     const result = await runPair({
       ...context,
       args: "approve latest",
+      runtimeContext: { devicePairingV1: pairing },
     });
-    expect(approveDevicePairing).toHaveBeenCalledWith("req-1", {
-      callerScopes: expectedCall,
+    expect(pairing.approve).toHaveBeenCalledExactlyOnceWith("req-1");
+    expect(listDevicePairing).not.toHaveBeenCalled();
+    expect(approveDevicePairing).not.toHaveBeenCalled();
+    expect(result).toEqual({ text: "✅ Paired Victim Phone (ios)." });
+  });
+
+  it("preserves filtered pending results for both selection and listing", async () => {
+    const pairing = manualPairing();
+    vi.mocked(pairing.list).mockResolvedValue({ pending: [], paired: [] });
+    for (const args of ["pending", "approve req-1", "approve latest"]) {
+      const result = await runPair({
+        args,
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      });
+      expect(result).toEqual({ text: "No pending device pairing requests." });
+    }
+    expect(pairing.approve).not.toHaveBeenCalled();
+    expect(listDevicePairing).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to raw pairing storage without a host capability", async () => {
+    for (const args of ["pending", "approve latest"]) {
+      expect(await runPair({ args, gatewayClientScopes: ["operator.admin"] })).toEqual({
+        text: "Device pairing is unavailable for this command.",
+      });
+    }
+    expect(listDevicePairing).not.toHaveBeenCalled();
+    expect(approveDevicePairing).not.toHaveBeenCalled();
+  });
+
+  it("preserves the manual owner's refusal", async () => {
+    const pairing = manualPairing();
+    vi.mocked(pairing.approve).mockRejectedValue(
+      Object.assign(new Error("device pairing approval denied"), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "INVALID_REQUEST",
+        retryable: false,
+      }),
+    );
+    await expect(
+      runPair({
+        args: "approve latest",
+        gatewayClientScopes: INTERNAL_PAIRING_SCOPES,
+        runtimeContext: { devicePairingV1: pairing },
+      }),
+    ).resolves.toEqual({
+      text: "⚠️ Device pairing approval was denied. Ask an administrator to review the pending request.",
     });
-    expect(result).toEqual({ text: expectedText });
+    expect(approveDevicePairing).not.toHaveBeenCalled();
   });
 });

@@ -295,7 +295,9 @@ describe("ordinary HTML preview transport", () => {
       path: "/sender/report/index.html",
       refs: ["a.png", "missing.png"],
     });
-    expect(assetStatus(view)?.textContent).toContain("Couldn’t load 1 assets. Try again.");
+    expect(assetStatus(view)?.textContent).toContain(
+      "Linked files missing from Preview: 1. Switch to Source to see the HTML.",
+    );
     expect(view.html).toBe(html);
   });
 
@@ -544,7 +546,7 @@ describe("ordinary HTML preview transport", () => {
     );
     expect(view.html).toBe(html);
     await waitForSolid(() =>
-      expect(assetStatus(view)?.textContent).toContain("Use Source or Download"),
+      expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML."),
     );
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "canvas.document.preview",
@@ -562,7 +564,7 @@ describe("ordinary HTML preview transport", () => {
       const [transfer] = await transferFrom(await frameFor(view));
       expect(transfer.params.html).toBe(html);
       if (relative) {
-        expect(assetStatus(view)?.textContent).toContain("Use Source or Download");
+        expect(assetStatus(view)?.textContent).toContain("Switch to Source to see the HTML.");
       } else {
         expect(assetStatus(view)).toBeNull();
       }
@@ -724,4 +726,51 @@ describe("ordinary HTML preview transport", () => {
     await frameFor(view);
     expect(request).toHaveBeenCalledTimes(3);
   });
+});
+
+it("bootstraps ordinary previews but keeps capability file previews on their own sandbox origin", async () => {
+  const shell = "<p>Trusted shell</p>";
+  const origin = "https://sbx--5hc3teeyegqctvmnit76geymerpsvbtq.crabd.xyz";
+  const request = vi
+    .fn()
+    .mockResolvedValue({ ...metadata, sandboxOrigin: origin, sandboxShellHtml: shell });
+  const { view } = mount(request);
+  const frame = await frameFor(view);
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  message(frame, { method: "ui/notifications/sandbox-bootstrap-ready", params: { version: 1 } });
+  expect(post).toHaveBeenCalledWith(
+    { jsonrpc: "2.0", method: "ui/notifications/sandbox-bootstrap-shell", params: { html: shell } },
+    origin,
+  );
+  view.remove();
+
+  const authored =
+    '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script src="app.js"></script>';
+  const file = mount(
+    vi.fn(async (method) =>
+      method === "canvas.document.preview"
+        ? { ...metadata, html: authored, sandboxOrigin: origin, sandboxShellHtml: shell }
+        : {
+            status: "ready",
+            html: authored,
+            omitted: 0,
+            sandboxPath: previewSandboxPath,
+            sandboxOrigin: "https://files.example",
+          },
+    ),
+    authored,
+  );
+  file.view.sessionFileSource = {
+    sessionKey: "agent:main:main",
+    path: "/report/index.html",
+    messageEntryId: "entry",
+  };
+  const fileFrame = await frameFor(file.view);
+  expect(fileFrame.src).toBe("https://files.example" + previewSandboxPath);
+  const filePost = vi.spyOn(fileFrame.contentWindow!, "postMessage");
+  message(fileFrame, {
+    method: "ui/notifications/sandbox-bootstrap-ready",
+    params: { version: 1 },
+  });
+  expect(filePost).not.toHaveBeenCalled();
 });

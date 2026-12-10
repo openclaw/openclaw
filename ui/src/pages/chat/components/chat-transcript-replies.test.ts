@@ -1,8 +1,10 @@
-import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
@@ -14,6 +16,7 @@ import {
   renderTranscriptSearch,
 } from "../test-helpers/chat-transcript-native.tsx";
 import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
+import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
@@ -80,16 +83,14 @@ it.each([
   { name: "reduced motion", reducedMotion: true, textless: false },
   { name: "textless original", reducedMotion: false, textless: true },
 ])(
-  "reveals loaded replies and owns their flash lifetime: $name",
+  "reveals read-only loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
-    const flushFrames = stubAnimationFrames();
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     }));
     const [source, reply] = replyMessages();
-    const access = replyAccess();
     const props = replyProps([
       textless
         ? {
@@ -101,10 +102,9 @@ it.each([
         : source,
       reply,
     ]);
-    props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
 
     const preview = await waitForSolid(() =>
       expectDefined(container.querySelector<HTMLButtonElement>(inlineReply), "reply preview"),
@@ -115,6 +115,7 @@ it.each([
     expect(preview?.textContent).not.toContain("source");
 
     const sourceBubble = requireElement(container, ".chat-bubble[data-entry-id='source']");
+    const flushFrames = stubAnimationFrames();
     const clickReply = async () => {
       preview?.click();
       await Promise.resolve();
@@ -127,7 +128,6 @@ it.each([
     const duration = reducedMotion ? 1_000 : 1_200;
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     await clickReply();
-    expect(access.open).not.toHaveBeenCalled();
     expect(sourceBubble.classList.contains(replyTarget)).toBe(true);
     if (!textless) {
       sourceBubble.firstElementChild!.dispatchEvent(new Event("animationend", { bubbles: true }));
@@ -197,9 +197,15 @@ it.each([false, true])(
         timestamp: 0,
         ...(framed ? { __openclaw: { idempotencyKey: "source-run:user" } } : {}),
       },
-      { ...sourceMessage, ...(framed ? { runId: "source-run" } : {}) },
+      {
+        ...sourceMessage,
+        ...openAIModel,
+        phase: "commentary",
+        ...(framed ? { runId: "source-run" } : {}),
+      },
       {
         role: "assistant",
+        ...openAIModel,
         phase: "final_answer",
         content: "Final answer",
         timestamp: 1_500,
@@ -230,10 +236,12 @@ it.each([true, false])(
       turn("question", "user", "How was that approved?", prompt, 1_000),
       {
         ...turn("commentary", "assistant", "Checking the saved approval.", run, 2_000),
+        ...openAIModel,
         phase: "commentary",
       },
       {
         ...turn("answer", "assistant", "An operator approved it.", run, 3_000),
+        ...openAIModel,
         stopReason: "stop",
       },
     ]);
@@ -431,11 +439,11 @@ it.each([
   await Promise.resolve();
 
   expect(searchContainer.querySelector("input")).toBeNull();
-  if (loaded) {
+  if (readOnly) {
     expect(access.open).not.toHaveBeenCalled();
-    expect(requireElement(threadContainer, sourceSelector).classList.contains(replyTarget)).toBe(
-      true,
-    );
+    const target = requireElement(threadContainer, sourceSelector);
+    emitTranscriptResize(expectDefined(target.closest(".chat-virtual-row"), "reply row"), 800, 100);
+    await waitForSolid(() => expect(target.classList.contains(replyTarget)).toBe(true));
   } else {
     expect(access.open).toHaveBeenCalledWith(sourceId);
   }

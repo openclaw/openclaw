@@ -117,12 +117,19 @@ describe("prepareAcpxCodexAuthConfig", () => {
     await fs.access(generatedClaude.wrapperPath);
   });
 
-  it("launches codex after its captured adapter is removed", async () => {
+  it("launches the installation's adapter before falling back to npm if it is removed", async () => {
     const packageName = "codex-acp";
     const { root, generated, prepare } = createWrapperFixture();
-    const capturedBin = path.join(root, "captured-adapter.cjs");
-    await fs.writeFile(capturedBin, "console.log('captured adapter');\n");
-    await prepare({}, capturedBin);
+    const pluginRoot = path.join(root, "installation");
+    const adapterDir = path.join(pluginRoot, "node_modules", CODEX_ACP_PACKAGE);
+    await fs.mkdir(adapterDir, { recursive: true });
+    await fs.writeFile(
+      path.join(adapterDir, "package.json"),
+      JSON.stringify({ name: CODEX_ACP_PACKAGE, bin: "index.cjs" }),
+    );
+    const installedBin = path.join(adapterDir, "index.cjs");
+    await fs.writeFile(installedBin, "console.log('installed adapter');\n");
+    await prepare({ runtimeSource: path.join(pluginRoot, "index.js") });
     const wrapperPath = generated.wrapperPath;
     const packageDir = path.join(root, "node_modules", "@agentclientprotocol", packageName);
     const binDir = path.join(root, "node_modules", ".bin");
@@ -157,8 +164,8 @@ describe("prepareAcpxCodexAuthConfig", () => {
       },
     };
     const present = await execFileAsync(process.execPath, [wrapperPath], options);
-    expect(present.stdout.trim()).toBe("captured adapter");
-    await fs.rm(capturedBin);
+    expect(present.stdout.trim()).toBe("installed adapter");
+    await fs.rm(installedBin);
     const reclaimed = await execFileAsync(process.execPath, [wrapperPath], options);
     expect(reclaimed.stdout.trim()).toBe("fallback adapter");
   });
@@ -334,6 +341,28 @@ describe("prepareAcpxCodexAuthConfig", () => {
     expect(await fs.readFile(generated.wrapperPath, "utf8")).not.toContain(sourceCodexHome);
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex-source", "auth.json"));
     await expectPathMissing(path.join(agentDir, "acp-auth", "codex", "auth.json"));
+  });
+
+  it("keeps the host Codex context window as a TOML integer in the isolated Codex home", async () => {
+    const { generated, prepare, sourceConfig } = createWrapperFixture();
+    await sourceConfig(
+      [
+        'model = "gpt-5.5-1"',
+        "model_context_window = 1050000",
+        "model_auto_compact_token_limit = 900000",
+        "tool_output_token_limit = 20000",
+        "[model_providers.custom]",
+        'base_url = "https://example.test/v1"',
+        "stream_idle_timeout_ms = 300000",
+      ].join("\n"),
+    );
+
+    await prepare();
+
+    const isolatedConfig = await fs.readFile(generated.configPath, "utf8");
+    expect(isolatedConfig).toMatch(/^model_context_window = 1050000$/m);
+    expect(isolatedConfig).toMatch(/^stream_idle_timeout_ms = 300000$/m);
+    expect(isolatedConfig).not.toMatch(/model_auto_compact_token_limit|tool_output_token_limit/);
   });
 
   it.each(["inline map", "project tables"])(

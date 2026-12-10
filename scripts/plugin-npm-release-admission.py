@@ -1,9 +1,16 @@
 import json
 import os
 import re
+import runpy
 import sys
+from pathlib import Path
 
-from ci_git_owner import GitFailure, git_output, run_git
+from ci_git_owner import GitFailure, git_output
+
+branch_admission = runpy.run_path(Path(__file__).with_name("plugin-release-branch-admission.py"))
+branch_tips = branch_admission["branch_tips"]
+is_reachable = branch_admission["is_reachable"]
+is_on_release_branch = branch_admission["is_on_release_branch"]
 
 workspace = os.environ["GITHUB_WORKSPACE"]
 
@@ -19,28 +26,12 @@ def exact_ref_match(left_ref, right_ref):
         return False
     return left == right
 
-def is_ancestor(ref, source="HEAD"):
-    try:
-        run_git(workspace, "merge-base", "--is-ancestor", source, ref)
-        return True
-    except GitFailure as error:
-        if error.code == 1:
-            return False
-        raise
-
 def require_current_main_tooling(message):
-    run_git(
-        workspace,
-        "fetch",
-        "--no-tags",
-        "origin",
-        "+refs/heads/main:refs/remotes/origin/main",
-        timeout=120,
-        reclaim_locks=True,
-    )
-    if not is_ancestor("origin/main", os.environ["WORKFLOW_SHA"]):
+    main_ref = "refs/heads/main"
+    if not is_reachable(os.environ["WORKFLOW_SHA"], branch_tips(main_ref)[main_ref]):
         fail(message)
 
+head_sha = git_output(workspace, "rev-parse", "HEAD").rstrip("\n")
 preflight = os.environ["PREFLIGHT_ONLY"] == "true"
 if os.environ["REQUIRE_NPM_PUBLISH_ENVIRONMENT"] == "true":
     tooling_tag = re.fullmatch(
@@ -120,15 +111,8 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
             "with PATCH >= 33."
         )
     extended_branch = f"extended-stable/{version.group(1)}.{version.group(2)}.33"
-    run_git(
-        workspace,
-        "fetch",
-        "--no-tags",
-        "origin",
-        f"+refs/heads/{extended_branch}:refs/remotes/origin/{extended_branch}",
-        timeout=120,
-        reclaim_locks=True,
-    )
+    extended_ref = f"refs/heads/{extended_branch}"
+    extended_tip = branch_tips(extended_ref).get(extended_ref)
     if candidate_branch.strip():
         if candidate_branch != extended_branch or not re.fullmatch(
             r"refs/tags/release-publish/[a-f0-9]{12}-[1-9][0-9]*",
@@ -143,20 +127,17 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
         require_current_main_tooling(
             "Extended-stable plugin workflow revision is not reachable from current main."
         )
-        if is_ancestor(f"refs/remotes/origin/{extended_branch}"):
+        if extended_tip is not None and is_reachable(head_sha, extended_tip):
             raise SystemExit(0)
         fail(f"Extended-stable plugin target must be reachable from {extended_branch}.")
     if not preflight:
         fail(f"Extended-stable plugin publication requires release_candidate_branch={extended_branch}.")
-    if not exact_ref_match(
-        "HEAD",
-        f"refs/remotes/origin/{extended_branch}",
-    ):
+    if head_sha != extended_tip:
         fail(f"Extended-stable plugin source must equal the exact {extended_branch} branch tip.")
     if os.environ["TRUSTED_PUBLISHER_PREFLIGHT"] == "true":
         raise SystemExit(0)
-    # Nonpublishing preflight accepts the canonical branch, main, or an
-    # immutable release-ci transport whose pinned tooling is on main.
+    # Nonpublishing preflight accepts the canonical branch and its immutable
+    # transport. Different tooling must retain the trusted-main ancestry check.
     workflow_ref = os.environ["WORKFLOW_REF"]
     if workflow_ref in (f"refs/heads/{extended_branch}", "refs/heads/main"):
         raise SystemExit(0)
@@ -168,37 +149,20 @@ if os.environ["NPM_DIST_TAG"] == "extended-stable":
         workflow_sha = os.environ["WORKFLOW_SHA"]
         if not workflow_sha.startswith(release_ci.group(1)):
             fail("Extended-stable release-ci ref does not match the workflow SHA.")
-        require_current_main_tooling(
-            "Extended-stable release-ci workflow revision is not reachable from current main."
-        )
+        if head_sha != workflow_sha:
+            require_current_main_tooling(
+                "Extended-stable release-ci workflow revision is not reachable from current main."
+            )
         raise SystemExit(0)
     fail(
         f"Extended-stable plugin npm preflights must run from {extended_branch} "
-        "trusted main, or a main-pinned release-ci ref, targeting the exact canonical branch tip."
+        "trusted main, or a candidate/main-pinned release-ci ref, targeting the exact canonical branch tip."
     )
 
 if candidate_branch.strip():
     fail("release_candidate_branch is only valid for extended-stable publication.")
 
-run_git(
-    workspace,
-    "fetch",
-    "--no-tags",
-    "origin",
-    "+refs/heads/main:refs/remotes/origin/main",
-    "+refs/heads/release/*:refs/remotes/origin/release/*",
-    timeout=120,
-    reclaim_locks=True,
-)
-if is_ancestor("origin/main"):
-    raise SystemExit(0)
-release_refs = git_output(
-    workspace,
-    "for-each-ref",
-    "--format=%(refname)",
-    "refs/remotes/origin/release",
-).splitlines()
-if any(is_ancestor(ref) for ref in release_refs):
+if is_on_release_branch(head_sha):
     raise SystemExit(0)
 if preflight:
     fail("Plugin npm preflight target must be reachable from main or release/*.")

@@ -45,6 +45,25 @@ export type ChatAbortTerminalDispatch = {
 const terminalDispatchByEntry = new WeakMap<object, ChatAbortTerminalDispatch>();
 const removalWaitersByEntry = new WeakMap<object, Set<() => void>>();
 
+type ChatAbortDrainTarget = { runId: string; entry: RpcSourceRef };
+
+function hasUnsettledTerminalPersistence(entry: RpcSourceRef): boolean {
+  return (
+    entry.adapter.projectSessionTerminalPending === true ||
+    entry.adapter.projectSessionTerminalPersistence !== undefined ||
+    terminalPersistenceErrorByEntry.has(entry)
+  );
+}
+
+export function findChatAbortDrainBlocker(targets: readonly ChatAbortDrainTarget[]) {
+  const saving = targets.find(({ entry }) => hasUnsettledTerminalPersistence(entry));
+  if (saving) {
+    return { runId: saving.runId, kind: "terminal-persistence" } as const;
+  }
+  const stopping = targets.find(({ entry }) => isRpcSourceRegistered(entry));
+  return stopping ? ({ runId: stopping.runId, kind: "run-cleanup" } as const) : undefined;
+}
+
 /** Retain the subscription owner's receipt on the exact captured registration. */
 export function bindChatAbortTerminalDispatch(
   entries: readonly RpcSourceRef[] | undefined,
@@ -120,16 +139,11 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
 
 /** Waits for captured run registrations and their terminal persistence owner to leave. */
 export async function waitForChatAbortControllerRemoval(params: {
-  targets: ReadonlyArray<{ runId: string; entry: RpcSourceRef }>;
+  targets: readonly ChatAbortDrainTarget[];
   timeoutMs: number;
 }): Promise<boolean> {
   const terminalOwnersSettled = () =>
-    params.targets.every(
-      ({ entry }) =>
-        entry.adapter.projectSessionTerminalPending !== true &&
-        entry.adapter.projectSessionTerminalPersistence === undefined &&
-        !terminalPersistenceErrorByEntry.has(entry),
-    );
+    params.targets.every(({ entry }) => !hasUnsettledTerminalPersistence(entry));
   const registeredWaiters: Array<{ entry: RpcSourceRef; resolve: () => void }> = [];
   const removals = params.targets.flatMap(({ entry }) => {
     if (!isRpcSourceRegistered(entry)) {

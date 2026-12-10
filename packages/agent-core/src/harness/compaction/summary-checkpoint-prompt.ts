@@ -1,3 +1,5 @@
+import type { Model } from "@openclaw/llm-core";
+
 /** Shared checkpoint structure; each summarizer supplies its exact section instructions. */
 export function buildSummaryCheckpointPrompt(sections: {
   introduction: string;
@@ -25,4 +27,12 @@ export function buildSummaryCheckpointPrompt(sections: {
       : [`## Critical Context\n${sections.criticalContext}`]),
     "Keep each section concise. Preserve exact file paths, function names, and error messages.",
   ].join("\n\n");
+}
+
+/** Output ceiling for a compaction summary request: most of the reserve, within the model's limit. */
+export function compactionSummaryMaxTokens(model: Model, reserveTokens: number): number {
+  return Math.min(
+    Math.floor(0.8 * reserveTokens),
+    model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
+  );
 }

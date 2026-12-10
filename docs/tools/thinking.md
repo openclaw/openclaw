@@ -7,7 +7,7 @@ title: "Thinking levels"
 
 ## What it does
 
-- Inline directive in any inbound body: `/t <level>`, `/think:<level>`, or `/thinking <level>`.
+- Start a message with `/t <level>`, `/think:<level>`, or `/thinking <level>` (leading whitespace and channel-owned bot addressing are allowed). You can follow it with task text or other directives. Mid-sentence mentions such as `Please explain /think high` remain ordinary text.
 - Levels (aliases): `off | minimal | low | medium | high | xhigh | adaptive | max | ultra`, roughly mirroring Anthropic's classic "think" < "think hard" < "think harder" < "ultrathink" magic-word ladder:
   - minimal ~ "think"
   - low ~ "think hard"
@@ -39,7 +39,7 @@ title: "Thinking levels"
   - Since 2026.4.26, stale configured OpenRouter Hunter Alpha refs skip proxy reasoning injection because that retired route could return final answer text through reasoning fields.
   - Google Gemini maps `/think adaptive` to Gemini's provider-owned dynamic thinking. Gemini 3 requests omit a fixed `thinkingLevel`, while Gemini 2.5 requests send `thinkingBudget: -1`; fixed levels still map to the closest Gemini `thinkingLevel` or budget for that model family.
   - MiniMax M2.x on the Anthropic-compatible streaming path (`minimax` or `minimax-portal`) defaults to `thinking: { type: "disabled" }` when the payload has no `thinking` field. This is an OpenClaw request-level setting: [MiniMax documents that M2.x accepts but ignores `disabled` and keeps thinking enabled](https://platform.minimax.io/docs/api-reference/text-anthropic-api#thinking-control), so `off` does not guarantee suppression of upstream reasoning, reasoning tokens, or `reasoning_content` output. MiniMax-M3 (and M3.x) is exempt: M3 emits proper Anthropic thinking blocks and returns empty content when thinking is disabled, so OpenClaw keeps M3 on the provider's omitted/adaptive thinking path.
-  - Z.AI (`zai/*`) is binary (`on`/`off`) for most GLM models. GLM-5.2 and GLM-5.3 are the exceptions. GLM-5.2 exposes `/think off|low|high|max` with an `off` default, maps `low` and `high` to Z.AI `reasoning_effort: "high"`, and maps `max` to `reasoning_effort: "max"`. GLM-5.3 exposes `/think low|high|max` with a `max` default, maps `off`, `minimal`, and `low` to `reasoning_effort: "low"`, `medium` and `high` to `"high"`, and `xhigh`, `adaptive`, and `max` to `"max"`.
+  - Z.AI (`zai/*`) is binary (`on`/`off`) for most GLM models. GLM-5.2, GLM-5.3, and GLM-5.4 are the exceptions. GLM-5.2 exposes `/think off|low|high|max` with an `off` default, maps `low` and `high` to Z.AI `reasoning_effort: "high"`, and maps `max` to `reasoning_effort: "max"`. GLM-5.3 exposes `/think low|high|max` with a `max` default, maps `off`, `minimal`, and `low` to `reasoning_effort: "low"`, `medium` and `high` to `"high"`, and `xhigh`, `adaptive`, and `max` to `"max"`. GLM-5.4 exposes `/think off|low|high|max` with a `max` default, sends `thinking: { type: "disabled" }` for `off`, maps `low` to `reasoning_effort: "medium"` (GLM-5.4's own `low` behaves like thinking off), and sends `"high"` and `"max"` for `high` and `max`.
   - Moonshot API Kimi K3 (`moonshot/kimi-k3`) always thinks at `max`, sends `reasoning_effort: "max"`, omits the K2 `thinking` field and fixed sampling overrides, and preserves K3-supported tool choices. Kimi Code K3 (`kimi/k3` and `kimi/k3-256k`) exposes the full `/think` ladder with a `high` default: `off` sends `thinking.type: "disabled"`, `minimal`/`low` map to low effort, `medium`/`high`/`adaptive` to high effort, and `xhigh`/`max` to max effort. Kimi Code refs also include `kimi/kimi-for-coding` and `kimi/kimi-for-coding-highspeed`. Kimi K2.7 Code (`moonshot/kimi-k2.7-code` and `moonshot/kimi-k2.7-code-highspeed`) always thinks, exposes only `on`, and omits both outbound `thinking` and `reasoning_effort`. Other `moonshot/*` models map `/think off` to `thinking: { type: "disabled" }` and any non-`off` level to `thinking: { type: "enabled" }`. When K2 thinking is enabled, Moonshot only accepts `tool_choice` `auto|none`; OpenClaw normalizes incompatible values to `auto`.
 
 ## Custom OpenAI-compatible endpoints
@@ -93,6 +93,10 @@ cannot be made non-thinking by changing an effort label.
 5. Shared model default (`agents.defaults.models["<provider>/<model>"].params.thinking` in config).
 6. Global default (`agents.defaults.thinkingDefault` in config).
 7. Fallback: provider-declared default when available; otherwise reasoning-capable models resolve to `medium` or the nearest supported non-`off` level for that model, and non-reasoning models stay `off`. For declared Qwen chat-template models, this fallback does not send a nested effort: the server keeps its template default until a turn, session, or configuration selects a level.
+
+When a chat turn falls back to a different model, an inline or session thinking
+choice carries over. With thinking set to default, OpenClaw resolves the default
+for the fallback model.
 
 ## Setting a model default
 
@@ -148,12 +152,14 @@ check the per-agent setting if the model default still does not take effect.
 - Directive-only message toggles a session fast-mode override and replies `Fast mode set to auto.`, `Fast mode enabled.`, or `Fast mode disabled.`. Use `/fast default` to clear the session override and inherit the configured default; aliases include `inherit`, `clear`, `reset`, and `unpin`.
 - Send `/fast` (or `/fast status`) with no mode to see the current effective fast-mode state.
 - OpenClaw resolves fast mode in this order:
-  1. Inline `/fast auto|on|off|ultrafast` override on the current message
-  2. Stored session override from a directive-only message (`/fast default` clears this layer)
+  1. An explicit speed for the current turn (`chat.send.fastMode` or inline `/fast auto|on|off|ultrafast`)
+  2. Stored session override for the same provider and model (`/fast default` clears this layer)
   3. Per-agent default (`agents.entries.*.fastModeDefault`)
   4. Global default (`agents.defaults.fastModeDefault`)
-  5. Per-model config (`agents.defaults.models["<provider>/<model>"].params.fastMode`)
-  6. Fallback: `off`
+  5. Configured `fastMode` or `fast_mode` parameters, in descending priority: agent parameters, agent-specific model parameters, global model parameters, global parameters
+  6. An applicable configured OpenAI `serviceTier` or `service_tier` when no speed was chosen
+  7. Standard (`off`)
+- Faster service can cost more. A different provider or model starts at Standard unless you request a speed for the turn or a configured default applies to the destination. Catalog availability alone never selects a faster tier. Automatic fallback leaves the original model's preference intact: it applies again when that model returns. Choosing a different model in the picker or with `/model` uses the destination default; choosing the same model again keeps the saved speed.
 - Valid model-scoped `params.fastMode` / `params.fast_mode` values and valid cutoff keys are typed agent-runtime controls. They do not count as authored provider request params and do not select OpenClaw or Codex by themselves. Pin `agentRuntime.id: "openclaw"` or `agentRuntime.id: "codex"` when a recipe depends on one runtime.
 - `auto` keeps the session/config mode as auto but resolves each new model call independently. Calls that start before the auto cutoff have fast mode enabled; later retry, fallback, tool-result, or continuation calls start with fast mode disabled. The cutoff defaults to 60 seconds; set `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds` on the active model to change it.
 - For `openai/*`, fast mode maps to OpenAI API Fast mode (formerly Priority processing). OpenClaw sends `service_tier=priority` for ordinary Fast and `service_tier=ultrafast` for explicit Ultrafast on supported Responses requests, including the OpenClaw runtime. The provider decides whether the selected account and model can use that tier; sending it does not guarantee faster service.

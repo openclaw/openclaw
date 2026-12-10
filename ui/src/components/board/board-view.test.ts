@@ -62,6 +62,7 @@ const sandboxSnapshot = (widget: Parameters<typeof widgetSnapshot>[0] = {}) =>
   });
 const documentUrl = () => "/__openclaw__/board/session/alpha/index.html?bt=ticket";
 
+const boardPointerId = 7;
 function pointer(
   target: EventTarget,
   type: string,
@@ -76,8 +77,30 @@ function pointer(
     bubbles: true,
     cancelable,
   });
-  Object.defineProperty(event, "pointerId", { value: 7 });
+  Object.defineProperty(event, "pointerId", { value: boardPointerId });
   target.dispatchEvent(event);
+}
+
+function resizeReflowCases() {
+  let seed = 0x207112;
+  const next = (count: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed >>> 16) % count;
+  };
+  return Array.from({ length: 8 }, (_, index) => {
+    const width = 4 + next(4);
+    const slack = next(3);
+    return {
+      index,
+      width,
+      neighborWidth: 12 - width - slack,
+      height: 2 + next(4),
+      neighborHeight: 2 + next(4),
+      grow: slack + 1 + next(2),
+      growRows: 1 + next(3),
+      columnStep: 58 + next(25),
+    };
+  });
 }
 
 function stubBoardDocumentFetch(read: () => Promise<Response>): void {
@@ -344,7 +367,9 @@ describe("openclaw-board-view", () => {
 
     await vi.waitFor(() => expect(frameLoadFailed).toHaveBeenCalledTimes(3));
     await vi.waitFor(() =>
-      expectText(testId(view, "board-widget-error"), "repeated refresh attempts"),
+      expect(testId(view, "board-widget-error")?.querySelector("code")?.textContent).toBe(
+        "The widget still couldn’t load after OpenClaw tried to renew access.",
+      ),
     );
 
     frameStatus = 200;
@@ -533,6 +558,11 @@ describe("openclaw-board-view", () => {
     });
 
     await vi.waitFor(() => expect(testId(view, "board-mcp-app-stale")).not.toBeNull());
+    const notice = testId(view, "board-mcp-app-stale");
+    expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this pinned app");
+    expect(notice?.querySelector("span")?.textContent).toBe(
+      "Select Retry to check if the app is available.",
+    );
     const buttons = view.querySelectorAll<HTMLButtonElement>(
       '[data-test-id="board-mcp-app-stale"] button',
     );
@@ -599,7 +629,7 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(allow?.disabled).toBe(false));
   });
 
-  it("toasts failed rejection while keeping controls and leaves successful decisions quiet", async () => {
+  it("toasts an unconfirmed rejection and leaves successful decisions quiet", async () => {
     const toastHost = document.createElement("openclaw-toast-host");
     document.body.append(toastHost);
     const grant = vi.fn(async (_name: string, decision: "granted" | "rejected") => {
@@ -623,12 +653,12 @@ describe("openclaw-board-view", () => {
     // Action settlement does not wait for the toast view's first lazy import.
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
-    await waitForSolid(() =>
-      expectText(
-        toastHost.querySelector(".app-toast__body"),
-        "Couldn’t reject widget access. Try again.",
-      ),
-    );
+    await waitForSolid(() => {
+      expect(toastHost.querySelector(".app-toast__message")?.textContent).toBe(
+        "OpenClaw couldn’t confirm this widget rejection.",
+      );
+      expect(toastHost.querySelector(".app-toast__description")).toBeNull();
+    });
     expect([allow?.disabled, reject?.disabled]).toEqual([false, false]);
 
     view.snapshot = structuredClone({ ...source, revision: source.revision + 1 });
@@ -656,7 +686,9 @@ describe("openclaw-board-view", () => {
     });
 
     expect(view.querySelector("iframe")).toBeNull();
-    expectText(testId(view, "board-widget-error"), "The widget sandbox is unavailable.");
+    const error = testId(view, "board-widget-error");
+    expect(error?.querySelector("strong")?.textContent).toBe("Couldn’t load this widget.");
+    expectText(error, "Couldn’t open the sandbox to display this content.");
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {
@@ -686,14 +718,21 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() => expect(cells[1]?.getAttribute("tabindex")).toBe("0"));
   });
 
-  it("uses Alt+Arrow as the keyboard reorder fallback and announces the move", async () => {
-    const applyOps = vi.fn(async () => undefined);
+  it("navigates the nudged order while saving and announces only after acceptance", async () => {
+    const save = deferred();
+    const applyOps = vi.fn(() => save.promise);
     const view = await mount({ callbacks: callbacks({ applyOps }) });
-    const secondCell = view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]')[1];
-    keyDown(secondCell, "ArrowLeft", true);
-    await vi.waitFor(() =>
-      expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "beta", position: 0 }]),
-    );
+    const [first, second] = view.querySelectorAll<HTMLElement>('[data-test-id="board-widget"]');
+    second!.focus();
+    keyDown(second, "ArrowLeft", true);
+    await settleCells(view);
+    expect(applyOps).toHaveBeenCalledWith([{ kind: "widget_move", name: "beta", position: 0 }]);
+    expect(second!.getAttribute("aria-posinset")).toBe("1");
+    expect(document.activeElement).toBe(second);
+    expect(view.querySelector(".board-announcer")?.textContent).toBe("");
+    keyDown(second, "ArrowRight");
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    save.resolve();
     await vi.waitFor(() => expectText(view.querySelector(".board-announcer"), "Moved Beta chart"));
   });
 
@@ -721,6 +760,76 @@ describe("openclaw-board-view", () => {
     expect(view.querySelector(".board-widget--dragging")).toBeNull();
     expectText(view.querySelector(".board-announcer"), "Resized Alpha status");
   });
+
+  it.each(resizeReflowCases())(
+    "holds both cards at their resize preview until a rejected save restores them (seed 0x207112, case $index)",
+    async ({ width, neighborWidth, height, neighborHeight, grow, growRows, columnStep }) => {
+      const save = deferred();
+      onTestFinished(() => save.resolve());
+      const applyOps = vi.fn(() => save.promise);
+      const view = await mount({
+        callbacks: callbacks({ applyOps }),
+        snapshot: snapshot({
+          widgets: [
+            boardWidget({ sizeW: width, sizeH: height, heightMode: "fixed" }),
+            boardWidget({
+              name: "beta",
+              position: 1,
+              sizeW: neighborWidth,
+              sizeH: neighborHeight,
+              heightMode: "fixed",
+            }),
+          ],
+        }),
+      });
+      const grid = view.querySelector<HTMLElement>(".board-grid")!;
+      // jsdom has no layout: supply the viewport measurement, not the resulting placement.
+      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 12 * columnStep - BOARD_GRID_GAP, 600),
+      );
+      const placement = () =>
+        [...grid.querySelectorAll<HTMLElement>(".board-widget")].map(({ style }) => [
+          style.gridColumn,
+          style.gridRow,
+        ]);
+      const saved = [
+        [`1 / span ${width}`, `1 / span ${height}`],
+        [`${width + 1} / span ${neighborWidth}`, `1 / span ${neighborHeight}`],
+      ];
+      // The first card grows past the free columns, so the neighbor moves below it.
+      const resized = [
+        [`1 / span ${width + grow}`, `1 / span ${height + growRows}`],
+        [`1 / span ${neighborWidth}`, `${height + growRows + 1} / span ${neighborHeight}`],
+      ];
+      expect(placement()).toEqual(saved);
+      const handle = grid.querySelector<HTMLElement>(".board-widget__resize-handle")!;
+      // Dispatched events do not trigger the browser’s implicit pointer capture release.
+      onTestFinished(() => handle.releasePointerCapture(boardPointerId));
+      const endY = 100 + growRows * (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP);
+      const endX = 100 + grow * columnStep;
+      pointer(handle, "pointerdown", 100);
+      pointer(window, "pointermove", endY, endX);
+      await settleCells(view);
+      expect(placement()).toEqual(resized);
+
+      pointer(window, "pointerup", endY, endX);
+      await settleCells(view);
+      expect(applyOps).toHaveBeenCalledExactlyOnceWith([
+        {
+          kind: "widget_resize",
+          name: "alpha",
+          sizeW: width + grow,
+          sizeH: height + growRows,
+          heightMode: "fixed",
+        },
+      ]);
+      expect(placement(), "grid placement while the resize is still saving").toEqual(resized);
+
+      save.reject(new Error("Resize was not saved"));
+      await settleCells(view);
+      expect(placement(), "grid placement after save rejection").toEqual(saved);
+    },
+  );
 
   it("cancels an in-progress gesture when the board becomes inactive", async () => {
     const applyOps = vi.fn(async () => undefined);

@@ -1,6 +1,33 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+// These backend signatures identify model memory exhaustion, not an arbitrary
+// hosted 500 or OpenClaw's storage-worker memory failure. Allocation failures
+// need model loading/inference context; oMLX prefill guards remain separate.
+const MODEL_MEMORY_SIGNATURE_RE =
+  /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
+const MODEL_EXECUTION_CONTEXT_RE =
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/gi;
+const MODEL_MEMORY_FAILURE_RE =
+  /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
+
+export function isModelLoadMemoryErrorMessage(raw: string): boolean {
+  if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
+    return true;
+  }
+  // A loader banner may match before the model context next to the failure.
+  for (const context of raw.matchAll(MODEL_EXECUTION_CONTEXT_RE)) {
+    const nearby = raw.slice(
+      Math.max(0, context.index - 160),
+      context.index + context[0].length + 160,
+    );
+    if (MODEL_MEMORY_FAILURE_RE.test(nearby)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
   "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
   "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",
@@ -27,15 +54,21 @@ function readStatedTokenCount(digits: string | undefined): number | undefined {
 }
 
 // A request larger than the provider's entire TPM bucket cannot succeed by waiting;
-// it needs reset guidance or a differently provisioned fallback, not context compaction.
-export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+// a smaller request or a higher limit is needed, not context compaction.
+export function readProviderRequestSizeCeiling(errorMessage?: string) {
   if (!errorMessage) {
-    return false;
+    return undefined;
   }
   const stated = STATED_TOKEN_SIZES_RE.exec(errorMessage);
   const limit = readStatedTokenCount(stated?.[1]);
   const requested = readStatedTokenCount(stated?.[2]);
-  return limit !== undefined && requested !== undefined && requested > limit;
+  return limit !== undefined && requested !== undefined && requested > limit
+    ? { requested, limit }
+    : undefined;
+}
+
+export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+  return readProviderRequestSizeCeiling(errorMessage) !== undefined;
 }
 
 // Match model-transport EOF contracts, not plugin lifecycle stream failures.
@@ -71,11 +104,15 @@ export function isPreDispatchToolCallRejectionMessage(errorMessage?: string): bo
   }
   return (
     PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES.has(errorMessage) ||
+    errorMessage.startsWith("Provider completed stream with an incomplete tool call: ") ||
     GATEWAY_INVALID_TOOL_INPUT_RE.test(errorMessage.trim())
   );
 }
+// Claude Code reports an exhausted subscription window as prose that names
+// the reset time ("You've hit your session limit · resets 3pm", "You've hit
+// your limit · resets 5pm"). The reset hint is what marks it as a usage window.
 const PERIODIC_USAGE_LIMIT_RE =
-  /\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b|已达到 Token Plan 用量上限|已达到每[日周月天](?:\/每[日周月天])*使用上限|(?:配额|额度)已用尽/i;
+  /\bhit your (?:[\w-]+ ){0,2}limit\b[^\n]{0,40}\bresets?\b|\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b|已达到 Token Plan 用量上限|已达到每[日周月天](?:\/每[日周月天])*使用上限|(?:配额|额度)已用尽/i;
 
 const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   /api[_ ]?key[_ ]?(?:revoked|deactivated|deleted)/i,
@@ -84,6 +121,7 @@ const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   "key has been revoked",
   "account has been deactivated",
   "not allowed for this organization",
+  "organization has disabled claude subscription access",
 ] as const satisfies readonly ErrorPattern[];
 // Providers use both "invalid API key" and "API key is/not valid" word order.
 // Keep them in one matcher so every result/exception classifier agrees on auth failover.
@@ -228,7 +266,7 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     // Completed `error` reasons are server errors; these reasons describe transport failure.
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // `\breason:` does not match provider payloads like `finish_reason: network_error` (#61281).
+    // `\breason:` does not match provider payloads like `finish_reason: network_error`.
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
@@ -274,7 +312,7 @@ const ERROR_PATTERNS = {
     // HTTP 400 + InvalidSubscription means the plan is missing or expired.
     VOLCENGINE_INVALID_SUBSCRIPTION_RE,
     /\bdoes not have a valid coding\s*plan subscription\b/i,
-    // Z.ai: error 1311 = model not included in current subscription plan (#48988)
+    // Z.ai: error 1311 = model not included in current subscription plan
     ZAI_BILLING_CODE_1311_RE,
     /\bcurrent\s+subscription\s+plan\b.*\b(?:does\s+not|doesn't|not)\b.*\binclude\s+access\b/i,
     /\bmodel\b.*\bnot\s+available\b.*\bcurrent\s+plan\b/i,
@@ -294,14 +332,13 @@ const ERROR_PATTERNS = {
     /tool call id was.*must be/i,
     // Prefill-strict models (e.g. claude-opus-4-7) reject requests that end
     // with an assistant turn. The lane must not re-queue these — the same
-    // payload will fail identically on every retry, causing an infinite loop
-    // (#79688).
+    // payload will fail identically on every retry, causing an infinite loop.
     "does not support assistant message prefill",
     "conversation must end with a user message",
     // Agent harness provider mismatch: the harness rejects the model because
     // the provider id is not in its supported set. Retrying the same model
     // will fail identically — classify so the fallback notice is informative
-    // instead of "unknown" (#91710).
+    // instead of "unknown".
     /agent harness .* does not support .*provider is not one of/i,
   ],
 } as const;
@@ -382,9 +419,37 @@ export function isBillingErrorMessage(raw: string): boolean {
 export function isAuthPermanentErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.authPermanent);
 }
+// Auth edges can wrap an upstream auth-service 5xx/429 or concurrency overload inside
+// HTTP 401/403 (e.g. `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`).
+const AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE =
+  /\b(?:authentication\s+failed|failed\s+to\s+authenticate)\s*\(\s*(?:(?:http\s+)?status\s*[:=]\s*)?(429|5\d{2})\s*\)/i;
+const TOO_MANY_CONCURRENT_REQUESTS_RE = /\btoo many concurrent requests\b/i;
+
+export function extractAuthWrappedTransientHttpStatus(raw: string | undefined): number | undefined {
+  if (!raw || isAuthPermanentErrorMessage(raw)) {
+    return undefined;
+  }
+  const match = AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE.exec(raw);
+  if (!match) {
+    return undefined;
+  }
+  const code = Number(match[1]);
+  return Number.isInteger(code) && (code === 429 || (code >= 500 && code <= 599))
+    ? code
+    : undefined;
+}
+
+export function isTooManyConcurrentRequestsErrorMessage(raw: string | undefined): boolean {
+  return Boolean(
+    raw && !isAuthPermanentErrorMessage(raw) && TOO_MANY_CONCURRENT_REQUESTS_RE.test(raw),
+  );
+}
 export function isAuthErrorMessage(raw: string): boolean {
   return (
-    !resolveExecutionApprovalFailureMessage(raw) && matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
+    !resolveExecutionApprovalFailureMessage(raw) &&
+    extractAuthWrappedTransientHttpStatus(raw) === undefined &&
+    !isTooManyConcurrentRequestsErrorMessage(raw) &&
+    matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
   );
 }
 export function isOverloadedErrorMessage(raw: string): boolean {

@@ -285,8 +285,7 @@ export function createCodexAttemptLifecycleController(
       startedAtMs: attemptStartedAt,
       state,
       emitEvent: (event) => emitCodexAppServerEvent(params, event),
-      shouldSuppressTerminal: () =>
-        Boolean(state.permissionChangeRestart || params.pluginRuntimeRefreshPending?.()),
+      shouldSuppressTerminal: () => Boolean(params.pluginRuntimeRefreshPending?.()),
     });
   const buildLifecycleTerminalMeta = (input: {
     aborted: boolean;

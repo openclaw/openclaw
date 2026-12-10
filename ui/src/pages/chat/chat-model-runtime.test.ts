@@ -3,12 +3,12 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { switchChatModel } from "./chat-session.ts";
 import { renderChatModelControls } from "./chat-view.test-helpers.ts";
 import type { ChatModelControls } from "./components/chat-model-controls.tsx";
-import { selectModelProvider } from "./components/chat-model-picker.test-support.tsx";
 
 const codexChoice = {
   agentRuntime: { id: "codex", source: "model" },
@@ -36,7 +36,10 @@ type ModelControlsProps = Parameters<typeof ChatModelControls>[0];
 async function renderControls(
   result: SessionsListResult,
   models: ModelCatalogEntry[],
-  options: Pick<ModelControlsProps, "onModelSelect" | "onModelSetup" | "modelSelectionLocked"> = {},
+  options: Pick<
+    ModelControlsProps,
+    "onModelSelect" | "onModelSetup" | "modelSelectionLocked" | "modelAuthStatusResult"
+  > = {},
   container = document.createElement("div"),
 ) {
   await renderChatModelControls(
@@ -180,9 +183,7 @@ describe("chat model runtime choices", () => {
         model: "openai/gpt-5.6-sol",
         ...(runtimeLocked ? {} : { agentRuntime: null }),
       });
-      expect(Array.from(rows, optionName)).toEqual(
-        runtimeLocked ? ["GPT-5.6 Sol"] : ["GPT-5.6 Sol", "GPT-5.6 Sol"],
-      );
+      expect(Array.from(rows, optionName)).toEqual(["GPT-5.6 Sol"]);
       expect(rows[0]?.getAttribute("data-chat-model-default")).toBeNull();
       expect(rows[0]?.getAttribute("data-chat-model-runtime")).toBe(
         runtimeLocked ? null : "custom-harness",
@@ -204,7 +205,10 @@ describe("chat model runtime choices", () => {
       result.sessions[0]!.agentRuntime = { id: "codex", source: "session-key" };
       customModel.runtimeChoices = undefined;
       await draw();
-      expect(triggerLabel(container)).toBe("GPT-5.6 Sol");
+      // Beside the OpenAI mark the trigger drops "GPT"; the picker row keeps the full name.
+      expect(triggerLabel(container)).toBe("5.6 Sol");
+      expect(container.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+      expect(optionName(row(solSelector))).toBe("GPT-5.6 Sol");
       const patchesBeforeReset = patches().length;
       await select(row(solSelector));
       expect(patches()).toHaveLength(patchesBeforeReset);
@@ -225,7 +229,7 @@ describe("chat model runtime choices", () => {
       count("[data-chat-model-runtime]"),
       count('[data-chat-model-runtime][aria-selected="true"]'),
       count('[data-chat-model-option][aria-selected="true"]'),
-    ]).toEqual([2, 0, 1]);
+    ]).toEqual([3, 0, 1]);
   });
 
   it("uses the selected harness capability for the model trigger", async () => {
@@ -233,9 +237,6 @@ describe("chat model runtime choices", () => {
       withChoice({ supportsTools: false }, { supportsTools: true }),
       "codex",
     );
-    expect(
-      container.querySelector("[data-chat-model-select]")?.getAttribute("data-chat-model-tools"),
-    ).toBe("unavailable");
     const trigger = container.querySelector("[data-chat-model-select]");
     expect(trigger?.getAttribute("aria-label")).toContain("No tools");
     expect(trigger?.textContent).not.toContain("No tools");
@@ -255,7 +256,7 @@ describe("chat model runtime choices", () => {
         container.querySelectorAll(".chat-controls__model-option-name"),
         (row) => row.textContent,
       ),
-    ).toEqual(["GPT-5.6 Sol codex", "GPT-5.6 Sol"]);
+    ).toEqual(["GPT-5.6 Sol codex"]);
     expect(triggerLabel(container)).toBe("GPT-5.6 Sol codex");
   });
 
@@ -278,17 +279,24 @@ describe("chat model runtime choices", () => {
     expect(container.querySelector('[data-chat-thinking-option="medium"]')).toBeNull();
   });
 
-  it("groups a pinned session's Default under its configured runtime", async () => {
+  it("retains the configured runtime as a choice for a pinned session", async () => {
     const opus = { ...model, id: "claude-opus-5-5", provider: "anthropic" };
     const claudeCli = { id: "claude-cli", source: "model" } as const;
     const container = await renderRuntimeModel({ ...opus, agentRuntime: claudeCli }, "codex");
-    selectModelProvider(container, "claude-cli");
-    const row = container.querySelector('[data-chat-model-default="true"]');
-    expect(row?.closest("section")?.dataset.chatModelProviderGroup).toBe("claude-cli");
+    const configured = container.querySelector(
+      '.chat-controls__runtime-option[data-chat-model-runtime="claude-cli"]',
+    );
+    expect(configured?.textContent).toContain("Claude CLI");
+    expect(configured?.getAttribute("aria-disabled")).toBe("false");
+    expect(
+      container
+        .querySelector('.chat-controls__runtime-option[data-chat-model-runtime="codex"]')
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 
   it.each(["missing-auth", "unsupported-runtime", "locked"] as const)(
-    "preserves the %s guard for additional harness rows",
+    "preserves the %s guard for the runtime segment",
     async (guard) => {
       const onSelect = vi.fn();
       const onSetup = vi.fn();
@@ -312,10 +320,13 @@ describe("chat model runtime choices", () => {
       if (guard === "locked") {
         expect(row).toBeNull();
       } else {
-        expect(row && optionName(row)).toBe("GPT-5.6 Sol codex");
-        expect(row?.disabled).toBe(guard === "unsupported-runtime");
+        expect(row?.textContent?.trim()).toBe("Codex");
+        expect(row?.getAttribute("aria-disabled")).toBe(
+          guard === "unsupported-runtime" ? "true" : "false",
+        );
         if (guard === "unsupported-runtime") {
-          expect(row?.getAttribute("aria-label")).toContain(
+          expect(row?.parentElement).toHaveProperty(
+            "content",
             "This harness is unavailable for this model.",
           );
         }
@@ -356,4 +367,28 @@ it("carries provider presentation from the admitted catalog into trigger and pic
   );
   expect(container.querySelector('[data-chat-model-option="workstation/local"]')).not.toBeNull();
   expect(onModelSelect).not.toHaveBeenCalled();
+});
+
+it("retains model controls when inference credentials belong to the worker", async () => {
+  const result = sessionsFor(model);
+  result.sessions[0]!.modelOverrideSource = null;
+  result.sessions[0]!.placement = createActiveSessionPlacement({
+    environmentId: "worker:test",
+    workspaceBaseManifestRef: "workspace-base",
+    remoteWorkspaceDir: "/worker/workspace",
+    inference: "worker",
+  });
+  const container = await renderControls(
+    result,
+    [{ ...model, available: false, runtimeChoices: [] }],
+    {
+      modelAuthStatusResult: { ts: 1, providers: [] },
+    },
+  );
+  const trigger = container.querySelector("[data-chat-model-select]");
+  expect(triggerLabel(container)).toBe("5.6 Sol");
+  expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(trigger?.getAttribute("aria-label")).toContain("GPT-5.6 Sol");
+  expect(container.querySelector(solSelector)).not.toBeNull();
+  expect(container.querySelector(".chat-controls__effort-picker")).not.toBeNull();
 });
