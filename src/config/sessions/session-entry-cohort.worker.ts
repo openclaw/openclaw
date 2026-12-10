@@ -20,7 +20,7 @@ import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timesta
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import { readExactSessionEntryFactsInDatabase } from "./session-accessor.sqlite-entry-facts.worker.js";
 import { readSessionKeyBySessionIdInDatabase } from "./session-accessor.sqlite-entry-read.js";
-import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import { admitCanonicalSqliteSessionRead } from "./session-canonical-key.js";
 import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import type {
@@ -59,9 +59,11 @@ export function createSessionEntryReadScope(capturedDatabase?: OpenClawAgentRead
       if (expectedIdentity) {
         assertOpenClawAgentDatabaseIdentity(database, expectedIdentity);
       }
-      // Admitted cohorts validate current selected bytes, including uncertified foreign edits.
+      // Selected rows validate their own canonical bytes; unrelated malformed rows stay
+      // quarantined so one session cannot refuse this cohort. Healthy admission still
+      // publishes the reader proof used by retained continuations.
       if (!capturedDatabase) {
-        assertCanonicalSqliteSessionKeysCurrent(database);
+        admitCanonicalSqliteSessionRead(database);
       }
     },
     readDatabase: <T>(

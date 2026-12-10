@@ -81,6 +81,8 @@ export type SessionEntryListWorkerResult = {
   /** Oldest cron run in the requested logical agent; null means no run rows. */
   nextCronRunUpdatedAt?: number | null;
   nextSessionKey?: string;
+  /** Malformed rows quarantined from this page; exact reads still report their key. */
+  invalidSessionKeys?: readonly string[];
 };
 
 export type SessionExactEntriesWorkerInput = {

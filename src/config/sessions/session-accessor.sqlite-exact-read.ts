@@ -37,11 +37,9 @@ import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionEntryListScope, SessionEntryReadScope } from "./session-accessor.types.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
-import { SessionCanonicalKeyMigrationRequiredError } from "./session-canonical-row.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import type {
   CapturedSessionEntryReadSource,
@@ -170,17 +168,8 @@ export function resolveSessionEntryWithDatabase(
   ): ResolvedSqliteSessionEntry => {
     let selected: { entry: SessionEntry | null; row: { session_key: string } } | undefined;
     let failure: { error: unknown } | undefined;
-    if (options.onReadError && !options.readFacts) {
-      try {
-        // Let the admission owner's snapshot-required control exception reach that owner.
-        assertCanonicalSqliteSessionKeysCurrent(database);
-      } catch (error) {
-        if (!(error instanceof SessionCanonicalKeyMigrationRequiredError)) {
-          throw error;
-        }
-        failure = { error };
-      }
-    }
+    // Exact reads validate the selected row inside this snapshot. A malformed sibling
+    // row remains quarantined by its own key instead of refusing this read.
     if (!failure) {
       try {
         const projection = options.readOnly ? options.projection : "full";

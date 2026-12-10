@@ -17,7 +17,7 @@ import {
   toDatabaseOptions,
   type SessionSqliteTargetResolutionCache,
 } from "./session-accessor.sqlite-scope.js";
-import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import { admitCanonicalSqliteSessionRead } from "./session-canonical-key.js";
 import type {
   SessionIdentityEvidenceIdentity,
   SessionIdentityEvidenceResult,
@@ -111,7 +111,7 @@ export function readSessionIdentityEvidenceInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   items: readonly SessionIdentityEvidenceIdentity[],
 ): SessionIdentityEvidenceResult[] {
-  assertCanonicalSqliteSessionKeysCurrent(database);
+  const invalidSessionKeys = new Set(admitCanonicalSqliteSessionRead(database).invalidSessionKeys);
   const db = getSessionKysely(database.db);
   const rowsByKey = new Map<string, SessionIdentityEvidenceRow>();
   const readChunks = (values: readonly string[], column: "current_session_id" | "session_key") => {
@@ -150,7 +150,7 @@ export function readSessionIdentityEvidenceInDatabase(
   }
   return items.map((item): SessionIdentityEvidenceResult => {
     const exactRow = item.sessionKey ? rowsByKey.get(item.sessionKey) : undefined;
-    if (exactRow?.entry_valid === 0) {
+    if (exactRow && (exactRow.entry_valid === 0 || invalidSessionKeys.has(exactRow.session_key))) {
       return { status: "unknown", reason: "row-invalid" };
     }
     if (exactRow && exactRow.entry_valid === 1 && exactRow.current_session_id === item.sessionId) {
@@ -163,6 +163,9 @@ export function readSessionIdentityEvidenceInDatabase(
         : { status: "unknown", reason: "ambiguous" };
     }
     const fallbackRow = fallbackRows[0];
+    if (fallbackRow && invalidSessionKeys.has(fallbackRow.session_key)) {
+      return { status: "unknown", reason: "row-invalid" };
+    }
     if (fallbackRow?.entry_valid === 1) {
       return { status: "current", sessionKey: fallbackRow.session_key };
     }

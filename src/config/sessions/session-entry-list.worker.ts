@@ -37,7 +37,9 @@ import { hasSqliteSessionOwnerColumns } from "./session-accessor.sqlite-owner-pr
 import { projectSqliteSessionParticipantsBatch } from "./session-accessor.sqlite-participant-projection.js";
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
+  admitCanonicalSqliteSessionRead,
+  canonicalSessionInvalidSiblingError,
+  canonicalSessionKeyMigrationRequiredError,
   hasCanonicalSessionValidationProjection,
   readWithCanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
@@ -102,7 +104,9 @@ function readSessionEntryPage(
   scope: ListScope,
   snapshots: DeferredSnapshots,
 ): ListPage {
-  assertCanonicalSqliteSessionKeysCurrent(database);
+  // Listings quarantine malformed rows by key; exact reads still report the bad key.
+  const admission = admitCanonicalSqliteSessionRead(database);
+  const invalidSessionKeys = new Set(admission.invalidSessionKeys);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
     cleanup,
@@ -114,6 +118,16 @@ function readSessionEntryPage(
   } = scope;
   const exactKeys =
     scope.sessionKeys ?? (keySelection?.kind === "exact" ? keySelection.keys : undefined);
+  if (exactKeys) {
+    const siblingError = canonicalSessionInvalidSiblingError(
+      admission.invalidSessionKeys,
+      exactKeys,
+      admission.invalidSessionErrors,
+    );
+    if (siblingError) {
+      throw siblingError;
+    }
+  }
   const after = scope.afterSessionKey ?? cronRetention?.afterSessionKey;
   const limit = Math.min(
     SQLITE_BYTE_PAGE_ROWS,
@@ -284,6 +298,14 @@ function readSessionEntryPage(
       database.db,
       payload.where("session_key", "in", sqliteStringSet(accepted)).orderBy("session_key"),
     ).rows) {
+      if (invalidSessionKeys.has(row.session_key)) {
+        if (exact?.has(row.session_key)) {
+          throw canonicalSessionKeyMigrationRequiredError(
+            `invalid persisted session row requires repair for ${row.session_key}`,
+          );
+        }
+        continue;
+      }
       const withSnapshots = rowProjection === "full" || fullSet.has(row.session_key);
       const entry = parseSessionEntryJson(row, "list", withSnapshots);
       if (!entry) {
@@ -339,6 +361,7 @@ function readSessionEntryPage(
         : undefined,
     ...(promptCacheSince === undefined ? {} : { promptCacheKeys }),
     ...(expiredCronRuns ? { nextCronRunUpdatedAt } : {}),
+    ...(invalidSessionKeys.size > 0 ? { invalidSessionKeys: [...invalidSessionKeys] } : {}),
   };
 }
 

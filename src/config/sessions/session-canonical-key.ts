@@ -58,6 +58,7 @@ import {
   hasSqliteSessionOwnerColumns,
   projectSqliteSessionOwner,
 } from "./session-accessor.sqlite-owner-projection.js";
+import { SessionCanonicalKeyMigrationRequiredError } from "./session-canonical-key-error.js";
 import {
   assertCanonicalSessionKeyWrite,
   validateCanonicalSessionRowEntry,
@@ -65,6 +66,7 @@ import {
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import { sessionEntrySnapshotColumns } from "./session-entry-snapshots.js";
+import { collectSessionEntryLookupKeys, normalizeStoreSessionKey } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
 export { canonicalSessionKeyMigrationRequiredError } from "./session-canonical-row.js";
@@ -117,6 +119,12 @@ type ReaderAdmissionCell = {
   pendingMainKey?: { mainKey: string };
   committed: boolean;
   continuations: Set<SharedArrayBuffer>;
+  /** Negative read admission is quarantined by key and bounded to one write revision. */
+  invalidReadRows?: {
+    revision: number | undefined;
+    keys: readonly string[];
+    errors?: ReadonlyMap<string, SessionCanonicalKeyMigrationRequiredError>;
+  };
 };
 const readerAdmissions = resolveGlobalSingleton(
   Symbol.for("openclaw.canonicalSessionReaderAdmissions"),
@@ -536,10 +544,59 @@ export function hasCanonicalSessionValidationProjection(database: {
   return true;
 }
 
+export type CanonicalSessionScanOptions = {
+  /**
+   * Admission mode stays strict unless a read caller explicitly owns quarantine of
+   * malformed rows. When provided, the callback receives each invalid row and the scan
+   * continues; otherwise the first invalid row refuses the inventory as before.
+   */
+  onInvalidRow?: (sessionKey: string, error: SessionCanonicalKeyMigrationRequiredError) => void;
+  /** Valid but not yet certified rows prevent the scan from publishing canonical readiness. */
+  onUncertifiedRow?: (sessionKey: string) => void;
+  /** Read admission accepts parseable uncertified rows; certification keeps admission mode. */
+  validationMode?: "admission" | "read";
+};
+
+export type CanonicalSessionReadAdmission = {
+  invalidSessionKeys: readonly string[];
+  invalidSessionErrors?: ReadonlyMap<string, SessionCanonicalKeyMigrationRequiredError>;
+  metadata?: ValidatedSessionMetadata;
+};
+
+/**
+ * A malformed row only blocks reads whose logical key it can impersonate.
+ * Normalized equality preserves the duplicate/alias refusal while unrelated keys proceed.
+ */
+export function canonicalSessionInvalidSiblingError(
+  invalidSessionKeys: readonly string[],
+  requestedSessionKeys: readonly string[],
+  errors?: ReadonlyMap<string, SessionCanonicalKeyMigrationRequiredError>,
+): SessionCanonicalKeyMigrationRequiredError | undefined {
+  if (invalidSessionKeys.length === 0 || requestedSessionKeys.length === 0) {
+    return undefined;
+  }
+  const requested = new Set(
+    requestedSessionKeys.flatMap(collectSessionEntryLookupKeys).map(normalizeStoreSessionKey),
+  );
+  for (const invalidKey of invalidSessionKeys) {
+    if (!requested.has(normalizeStoreSessionKey(invalidKey))) {
+      continue;
+    }
+    return (
+      errors?.get(invalidKey) ??
+      new SessionCanonicalKeyMigrationRequiredError(
+        `invalid persisted session row requires repair for ${invalidKey}`,
+      )
+    );
+  }
+  return undefined;
+}
+
 export function scanCanonicalSqliteSessionEntries(
   database: { agentId: string; db: EngineConnection; path?: string },
   visit?: (summary: { entry: SessionEntry; sessionKey: string }) => void,
   metadata?: CanonicalSessionMetadata,
+  options: CanonicalSessionScanOptions = {},
 ): number {
   // Doctor visitors and full inventories retain complete validation and source JSON semantics.
   let count = 0;
@@ -549,17 +606,38 @@ export function scanCanonicalSqliteSessionEntries(
       metadata: Boolean(metadata),
     }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
+    let entry: SessionEntry | undefined;
+    try {
+      entry = validateCanonicalSessionRowEntry(
+        row,
+        row.entry_valid === 1
+          ? parseCanonicalSqliteSessionEntry({
+              entry_json: row.entry_json,
+              current_session_id: row.current_session_id,
+            })
+          : null,
+        options.validationMode ?? "admission",
+      );
+    } catch (error) {
+      if (!(error instanceof SessionCanonicalKeyMigrationRequiredError) || !options.onInvalidRow) {
+        throw error;
+      }
+      options.onInvalidRow(row.session_key, error);
+      continue;
+    }
     // Retained windows have no entry, but their keys remain part of a listing snapshot.
     metadata?.keys.push(row.session_key);
-    const entry = validateCanonicalSessionRowEntry(
-      row,
-      row.entry_valid === 1
-        ? parseCanonicalSqliteSessionEntry({
-            entry_json: row.entry_json,
-            current_session_id: row.current_session_id,
-          })
-        : null,
-    );
+    if (
+      options.onUncertifiedRow &&
+      row.entry_valid !== 1 &&
+      !(
+        row.entry_json === "{}" &&
+        row.entry_valid === -1 &&
+        row.retained_window_id === row.current_session_id
+      )
+    ) {
+      options.onUncertifiedRow(row.session_key);
+    }
     if (!entry) {
       continue;
     }
@@ -588,6 +666,75 @@ export function assertCanonicalSqliteSessionRootWrite(
 ): void {
   assertCanonicalSqliteSessionKeysCurrent(database);
   assertCanonicalSessionKeyWrite(sessionKey);
+}
+
+/**
+ * Read admission quarantines malformed rows instead of refusing an entire store.
+ *
+ * Canonical writers still call the strict admission below. Read callers that need a
+ * specific row validate that row through `validateCanonicalSessionRowEntry(..., "read")`,
+ * so the failure stays scoped to requests that actually read the malformed key.
+ */
+export function admitCanonicalSqliteSessionRead(
+  database: { agentId: string; db: EngineConnection; path?: string },
+  options: { collectMetadata?: boolean } = {},
+): CanonicalSessionReadAdmission {
+  const storedMainKey = readCanonicalSessionMainKey(database);
+  const identity = findOpenClawAgentDatabaseIdentity(database);
+  const pathname = database.path ?? identity?.filename;
+  const physicalValidation = pathname
+    ? getOpenClawAgentDatabaseValidation({ ...database, path: pathname })
+    : undefined;
+  const remember = () =>
+    rememberReaderAdmission(database.db, {
+      mainKey: storedMainKey,
+      physicalValidation,
+      canonicalReady: hasOpenClawAgentCanonicalValidation(database),
+    });
+  if (hasOpenClawAgentCanonicalValidation(database)) {
+    remember();
+    return { invalidSessionKeys: [] };
+  }
+  const writeRevision = readSqliteDatabaseWriteRevision(database.db);
+  const cached = readerAdmissions.get(database.db)?.invalidReadRows;
+  if (cached && cached.revision === writeRevision) {
+    return {
+      invalidSessionKeys: cached.keys,
+      ...(cached.errors ? { invalidSessionErrors: cached.errors } : {}),
+    };
+  }
+  const invalidSessionKeys: string[] = [];
+  const invalidSessionErrors = new Map<string, SessionCanonicalKeyMigrationRequiredError>();
+  let uncertifiedRows = 0;
+  const metadata: ValidatedSessionMetadata | undefined = options.collectMetadata
+    ? { writeRevision: readSqliteDatabaseWriteRevision(database.db), entries: new Map(), keys: [] }
+    : undefined;
+  scanCanonicalSqliteSessionEntries(database, undefined, metadata, {
+    validationMode: "read",
+    onInvalidRow: (sessionKey, error) => {
+      invalidSessionKeys.push(sessionKey);
+      invalidSessionErrors.set(sessionKey, error);
+    },
+    onUncertifiedRow: () => {
+      uncertifiedRows += 1;
+    },
+  });
+  if (invalidSessionKeys.length === 0 && uncertifiedRows === 0) {
+    markOpenClawAgentCanonicalValidation(database);
+    remember();
+  } else if (invalidSessionKeys.length > 0 && writeRevision !== undefined) {
+    const cell = getReaderAdmissionCell(database.db);
+    cell.invalidReadRows = {
+      revision: writeRevision,
+      keys: invalidSessionKeys,
+      ...(invalidSessionErrors.size > 0 ? { errors: invalidSessionErrors } : {}),
+    };
+  }
+  return {
+    invalidSessionKeys,
+    ...(invalidSessionErrors.size > 0 ? { invalidSessionErrors } : {}),
+    ...(metadata ? { metadata } : {}),
+  };
 }
 
 export function assertCanonicalSqliteSessionKeysCurrent(

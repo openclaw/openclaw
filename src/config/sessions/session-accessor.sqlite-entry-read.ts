@@ -27,7 +27,8 @@ import { parseSessionEntryJson as parseSessionEntryRow } from "./session-accesso
 import type { SessionEntryReadScope } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
+  admitCanonicalSqliteSessionRead,
+  canonicalSessionInvalidSiblingError,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionAdmission,
 } from "./session-canonical-key.js";
@@ -240,7 +241,7 @@ function scanSessionEntryRows(
         database,
         key,
         projection,
-        undefined,
+        "canonical",
         includeWindowFacts,
       );
       if (row) {
@@ -253,17 +254,29 @@ function scanSessionEntryRows(
     return { lookupKeys, entries, selected };
   }
   return runSqliteReadOperationSync(database.db, () => {
-    assertCanonicalSqliteSessionKeysCurrent(database);
     const lookupKeys = collectSessionEntryLookupKeys(sessionKey);
     const firstLookupKey = lookupKeys[0];
     if (firstLookupKey === undefined) {
       return undefined;
     }
+    // A malformed sibling that normalizes to this read's logical key is still ambiguity;
+    // unrelated malformed rows stay quarantined behind their own keys.
+    const admission = admitCanonicalSqliteSessionRead(database);
+    const siblingError = canonicalSessionInvalidSiblingError(
+      admission.invalidSessionKeys,
+      lookupKeys,
+      admission.invalidSessionErrors,
+    );
+    if (siblingError) {
+      throw siblingError;
+    }
+    // Canonical rows validate each requested lookup alias inside the same statement
+    // snapshot. A malformed sibling key that is not part of this read stays quarantined.
     const rows = readSelectedSessionEntryRows(
       database,
       lookupKeys,
       projection,
-      undefined,
+      "canonical",
       includeWindowFacts
         ? { includeWindowFacts, includeBoardPresence: true, includeMembership: true }
         : undefined,
@@ -503,8 +516,16 @@ export function readExactSessionEntryRowValidated(
   projection: SessionEntryProjection = "full",
 ): ResolvedSessionEntryRow | undefined {
   return runSqliteReadOperationSync(database.db, () => {
-    assertCanonicalSqliteSessionKeysCurrent(database);
-    return readExactSessionEntryRow(database, sessionKey, projection);
+    const admission = admitCanonicalSqliteSessionRead(database);
+    const siblingError = canonicalSessionInvalidSiblingError(
+      admission.invalidSessionKeys,
+      [sessionKey],
+      admission.invalidSessionErrors,
+    );
+    if (siblingError) {
+      throw siblingError;
+    }
+    return readExactSessionEntryRow(database, sessionKey, projection, "canonical");
   });
 }
 
@@ -520,13 +541,21 @@ export function readSessionEntryTargetRow(
   } = {},
 ): { entry: SessionEntry | null; row: ResolvedSessionEntryRow["row"] } | undefined {
   return runSqliteReadOperationSync(database.db, () => {
-    assertCanonicalSqliteSessionKeysCurrent(database);
+    const admission = admitCanonicalSqliteSessionRead(database);
+    const siblingError = canonicalSessionInvalidSiblingError(
+      admission.invalidSessionKeys,
+      target.storeKeys,
+      admission.invalidSessionErrors,
+    );
+    if (siblingError) {
+      throw siblingError;
+    }
     const rows = target.storeKeys.flatMap((key) => {
       const row = readSelectedSessionEntryRows(
         database,
         key.trim(),
         options.projection ?? "full",
-        undefined,
+        "canonical",
         options.includeWindowFacts
           ? { includeWindowFacts: true, includeMembership: true, includeBoardPresence: true }
           : undefined,
@@ -602,7 +631,6 @@ export function readSessionEntryByIdInDatabase(
   },
 ): ExactSessionEntry | undefined {
   return readWithCanonicalSessionAdmission(database, () => {
-    assertCanonicalSqliteSessionKeysCurrent(database);
     const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
     const query = db
       .selectFrom("session_nodes")

@@ -45,7 +45,7 @@ import {
 import { readSqliteSessionParticipantProjection } from "./session-accessor.sqlite-participant-projection.js";
 import type { SessionEntryReadScope } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
+import { admitCanonicalSqliteSessionRead } from "./session-canonical-key.js";
 import { captureSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import type { SessionEntrySnapshot } from "./session-entry-snapshots.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -249,17 +249,43 @@ export function readSessionEntryCache(
       getAdmittedSqliteSchemaFacts(database.db)
         ? readSessionEntryCacheValidityToken(database.db)
         : undefined;
-    const prepared = assertCanonicalSqliteSessionKeysCurrent(database, projection !== "full");
+    const admission = admitCanonicalSqliteSessionRead(database, {
+      collectMetadata: projection !== "full",
+    });
+    // Malformed rows are quarantined by key; list readers keep the healthy inventory.
+    const skipKeys = admission.invalidSessionKeys.length
+      ? new Set(admission.invalidSessionKeys)
+      : undefined;
     if (!validityToken) {
-      return loadSessionEntrySnapshot(database, projection, prepared, options.deferParticipants);
+      return loadSessionEntrySnapshot(
+        database,
+        projection,
+        admission.metadata,
+        options.deferParticipants,
+        skipKeys,
+      );
     }
     const cached = sessionEntryCaches.get(database.db);
-    if (cached && cacheValidityTokensEqual(cached.validityToken, validityToken)) {
+    const cachedHasQuarantinedRow =
+      cached !== undefined &&
+      skipKeys !== undefined &&
+      [...skipKeys].some((key) => cached.entries.has(key));
+    if (
+      cached &&
+      !cachedHasQuarantinedRow &&
+      cacheValidityTokensEqual(cached.validityToken, validityToken)
+    ) {
       return cached;
     }
     // Only tracked publications identify changed rows. A generation gap can contain
     // same-timestamp or owner-only edits; updated_at cannot validate a partial reload.
-    const loaded = loadSessionEntrySnapshot(database, options.projection, prepared);
+    const loaded = loadSessionEntrySnapshot(
+      database,
+      options.projection,
+      admission.metadata,
+      false,
+      skipKeys,
+    );
     for (const entry of loaded.entries.values()) {
       freezeJsonSnapshot(entry);
     }

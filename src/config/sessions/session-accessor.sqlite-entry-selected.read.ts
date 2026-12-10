@@ -8,17 +8,16 @@ import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-d
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { SessionEntrySummary } from "./session-accessor.sqlite-contract.js";
-import {
-  SESSION_ID_TRIM_CHARACTERS,
-  validateDeliveryCanonicalSessionEntry,
-} from "./session-accessor.sqlite-entry-read.js";
+import { SESSION_ID_TRIM_CHARACTERS } from "./session-accessor.sqlite-entry-read.js";
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import {
-  assertCanonicalSqliteSessionKeysCurrent,
+  admitCanonicalSqliteSessionRead,
+  canonicalSessionInvalidSiblingError,
   hasCanonicalSessionValidationProjection,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
+import { validateCanonicalSessionEntryFacts } from "./session-canonical-row.js";
 
 /** Select listing facts without hydrating the store; creation retains only its target payloads. */
 export function readSelectedSessionEntriesInDatabase(
@@ -33,11 +32,28 @@ export function readSelectedSessionEntriesInDatabase(
   } = {},
 ): SessionEntrySummary[] {
   return readWithCanonicalSessionReaderContinuation(database, options.continuation, () => {
-    assertCanonicalSqliteSessionKeysCurrent(database);
     const keys = new Set(sessionKeys);
+    const admission =
+      sessionKeys.length > 0 ? admitCanonicalSqliteSessionRead(database) : undefined;
+    const siblingError = admission
+      ? canonicalSessionInvalidSiblingError(
+          admission.invalidSessionKeys,
+          sessionKeys,
+          admission.invalidSessionErrors,
+        )
+      : undefined;
+    if (siblingError) {
+      throw siblingError;
+    }
     const fullEntryKeys = new Set(options.fullEntryKeys);
     const query = selectSessionEntryRows(database, "list", options.fullEntryKeys)
-      .select(["current_session_id", "updated_at"])
+      .select([
+        "current_session_id",
+        "updated_at",
+        "parent_session_key",
+        "spawned_by",
+        "fork_source_session_key",
+      ])
       .orderBy("session_key");
     const db = getNodeSqliteKysely<DB>(database.db);
     const pending = db.selectFrom("session_canonical_validation_pending").select("session_key");
@@ -117,10 +133,20 @@ export function readSelectedSessionEntriesInDatabase(
         row,
         fullEntryKeys.has(row.session_key) ? "full" : "list",
       );
+      // Retained headers and unreadable rows stay placeholders here; exact reads report
+      // their own repair refusal for the selected key.
       if (!entry) {
         continue;
       }
-      validateDeliveryCanonicalSessionEntry(row.session_key, entry);
+      try {
+        validateCanonicalSessionEntryFacts(row, entry);
+      } catch (error) {
+        // Requested keys surface their own repair refusal; sibling pending rows are quarantined.
+        if (keys.has(row.session_key)) {
+          throw error;
+        }
+        continue;
+      }
       if (
         keys.has(row.session_key) ||
         row.transcript_selected ||

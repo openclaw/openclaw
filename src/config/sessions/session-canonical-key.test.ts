@@ -186,8 +186,10 @@ it("does not publish a partial snapshot after a later malformed row", () => {
   updateRow(database.db, otherKey, "entry_json = '{'");
   closeOpenClawAgentDatabasesForTest();
   const held = open(scope);
-  expect(() => list(scope)).toThrow("openclaw doctor --fix");
-  expect(() => list(scope)).toThrow("openclaw doctor --fix");
+  // The healthy row lists without publishing the malformed sibling into the cache.
+  expect(list(scope).map(({ entry }) => entry.label)).toEqual(["before"]);
+  expect(list(scope).map(({ entry }) => entry.label)).toEqual(["before"]);
+  expect(readSessionEntryCache(held, { cache: false }).entries.has(otherKey)).toBe(false);
   for (const [key, id] of [
     [scope.sessionKey, "cold-key"],
     [otherKey, "later"],

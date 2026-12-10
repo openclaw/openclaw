@@ -617,48 +617,47 @@ it.each(["sharing", "list"] as const)(
     }),
 );
 
-it.each(["selected", "listing"] as const)(
-  "preserves listing validation of dirty siblings in %s worker reads",
-  (mode) =>
-    withDatabase(async (database, env) => {
-      const sessionKey = "agent:main:selected";
-      const sibling = "agent:main:matrix:channel:!mixed:example.org";
-      for (const key of [sessionKey, sibling]) {
-        writeSessionEntry(database, key, { sessionId: key, updatedAt: 1 });
-      }
-      const read = async () =>
-        mode === "listing"
-          ? readSessionEntrySummariesInWorker({
+it.each(["selected", "listing"] as const)("quarantines dirty siblings in %s worker reads", (mode) =>
+  withDatabase(async (database, env) => {
+    const sessionKey = "agent:main:selected";
+    const sibling = "agent:main:matrix:channel:!mixed:example.org";
+    for (const key of [sessionKey, sibling]) {
+      writeSessionEntry(database, key, { sessionId: key, updatedAt: 1 });
+    }
+    const read = async () =>
+      mode === "listing"
+        ? readSessionEntrySummariesInWorker({
+            agentId: "main",
+            storePath: database.path,
+            env,
+          })
+        : (
+            await readSessionEntriesFromStoreInWorker({
               agentId: "main",
               storePath: database.path,
               env,
+              sessionKeys: [sessionKey],
+              projection: "list",
             })
-          : (
-              await readSessionEntriesFromStoreInWorker({
-                agentId: "main",
-                storePath: database.path,
-                env,
-                sessionKeys: [sessionKey],
-                projection: "list",
-              })
-            ).entries;
-      expect(await read()).toHaveLength(mode === "listing" ? 2 : 1);
-      markCanonicalSessionValidationPending(database, [sibling]);
-      database.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
-        JSON.stringify({
-          sessionId: sibling,
-          updatedAt: 1,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: "matrix", to: "!Mixed:example.org" },
-          }),
+          ).entries;
+    expect(await read()).toHaveLength(mode === "listing" ? 2 : 1);
+    markCanonicalSessionValidationPending(database, [sibling]);
+    database.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
+      JSON.stringify({
+        sessionId: sibling,
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "matrix", to: "!Mixed:example.org" },
         }),
-        sibling,
-      );
-      database.db
-        .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
-        .run(sibling);
-      await expect(read()).rejects.toThrow("non-canonical persisted row");
-    }),
+      }),
+      sibling,
+    );
+    database.db
+      .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
+      .run(sibling);
+    // The dirty sibling is quarantined; the healthy selected row remains readable.
+    await expect(read()).resolves.toHaveLength(1);
+  }),
 );
 
 it("returns only matching session summaries from the worker across key namespaces", () =>
