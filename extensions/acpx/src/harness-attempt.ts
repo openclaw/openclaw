@@ -7,6 +7,7 @@ import type {
 import { consumeAcpTurnStream } from "openclaw/plugin-sdk/acp-runtime";
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
+  AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
@@ -523,8 +524,10 @@ export async function runAcpHarnessAttempt(params: {
     }
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
-      text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+      const message = `${params.label} could not complete this turn because permission was not granted.`;
+      throw new AgentHarnessPreflightError(message, { userMessage: message });
+    }
+    if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];

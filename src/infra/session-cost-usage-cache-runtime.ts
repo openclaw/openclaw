@@ -513,6 +513,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
+  creators?: string[];
 }): Promise<UsageOverviewSqlLoad> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -526,6 +527,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     grouping: params.grouping,
     page: params.page,
     ...(params.viewer ? { viewer: params.viewer } : {}),
+    ...(params.creators ? { creators: params.creators } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
