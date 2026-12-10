@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -9,6 +8,7 @@ import {
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDefaultDbPath, resolveEnvVars } from "./config.js";
 import { resolveLocalTablePath } from "./lancedb-custody.js";
@@ -65,7 +65,9 @@ export async function readMemoryTable(
 ) {
   const operation = page ? "import" : "statistics";
   const moduleUrl = resolveRuntimeWorkerUrl(memoryStatsRuntimeEntrypoint);
-  const directory = page ? await mkdtemp(path.join(tmpdir(), "openclaw-memory-read-")) : undefined;
+  const directory = page
+    ? await mkdtemp(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-memory-read-"))
+    : undefined;
   try {
     const result = await runUtf8CommandWithTimeout(
       [process.execPath, ...resolveRuntimeWorkerArgv(moduleUrl)],
