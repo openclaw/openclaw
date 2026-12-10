@@ -41,7 +41,7 @@ it.each([
   [
     "Managed worktree binding changed.",
     "Managed worktree binding changed.",
-    "The managed worktree changed before this run could start. Check the session's worktree before retrying.",
+    "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.",
   ],
   [
     "managed worktree was removed: /synthetic/workspace-main",

@@ -12,7 +12,7 @@ export function renderManagedWorktreeFailureCopy(diagnostic: string): string | u
     diagnostic === "Managed worktree binding source changed." ||
     diagnostic === "Worktree owner or binding changed; checkout preserved"
   ) {
-    return "The managed worktree changed before this run could start. Check the session's worktree before retrying.";
+    return "OpenClaw could not start this run because the managed worktree binding changed. Check the session's worktree before retrying.";
   }
   if (diagnostic.startsWith("managed worktree was removed: ")) {
     return "The managed worktree was removed before this run could start. Select an available worktree or create a new one.";
