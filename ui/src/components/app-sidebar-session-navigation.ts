@@ -76,6 +76,7 @@ import {
 } from "./app-sidebar-session-snooze-visibility.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
+  loadStoredSidebarProjectGroups,
   loadStoredSidebarSessionSortMode,
   loadStoredSidebarSessionStatusFilter,
   loadStoredSidebarSessionsGrouping,
@@ -83,6 +84,7 @@ import {
   loadStoredSidebarSessionsShowPreview,
   loadStoredSidebarSessionsShowSystem,
   resolveSidebarSessionSortMode,
+  storeSidebarProjectGroups,
   storeSidebarSessionSortMode,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
@@ -173,6 +175,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly pinnedSessions = createSidebarPinnedSessions(this);
   readonly sessionProjection = new SidebarSessionProjection();
   private readonly navigationMemo = new SidebarProjectionMemo<SidebarSessionNavigationState>();
+  private readonly navigationRowsMemo = new SidebarProjectionMemo<GatewaySessionRow[]>();
   private readonly rowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
   private readonly selectedRowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
   private rowSelection = { eligible: new Set<string>(), reusable: false };
@@ -185,7 +188,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly homeMemos = new Map<string, SidebarProjectionMemo<SidebarHomeSession>>();
   readonly sessionOwnerFilter = new SessionOwnerFilter(
     () => this.context.gateway,
-    () => this.invalidate(),
+    () => {
+      this.pinnedSessions.synchronize(true);
+      this.invalidate();
+    },
   );
   readonly sessionData = new SessionDataOwner(this, () => this.invalidate());
 
@@ -265,6 +271,14 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
   readonly clearSessionSelection = this.sessionSelection.clear;
   sessionsGrouping: SidebarSessionsGrouping = loadStoredSidebarSessionsGrouping();
+  sessionsNestProjectGroups = loadStoredSidebarProjectGroups();
+
+  setSessionsNestProjectGroups(enabled: boolean): void {
+    this.sessionsNestProjectGroups = enabled;
+    storeSidebarProjectGroups(enabled);
+    this.invalidate();
+  }
+
   sessionsShowCron: boolean = loadStoredSidebarSessionsShowCron();
   sessionsShowPreview: boolean = loadStoredSidebarSessionsShowPreview();
   sessionsShowSystem: boolean = loadStoredSidebarSessionsShowSystem();
@@ -405,6 +419,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
           createSidebarSessionRowsComparator(this.readSidebarSessionSortOptions),
           this.rowProjection,
           (row) => this.attention.resolveSessionAgentStatus(row)?.note,
+          this.navigationRowsMemo,
         );
       },
     );

@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import type { Readable } from "node:stream";
+import { raceWithTimeout } from "@openclaw/retry";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { ServiceChildControlPayload } from "./service-child-protocol.js";
 import type { ProcessRelease, ReleasedProcess } from "./types.js";
@@ -62,16 +63,16 @@ export function createServiceChildHandOff(
     /** Ask a running owner to hand off; undefined means cancellation must stop it instead. */
     async request(active: boolean, settled: Promise<unknown>) {
       if (active) {
-        await Promise.race([
-          sendControlMessage({ type: "release" }).then(
-            () => settled,
-            () => undefined,
-          ),
-          new Promise<void>((resolve) => {
-            // A stalled owner falls back to cancellation; never hold the host open.
-            setTimeout(resolve, GRACEFUL_CANCEL_TIMEOUT_MS).unref();
-          }),
-        ]);
+        await raceWithTimeout(
+          () =>
+            sendControlMessage({ type: "release" }).then(
+              () => settled,
+              () => undefined,
+            ),
+          GRACEFUL_CANCEL_TIMEOUT_MS,
+          () => undefined,
+          { ref: false },
+        );
       }
       return receipt?.survivors;
     },

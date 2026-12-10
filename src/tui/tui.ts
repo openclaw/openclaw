@@ -73,6 +73,7 @@ import { matchesTuiSessionSelection } from "./tui-session-events.js";
 import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
+import { clearPendingSubmit } from "./tui-submit-state.js";
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
@@ -569,6 +570,7 @@ async function runTuiUnlocked(
         const previousSessionId = sessionIds.get(key);
         // The first ID binds an unresolved selection; reset/replacement owners bump explicitly.
         if (previousSessionId && previousSessionId !== value) {
+          clearPendingSubmit(this);
           this.sessionGeneration += 1;
         }
         sessionIds.set(key, value);
@@ -1155,7 +1157,8 @@ async function runTuiUnlocked(
     setActivityStatus,
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
-    rememberSessionKey: sessionMemory.remember,
+    rememberSessionKey: (sessionKey) =>
+      sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
     flushEditorSubmit: () => submitBurst.flush(),
     onSessionSelection: () => {
       sessionRestore.supersede();
@@ -1588,9 +1591,13 @@ async function runTuiUnlocked(
       tui.requestRender();
       dynamicSlashCommandsReady = true;
       scheduleDynamicSlashCommandsRefresh();
-      if (!state.autoMessageSent && autoMessage) {
+      if (!state.autoMessageSent && autoMessage && !sessionRestore.pending) {
         state.autoMessageSent = true;
-        if (resolveMessageAdmission(autoMessage).status === "blocked") {
+        if (sessionRestore.missingAfterRetry) {
+          chatLog.addSystem(
+            "initial message not sent — remembered chat deleted; choose a chat and resend",
+          );
+        } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
           chatLog.addSystem("initial message not sent — retry it after the session is ready");
         } else {
           await sendMessage(autoMessage, opts.initialMessageTimeoutMs);

@@ -234,6 +234,8 @@ describe("processGatewayAllowlist", () => {
   });
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     resetGatewayWorkAdmission();
     resetDiagnosticEventsForTest();
     pendingResultMock.mockReset();

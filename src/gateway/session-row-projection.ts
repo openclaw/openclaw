@@ -3,6 +3,7 @@ import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
 } from "../agents/worktrees/session-lifecycle.js";
+import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
 import {
   isPreparedSessionSharingChange,
   type readPreparedSessionEntryChange,
@@ -47,6 +48,7 @@ import {
 import { createSessionRowProjectionTranscriptUpdates } from "./session-row-projection-transcript.js";
 import * as rowScope from "./session-row-scope.js";
 import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
+import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 /** Committed publications own invalidation; each admitted physical store is hydrated once. */
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
@@ -447,7 +449,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     // Dirty keys retain failed background work for the next reader.
     void ensureMaterialized().catch(() => {});
   }
-  const { readSourceEntry, readChildLinks, readPreparedSpawnedBy } =
+  const { readSourceEntry, readChildLinks, pendingLinkedRows, readPreparedSpawnedBy } =
     rowRelations.createSessionRowRelationReads({
       env,
       inOwnerContext,
@@ -535,6 +537,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     lookup,
     prepareRegistryFacts,
     topology,
+    byKey,
+    selectScope: (options) => scope.select(options),
     catalog,
     placementFacts,
     membership,
@@ -677,7 +681,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     throw error;
   });
   void ensureMaterialized().catch(() => {});
-  const { needsExactMembershipPreparation, prepareMembershipFacts, ...membershipRead } =
+  const { prepareMembershipFacts, ...membershipRead } =
     rowMembership.createSessionRowMembershipReadAccess({
       membership,
       runInOwner: inOwnerContext,
@@ -771,6 +775,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
+      pendingLinkedRows: (queries) => pendingLinkedRows(queries, metadata.current, membership),
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
@@ -780,7 +785,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       placementFacts,
       membership: {
         prepare: prepareMembershipFacts,
-        needsPreparation: needsExactMembershipPreparation,
+        needsPreparation: (queries) =>
+          topologyDirty ||
+          membership.needsPreparationFor(queries, (query) =>
+            isIncognitoSessionKey(query.key) ? undefined : lookup(query),
+          ),
         get published() {
           return membership.published;
         },
@@ -815,6 +824,29 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return membership.published;
     },
     getPolicyConfig,
+    exactSharingTarget(config: typeof cfg, query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || config !== cfg || cfg.session?.store) {
+        return undefined;
+      }
+      const { agentId, key } = query;
+      const { canonicalKey } = resolveSessionStoreIdentity({ cfg, agentId, sessionKey: key });
+      if (
+        canonicalKey !== key ||
+        collectCanonicalSessionLookupKeys({
+          agentId,
+          canonicalKey,
+          mainKey: cfg.session?.mainKey,
+          requestedKey: key,
+        }).length !== 1
+      ) {
+        return undefined;
+      }
+      const storePath = scope.singleAgentStore(agentId);
+      const state = storePath && membershipRead.sharingTargetState({ ...query, storePath });
+      return state && state.status === "ready" && state.target.canonicalKey === query.key
+        ? state.target
+        : undefined;
+    },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
     },

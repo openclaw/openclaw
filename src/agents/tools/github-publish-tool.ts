@@ -65,6 +65,7 @@ const publicationWorkspaceActions = [
   "edit",
   "ready",
   "request_review",
+  "rebase",
   "upload_evidence",
 ];
 
@@ -265,6 +266,7 @@ export function createGitHubPublishTool(
             | "publish"
             | "refresh_base"
             | "edit"
+            | "rebase"
             | "request_review"
             | "add_assignee"
             | "upload_evidence"
@@ -496,6 +498,32 @@ export function createGitHubPublishTool(
               agentId: caller.agentId,
               issueNumber: input.issueNumber,
               body: input.body,
+            },
+            { signal },
+          ),
+        );
+      }
+      if (input.action === "rebase") {
+        if (
+          !publicationAvailable ||
+          !input.pullRequestUrl ||
+          Object.keys(input).some(
+            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
+          )
+        ) {
+          throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
+        }
+        return guidedResult(
+          input.expectedHeadCommit === undefined
+            ? "To rebase, repeat with this headCommit as expectedHeadCommit."
+            : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
+          await callGateway(
+            "sessions.github.action",
+            {
+              sessionKey: caller.sessionKey,
+              action: "rebase",
+              pullRequestUrl: input.pullRequestUrl,
+              ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
             },
             { signal },
           ),

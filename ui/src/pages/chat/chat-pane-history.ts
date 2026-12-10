@@ -141,12 +141,12 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   protected readonly refreshHistory = (options?: { replaceSession?: boolean }) => {
     const state = this.state;
     if (!state) {
-      return;
+      return undefined;
     }
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     if (catalogKey) {
       void this.loadCatalogSession(catalogKey, false);
-      return;
+      return undefined;
     }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
@@ -157,12 +157,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
+    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true });
     void refreshPageChat(state, {
-      historyLoad: loadChatHistory(state, { startup, supersedeInFlight: true }),
+      historyLoad: historyRead,
       awaitHistory: true,
       scheduleScroll: false,
       startup,
     });
+    return historyRead;
   };
 
   protected hasOlderMessages(): boolean {
@@ -241,11 +243,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       // prefetch margin belong to reader intent, even if it stays short.
       if (
         this.historyViewportFillAttempted ||
-        root.clientHeight <= 0 ||
-        root.scrollHeight > root.clientHeight ||
+        // The scroll owner's observed offset also covers restored/programmatic positions.
+        // A native clamp back to zero re-enters the ordinary viewport-fill path.
+        (this.transcript.observedScrollTop ?? 0) >= 1 ||
         (!catalogSession &&
           chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
-          this.transcript.hasMessageRows)
+          this.transcript.hasMessageRows) ||
+        root.clientHeight <= 0 ||
+        root.scrollHeight > root.clientHeight
       ) {
         return;
       }

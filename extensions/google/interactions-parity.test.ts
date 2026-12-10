@@ -157,6 +157,109 @@ describe("Google Interactions provider parity", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
+  it("preserves a plan allowance decision and reset without rotating to an API key", async () => {
+    vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: {
+            code: 429,
+            message: "Request cannot be served.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "PlanTokensPerMonth" }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1051200s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const streamFn = select(model);
+    assert(streamFn);
+    const result = await (
+      await streamFn(model, context, { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) })
+    ).result();
+    expect(result.retryAfterMs).toBe(1_051_200_000);
+    expect(
+      buildGoogleProvider().formatUserFacingError?.({
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+      }),
+    ).toBe(
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toContain("/interactions:createPerUserQuota");
+  });
+
+  it.each([
+    {
+      status: 400,
+      error: {
+        code: "invalid_request",
+        message: "Model gemini-2.5-flash is not supported for per-user quota requests.",
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    {
+      status: 429,
+      error: {
+        code: 429,
+        message: "Request cannot be served.",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{ quotaId: "PlanTokensPerMonth", quotaValue: "0" }],
+          },
+        ],
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    ...["invalid_request", "failed_precondition", 400].map((code) => ({
+      status: 400,
+      error: { code, message: "User location is not supported for the API use." },
+      expectedCode: "google_plan_region_unsupported",
+      expectedCopy: "Google AI Ultra plan access isn't available in your region.",
+    })),
+  ])(
+    "preserves a terminal plan refusal without paid-key rotation: $expectedCode",
+    async (testCase) => {
+      vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ error: testCase.error }, { status: testCase.status }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const streamFn = select(model);
+      assert(streamFn);
+      const result = await (
+        await streamFn(model, context, {
+          apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+        })
+      ).result();
+      expect(result.errorCode).toBe(testCase.expectedCode);
+      expect(result.errorType).toBeUndefined();
+      const provider = buildGoogleProvider();
+      const failure = {
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+        status: testCase.status,
+      };
+      expect(provider.classifyFailoverReason?.(failure)).toBe("route_unavailable");
+      const copy = provider.formatUserFacingError?.(failure);
+      expect(copy).toContain(testCase.expectedCopy);
+      expect(copy).not.toContain("allowance");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     ["none", "none"],
     ["required", "any"],

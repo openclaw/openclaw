@@ -206,8 +206,9 @@ export default definePluginEntry({
   `"suggest"`, or `"write"`). Source publication and receiver roles are checked
   independently. Core rechecks the receiver's access after asynchronous reads;
   the provider must recheck that the source session remains published before
-  returning its transcript. Provider attribution remains display metadata and
-  does not adopt the source session into the receiving Gateway.
+  returning its transcript. Catalog listings can use the provider's attribution
+  while the receiving Gateway prepares its local sessions. Attribution is display
+  metadata and does not adopt the source session into the receiving Gateway.
 
   Native source titles are presentation, not unique session labels. When adopting
   a new source, pass its title as `displayName` to the owner-authorized

@@ -38,6 +38,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
+    public let mediaCache: OpenClawChatMediaCache?
     let stateQueue: DatabaseQueue
     let outboxChangeHub = OutboxChangeHub()
     let composerDraftWrites = ComposerDraftWriteChain()
@@ -46,10 +47,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
 
     public init(
         directoryURL: URL,
+        mediaCacheDirectoryURL: URL? = nil,
         legacyDirectoryURLs: [URL] = [],
         registeredGatewayIDs: [String]? = nil) throws
     {
         self.directoryURL = directoryURL
+        self.mediaCache = mediaCacheDirectoryURL.map(OpenClawChatMediaCache.init(directoryURL:))
         self.legacyDirectoryURLs = legacyDirectoryURLs
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
@@ -262,6 +265,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
         }
+        try self.mediaCache?.remove(gatewayID: gatewayID)
         try self.removeLegacyGatewayDatabaseFiles(gatewayID: gatewayID)
         // secure_delete scrubs deleted cells; truncating both WALs removes
         // pre-delete frames while preserving every other gateway's rows.
@@ -414,6 +418,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     /// files. Gateway-scoped deletion keeps the shared handles open.
     public func close() throws {
         self.outboxChangeHub.finish()
+        try self.mediaCache?.close()
         try self.cacheQueue.close()
         try self.stateQueue.close()
     }
