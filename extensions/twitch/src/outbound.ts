@@ -34,7 +34,9 @@ export const twitchOutbound = {
     const trimmed = to?.trim() ?? "";
     const allowListRaw = normalizeStringEntries(allowFrom ?? []);
     const hasWildcard = allowListRaw.includes("*");
-    const configured = allowListRaw.filter((entry: string) => entry !== "*");
+    const configured = allowListRaw.filter(
+      (entry: string) => entry !== "*" && !/^\d+$/.test(entry),
+    );
     const allowList = configured
       .map((entry: string) => normalizeTwitchMessagingTarget(entry))
       .filter((entry): entry is string => entry.length > 0);

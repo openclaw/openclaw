@@ -81,6 +81,18 @@ describe("outbound", () => {
     ).toMatchObject({ ok: false, error: expect.any(Error) });
   });
   it.each(["implicit", "heartbeat"] as const)(
+    "keeps %s delivery when allowFrom is only a documented user id",
+    (mode) => {
+      expect(
+        twitchOutbound.resolveTarget!({
+          to: "#home",
+          mode,
+          allowFrom: ["123456789"],
+        }),
+      ).toEqual({ ok: true, to: "home" });
+    },
+  );
+  it.each(["implicit", "heartbeat"] as const)(
     "denies %s delivery when allowFrom has only direct-message entries",
     (mode) => {
       expect(
