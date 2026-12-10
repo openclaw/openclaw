@@ -628,7 +628,6 @@ describe("dashboard shared default in the native Dashboard menu", () => {
     expect(showToast).toHaveBeenCalledWith({
       severity: "error",
       message: "OpenClaw couldn’t confirm the dashboard default was saved.",
-      detail: new Error("Dashboard default denied"),
       anchor: h.pane.element,
     });
     const retry = (await h.header()).querySelector<HTMLButtonElement>(defaultAction);

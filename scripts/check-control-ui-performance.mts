@@ -96,7 +96,9 @@ const controlUiPerformanceBudgets = {
   // Preserve existing headroom; the startup growth allowance is unchanged.
   // No-access state for connections without read scopes: measured +315 B over paired base
   // 969dd67f (main already over this cap); cap set to main's 1,342,403 B + 315 B + 64 B.
-  chatBootJsGzipBytes: 1_340_504,
+  // Interrupted dictation recovery: hosted paired build at 80c100cc22c7 measured
+  // 1,344,394 B. Allow 886 B for observed merge-ref drift (math allowance included).
+  chatBootJsGzipBytes: 1_343_002,
   // The same shared lazy signer adds the coordinator-accepted +235 B here.
   // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
   // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.

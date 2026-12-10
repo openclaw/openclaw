@@ -286,6 +286,20 @@ describe("Talk device and voice wake settings", () => {
     expect(section.querySelector("select, button")).toBeNull();
   });
 
+  it("describes unavailable trigger words after a clean disconnect", async () => {
+    const request = vi.fn(async () => ({ triggers: ["paper comet"] }));
+    const { page, setGatewayConnection } = createTalkMutationHarness({ voiceWakeRequest: request });
+    await waitForSolid(() => expect(triggerInput(page)?.value).toBe("paper comet"));
+
+    setGatewayConnection(false);
+    await waitForSolid(() => {
+      const row = page.querySelector('[id="talkPage.triggerWords"]');
+      expect(row?.textContent).toContain("Trigger words aren’t available with this connection.");
+      expect(row?.querySelector("textarea")).toBeNull();
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("voicewake.get", {});
+  });
+
   it.each(["retry", "replacement"])("isolates trigger reads on %s", async (mode) => {
     const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
     const pending = createDeferred<{ triggers: string[] }>();
@@ -680,6 +694,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
+    expect(page.textContent).toContain("Provider default will be used.");
 
     setTalkRealtimeConfig(page, {
       provider: "openai",

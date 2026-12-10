@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import { resolveStateDir } from "../config/paths.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -13,10 +12,7 @@ import {
   resolveExecModePolicy,
 } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
-import {
-  rejectUnsafeExecControlShellCommand,
-  rejectUnsafeExecLiveStateSqliteShellCommand,
-} from "../infra/exec-control-command-guard.js";
+import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
@@ -386,12 +382,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         workdir = workdirResolution.hostCwd;
       } else {
         workdir = workdirResolution.remoteCwd;
-      }
-      if (host === "gateway" && workdir) {
-        await rejectUnsafeExecLiveStateSqliteShellCommand(params.command, {
-          stateDir: resolveStateDir(),
-          workdir,
-        });
       }
       let receipt: ShellCallReceipt | undefined;
       // A deferred approval can dispatch after this tool returns. Admit its owner

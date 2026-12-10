@@ -322,11 +322,14 @@ select them explicitly with `tools.web.search.provider` or through
 `web_search` queries to a key-free provider just because no API-backed
 provider is configured.
 
-OpenAI Responses models are an exception: while `tools.web.search.provider`
-is unset, they use OpenAI's native web search instead of the managed
-providers above (see below). Set `tools.web.search.provider` to
-`parallel-free` (or another provider) to route them through the managed path
-instead.
+Auto-detection runs only when the turn's runtime has no native search. While
+`tools.web.search.provider` is unset, a runtime or model with its own search
+uses it instead of the managed providers above: direct OpenAI Responses
+models, Codex, and Claude Code's `WebSearch` on `claude-cli` turns (see below).
+A credential added for models, voice, or transcription, such as a Google key,
+therefore does not replace native search. Set `tools.web.search.provider` to
+`parallel-free` (or another provider) to route these turns through the managed
+path instead.
 
 <Note>
   All provider key fields support SecretRef objects. Plugin-scoped SecretRefs
@@ -464,10 +467,12 @@ and invocation grant, while leaving unrelated tools available.
 On OpenClaw-managed Claude Code (`claude-cli`) turns, Claude Code's native
 `WebSearch` is kept by default, billed to the Claude login. It is kept only when
 the agent's tool policy allows `web_search` (so `tools.deny: ["group:web"]`
-removes it), search is enabled, and no OpenClaw provider is pinned or configured.
-A configured provider keeps priority: the agent then gets OpenClaw's `web_search`
-and no native duplicate. Turn native search off with
-`plugins.entries.anthropic.config.managedNativeTools.default: []`. Native
+removes it), search is enabled, and no OpenClaw provider is pinned. While it is
+kept, OpenClaw's managed `web_search` is left out of the turn, even when a
+provider's credentials are configured, so the agent sees one search tool. Pin
+`tools.web.search.provider` to use a managed provider instead, or turn native
+search off with `plugins.entries.anthropic.config.managedNativeTools.default: []`,
+which also restores credential auto-detection. Native
 `WebFetch` stays unavailable; use OpenClaw's `web_fetch`. See
 [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 

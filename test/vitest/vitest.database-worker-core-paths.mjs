@@ -1,5 +1,7 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+  "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
@@ -1154,6 +1156,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/sessions/user-turn-transcript.test.ts",
   "src/sessions/user-turn-transcript.persistence.test.ts",
   "test/canonical-descendant.integration.test.ts",
+  "test/codex-project-move.integration.test.ts",
   "test/codex-web-search-native.integration.test.ts",
   "test/runtime-agent.codex-initialization.integration.test.ts",
   "packages/memory-host-sdk/src/host/session-memory-sync.test.ts",
@@ -1329,6 +1332,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-catalog.hosted-metadata.integration.test.ts",
   "src/media-understanding/image.auth-routing.test.ts",
   "src/media-understanding/image.resources.test.ts",
+  "src/media-understanding/provider-execution.google-auth.test.ts",
   "src/tts/tts-summary.resources.test.ts",
   "src/agents/simple-completion-runtime.plugin-scope.test.ts",
   "src/agents/prepared-model-catalog-worker.agent-database.integration.test.ts",

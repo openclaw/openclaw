@@ -1206,12 +1206,13 @@ and raw sizes describe the bytes on the wire, including identity fallback when
 a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
-Every production UI build checks generated protocol validators before building
-or reusing cached output. After changing a schema used by the Control UI, run
-`pnpm ui:validators:gen` and commit the generated
-JavaScript and declarations. The generator compiles the canonical Gateway schemas
-without shipping their compiler or schema builders to the browser;
-`pnpm ui:validators:check` verifies that the output is current.
+Source installation and production builds prepare protocol validators before
+consuming them. The Control UI build also prepares them before looking up its
+bundle cache. Commit the canonical schemas and generator changes, not the
+generated JavaScript and declarations. `pnpm protocol:validators:prepare` refreshes
+them explicitly, and `pnpm ui:validators:check` verifies that the generated files
+are current. The browser still receives standalone validators, not the compiler
+or schema builders.
 
 Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
 1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest

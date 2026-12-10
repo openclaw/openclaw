@@ -219,7 +219,7 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Embedded sessions keep these instructions in full in the transcript. A full-history
-Chat Completions request with structured runtime-context carriers can explicitly renew
+Chat Completions or Anthropic Messages request with structured runtime-context carriers can explicitly renew
 an identical turn-instruction block instead of repeating it. Only that block
 applies again, not adjacent grants, delivery notes, or user text. If a fork,
 compaction, or retry omits the preceding block, the request sends the full
@@ -227,7 +227,9 @@ instructions from its retained turn. It also sends the full block after interven
 messages with quoted instruction delimiters or opaque content such as media or tool
 calls: a local template can render runtime and human content under the same role.
 Other transports, including Responses with
-server-side compaction checkpoints, do not use these references. Changed instructions
+server-side compaction checkpoints, do not use these references. Anthropic Messages
+sends the whole projected history on every request, and its context edits clear only
+tool uses, so a renewal always has its full block in the same request. Changed instructions
 are always sent in full.
 
 Returned `sessions_send` results carry their success, truncation, and failure
@@ -366,15 +368,15 @@ Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ### Idle summary
 
-Idle summaries are off by default. Turn them on in the Control UI under
+Idle summaries are on by default. To turn them off, use the Control UI under
 **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**
-(or search Settings for "idle compaction"), or in config:
+(or search Settings for "idle compaction"), or set in config:
 
 ```json5
 {
   agents: {
     defaults: {
-      compaction: { idle: true },
+      compaction: { idle: false },
     },
   },
 }
@@ -387,16 +389,23 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. It reads the cached prefix like a prewarm and counts as one in the
-prewarm record. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. A miss, an error or a second
-failed check holds nothing.
+execution. A reply that fails the checkpoint check is asked for once more;
+no separate cold summary request is ever sent. The last response must report
+a cache hit for the summary slot to count in the prewarm record. An error or a second failed
+check holds nothing. A cache miss stops the prewarm series, but a valid
+summary is kept. A miss or missing usage does not extend the previous cache
+deadline. If generation needed a second response, the deadline follows the
+last response that actually reported a cache hit.
+
+Right after the summary, while the cache is still warm, the session runs its
+[memory flush](/concepts/compaction#memory-flush) as background maintenance on
+the same cached prefix, so durable notes are saved before history is
+compacted. A message that arrives meanwhile takes priority over the flush.
 
 The Gateway keeps the summary in memory and sends no more prewarms. When the
 session's next request starts:
 
-- **The cache has expired** (one cache lifetime after the summary response
-  ended): OpenClaw commits the summary as an automatic compaction, then sends
+- **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
   that arrived since stay in the kept tail. The Gateway logs `Idle compaction
   applied` with `precomputed: true`.
@@ -408,12 +417,21 @@ generated: another reply, compaction, reset or model change, a different
 route, or kept history that is no longer on the branch. This applies to every
 return, including a background result or other automation wake.
 
+If applying a held summary fails, the Gateway keeps it for the next eligible
+request. It reloads the transcript before allowing the current request to
+continue, and checks it again before another application. A checkpoint that
+already committed is not appended again. A changed transcript restarts request
+preparation instead of sending stale history. A failed reload stops the request,
+and rewritten history invalidates the held summary. The normal eligibility rules
+still apply, so a later assistant reply can make the summary unusable.
+
 Edges to know:
 
 - A Gateway restart loses the held summary. If the cache is still warm at the
   next slot, a new summary is generated from the stored prewarm count;
   otherwise the next request runs on the full history.
-- Idle compaction skips the [memory flush](/concepts/compaction#memory-flush).
+- On a warm return the summary is discarded, and the memory flush runs again
+  before the session's next threshold compaction.
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 
@@ -421,7 +439,11 @@ Turning `agents.defaults.compaction.idle` off discards a summary already held.
 Idle summaries also follow the same off switches as compaction before
 requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected
-[context engine](/concepts/context-engine) turns them off.
+[context engine](/concepts/context-engine) turns them off. Direct chats skip
+idle summaries while a memory plugin with its own provider (such as Knowledge)
+holds the memory slot, because a background flush cannot save to the owner's
+private memory; those sessions keep the prewarm series and their normal
+threshold flush.
 
 ## Primary knobs
 

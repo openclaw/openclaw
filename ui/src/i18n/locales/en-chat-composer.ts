@@ -159,6 +159,8 @@ const catalog = {
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
+      dictationRecovered: "Partial dictation recovered",
+      dictationInsertRecovered: "Insert",
       dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",

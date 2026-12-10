@@ -535,6 +535,7 @@ export function createSessionsPage(
     return {
       ...viewState,
       commandEpoch: pageEpoch,
+      viewerProfileId: application.gateway.snapshot.selfUser?.id ?? null,
       refreshDisabled: application.gateway.snapshot.phase !== "connected",
       basePath: application.basePath,
       ...sessionTableNavigation(application),

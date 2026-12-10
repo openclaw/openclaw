@@ -12,7 +12,7 @@ const catalog = {
       retryMessage: "Continue will retry the message you just sent.",
       chooseAnother: "Choose another model to keep this session’s current execution restrictions.",
       refreshFailed:
-        "Couldn’t refresh this session. Reload to see the saved model and permissions.\n{error}",
+        "OpenClaw saved the session update but couldn’t refresh this session. Reload to see the saved model and permissions.\n{error}",
       reasons: {
         "sandbox-required": "{runtime} can’t run because this session requires a sandbox.",
         sandbox: "{runtime} uses native tools that can’t run inside the OpenClaw sandbox.",

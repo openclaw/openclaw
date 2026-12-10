@@ -339,6 +339,9 @@ export async function readSessionForkPin(
   return {
     prefix: data.prefix,
     tools,
+    ...(typeof route.personalProfile === "string"
+      ? { personalProfile: route.personalProfile }
+      : {}),
     sessionId: scope.sessionId,
     boundaryCount: typeof data.boundaryCount === "number" ? data.boundaryCount : undefined,
   };
