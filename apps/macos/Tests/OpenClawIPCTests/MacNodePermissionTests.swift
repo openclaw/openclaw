@@ -7,6 +7,49 @@ import Testing
 @Suite(.testWaitLimit)
 @MainActor
 struct MacNodePermissionTests {
+    @Test(arguments: [OpenClawNotificationDelivery.system, .auto])
+    func `notification delivery handles a failed system enqueue`(delivery: OpenClawNotificationDelivery) async {
+        let services = MacNodeRuntimeTests.MainActorServicesProbe()
+        var enqueueAttempts = 0
+        var overlays: [(title: String, body: String)] = []
+        let systemErrorText = "Synthetic notification center error detail"
+        let center = NotificationManager.Center(
+            authorizationStatus: { .authorized },
+            requestAuthorization: {
+                Issue.record("A node notification must not prompt for permission")
+                return false
+            },
+            add: { _ in
+                enqueueAttempts += 1
+                throw NSError(domain: "NotificationCenterFixture", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: systemErrorText,
+                ])
+            })
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            makeNotificationManager: { NotificationManager(makeCenter: { center }) },
+            presentNotificationOverlay: { title, body in
+                overlays.append((title, body))
+            })
+        let params = #"{"title":"Synthetic","body":"Delivery failure proof","delivery":"\#(delivery.rawValue)"}"#
+        let response = await runtime.handleInvoke(BridgeInvokeRequest(
+            id: "notify", command: "system.notify", paramsJSON: params))
+
+        #expect(enqueueAttempts == 1)
+        if delivery == .system {
+            #expect(!response.ok)
+            #expect(response.error?.code == .unavailable)
+            #expect(response.error?.message.contains(systemErrorText) == false)
+            #expect(overlays.isEmpty)
+        } else {
+            #expect(response.ok)
+            #expect(overlays.count == 1)
+            #expect(overlays.first?.title == "Synthetic")
+            #expect(overlays.first?.body == "Delivery failure proof")
+        }
+    }
+
     @Test(arguments: [
         OpenClawPermissionState.notDetermined, .denied, .restartRequired, .staleGrant, .disabledInOpenClaw,
     ])
