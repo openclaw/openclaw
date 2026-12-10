@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as fileAccess from "openclaw/plugin-sdk/file-access-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryWatchPolicy } from "./watch-policy.js";
@@ -121,6 +122,34 @@ it("selects configured patterns and multimodal files while pruning unrelated des
   }
   expect(owner.exclude(group, { path: relative("..notes"), kind: "directory" })).toBe(false);
   expect(owner.exclude(group, { path: relative("nested-link"), kind: "symlink" })).toBe(true);
+});
+
+it("reuses applicable extra paths across scans without losing overlapping patterns", async () => {
+  const extra = p("watched", "notes");
+  const nested = path.join(extra, "sub");
+  const unrelated = p("elsewhere", "unrelated");
+  await fs.mkdir(nested, { recursive: true });
+  await fs.mkdir(unrelated, { recursive: true });
+  const owner = policy([
+    unrelated,
+    { path: extra, pattern: "sub/from-parent/*.md" },
+    { path: nested, pattern: "from-child/*.md" },
+  ]);
+  const groups = await observe(owner);
+  const contains = vi.spyOn(fileAccess, "isPathInside");
+  for (let scan = 0; scan < 2; scan++) {
+    contains.mockClear();
+    for (const [root, file] of [
+      [path.dirname(extra), path.join(nested, "from-child", "keep.md")],
+      [extra, path.join(nested, "from-parent", "keep.md")],
+    ] as const) {
+      const group = groups.find((entry) => entry.root.rootDir === root)!;
+      const relative = path.relative(root, file);
+      expect(owner.exclude(group, { path: relative, kind: "file" })).toBe(false);
+      expect(owner.select(group, relative, false)).toBeDefined();
+    }
+  }
+  expect(contains.mock.calls.filter(([root]) => root === unrelated)).toHaveLength(0);
 });
 
 it("bounds an extra path's watched tree by its pattern depth", async () => {

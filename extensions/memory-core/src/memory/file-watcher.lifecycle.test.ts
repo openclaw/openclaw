@@ -242,6 +242,29 @@ describe("Memory observation lifecycle", () => {
     expect([expanded, joined, left, entry.setScopes.mock.calls.length]).toEqual([1, 1, 1, 2]);
   });
 
+  it.each([
+    { allFirst: true, refreshes: [0, 0] },
+    { allFirst: false, refreshes: [1, 2] },
+  ])("shares equal-depth roots (allFirst=$allFirst)", async ({ allFirst, refreshes }) => {
+    const extra = state.path("shared", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    const restricted = { path: extra, pattern: "a/**/*.md" };
+    const owner = await start({ extraPaths: [allFirst ? extra : restricted] });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "z", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(!allFirst);
+    const peer = await start({ agentId: "peer", extraPaths: [allFirst ? restricted : extra] });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    owner.onDirty.mockClear();
+    peer.onDirty.mockClear();
+    dirty(entry, file.path);
+    expect(calls(owner.onDirty, peer.onDirty)).toEqual(allFirst ? [1, 0] : [0, 1]);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(!allFirst);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual(refreshes);
+  });
+
   it("retains the shared baseline when a text-only peer joins an image watcher", async () => {
     const { entry, ...first } = await start({ images: true });
     const peer = await start({ agentId: "peer" });
@@ -311,6 +334,24 @@ describe("Memory observation lifecycle", () => {
     await peer.watcher.close();
     expect(entry.setScopes).toHaveBeenCalledTimes(2);
     expect(entry.options.exclude?.(file)).toBe(true);
+  });
+
+  it.each([
+    { rule: "reports/**", excluded: false, refreshes: [0, 0] },
+    { rule: "**/a/**", excluded: true, refreshes: [1, 2] },
+  ])("shares effective workspace exclusions for $rule", async ({ rule, excluded, refreshes }) => {
+    const extra = path.join(state.workspaceDir, "imports", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    await start({ extraPaths: [extra], excludePaths: [rule] });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "a", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    const peer = await start({ agentId: "peer", extraPaths: [extra] });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual(refreshes);
   });
 
   it.each([
