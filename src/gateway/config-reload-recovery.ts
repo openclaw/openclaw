@@ -100,18 +100,26 @@ export function splitModelReloadPath(
   nextConfig: OpenClawConfig,
 ): string[] {
   const segments = path.split(".");
-  if (segments[0] === "agents" && segments[1] === "entries") {
-    for (let end = segments.length; end > 3; end--) {
-      const key = segments.slice(2, end).join(".");
-      if (
-        Object.hasOwn(nextConfig.agents?.entries ?? {}, key) ||
-        Object.hasOwn(previousConfig.agents?.entries ?? {}, key)
-      ) {
-        return ["agents", "entries", key, ...segments.slice(end)];
-      }
+  if (segments[0] !== "agents" || segments[1] !== "entries" || segments.length < 4) {
+    return segments;
+  }
+  const before = previousConfig.agents?.entries ?? {};
+  const after = nextConfig.agents?.entries ?? {};
+  const candidates: string[][] = [];
+  for (let end = 3; end <= segments.length; end++) {
+    const key = segments.slice(2, end).join(".");
+    if (Object.hasOwn(before, key) || Object.hasOwn(after, key)) {
+      candidates.push(["agents", "entries", key, ...segments.slice(end)]);
     }
   }
-  return segments;
+  if (candidates.length <= 1) {
+    return candidates[0] ?? segments;
+  }
+  const changed = candidates.filter((candidate) => {
+    const key = candidate[2]!;
+    return diffConfigPaths(before[key], after[key], `agents.entries.${key}`).includes(path);
+  });
+  return changed.length === 1 ? changed[0]! : ["agents", "entries"];
 }
 
 export function isProviderAuthRelevantReloadPath(segments: readonly string[]): boolean {

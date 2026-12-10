@@ -110,6 +110,25 @@ it("scopes alias edits and bare adds and deletes to the full dotted agent key", 
   }
 });
 
+it("refreshes the changed owner when a dotted agent ID is also a model field path", () => {
+  const before = { agents: { entries: { team: { model: "old" }, "team.model": {} } } };
+  const after = { agents: { entries: { team: { model: "new" }, "team.model": {} } } };
+  const withoutDotted = { agents: { entries: { team: { model: "old" } } } };
+  const reload = (previous: OpenClawConfig, next: OpenClawConfig) =>
+    createGatewayModelRuntimeReload().prepare(
+      buildGatewayReloadPlan(diffConfigPaths(previous, next)),
+      previous,
+      next,
+    );
+  expect(reload(before, after)).toMatchObject({
+    required: true,
+    agentIds: new Set(["team"]),
+    scope: { preservePluginGenerations: true },
+  });
+  expect(reload(before, withoutDotted).agentIds).toEqual(new Set(["team-model"]));
+  expect(reload(withoutDotted, after).agentIds).toBeUndefined();
+});
+
 it("does not rebuild model runtime for a skill-only toggle", () => {
   const config = (enabled: boolean) => ({ skills: { entries: { fixture: { enabled } } } });
   const before = config(false);

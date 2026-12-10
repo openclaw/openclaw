@@ -345,6 +345,65 @@ it("repopulates a warm ACP picker after a model alias hot reload", async () => {
   }
 });
 
+it("reacquires warm native inventory after an ACP backend change without serving stale rows", async () => {
+  const config = (backend: string): OpenClawConfig => ({
+    ...nativeConfig("custom/saved-model", {}),
+    gateway: { controlUi: { enabled: false } },
+    acp: { backend },
+  });
+  const oldRow = nativeModel("acp-test", "old", "acp-test");
+  const newRow = nativeModel("acp-test", "new", "acp-test");
+  const release = createDeferredCore();
+  const loadNew = vi.fn(async () => {
+    await release.promise;
+    return [newRow];
+  });
+  const before = config("old");
+  const after = config("new");
+  installHarnesses({
+    id: "acp-test",
+    authBootstrap: "harness",
+    loadModelCatalog: async () => [oldRow],
+  });
+  mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([saved]));
+  setRuntimeConfigSnapshot(before);
+  await refreshPreparedModelRuntimeSnapshots(before, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: true,
+  });
+  const original = readSnapshot(fixture.agentInput("pro", before))!;
+  expect((await original.loadNativeModelCatalog!()).entries).toContainEqual(
+    expect.objectContaining(oldRow),
+  );
+  installHarnesses({ id: "acp-test", authBootstrap: "harness", loadModelCatalog: loadNew });
+  mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
+    await release.promise;
+    return snapshot([saved]);
+  });
+  setRuntimeConfigSnapshot(after);
+  try {
+    await refreshModelRuntimeAfterHotReload({
+      config: after,
+      agentIds: undefined,
+      pluginMetadataSnapshot: original.metadataSnapshot,
+    });
+    await vi.waitFor(() => expect(loadNew).toHaveBeenCalledOnce());
+    const owner = readSnapshot(fixture.agentInput("pro", after))!;
+    expect(owner.readFullModelCatalog!()?.entries ?? []).not.toContainEqual(
+      expect.objectContaining(oldRow),
+    );
+    release.resolve();
+    await vi.waitFor(() =>
+      expect(owner.readFullModelCatalog!()?.entries).toContainEqual(
+        expect.objectContaining(newRow),
+      ),
+    );
+  } finally {
+    release.resolve();
+  }
+});
+
 it("keeps headless picker discovery scoped and cached before full demand", async () => {
   const config: OpenClawConfig = {
     gateway: { controlUi: { enabled: false } },
