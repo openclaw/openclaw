@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  onInternalSessionTranscriptUpdate,
+  resolveSessionTranscriptsDirForAgent,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   listSessionTranscriptCorpusEntriesForAgent,
   sessionPathForFile,
@@ -31,6 +35,33 @@ describe("memory manager reads", () => {
       sessionId,
       messages: [{ role: "user", timestamp: Date.now(), content, senderIsOwner }],
     });
+
+  async function openServingManager(cfg: ReturnType<typeof sessionConfig>) {
+    // Drain the real listener's admitted work before moving its quiet-period clock.
+    const background: Promise<unknown>[] = [];
+    const drain = async () => {
+      while (background.length) {
+        await Promise.all(background.splice(0));
+      }
+    };
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const manager = fixture.requireManager(
+      await getMemorySearchManager({
+        cfg,
+        agentId: "main",
+        runInBackgroundContext: (run) => {
+          const result = runInMemoryTestBackgroundContext(run);
+          if (result instanceof Promise) {
+            background.push(result);
+          }
+          return result;
+        },
+      }),
+    );
+    fixture.trackManager(manager);
+    await drain();
+    return { manager, drain, background };
+  }
 
   it("reports source eligibility before the index exists", async () => {
     const diagnostic = await fixture.getFreshManager(
@@ -87,29 +118,7 @@ describe("memory manager reads", () => {
     await writer.sync({ reason: "cli", force: true });
     await writer.close();
 
-    // Drain the real listener's admitted work before moving its quiet-period clock.
-    const background: Promise<unknown>[] = [];
-    const drain = async () => {
-      while (background.length) {
-        await Promise.all(background.splice(0));
-      }
-    };
-    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-    const manager = fixture.requireManager(
-      await getMemorySearchManager({
-        cfg,
-        agentId: "main",
-        runInBackgroundContext: (run) => {
-          const result = runInMemoryTestBackgroundContext(run);
-          if (result instanceof Promise) {
-            background.push(result);
-          }
-          return result;
-        },
-      }),
-    );
-    fixture.trackManager(manager);
-    await drain();
+    const { manager, drain } = await openServingManager(cfg);
     const searchPaths = async (query: string) =>
       (await manager.search(query, { lexicalOnly: true, minScore: 0 }))
         .map((hit) => hit.path)
@@ -148,6 +157,109 @@ describe("memory manager reads", () => {
       indexed: controlPaths,
       controls: controlPaths,
     });
+  });
+
+  it("cleans up a cron archive while its first index write is in flight", async ({ signal }) => {
+    const sessionId = "pending-cron-base";
+    const sessionKey = "agent:main:cron:pending-job";
+    const siblingId = "published-sibling";
+    const siblingPath = sessionPathForSessionIdentity("main", siblingId);
+    const cfg = fixture.createConfig({
+      provider: "batch-test",
+      batchEnabled: true,
+      vectorEnabled: false,
+      sources: ["sessions"],
+      sessionMemory: true,
+    });
+    await seedSession(siblingId, "Ambersiblingwitness stays searchable.", true);
+    const cli = await fixture.getFreshManager(cfg, "cli");
+    await cli.sync({ reason: "cli", force: true });
+    await cli.close();
+    await fixture.seedSessionTranscript({
+      sessionId,
+      sessionKey,
+      messages: [
+        {
+          role: "user",
+          timestamp: 1,
+          content: "Pendingcronwitness awaiting publication.",
+          senderIsOwner: true,
+        },
+      ],
+    });
+
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    fixture.provider.providerRuntimeBatchEntered = (_active, texts) => {
+      if (texts.some((text) => text.includes("Pendingcronwitness"))) {
+        fixture.provider.providerRuntimeBatchGate = release.promise;
+        entered.resolve();
+      }
+    };
+    const { manager, drain, background } = await openServingManager(cfg);
+    const { dbPath } = manager.status();
+    if (!dbPath) {
+      throw new Error("Expected a published fixture database");
+    }
+    using reader = new DatabaseSync(dbPath, { readOnly: true });
+    const paths = () =>
+      reader
+        .prepare(`
+          SELECT path FROM memory_index_sources WHERE source = 'sessions'
+          UNION
+          SELECT path FROM memory_index_chunks WHERE source = 'sessions'
+          ORDER BY path
+        `)
+        .all()
+        .map((row) => row.path);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const writing = Promise.all(background.splice(0));
+    const resume = () => release.resolve();
+    signal.addEventListener("abort", resume, { once: true });
+    try {
+      await Promise.race([entered.promise, writing]);
+      expect(fixture.provider.providerRuntimeBatchGate).toBe(release.promise);
+      expect(manager["reindexProgress"]).toBeUndefined();
+      expect(paths()).toEqual([siblingPath]);
+      const notifications: { file: string | undefined; targeted: boolean }[] = [];
+      const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
+        notifications.push({ file: update.sessionFile, targeted: Boolean(update.target) });
+      });
+      try {
+        await expect(
+          deleteSessionEntry({
+            agentId: "main",
+            sessionKey,
+            expectedSessionId: sessionId,
+            archiveTranscript: true,
+          }),
+        ).resolves.toBe(true);
+      } finally {
+        unsubscribe();
+      }
+      const archive = (await listSessionTranscriptCorpusEntriesForAgent("main")).find(
+        (entry) => entry.artifactKind === "archive-artifact" && entry.sessionId === sessionId,
+      );
+      expect(archive?.sessionFile).toBeTruthy();
+      expect(notifications).toEqual([{ file: archive?.sessionFile, targeted: false }]);
+      // Observe the archive callback through completion while its live index row is still absent.
+      expect(background.length).toBeGreaterThan(0);
+      await drain();
+      expect(paths()).toEqual([siblingPath]);
+    } finally {
+      resume();
+      signal.removeEventListener("abort", resume);
+      await writing;
+    }
+    await vi.advanceTimersByTimeAsync(31_000);
+    await drain();
+    const hits = async (query: string) =>
+      (await manager.search(query, { lexicalOnly: true, minScore: 0 })).map((hit) => hit.path);
+    expect({
+      cron: await hits("pendingcronwitness"),
+      indexed: paths(),
+      sibling: await hits("ambersiblingwitness"),
+    }).toEqual({ cron: [], indexed: [siblingPath], sibling: [siblingPath] });
   });
 
   it("limits targeted archive cleanup to indexed live paths without pruning unrelated sources", async () => {
