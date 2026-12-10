@@ -23,6 +23,8 @@ const independentReads = [
   "cron.list",
   "push.web.vapidPublicKey",
   "sessions.github.options",
+  "progressCard.get",
+  "controlUi.sessionPullRequests.subscribe",
   "workboard.cards.list",
   "github.preview",
   "sessions.describe",
