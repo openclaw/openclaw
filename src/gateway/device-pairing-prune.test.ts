@@ -193,26 +193,34 @@ describe("pruneSupersededSilentPairingsAfterApproval", () => {
     }
   });
 
-  test("keeps a pairing a saved automation runs on", async () => {
-    const baseDir = await makeStateDir();
-    for (const deviceId of ["cli-automation", "cli-idle", "cli-anchor"]) {
-      await pairSilentDevice(baseDir, deviceId);
-    }
-    const operatorSource = createTestCronOperatorSource("agent:main:main");
-    operatorSource.source.snapshot.device = { deviceId: "cli-automation", key: "a".repeat(64) };
-    const job: CronStoredJob = { ...createReloadCronJob({ id: "job-1" }), operatorSource };
-    const cron: NonNullable<PruneContext["cron"]> = {
-      list: async () => [job],
-      getJob: (id) => (id === job.id ? job : undefined),
-    };
-    const context = Object.assign(createPruneContext(), { cron });
+  test.each(["operatorSource", "streamOperatorSource"] as const)(
+    "keeps a pairing a saved automation runs on (%s)",
+    async (field) => {
+      const baseDir = await makeStateDir();
+      for (const deviceId of ["cli-automation", "cli-idle", "cli-anchor"]) {
+        await pairSilentDevice(baseDir, deviceId);
+      }
+      const operatorSource = createTestCronOperatorSource("agent:main:main");
+      operatorSource.source.snapshot.device = { deviceId: "cli-automation", key: "a".repeat(64) };
+      const job: CronStoredJob = {
+        ...createReloadCronJob({ id: "job-1" }),
+        ...(field === "operatorSource"
+          ? { operatorSource }
+          : { streamOperatorSource: operatorSource.source.snapshot }),
+      };
+      const cron: NonNullable<PruneContext["cron"]> = {
+        list: async () => [job],
+        getJob: (id) => (id === job.id ? job : undefined),
+      };
+      const context = Object.assign(createPruneContext(), { cron });
 
-    const pruned = await prune(context);
+      const pruned = await prune(context);
 
-    expect(pruned.map((entry) => entry.deviceId)).toEqual(["cli-idle"]);
-    const paired = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
-    expect(paired.toSorted()).toEqual(["cli-anchor", "cli-automation"]);
-  });
+      expect(pruned.map((entry) => entry.deviceId)).toEqual(["cli-idle"]);
+      const paired = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
+      expect(paired.toSorted()).toEqual(["cli-anchor", "cli-automation"]);
+    },
+  );
 
   test("retires stale node siblings across both pairing stores", async () => {
     const baseDir = await makeStateDir();
