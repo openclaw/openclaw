@@ -8,9 +8,15 @@ import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subag
 import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -25,50 +31,55 @@ import type { GatewayClient, GatewayRequestContext } from "./types.js";
 /**
  * A supervised spawn child exists only to run its opening task, so the request
  * that created it removes it when that task never started. The delete runs
- * under the create request's admitted authority and lifetime and is fenced to
- * the exact incarnation it committed: a write-only caller does not strand a
- * child it could create but not delete, while a changed child, a missing
- * fence, or a stopped request keeps the child for the tool's existing recovery
- * message.
+ * under the create request's admitted authority and lifetime while holding a
+ * transcript lease on the exact transcript this request committed: a
+ * write-only caller does not strand a child it could create but not delete,
+ * while a reset or replaced child, or a stopped request, keeps the child for
+ * the tool's existing recovery message.
  */
 export async function rollBackUnstartedSpawnChild(params: {
   client: GatewayClient | null;
   context: GatewayRequestContext;
   /** The create request's lifetime; its authority was decided at admission. */
   assertCurrent: () => void;
-  key: string;
-  agentId: string;
-  sessionId: string;
-  lifecycleRevision?: string;
+  chat: ChatRef;
+  /** The transcript this request committed. */
+  pin: TranscriptPin;
 }): Promise<boolean> {
-  if (!params.lifecycleRevision) {
-    sessionLog.warn(`unstarted spawn child ${params.key} kept: no lifecycle revision`);
-    return false;
-  }
-  const { deleteGatewaySession } = await import("./sessions-delete.js");
-  let result: Awaited<ReturnType<typeof deleteGatewaySession>> | { ok: false; error: Error };
+  let lease: TranscriptLease | undefined;
   try {
-    result = await deleteGatewaySession({
+    lease = await acquireTranscriptLease(params.chat, params.pin);
+    const held = lease;
+    const { deleteGatewaySession } = await import("./sessions-delete.js");
+    const result = await deleteGatewaySession({
       params: {
-        key: params.key,
-        agentId: params.agentId,
+        key: params.chat.sessionKey,
+        agentId: params.chat.agentId,
         deleteTranscript: true,
         emitLifecycleHooks: false,
-        expectedSessionId: params.sessionId,
-        expectedLifecycleRevision: params.lifecycleRevision,
       },
       client: params.client,
       context: params.context,
-      assertCurrent: params.assertCurrent,
+      assertCurrent: () => {
+        params.assertCurrent();
+        held.assertCurrent();
+      },
     });
+    if (!result.ok) {
+      sessionLog.warn(
+        `unstarted spawn child ${params.chat.sessionKey} kept: ${result.error.message}`,
+      );
+      return false;
+    }
+    return result.result.deleted;
   } catch (error) {
-    result = { ok: false, error: new Error(formatErrorMessage(error)) };
-  }
-  if (!result.ok) {
-    sessionLog.warn(`unstarted spawn child ${params.key} kept: ${result.error.message}`);
+    sessionLog.warn(
+      `unstarted spawn child ${params.chat.sessionKey} kept: ${formatErrorMessage(error)}`,
+    );
     return false;
+  } finally {
+    lease?.release();
   }
-  return result.result.deleted;
 }
 
 /** Opening input keeps its selected person while recording the agent that actually sent it. */

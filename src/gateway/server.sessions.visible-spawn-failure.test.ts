@@ -6,6 +6,7 @@ import { createSessionsSpawnTool } from "../agents/tools/sessions-spawn-tool.js"
 import { listSessionEntriesCore, loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -176,37 +177,54 @@ async function createRollbackTarget(childKey: string) {
   return {
     client,
     created: created.payload!,
-    rollBack: (lifecycleRevision: string | undefined) =>
+    rollBack: () =>
       rollBackUnstartedSpawnChild({
         client: null,
         context: createDirectChatContext({ getRuntimeConfig }),
         assertCurrent: () => {},
-        key: childKey,
-        agentId: "main",
-        sessionId: created.payload!.sessionId,
-        lifecycleRevision,
+        chat: chatRef({ agentId: "main", storePath, sessionKey: childKey }),
+        pin: created.payload!.entry,
       }),
   };
 }
 
-test("unstarted spawn rollback keeps a child whose lifecycle changed", async () => {
-  const childKey = "agent:main:dashboard:changed-child";
+test("unstarted spawn rollback removes the exact child it created", async () => {
+  const childKey = "agent:main:dashboard:rolled-back-child";
+  const { rollBack } = await createRollbackTarget(childKey);
+
+  await expect(rollBack()).resolves.toBe(true);
+  expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })).toBeUndefined();
+});
+
+test("unstarted spawn rollback keeps a child that was reset", async () => {
+  const childKey = "agent:main:dashboard:reset-child";
   const { client, created, rollBack } = await createRollbackTarget(childKey);
   const reset = await directSessionReq("sessions.reset", { key: childKey }, { client });
   expect(reset.ok, JSON.stringify(reset.error)).toBe(true);
+  const afterReset = loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath });
 
-  await expect(rollBack(created.entry.lifecycleRevision)).resolves.toBe(false);
+  await expect(rollBack()).resolves.toBe(false);
   const kept = loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath });
-  expect(kept?.sessionId).toBe(created.sessionId);
+  expect(kept).toBeDefined();
+  expect(kept?.lifecycleRevision).toBe(afterReset?.lifecycleRevision);
   expect(kept?.lifecycleRevision).not.toBe(created.entry.lifecycleRevision);
 });
 
-test("unstarted spawn rollback keeps a child without a lifecycle fence", async () => {
-  const childKey = "agent:main:dashboard:unfenced-child";
-  const { created, rollBack } = await createRollbackTarget(childKey);
+test("unstarted spawn rollback keeps a child replaced under the same key", async () => {
+  const childKey = "agent:main:dashboard:replaced-child";
+  const { client, created, rollBack } = await createRollbackTarget(childKey);
+  const removed = await directSessionReq("sessions.delete", { key: childKey }, { client });
+  expect(removed.ok, JSON.stringify(removed.error)).toBe(true);
+  const replacement = await directSessionReq<{ sessionId: string }>(
+    "sessions.create",
+    { key: childKey, agentId: "main" },
+    { client },
+  );
+  expect(replacement.ok, JSON.stringify(replacement.error)).toBe(true);
+  expect(replacement.payload!.sessionId).not.toBe(created.sessionId);
 
-  await expect(rollBack(undefined)).resolves.toBe(false);
+  await expect(rollBack()).resolves.toBe(false);
   expect(loadSessionEntry({ agentId: "main", sessionKey: childKey, storePath })?.sessionId).toBe(
-    created.sessionId,
+    replacement.payload!.sessionId,
   );
 });

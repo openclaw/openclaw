@@ -8,10 +8,12 @@ import {
   validateSessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
@@ -513,7 +515,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let sessionSourceAccepted = false;
     let runError: ErrorShape | undefined;
     let runMeta: Record<string, unknown> | undefined;
-    let committedIncarnation: { sessionId: string; lifecycleRevision?: string } | undefined;
+    let committedChild: { chat: ChatRef; pin: TranscriptPin } | undefined;
     const catalogWait = createSessionModelCatalogWait([signal, client?.connectionSignal]);
     const waitForModelCatalog = async <T>(operation: () => Promise<T>) =>
       catalogWait.run(operation, (await operatorCapture.preparation)?.authority.signal);
@@ -617,9 +619,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           hasInitialTurn ? initialTitleSource : (!committed.entry.incognito && p.titleSource) || "",
         );
         publicRead = Boolean(resolveSessionPublicShare(committed.entry));
-        committedIncarnation = {
-          sessionId: committed.entry.sessionId,
-          lifecycleRevision: committed.entry.lifecycleRevision,
+        committedChild = {
+          chat: chatRef({
+            agentId: committed.agentId,
+            storePath: committed.storePath,
+            sessionKey: committed.key,
+          }),
+          pin: committed.entry,
         };
         sessionMutationAuthorization?.recordCreatedSession?.({
           agentId: committed.agentId,
@@ -724,7 +730,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     // opening task; independent, idle, required-worker, and reset-in-place creates keep it.
     if (
       freshSession &&
-      committedIncarnation &&
+      committedChild &&
       sessionCreation.via === "spawn" &&
       sessionCreation.completionOwnerSessionKey &&
       !requiredProfile &&
@@ -735,9 +741,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         client,
         context,
         assertCurrent: requestAuthority.assertCurrent,
-        key: created.key,
-        agentId: created.agentId,
-        ...committedIncarnation,
+        ...committedChild,
       }))
     ) {
       diagnostics?.mark("response");
