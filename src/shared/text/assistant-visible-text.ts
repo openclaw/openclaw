@@ -142,6 +142,7 @@ export function assistantVisibleTextFilters(
   if (preserve) {
     const filters = orderInternalScaffoldingStages<TextFilter>({
       reasoning,
+      recap: activityRecapDisplayTextFilter,
       modelTokens: modelSpecialTokensTextFilter,
       memories: memoriesTextFilter,
       xml: toolCallXmlTextFilter({}, streaming),

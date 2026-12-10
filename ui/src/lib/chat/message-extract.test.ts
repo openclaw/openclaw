@@ -35,3 +35,20 @@ describe("nullish messages", () => {
     },
   );
 });
+
+it("hides private recap metadata from assistant history without changing canonical content", () => {
+  const authored =
+    "Visible answer.\n<openclaw_activity_recap>private recap</openclaw_activity_recap>";
+  const message = { role: "assistant", content: [{ type: "text", text: authored }] };
+  expect(extractText(message)?.trim()).toBe("Visible answer.");
+  expect(extractTextCached(message)?.trim()).toBe("Visible answer.");
+  expect(message.content[0]?.text).toBe(authored);
+});
+
+it("preserves recap examples in canonical code and user-authored messages", () => {
+  const literal =
+    "Use this example:\n\n~~~xml\n<openclaw_activity_recap>example</openclaw_activity_recap>\n~~~";
+  const authored = literal + "\n\n<openclaw_activity_recap>private recap</openclaw_activity_recap>";
+  expect(extractText({ role: "assistant", content: authored })?.trim()).toBe(literal);
+  expect(extractText({ role: "user", content: authored })).toBe(authored);
+});
