@@ -16,6 +16,53 @@ import type { PluginStateKeyedStore } from "../plugin-state/plugin-state-store.t
 export { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 export { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 
+/** Real host capability for testing transfer of a durable plugin ingress claim into cron. */
+export async function createPluginEventCronForTests(params: {
+  pluginId: string;
+  storePath: string;
+  runIsolatedAgentJob: import("../cron/service/state.js").CronServiceDeps["runIsolatedAgentJob"];
+}) {
+  const { CronService } = await import("../cron/service.js");
+  const { cronTestDeps } = await import("../cron/service.fixture-builders.test-support.js");
+  const { createPluginRuntimeCapabilityLease } = await import("../plugins/capability-lease.js");
+  const { createPluginServiceCronGetter } = await import("../plugins/service-cron.js");
+  const deps = cronTestDeps({
+    storePath: params.storePath,
+    defaultAgentId: "main",
+    runIsolatedAgentJob: params.runIsolatedAgentJob,
+  });
+  const cron = new CronService(deps);
+  const lease = createPluginRuntimeCapabilityLease(params.pluginId);
+  const stop = async () => {
+    lease.revoke();
+    cron.stop();
+    await cron.waitForIdle();
+    await deps.scheduler.stop();
+  };
+  try {
+    await cron.start();
+    const capability = createPluginServiceCronGetter({
+      getCron: () => cron,
+      lease,
+      isStopping: () => false,
+      pluginId: params.pluginId,
+    })();
+    if (!capability?.readEventSources || !capability.runEvent) {
+      throw new Error("Missing event cron capability in test host");
+    }
+    return {
+      add: (input: import("../cron/types.js").CronJobCreate) => cron.add(input),
+      readEventSources: capability.readEventSources,
+      runEvent: capability.runEvent,
+      waitForRun: (id: string, timeoutMs: number) => cron.waitForManualRun(id, timeoutMs),
+      stop,
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
 let fixturePackageRoot: string | undefined;
 const fixtureOperationModules = new Map<string, PluginStateOperationModule>();
 

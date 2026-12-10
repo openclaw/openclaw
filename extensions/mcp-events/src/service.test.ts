@@ -357,50 +357,35 @@ describe("MCP Events callback and subscription lifecycle", () => {
   const pending = () => queue().listPending();
 
   it("carries a subscribed webhook payload through the real cron automation run", async () => {
-    const { CronService } = await import("../../../src/cron/service.js");
-    const { cronTestDeps, cronTestInput } =
-      await import("../../../src/cron/service.fixture-builders.test-support.js");
-    const { createPluginServiceCronGetter } = await import("../../../src/plugins/service-cron.js");
-    const { createPluginRuntimeCapabilityLease } =
-      await import("../../../src/plugins/capability-lease.js");
     const runIsolatedAgentJob = vi.fn(async (_input: { message: string }) => ({
       status: "ok" as const,
     }));
-    const serviceDeps = cronTestDeps({
+    const host = await state.createPluginEventCronForTests({
+      pluginId: "mcp-events",
       storePath: join(directory, "cron", "jobs.json"),
-      defaultAgentId: "main",
       runIsolatedAgentJob,
     });
-    const cron = new CronService(serviceDeps);
-    const lease = createPluginRuntimeCapabilityLease("mcp-events");
     try {
-      await cron.start();
       const options = {
         server: "configured-server",
         name: "comment.created",
         arguments: { document_id: "doc-1" },
       };
-      const job = await cron.add(
-        cronTestInput({
-          name: "Report comments",
-          schedule: { kind: "event", source: "mcp-events", options },
-          payload: { kind: "agentTurn", message: "Summarize the comment." },
-        }),
-      );
-      const capability = createPluginServiceCronGetter({
-        getCron: () => cron,
-        lease,
-        isStopping: () => false,
-        pluginId: "mcp-events",
-      })();
-      assert(capability);
-      sources = await capability.readEventSources();
+      const job = await host.add({
+        name: "Report comments",
+        enabled: true,
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        schedule: { kind: "event", source: "mcp-events", options },
+        payload: { kind: "agentTurn", message: "Summarize the comment." },
+      });
+      sources = await host.readEventSources();
       assert(sources[0]);
       fixtureSourceIdentity = sources[0].sourceIdentity;
-      const admit = vi.fn(capability.runEvent);
+      const admit = vi.fn(host.runEvent);
       current = new McpEventsService({
         ...deps,
-        cron: { readEventSources: capability.readEventSources, runEvent: admit },
+        cron: { readEventSources: host.readEventSources, runEvent: admit },
       });
       await current.start();
       expect(subscribed).toMatchObject([
@@ -412,7 +397,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
       expect(admit).toHaveBeenCalledTimes(1);
       const result = await admit.mock.results[0]?.value;
       assert(result?.kind === "transferred", JSON.stringify(result));
-      expect(await cron.waitForManualRun(result.runId, 10000)).toBe(true);
+      expect(await host.waitForRun(result.runId, 10_000)).toBe(true);
       expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
       expect(runIsolatedAgentJob).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -423,10 +408,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     } finally {
       await current?.stop();
       current = undefined;
-      lease.revoke();
-      cron.stop();
-      await cron.waitForIdle();
-      await serviceDeps.scheduler.stop();
+      await host.stop();
     }
   });
 
