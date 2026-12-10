@@ -326,10 +326,13 @@ it("keeps an answering caller connected without replenishing the three-check-in 
 it.each(["outbound", "inbound"] as const)(
   "does not count rejected playback echo as an answer on an %s call",
   async (direction) => {
+    let providerClear = () => {};
     const { endCall, request, triggerGreeting } = await connectCall("CA-echo", {
       call: makeCall("CA-echo", { direction }),
       idleHangupMs: 1_000,
+      bridge: { handleBargeIn: () => providerClear() },
     });
+    providerClear = () => request.onClearAudio("barge-in");
     request.onTranscript?.("assistant", "Hello", true);
     if (direction === "inbound") {
       await vi.advanceTimersByTimeAsync(1_000);

@@ -376,10 +376,13 @@ export function createRealtimeCallAudioController(params: {
     return greetingPending && params.isOpening?.() === true && playing;
   };
   const cancelOutputAudioForBargeIn = (
-    source: "local" | "provider",
+    source: "local" | "provider" | "host",
     interruptProvider?: (audioPlaybackActive: boolean) => void,
     clearedAudioBytes = 0,
   ): void => {
+    if (source === "host") {
+      callerSpeechDetected = false;
+    }
     const outputAudioActive = params.harness.talk.outputAudioActive;
     const pendingTelephonyAudio = params.audioPacer.hasPendingAudio();
     if (
@@ -394,7 +397,7 @@ export function createRealtimeCallAudioController(params: {
     if (outputAudioActive || pendingTelephonyAudio) {
       interruptProvider?.(true);
     }
-    const shouldClearTelephony = source === "local" || pendingTelephonyAudio;
+    const shouldClearTelephony = source !== "provider" || pendingTelephonyAudio;
     const clearedBytes =
       clearedAudioBytes + (shouldClearTelephony ? params.audioPacer.clearAudio() : 0);
     console.log(

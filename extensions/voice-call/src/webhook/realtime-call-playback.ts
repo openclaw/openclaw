@@ -120,7 +120,11 @@ export function createRealtimeCallPlayback(params: {
     return {
       isActive: () => Boolean(pending),
       blocksInput: () => Boolean(pending && !pending.checkIn),
-      speak(this: void, instructions: string, checkIn?: RealtimeCallCheckInDelivery): Promise<void> {
+      speak(
+        this: void,
+        instructions: string,
+        checkIn?: RealtimeCallCheckInDelivery,
+      ): Promise<void> {
         if (closed) {
           return Promise.reject(new Error("Realtime bridge is closed"));
         }
@@ -136,7 +140,7 @@ export function createRealtimeCallPlayback(params: {
         return new Promise<void>((resolve, reject) => {
           try {
             params.getSession()?.handleBargeIn({ audioPlaybackActive: true, force: true });
-            audioController.cancelOutputAudioForBargeIn("local");
+            audioController.cancelOutputAudioForBargeIn("host");
             if (closed) {
               throw new Error("Realtime bridge is closed");
             }
