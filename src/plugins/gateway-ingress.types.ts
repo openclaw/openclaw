@@ -41,7 +41,14 @@ export type GatewayControlUiIngressPresentationOptionsV1 = {
 export type GatewayControlUiIngressOpenOptionsV2 = GatewayIngressPrincipalOptionsV1 &
   GatewayControlUiIngressPresentationOptionsV1;
 
-export type GatewayIngressRequestOptionsV1 = { signal?: AbortSignal };
+export type GatewayIngressRequestOptionsV1 = {
+  signal?: AbortSignal;
+  /**
+   * Plugin-owned operation label for this request. The host combines it with the
+   * admitted plugin id before exposing it as input provenance.
+   */
+  sourceOperation?: string;
+};
 
 /** One live principal resolution shared by RPC and any Control UI transport it opens. */
 export interface GatewayIngressPrincipalBindingV1 {

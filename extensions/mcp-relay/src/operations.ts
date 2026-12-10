@@ -495,7 +495,19 @@ export function createOperations({
         timeoutMs: method === "agent.wait" ? undefined : 15_000,
       });
       try {
-        return await boundRequest(method, requestParams, signal ? { signal } : undefined);
+        const sourceOperation =
+          op === "message.send" && (method === "chat.send" || method === "sessions.create")
+            ? "message.send"
+            : undefined;
+        return await boundRequest(
+          method,
+          requestParams,
+          signal
+            ? { signal, ...(sourceOperation ? { sourceOperation } : {}) }
+            : sourceOperation
+              ? { sourceOperation: "message.send" }
+              : undefined,
+        );
       } catch (error) {
         // Host errors can echo request content; log only the failed operation.
         logger.error(`mcp-relay: op=${op} method=${method} failed`);
