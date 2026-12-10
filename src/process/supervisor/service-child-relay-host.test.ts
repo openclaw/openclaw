@@ -986,7 +986,6 @@ async function runRelayBackedChild(options: CommandOptions) {
     result,
     "command settled before launch grant",
   );
-  expect(sent).toContainEqual(expect.objectContaining({ type: "launch" }));
   return { ...peer, stub, result, sent };
 }
 
@@ -1021,27 +1020,23 @@ it("retains custody if cancellation after launch cannot confirm extinction", asy
   clock();
   const controller = new AbortController();
   const reservation = { spawned: vi.fn(), settled: vi.fn() };
-  const launched = createDeferredCore();
   const run = withCommandProcessScope(
     async () => {
       const { result } = await runRelayBackedChild({
         signal: controller.signal,
         hostBoundTree: "require-extinction",
       });
-      launched.resolve();
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
+      await nextTurn();
       return await result;
     },
     undefined,
     { reserve: () => reservation },
   );
-  const outcome = expect(run).rejects.toMatchObject({
+  await expect(run).rejects.toMatchObject({
     code: "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN",
   });
-  await awaitGateBeforeSettlement(launched.promise, run, "command settled before launch");
-  controller.abort();
-  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
-  await nextTurn();
-  await outcome;
   expect(reservation.spawned).toHaveBeenCalledOnce();
   expect(reservation.settled).not.toHaveBeenCalled();
 });

@@ -601,9 +601,8 @@ function launchSupervisedCommand(
       }
       if (
         options.stdinFile ||
-        (input === undefined
-          ? options.stdin !== "inherit"
-          : typeof input !== "string" || options.stdin !== "pipe")
+        (input !== undefined && typeof input !== "string") ||
+        options.stdin !== (input === undefined ? "inherit" : "pipe")
       ) {
         throw new TypeError("Host-bound commands require inherited stdin or string input");
       }
@@ -616,7 +615,7 @@ function launchSupervisedCommand(
           executionScopeKey,
           env,
           cwd: cwd instanceof URL ? fileURLToPath(cwd) : cwd,
-          input: typeof input === "string" ? input : undefined,
+          input,
           stdinMode: input === undefined ? "inherit" : "pipe-open",
           ...(strict ? { retainNativeCustody: true } : { releaseOnRootExit: true }),
           terminateOnHostLoss: true,
@@ -644,10 +643,7 @@ function launchSupervisedCommand(
       );
     },
   );
-  const ready = startup.then(async (owner) => {
-    await owner.ready;
-    record?.();
-  });
+  const ready = startup.then((owner) => owner.ready).then(record);
   const cleanup = startup
     .then(
       (owner) => owner.cleanup,
@@ -761,11 +757,8 @@ export function spawnCommandWithInvocation<
   if (!scope) {
     recordUnobservedProcessExecution();
   }
-  if (
-    hostBoundTree &&
-    process.platform === "linux" &&
-    (!broker || hostBoundTree === "require-extinction" || reservation)
-  ) {
+  const strict = hostBoundTree === "require-extinction" || Boolean(reservation);
+  if (hostBoundTree && process.platform === "linux" && (!broker || strict)) {
     const supervised = launchSupervisedCommand(
       limited.command,
       limited.args,
@@ -775,7 +768,7 @@ export function spawnCommandWithInvocation<
         executionScopeKey,
         stdinFile,
       },
-      hostBoundTree === "require-extinction" || Boolean(reservation),
+      strict,
       reservation,
       prepareChildProcessSpawnRecorder(
         invocation.command,

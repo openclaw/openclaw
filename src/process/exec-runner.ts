@@ -329,6 +329,8 @@ async function runCommandWithOutputEncoding(
       killGraceMs: resolvedKillGraceMs,
       killSignal,
     });
+  const abort = () => cancelController.abort();
+  const terminationController = nativeTermination ?? { terminate: abort, cancel: abort };
   const completion = child ?? supervised!.startup.then((owner) => owner.result);
   const processCleanup =
     supervised?.cleanup ??
@@ -368,11 +370,7 @@ async function runCommandWithOutputEncoding(
     // An inner timeout can become an ordinary failed exit while its descendants survive.
     // Retain the existing tree owner through its drain without changing that exit result.
     if (killProcessTree && !termination && (code !== 0 || options.requireProcessTreeExtinction)) {
-      if (nativeTermination) {
-        nativeTermination.terminate();
-      } else {
-        cancelController.abort();
-      }
+      terminationController.terminate();
     }
   };
 
@@ -419,11 +417,7 @@ async function runCommandWithOutputEncoding(
       // An escaped pipe holder can survive group termination; bound its final drain.
       boundOutput();
     }
-    if (nativeTermination) {
-      nativeTermination.cancel();
-    } else {
-      cancelController.abort();
-    }
+    terminationController.cancel();
   };
   const armNoOutputTimer = () => {
     if (
@@ -729,7 +723,7 @@ async function runCommandWithOutputEncoding(
     }
   }
 
-  const result = await completion
+  const completed = await completion
     .finally(() => {
       commandSettled = true;
       clearTimers();
@@ -738,15 +732,16 @@ async function runCommandWithOutputEncoding(
     .catch((error: unknown) => {
       throw failedProcess(error);
     });
-  const execaResult = "failed" in result ? result : undefined;
-  const exitCode = "failed" in result ? result.exitCode : result.code;
-  if (execaResult?.timedOut) {
+  const result = "failed" in completed ? completed : undefined;
+  const exitCode = "failed" in completed ? completed.exitCode : completed.code;
+  if (result?.timedOut) {
     termination ??= "timeout";
   }
   let cleanup = await processCleanup.catch((error: unknown) => {
     throw failedProcess(error);
   });
-  const resolvedSignal = result.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
+  const resolvedSignal =
+    completed.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
   // An explicit POSIX tree join already confirmed extinction in the exit handler.
   if (
     cleanup === "normal" &&
@@ -762,29 +757,29 @@ async function runCommandWithOutputEncoding(
   // Patched Node can report null/null after a cmd.exe shim exits. Execa turns
   // that into a cause-less failure; preserve the shim fallback only post-spawn.
   const isCauseLessWindowsShimResult =
-    execaResult &&
+    result &&
     !termination &&
     invocation.usesWindowsExitCodeShim &&
     typeof pid() === "number" &&
-    execaResult.code === undefined &&
-    execaResult.cause === undefined &&
-    !execaResult.timedOut &&
-    !execaResult.isCanceled &&
-    !execaResult.isMaxBuffer &&
-    !execaResult.isTerminated;
+    result.code === undefined &&
+    result.cause === undefined &&
+    !result.timedOut &&
+    !result.isCanceled &&
+    !result.isMaxBuffer &&
+    !result.isTerminated;
   if (
-    execaResult?.failed &&
+    result?.failed &&
     !termination &&
-    !isPlainCommandExitFailure(execaResult) &&
-    !isPlainCommandSignalFailure(execaResult) &&
+    !isPlainCommandExitFailure(result) &&
+    !isPlainCommandSignalFailure(result) &&
     !isCauseLessWindowsShimResult &&
     !(
-      execaResult.exitCode === 0 &&
+      result.exitCode === 0 &&
       outputErrorStream !== undefined &&
       options.tolerateOutputError?.[outputErrorStream] === true
     )
   ) {
-    const error = createSanitizedCommandError(execaResult);
+    const error = createSanitizedCommandError(result);
     const failedCleanup =
       typeof pid() === "number" ? (cleanup === "normal" ? "uncertain" : cleanup) : "normal";
     if (outputErrorStream) {
@@ -804,7 +799,7 @@ async function runCommandWithOutputEncoding(
     killIssuedByTimeout: termination === "timeout" || termination === "no-output-timeout",
     killIssuedByAbort,
   });
-  termination ??= resolvedSignal != null || execaResult?.isTerminated ? "signal" : "exit";
+  termination ??= resolvedSignal != null || result?.isTerminated ? "signal" : "exit";
   const normalizedCode =
     termination === "timeout" || termination === "no-output-timeout"
       ? resolvedCode == null || resolvedCode === 0

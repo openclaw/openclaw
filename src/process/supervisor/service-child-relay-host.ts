@@ -65,7 +65,7 @@ export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
 export function createServiceChildRelayAdapter(
-  params: ServiceChildRelayParams,
+  params: ServiceChildRelayParams & { prepareTargetSpawn: () => Promise<void> },
   commandOptions: CommandRelayOptions,
 ): Promise<CommandRelayStartup>;
 export function createServiceChildRelayAdapter(
@@ -508,7 +508,7 @@ export async function createServiceChildRelayAdapter(
     if (
       message.type === "prepared" &&
       state === "starting" &&
-      (params.initiateSpawn || params.prepareTargetSpawn || commandOptions)
+      (params.initiateSpawn || params.prepareTargetSpawn)
     ) {
       grantServiceChildLaunch({
         params,
@@ -706,7 +706,6 @@ export async function createServiceChildRelayAdapter(
 
   const start = createServiceChildStart(params, preparation, generation, Boolean(control));
   if (commandOptions) {
-    start.type = "prepare";
     start.detachedPayload = true;
   }
   const { stdin, ready } = startServiceChildRelayInput({
@@ -741,7 +740,7 @@ export async function createServiceChildRelayAdapter(
 
   function kill(signal: NodeJS.Signals = "SIGKILL") {
     if (handOff.receipt) {
-      return false;
+      return;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
     const starting = commandOptions && state === "starting";
@@ -759,7 +758,7 @@ export async function createServiceChildRelayAdapter(
       !active ||
       (commandOptions && (requestedSignal === normalized || requestedSignal === "SIGKILL"))
     ) {
-      return false;
+      return;
     }
     requestedSignal = normalized;
     if (commandOptions) {
@@ -775,7 +774,7 @@ export async function createServiceChildRelayAdapter(
       // Kill only the retained inner anchor. The outside owner must survive
       // long enough to adopt, terminate and reap its descendants.
       void custody.force().then(sent, recordControlError);
-      return true;
+      return;
     }
     // The host never converts the diagnostic command PID into group authority.
     void sendControlMessage({
@@ -787,7 +786,6 @@ export async function createServiceChildRelayAdapter(
         recordAuthorityError(error, "service child cancellation failed");
       }
     });
-    return true;
   }
 
   let startGate: Promise<void> | undefined;
