@@ -40,15 +40,9 @@ type ShownChatTarget = {
   shownKey?: string;
 };
 
-// Numbers the requests that preload shown chats in the order they arrive, and keeps the number of
-// the newest one that queued a preload.
 let shownChatRequests = 0;
 let newestQueuingRequest = 0;
 
-/**
- * Starts the preloads of the chats a request showed, after its answer. The caller's operator role
- * is admitted now, while the request is current; each preload loads only a model it may use.
- */
 async function preloadShownChats(
   {
     client,
@@ -81,11 +75,14 @@ async function preloadShownChats(
       return;
     }
     const connId = client?.connId?.trim();
+    const isConnectionOpen = connId
+      ? () => context.isConnectionActive?.(connId) !== false
+      : undefined;
     for (const { shownKey, ...chat } of chats) {
       // Whether the connection still shows the chat; its preload asks again when it starts.
       const isShown = shownKey
         ? () => Boolean(connId && context.sessionViewerPresence?.isViewedBy(connId, shownKey))
-        : undefined;
+        : isConnectionOpen;
       if (isShown && !isShown()) {
         continue;
       }

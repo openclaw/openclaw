@@ -261,6 +261,7 @@ describe("the preloads a request starts", () => {
       [
         {
           getConfig: expect.any(Function),
+          isShown: expect.any(Function),
           agentId: "work",
           model: undefined,
           agentRuntime: undefined,
@@ -483,6 +484,7 @@ describe("sessions.newChat.shown", () => {
     expectReply(respond, true, {}, undefined);
     const shown = {
       getConfig: expect.any(Function),
+      isShown: expect.any(Function),
       operator: operator.authority,
       signal: closing,
     };

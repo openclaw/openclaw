@@ -61,10 +61,6 @@ type QueuedChat = ShownChat & { releaseOperator: () => void };
 let running: Promise<void> | undefined;
 let next: QueuedChat | undefined;
 
-/**
- * Loads a shown chat's local model in the background. Call it during the caller's request: like a
- * turn, the preload holds the caller's operator role from then until it ends.
- */
 export function preloadShownChatModel(chat: ShownChat): Promise<void> {
   let queued: QueuedChat;
   try {
@@ -123,8 +119,6 @@ async function preload({
   }
   const pick = picked ? readPickedModel(cfg, agentId, picked, agentRuntime) : undefined;
   let model = picked ? pick : resolveSessionConfiguredDefault(cfg, agentId);
-  // A turn's channel model route replaces the agent's default model, never a model the chat
-  // stores. A new chat's first Send comes from the app itself.
   let routeChannel: string | undefined = picked ? undefined : INTERNAL_MESSAGE_CHANNEL;
   let sessionEntry: SessionEntry | undefined;
   if (sessionKey) {
@@ -264,10 +258,6 @@ async function isPreloadOn(cfg: OpenClawConfig): Promise<boolean> {
   return resolveLocalModelPolicy(cfg, await readCurrentHostPowerSource()).preloadOnChatOpen;
 }
 
-/**
- * The model and harness sessions.create would give a new chat for this pick; undefined when it
- * can't use the pick.
- */
 function readPickedModel(
   cfg: OpenClawConfig,
   agentId: string,
@@ -305,17 +295,16 @@ function isAllowedForOperator(
 }
 
 /**
- * Asks a llama.cpp router to load a model, then waits until the router reports it loaded. False
- * when the router does not list the model; rejects when the load fails or takes longer than the
- * server's start may take.
+ * Asks the router to load a model. It answers once the model's process starts. False when the
+ * router's preset has no section for the model yet: the llama.cpp plugin writes that section, and
+ * reloads the router, when the chat's first message goes out.
  */
 async function loadRouterModel(
   provider: ModelProviderConfig,
   modelId: string,
   signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  // One budget, the start's, from the load request to the model loaded: a router that never
-  // answers cannot hold the lease or later preloads longer than that.
+  // The start's budget: a router that never answers cannot hold the lease or later preloads.
   const budgetMs = provider.localService?.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const deadline = new AbortController();
   const timer = setTimeout(() => {

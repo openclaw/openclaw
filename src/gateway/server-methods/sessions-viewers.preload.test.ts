@@ -107,6 +107,20 @@ function config(allow: readonly string[], primary = "remote/hosted"): OpenClawCo
   } as OpenClawConfig;
 }
 
+function withSpareServer(cfg: OpenClawConfig): OpenClawConfig {
+  cfg.models!.providers!.spare = {
+    baseUrl: "http://127.0.0.1:18002/v1",
+    api: "openai-completions",
+    models: [modelRow("small")],
+    localService: {
+      command: process.execPath,
+      args: ["-e", "setInterval(() => {}, 1000)"],
+      healthUrl: "http://127.0.0.1:18002/health",
+    },
+  };
+  return cfg;
+}
+
 type Live = { config: OpenClawConfig };
 
 /** The chats each connection shows, as its last sessions.viewers.set declared them. */
@@ -147,16 +161,18 @@ function request(
   params: Record<string, unknown>,
   live: Live,
   presence: ReturnType<typeof viewerPresence> = SHOWS_EVERY_CHAT,
+  connection = { connId: CONN, open: true },
 ) {
   const client: GatewayClient = {
-    connId: CONN,
+    connId: connection.connId,
     connect: gatewayConnect(["operator.write"]),
     authenticatedUserProfile: gatewayProfile(profileId, "Preload Role Person"),
   };
   const context = {
     getRuntimeConfig: () => live.config,
     getClientConnIds: (filter?: (candidate: GatewayClient) => boolean) =>
-      new Set(!filter || filter(client) ? [CONN] : []),
+      new Set(!filter || filter(client) ? [connection.connId] : []),
+    isConnectionActive: (connId: string) => connId === connection.connId && connection.open,
     sessionViewerPresence: presence,
     requestEntryLifetime: { signal: closing },
   } as unknown as GatewayRequestContext;
@@ -297,18 +313,7 @@ describe("a chat queued behind another preload", () => {
 
   it("starts nothing for a chat its connection stopped showing while it waited", () =>
     withState(async () => {
-      const live = { config: config(["local/big", "spare/small"], "local/big") };
-      // A second server, for the chat that waits.
-      live.config.models!.providers!.spare = {
-        baseUrl: "http://127.0.0.1:18002/v1",
-        api: "openai-completions",
-        models: [modelRow("small")],
-        localService: {
-          command: process.execPath,
-          args: ["-e", "setInterval(() => {}, 1000)"],
-          healthUrl: "http://127.0.0.1:18002/health",
-        },
-      };
+      const live = { config: withSpareServer(config(["local/big", "spare/small"], "local/big")) };
       const presence = viewerPresence();
       const started = createDeferredCore<ProviderLocalServiceLease>();
       acquire.mockReturnValueOnce(started.promise);
@@ -320,6 +325,30 @@ describe("a chat queued behind another preload", () => {
       await request("sessions.viewers.set", { sessionKeys: [CHAT] }, live, presence);
       await preloadLine("queued: another preload is running");
       await request("sessions.viewers.set", { sessionKeys: [] }, live, presence);
+      started.resolve({ release: vi.fn() });
+
+      await preloadLine("skipped: the chat is no longer on screen");
+      expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local"]);
+    }));
+
+  it("starts nothing for a New chat page whose connection closed while it waited", () =>
+    withState(async () => {
+      const live = { config: withSpareServer(config(["local/big", "spare/small"], "local/big")) };
+      const started = createDeferredCore<ProviderLocalServiceLease>();
+      acquire.mockReturnValueOnce(started.promise);
+      await request("sessions.newChat.shown", { agentId: "main" }, live);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      const secondWindow = { connId: "conn-second-window", open: true };
+      await request(
+        "sessions.newChat.shown",
+        { agentId: "main", model: "spare/small" },
+        live,
+        SHOWS_EVERY_CHAT,
+        secondWindow,
+      );
+      await preloadLine("queued: another preload is running");
+      secondWindow.open = false;
       started.resolve({ release: vi.fn() });
 
       await preloadLine("skipped: the chat is no longer on screen");
