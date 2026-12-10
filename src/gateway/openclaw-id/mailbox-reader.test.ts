@@ -49,10 +49,20 @@ describe("mailbox reader callbacks", () => {
     vi.useRealTimers();
   });
 
-  it("acknowledges a wrong-email redemption with the sender's message ID", async () => {
+  it("acknowledges the wrong email even after the invited person submits", async () => {
     const claw = await linkedClaw();
     const invite = await ownerInvite(claw, { email: "invited@example.test" });
     await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+    const sink = createMailboxSink(claw.authority, claw.clawId);
+    const intended = await redemptionMail({
+      ...invite,
+      clawId: claw.clawId,
+      accountId: "invited",
+      email: "invited@example.test",
+    });
+    expect(await applyMailboxMessage(intended.message, sink)).toMatchObject([
+      { status: "pending" },
+    ]);
     const { message } = await redemptionMail({
       ...invite,
       clawId: claw.clawId,
@@ -63,7 +73,7 @@ describe("mailbox reader callbacks", () => {
     reader = startMailboxReader({
       clawId: claw.clawId,
       cursor: null,
-      sink: createMailboxSink(claw.authority, claw.clawId),
+      sink,
       client: createDiscoveryClient({
         baseUrl: "https://discovery.example.test",
         signer: await generateEd25519Signer(),

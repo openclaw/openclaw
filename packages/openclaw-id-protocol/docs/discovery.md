@@ -220,7 +220,9 @@ message ID in a signed `incorrect_email` query parameter (repeated for each such
 The sending browser can check `GET /v1/session/invite-redemptions/{message_id}` with its
 claw-scoped session and device signature until the original message expires. Discovery returns
 `{ "code": "incorrect_email" }` for that sender's refusal and 204 when it has no result for
-that sender. The response contains neither email address.
+that sender. The response contains neither email address. The browser saves a confirmed
+refusal with that submission. An unresolved submission stops waiting at the `expires_at`
+returned by the send.
 
 `redemption_resolved` is an owner notice carrying an invite reference. Approved same-account/key
 replays are accepted silently, and refused reused invites are diagnosed in Gateway logs.
