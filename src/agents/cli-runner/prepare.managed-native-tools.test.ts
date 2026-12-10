@@ -27,7 +27,8 @@ import {
   setCliRunnerPrepareTestDeps,
 } from "./prepare.test-support.js";
 
-vi.mock("../../plugins/hook-runner-global.js", () => ({
+vi.mock("../../plugins/hook-runner-global.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/hook-runner-global.js")>()),
   getGlobalHookRunner: vi.fn(() => null),
 }));
 
