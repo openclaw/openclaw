@@ -75,13 +75,15 @@ function RosterLoadMore(props: {
           aria-label={label()}
           disabled={props.loading}
           aria-busy={props.loading ? "true" : "false"}
-          onClick={async (event) => {
+          onClick={(event) => {
             const trigger = event.currentTarget;
             const document = trigger.ownerDocument;
             const hadFocus = document.activeElement === trigger;
             const focusList = props.focusList;
-            await props.host.loadMoreSidebarSessions();
-            if (hadFocus) {
+            void props.host.loadMoreSidebarSessions().then(() => {
+              if (!hadFocus) {
+                return;
+              }
               document.defaultView?.requestAnimationFrame(() => {
                 if (document.activeElement === document.body) {
                   if (trigger.isConnected) {
@@ -91,7 +93,7 @@ function RosterLoadMore(props: {
                   }
                 }
               });
-            }
+            });
           }}
         >
           {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
