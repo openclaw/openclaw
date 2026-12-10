@@ -124,6 +124,9 @@ export async function processMessage(params: {
   if (admission.ingress.admission !== "dispatch" && admission.ingress.admission !== "observe") {
     return false;
   }
+  const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
+  const ingressHistory = ingressLifecycle?.groupHistory;
+  const admittedGroupHistory = ingressHistory?.read(params.route.sessionKey);
   const conversationId = admission.conversation.id;
   const conversationKind = admission.conversation.kind;
   const self = getSelfIdentity(params.msg);
@@ -208,14 +211,17 @@ export async function processMessage(params: {
     fromMe: msgForAgent.platform.fromMe,
   });
   using snapshot =
-    conversationKind === "group" && params.groupHistory === undefined
+    conversationKind === "group" &&
+    params.groupHistory === undefined &&
+    admittedGroupHistory === undefined
       ? snapshotGroupHistory(
           params.groupHistories,
           params.groupHistoryKey,
           admission.ingress.admission === "dispatch",
         )
       : undefined;
-  const historySnapshot = params.groupHistory ?? snapshot;
+  const historySnapshot =
+    admittedGroupHistory === undefined ? (params.groupHistory ?? snapshot) : undefined;
   const historyLimit = params.groupHistoryLimit ?? 0;
   const historyVisibility = {
     mode: contextVisibilityMode,
@@ -374,7 +380,6 @@ export async function processMessage(params: {
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
   const transport = buildWhatsAppInboundTransportContext(params.msg);
-  const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
     : undefined;
@@ -443,7 +448,8 @@ export async function processMessage(params: {
     adapter: {
       ingest: () => turnInput,
       preflight: () => ({ admission: turnAdmission }),
-      onFinalize: (result) => {
+      onFinalize: async (result) => {
+        await ingressHistory?.settled();
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
         if (
@@ -504,12 +510,23 @@ export async function processMessage(params: {
           ...replyPlan,
           replyOptions: {
             ...replyPlan.replyOptions,
+            admittedGroupHistory,
             ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
               ? {
                   pendingGroupHistory: {
                     owner: groupHistoryOwner(params.groupHistories),
                     key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
                     limit: historyLimit,
+                    capture: ingressHistory
+                      ? (snapshot) => {
+                          const checkpoint = ingressHistory.capture(
+                            params.route.sessionKey,
+                            snapshot,
+                          );
+                          trackBackgroundTask(params.backgroundTasks, checkpoint);
+                          return checkpoint;
+                        }
+                      : undefined,
                     rowCount: visibleRows.length,
                     senders: new WeakMap(
                       (inbound.message.inboundHistory ?? []).map((entry, i) => [

@@ -499,10 +499,13 @@ export function createChannelIngressQueue<
       return row ? claimedRecord<TPayload, TMetadata>(row) : null;
     },
     refreshClaim: async (claim, refreshOptions) =>
-      await execute(
-        "channelIngress.refresh",
-        mutation(claim, refreshOptions?.refreshedAt ?? now()),
-      ),
+      await execute("channelIngress.refresh", {
+        ...mutation(claim, refreshOptions?.refreshedAt ?? now()),
+        metadataJson:
+          refreshOptions?.metadata === undefined
+            ? undefined
+            : JSON.stringify(refreshOptions.metadata),
+      }),
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,

@@ -377,11 +377,15 @@ function selectedMutation(db: EngineConnection, input: ChannelIngressMutation) {
 
 export function refreshChannelIngressClaimInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation,
+  input: ChannelIngressMutation & { metadataJson?: string },
 ): boolean {
   return executeMutation(
     db,
-    selectedMutation(db, input).set({ claimed_at: input.now, updated_at: input.now }),
+    selectedMutation(db, input).set({
+      claimed_at: input.now,
+      updated_at: input.now,
+      ...(input.metadataJson === undefined ? {} : { metadata_json: input.metadataJson }),
+    }),
   );
 }
 

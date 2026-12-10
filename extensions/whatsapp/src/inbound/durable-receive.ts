@@ -6,6 +6,7 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import type { GroupHistorySnapshot } from "openclaw/plugin-sdk/reply-history";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -35,7 +36,16 @@ export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "mess
   message: WAMessage;
 };
 
-export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
+export type WhatsAppIngressMetadata = { groupHistory?: Record<string, GroupHistorySnapshot> };
+
+export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
+  groupHistory?: {
+    restored: boolean;
+    read: (sessionKey: string) => GroupHistorySnapshot | undefined;
+    capture: (sessionKey: string, snapshot: GroupHistorySnapshot) => Promise<void>;
+    settled: () => Promise<void>;
+  };
+};
 
 type WhatsAppIngressDispatchResult = ChannelIngressMonitorDeliveryResult;
 
@@ -70,11 +80,17 @@ function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts
   };
 }
 
-export type WhatsAppDurableInboundQueue = ChannelIngressQueue<WhatsAppDurableInboundPayload>;
+export type WhatsAppDurableInboundQueue = ChannelIngressQueue<
+  WhatsAppDurableInboundPayload,
+  WhatsAppIngressMetadata
+>;
 
 /** Account-scoped queue shared with the pre-drain WhatsApp receive journal. */
 export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDurableInboundQueue {
-  return getWhatsAppRuntime().state.openChannelIngressQueue<WhatsAppDurableInboundPayload>({
+  return getWhatsAppRuntime().state.openChannelIngressQueue<
+    WhatsAppDurableInboundPayload,
+    WhatsAppIngressMetadata
+  >({
     accountId: hashNamespacePart(accountId),
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
@@ -101,7 +117,8 @@ export function createWhatsAppIngressMonitor(params: {
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
-    WhatsAppDurableInboundPayload
+    WhatsAppDurableInboundPayload,
+    WhatsAppIngressMetadata
   >({
     queue: params.queue,
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
@@ -130,7 +147,51 @@ export function createWhatsAppIngressMonitor(params: {
     },
     // WhatsApp can retain adoption for its debounce/reply lane. Require an explicit
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
-    deliver: (admission, lifecycle) => params.dispatch(admission, lifecycle),
+    deliver: (admission, lifecycle, claim) => {
+      let metadata: WhatsAppIngressMetadata = claim.metadata ?? {};
+      let pending = Promise.resolve();
+      let adopted = false;
+      const settle = async (action: () => void | Promise<void>) => {
+        try {
+          await pending;
+        } finally {
+          await action();
+        }
+      };
+      return params.dispatch(admission, {
+        ...lifecycle,
+        groupHistory: {
+          restored: claim.metadata?.groupHistory !== undefined,
+          read: (sessionKey) => metadata.groupHistory?.[sessionKey],
+          capture: (sessionKey, snapshot) => {
+            if (adopted || metadata.groupHistory?.[sessionKey] === snapshot) {
+              return pending;
+            }
+            const next = {
+              ...metadata,
+              groupHistory: { ...metadata.groupHistory, [sessionKey]: structuredClone(snapshot) },
+            };
+            metadata = next;
+            pending = pending.then(async () => {
+              if (!(await params.queue.refreshClaim!(claim, { metadata: next }))) {
+                throw new Error("WhatsApp group history lost its ingress claim");
+              }
+            });
+            return pending;
+          },
+          settled: () => pending,
+        },
+        onAdopted: async () => {
+          await pending;
+          await lifecycle.onAdopted();
+          adopted = true;
+        },
+        onAbandoned: () => settle(lifecycle.onAbandoned),
+        onCancelled: () => settle(() => lifecycle.onCancelled?.()),
+        onFailed: (error) => settle(() => lifecycle.onFailed?.(error)),
+        onDropped: (reason) => settle(() => lifecycle.onDropped?.(reason)),
+      });
+    },
     pollIntervalMs: params.pollIntervalMs,
     retention: {
       completedTtlMs: 7 * 24 * 60 * 60 * 1_000,

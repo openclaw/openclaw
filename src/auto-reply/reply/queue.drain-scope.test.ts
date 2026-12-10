@@ -14,6 +14,7 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
@@ -30,6 +31,7 @@ installQueueRuntimeErrorSilencer();
 it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
+  let captured: GroupHistorySnapshot | undefined;
   const makeRequest = (senderId: string, bodies: string[], limit: number) => {
     const entries = bodies.map((body) => ({ sender: "Room", body }));
     const { text, pendingGroupHistory } = buildInboundUserContext(
@@ -43,6 +45,9 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
+        capture: async (text) => {
+          captured = text;
+        },
       },
     );
     const run = createRun(
@@ -87,6 +92,9 @@ it("carries visible quiet rows across speakers without replacing the queued repl
     expect(calls.map((run) => run.prompt)).toEqual(["ask-Bob"]);
     const context = calls[0]!.currentInboundContext!;
     expect(context.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(captured?.text).toMatch(/messages omitted[\s\S]*Room: quiet[\s\S]*Room: newest/);
+    expect(JSON.stringify(captured)).not.toMatch(/too-old|hidden|quote-|ask-|preceding turn/);
+    expect(captured?.spare).toBe(0);
     expect(context.text).toContain("preceding turn already delivered");
     expect(context.text).toContain("quote-Bob");
     expect(context.text).not.toMatch(/too-old|hidden|quote-Alice|ask-Alice/);
