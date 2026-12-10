@@ -24,19 +24,24 @@ let syntheticModuleRenders = false;
 
 async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
   const indexHtml = inlineControlUiStatusSidebar(await readFile(indexHtmlPath, "utf8"));
-  const server = createServer(async (request, response) => {
+  const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (url.searchParams.has("starting")) {
-      const served = await serveControlUiStartupRequest(
+      void serveControlUiStartupRequest(
         request,
         response,
         { ok: false, status: "starting", uptimeMs: 0, pendingReason: "fixture startup" },
         url,
-        { controlUiEnabled: true },
-      );
-      if (!served) {
-        response.writeHead(404).end();
-      }
+        { controlUiEnabled: true, controlUiBasePath: "" },
+      )
+        .then((served) => {
+          if (!served) {
+            response.writeHead(404).end();
+          }
+        })
+        .catch((error: unknown) => {
+          response.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
       return;
     }
     const { pathname } = url;
