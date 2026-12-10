@@ -534,7 +534,14 @@ function createOwner(
           removed[field] = [...before].filter((key) => !after.has(key));
         }
         const additions = [...added];
-        await requireReadableSessionReferences(params.gateway, additions, caller?.canRead);
+        // Normalize only the submitted scope, so saved unreadable references do not
+        // turn explicit resubmission into a membership oracle.
+        const submitted = patchWorkboardSessionsBoardSpec({ ...saved, scope: {} }, patch);
+        await requireReadableSessionReferences(
+          params.gateway,
+          [...new Set([...additions, ...sessionReferenceKeys({ sessions: submitted })])],
+          caller?.canRead,
+        );
 
         // Removals require independent proof of readability or authoritative absence.
         const keys = [...new Set(Object.values(removed).flat())];

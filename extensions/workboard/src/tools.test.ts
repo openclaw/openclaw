@@ -417,6 +417,144 @@ describe("workboard tools", () => {
   );
 
   it.each([
+    ["archived scoped share", "agent:main:shared", "main", true, "self", true, "shared", false],
+    ["ordinary archived row", "agent:main:shared", "main", true, "agent", false, "shared", true],
+    ["bare cross-agent share", "legacy-shared", "other", false, "self", true, "shared", true],
+    ["bare cross-agent denial", "legacy-shared", "other", false, "agent", false, "shared", false],
+    [
+      "bare replacement refusal",
+      "legacy-shared",
+      "other",
+      false,
+      "self",
+      true,
+      "replacement",
+      false,
+    ],
+  ] as const)(
+    "keeps registered row access tied to the %s",
+    async (_name, key, agentId, archived, visibility, shared, sessionId, allowed) => {
+      const store = createWorkboardSqliteTestStore();
+      const requester = "agent:main:requester";
+      const row = facts("shared", {
+        key,
+        agentId,
+        archived,
+        sessionId,
+        lastActivityAt: Date.now(),
+      });
+      const gateway: Pick<
+        OpenClawPluginApi["runtime"]["gateway"],
+        "withSessionFacts" | "readSessionFacts"
+      > = {
+        withSessionFacts: async (_selection, run) =>
+          run({ scope: "row-owner", revision: "row-owner", sessions: [row] }),
+        readSessionFacts: async () => ({ sessions: [row] }),
+      };
+      const service = await startEmptySessionsBoardService(store, gateway);
+      await store.upsertBoard({ id: "sessions", kind: "sessions" });
+      await store.updateSessionsBoard("sessions", { scope: { includeArchived: true } });
+      using openStore = vi.spyOn(WorkboardStore, "openSqlite");
+      openStore.mockReturnValue(store);
+      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider(
+        () => undefined,
+        {
+          resolveAsync: async (request) =>
+            shared && request.requesterSessionKey === requester && request.targetSessionKey === key
+              ? { expectedSessionId: "shared" }
+              : undefined,
+        },
+      );
+      try {
+        const [factory] = registeredSessionsFactory("workboard_sessions_board_read", gateway);
+        if (typeof factory === "function" || !("create" in factory)) {
+          throw new Error("Expected the registered version-2 Sessions board factory.");
+        }
+        const created = factory.create({
+          assertInvocationCurrent() {},
+          config: { tools: { sessions: { visibility } } },
+          agentId: "main",
+          sessionKey: requester,
+        });
+        if (!Array.isArray(created)) {
+          throw new Error("Expected Sessions board tools.");
+        }
+        const tools = toolsByName(created);
+        expect((await service.read("sessions")).sessions.map((session) => session.key)).toEqual([
+          key,
+        ]);
+        const read = await runTool(tools, "sessions_board_read", {});
+        expect
+          .soft((read.sessions as Array<{ key: string }>).map((session) => session.key))
+          .toEqual(allowed ? [key] : []);
+        const move = { sessionKey: key, columnId: "working" };
+        if (allowed) {
+          expect((await runTool(tools, "sessions_board_move", move)).sessions).toMatchObject([
+            { key, source: "operator" },
+          ]);
+        } else {
+          await expect
+            .soft(executeTool(tools, "sessions_board_move", move))
+            .rejects.toThrow("Session is not available in this board's scope.");
+        }
+        expect
+          .soft((await store.listSessionPlacements("sessions")).map((pin) => pin.sessionKey))
+          .toEqual(allowed ? [key] : []);
+      } finally {
+        unregister();
+      }
+    },
+  );
+
+  it("does not reveal saved membership through explicitly submitted references", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const own = facts("requester", { lastActivityAt: Date.now() });
+    const hidden = facts("hidden", { lastActivityAt: Date.now() });
+    const gateway = {
+      ...referenceGateway(() => [own, hidden]),
+      readSessionFacts: async () => ({ sessions: [own, hidden] }),
+    };
+    await startEmptySessionsBoardService(store, gateway);
+    using openStore = vi.spyOn(WorkboardStore, "openSqlite");
+    openStore.mockReturnValue(store);
+    const [factory] = registeredSessionsFactory("workboard_sessions_board_read", gateway);
+    if (typeof factory === "function" || !("create" in factory)) {
+      throw new Error("Expected the registered version-2 Sessions board factory.");
+    }
+    const created = factory.create({
+      assertInvocationCurrent() {},
+      config: { tools: { sessions: { visibility: "self" } } },
+      agentId: "main",
+      sessionKey: own.key,
+    });
+    if (!Array.isArray(created)) {
+      throw new Error("Expected Sessions board tools.");
+    }
+    const tools = toolsByName(created);
+    for (const saved of [true, false]) {
+      const boardId = saved ? "saved-reference" : "absent-reference";
+      await store.upsertBoard({ id: boardId, kind: "sessions" });
+      const scope = {
+        includeSessionKeys: saved ? [hidden.key] : [],
+        hiddenSessionKeys: saved ? [hidden.key] : [],
+      };
+      await store.updateSessionsBoard(boardId, { scope });
+      const before = (await store.getSessionsBoard(boardId)).sessions.scope;
+      for (const patch of [
+        { scope: { includeSessionKeys: [hidden.key] } },
+        { scope: { hiddenSessionKeys: [hidden.key] } },
+        { scopeChanges: { includeSessionKeys: [hidden.key] } },
+        { scopeChanges: { hideSessionKey: hidden.key } },
+      ]) {
+        await expect
+          .soft(executeTool(tools, "sessions_board_update", { boardId, ...patch }))
+          .rejects.toThrow("Session is not available in this board's scope.");
+        expect.soft((await store.getSessionsBoard(boardId)).sessions.scope).toEqual(before);
+      }
+    }
+  });
+
+  it.each([
     ["restricted", "session-shared", false, false, false, false],
     ["matching share", "session-shared", true, false, true, false],
     ["replacement transcript", "replacement", true, false, false, false],

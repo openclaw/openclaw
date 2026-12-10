@@ -210,7 +210,9 @@ for sessions someone is watching in the Control UI, and a terminal digest when a
 observed run ends. Sessions nobody watches have no health, so they match only run
 and pull-request rules. Reads follow the current caller's session visibility; board specs and
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
-under the caller's live authority immediately before the write. Draft and
+under the caller's live authority immediately before the write. Explicitly submitted
+session references must be readable, including references already saved on a board.
+An edit that omits unreadable saved references preserves them. Draft and
 incognito sessions never enter a Sessions board or its facts reads.
 
 New Sessions boards use these columns, in this order:

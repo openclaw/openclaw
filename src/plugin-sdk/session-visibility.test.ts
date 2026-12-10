@@ -102,6 +102,43 @@ describe("scoped session access providers", () => {
     ).toEqual(denied("Session is outside the granted transcript scope."));
   });
 
+  it("checks archive eligibility and physical ownership without rewriting provider keys", async () => {
+    const key = "legacy-shared";
+    registerProvider(() => undefined, {
+      resolveAsync: async (request) =>
+        request.targetSessionKey === key ? grantFor("shared") : undefined,
+    });
+    const guard = await createSessionVisibilityGuard({ ...defaults, ...scopedRequest });
+    await expect(guard.checkRow({ key, sessionId: "shared", agentId: "other" })).resolves.toEqual({
+      allowed: true,
+    });
+    await expect(
+      guard.checkRow({ key, sessionId: "shared", agentId: "other", archived: true }),
+    ).resolves.toEqual(denied("Session is outside the granted transcript scope."));
+    await expect(
+      guard.checkRow({ key, sessionId: "replacement", agentId: "other" }),
+    ).resolves.toEqual(denied("Session is outside the granted transcript scope."));
+    const ordinary = await createSessionVisibilityGuard({
+      ...defaults,
+      ...scopedRequest,
+      visibility: "agent",
+      requesterAgentId: "main",
+      defaultAgentId: "main",
+    });
+    expect(
+      (await ordinary.checkRow({ key: "unshared", sessionId: "ordinary", agentId: "other" }))
+        .allowed,
+    ).toBe(false);
+    await expect(
+      ordinary.checkRow({
+        key: "unshared",
+        sessionId: "ordinary",
+        agentId: "main",
+        archived: true,
+      }),
+    ).resolves.toEqual({ allowed: true });
+  });
+
   it("keeps the first scoped provider authoritative for row reads", async () => {
     registerProvider(() => grantFor("first-incarnation"));
     registerProvider(() => grantFor("second-incarnation"));

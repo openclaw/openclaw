@@ -1,7 +1,7 @@
 import type { WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
-import { buildAgentMainSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import { buildAgentMainSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   createAgentToAgentPolicy,
   createSessionVisibilityGuard,
@@ -41,12 +41,5 @@ export async function resolveSessionsBoardToolReader(
     visibility: resolveEffectiveSessionToolsVisibility({ cfg: config, sandboxed }),
     a2aPolicy: createAgentToAgentPolicy(config),
   });
-  return async (row) => {
-    // Bare keys are local to their physical agent store.
-    const key =
-      row.agentId !== requesterAgentId && !parseAgentSessionKey(row.key)
-        ? `agent:${row.agentId}:${row.key}`
-        : row.key;
-    return (await guard.checkRow({ key, sessionId: row.sessionId })).allowed;
-  };
+  return async (row) => (await guard.checkRow(row)).allowed;
 }

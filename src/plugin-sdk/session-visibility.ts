@@ -263,13 +263,13 @@ function createSessionVisibilityCheckerWithResult(
   },
 ): {
   check: (targetSessionKey: string) => SessionAccessResult;
-  checkVisibility: (targetSessionKey: string) => SessionAccessResult;
+  checkVisibility: (targetSessionKey: string, agentId?: string) => SessionAccessResult;
 } {
   const spawnedKeys = params.spawnedKeys;
   let lookupFailureLogged = false;
   const decisionChecker = createSessionVisibilityDecisionChecker(params);
 
-  const checkVisibility = (targetSessionKey: string): SessionAccessResult => {
+  const checkVisibility = (targetSessionKey: string, agentId?: string): SessionAccessResult => {
     const incognitoDenial = resolveIncognitoSessionAccessDecision(targetSessionKey);
     if (incognitoDenial) {
       return toSessionAccessResult(incognitoDenial, params.action, targetSessionKey);
@@ -278,11 +278,13 @@ function createSessionVisibilityCheckerWithResult(
     const isSpawnedSession = spawnedKeySet?.has(targetSessionKey) === true;
     const result = decisionChecker.check({
       key: targetSessionKey,
+      agentId,
       spawnedBy: isSpawnedSession ? params.requesterSessionKey : undefined,
     });
     if (!result.allowed) {
       const ownedResult = decisionChecker.check({
         key: targetSessionKey,
+        agentId,
         spawnedBy: params.requesterSessionKey,
       });
       // Preserve denials that ownership cannot change; only ownership-dependent
@@ -361,7 +363,12 @@ export async function createSessionVisibilityGuard(
 ): Promise<{
   check: (targetSessionKey: string) => SessionAccessResult;
   /** Resolve scoped transcript grants against a row already selected by its reader. */
-  checkRow: (row: { key: string; sessionId: string }) => Promise<SessionAccessResult>;
+  checkRow: (row: {
+    key: string;
+    sessionId: string;
+    agentId?: string;
+    archived?: boolean;
+  }) => Promise<SessionAccessResult>;
 }> {
   // Listing already has row ownership metadata; direct key actions still need
   // this lookup until every caller can pass a normalized session row.
@@ -387,7 +394,7 @@ export async function createSessionVisibilityGuard(
       // A declined async decision must not fall back to its synchronous companion.
       const access: SessionAccessResult = scoped
         ? { allowed: true, ...scoped }
-        : checker.checkVisibility(row.key);
+        : checker.checkVisibility(row.key, row.agentId);
       if (!access.allowed) {
         return access;
       }

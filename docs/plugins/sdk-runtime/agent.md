@@ -94,8 +94,11 @@ For rows already selected by a trusted session reader, await
 `guard.checkRow({ key: row.key, sessionId: row.sessionId })` and inspect
 `allowed`. The guard resolves asynchronous scoped providers before the
 session-store owner matches any explicit scoped share to that
-row's transcript. A share does not authorize a replacement transcript with the
-same session key. Filter denied rows before creating previews or caching a
+row's transcript. Pass the reader's `agentId` and `archived` fields when available;
+the guard preserves the original key for scoped providers and uses the physical
+agent owner for ordinary visibility. A scoped share does not authorize an archived
+row or a replacement transcript with the same session key. Ordinary visibility
+can still allow archived rows. Filter denied rows before creating previews or caching a
 projection shared with other callers.
 
 `guard.check(sessionKey)` keeps its existing direct-key contract for callers

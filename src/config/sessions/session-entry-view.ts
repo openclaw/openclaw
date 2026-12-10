@@ -39,10 +39,13 @@ export function sessionEntryViewPrecondition(
 
 /** Resolve a scoped read grant against the detached row selected by its reader. */
 export function sessionEntryMatchesScopedAccess(
-  entry: Pick<SessionEntry, "sessionId">,
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
   access: { expectedSessionId?: string },
 ): boolean {
-  return access.expectedSessionId === undefined || entry.sessionId === access.expectedSessionId;
+  return (
+    access.expectedSessionId === undefined ||
+    (entry.sessionId === access.expectedSessionId && entry.archived !== true)
+  );
 }
 
 /** Select a held failure only for the transcript it belongs to. Detached history reads use

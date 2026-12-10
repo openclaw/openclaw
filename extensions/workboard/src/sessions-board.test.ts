@@ -314,13 +314,15 @@ it("preserves references through a failed or inconclusive exact read", async () 
   expect((await board.stored()).sessions.scope).toEqual({ ...scope, group: "Mobile" });
 });
 
-it("rejects unreadable new picks and exclusions without mutating the board", async () => {
+it("rejects explicitly submitted unreadable picks and exclusions without mutating the board", async () => {
   const [visible, unreadable, legacy] = [facts("visible"), facts("unreadable"), facts("legacy")];
   const board = await createFixture([visible], {
     spec: { scope: { includeSessionKeys: [legacy.key] } },
   });
   const before = await board.stored();
   for (const patch of [
+    { scope: { includeSessionKeys: [legacy.key] } },
+    { scopeChanges: { includeSessionKeys: [legacy.key] } },
     { scope: { includeSessionKeys: [legacy.key, visible.key, unreadable.key] } },
     { scope: { hiddenSessionKeys: [unreadable.key] } },
     { scopeChanges: { includeSessionKeys: [unreadable.key] } },
@@ -329,10 +331,10 @@ it("rejects unreadable new picks and exclusions without mutating the board", asy
     await expect(board.update(patch)).rejects.toThrow(/not available/i);
     expect(await board.stored()).toEqual(before);
   }
-  await board.update({ scope: { includeSessionKeys: [legacy.key, visible.key] } });
+  await board.update({ scope: { includeSessionKeys: [visible.key] } });
   await board.update({ scopeChanges: { hideSessionKey: visible.key } });
   expect((await board.stored()).sessions.scope).toEqual({
-    includeSessionKeys: [legacy.key, visible.key],
+    includeSessionKeys: [visible.key, legacy.key],
     hiddenSessionKeys: [visible.key],
   });
 });
