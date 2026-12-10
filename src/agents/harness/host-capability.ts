@@ -88,6 +88,7 @@ import {
   bindHarnessNativeSpawnAuthority,
   retainHarnessSource,
 } from "./host-source-authority.js";
+import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { formatHarnessApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
@@ -558,6 +559,22 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ),
       );
       return bindCreatedTools(sourceTools, bindingOptions);
+    },
+    openToolLoopback: async (options) => {
+      assertActive();
+      if (denyToolCalls) {
+        return undefined;
+      }
+      return await withCaller(() =>
+        openHarnessToolLoopback({
+          attempt,
+          config,
+          assertActive,
+          signal: lifetime.bindAbortSignal(attemptSignal),
+          questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          options,
+        }),
+      );
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();

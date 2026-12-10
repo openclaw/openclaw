@@ -204,6 +204,13 @@ export type AgentHarnessHostCapabilities = Readonly<{
     options: AgentHarnessToolSurfaceOptions,
     bindingOptions?: AgentHarnessToolSurfaceBindingOptions,
   ) => Promise<AnyAgentTool[]>;
+  /**
+   * Serves this turn's OpenClaw tools over the Gateway MCP loopback for a native runtime
+   * that speaks MCP. Undefined when the turn has no tools; close() at turn end.
+   */
+  openToolLoopback?: (
+    options?: import("./host-tool-loopback.js").HarnessToolLoopbackOptions,
+  ) => Promise<import("./host-tool-loopback.js").HarnessToolLoopback | undefined>;
   /** Core-owned byte binding for a native command approval, scoped to this admitted run. */
   prepareMutableFileApproval?: (request: { command: string; cwd?: string }) => Promise<
     | {

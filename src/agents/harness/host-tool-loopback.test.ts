@@ -1,0 +1,347 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  capture: undefined as
+    | undefined
+    | {
+        captureKey: string;
+        onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
+        onToolCallResult: (call: Record<string, unknown>) => void;
+      },
+  transfers: [] as Array<{ sourceToken: string; targetToken: string }>,
+  revoked: 0,
+  runPolicyDenied: [] as string[],
+  idle: true,
+  cleared: 0,
+  deactivated: 0,
+  grantToolsAllow: undefined as string[] | undefined,
+  contextRun: undefined as Record<string, unknown> | undefined,
+  mintOptions: undefined as { bindQuestionAnswerAuthority?: () => unknown } | undefined,
+}));
+
+// mock-isolation: the real module starts a Gateway MCP loopback server.
+vi.mock("../cli-runner/prepare-mcp.js", () => ({
+  startCliMcpLoopbackRuntime: async () => ({ port: 4321, ownerToken: "owner" }),
+  // Like the Gateway, the projection leaves out what the grant context excludes.
+  prepareCliMcpToolProjection: async (
+    params: object,
+    { context }: { context: { excludedToolNames?: string[] } },
+  ) => ({
+    params: { ...params, admittedRunContext: { runId: "run-1" } },
+    tools: [
+      { name: "message", description: "send", parameters: { type: "object", properties: {} } },
+      { name: "exec", description: "shell", parameters: { type: "object", properties: {} } },
+      {
+        name: "sessions_yield",
+        description: "yield",
+        parameters: { type: "object", properties: {} },
+      },
+    ]
+      .filter((tool) => !context.excludedToolNames?.includes(tool.name))
+      // Like the Gateway, a tool outside the run's allowlist stays listed but is marked denied.
+      .map((tool) =>
+        state.runPolicyDenied.includes(tool.name)
+          ? markAgentToolExecutionUnavailable(tool, true)
+          : tool,
+      ),
+    grantAudience: {},
+  }),
+  prepareCliMcpGrant: (_run: unknown, options: { tools: { name: string }[] }) => {
+    state.grantToolsAllow = options.tools.map((tool) => tool.name);
+    return { mcpGrant: { context: { sessionKey: "agent:main:main" } } };
+  },
+}));
+// mock-isolation: records the run the grant context is built for.
+vi.mock("../cli-runner/mcp-grant-context.js", () => ({
+  buildCliMcpGrantContext: (params: { run: Record<string, unknown> }) => {
+    state.contextRun = params.run;
+    return { sessionKey: "agent:main:main", runId: "run-1" };
+  },
+}));
+// mock-isolation: the real module leases memory-search state for the session.
+vi.mock("../cli-runner/mcp-memory-audience.js", () => ({
+  resolveCliMcpMemoryAudience: async () => ({ memoryAudience: undefined, release: () => {} }),
+}));
+// mock-isolation: the real module mints grants in the Gateway's process-wide store.
+vi.mock("../cli-runner/mcp-client-grant.js", () => ({
+  mintCliMcpClientGrant: async (_run: unknown, _agentId: string, options: object) => {
+    state.mintOptions = options;
+    return {
+      grant: { token: "minted" },
+      cleanup: async () => {
+        state.revoked += 1;
+      },
+    };
+  },
+}));
+// mock-isolation: the real store is process-wide Gateway state.
+vi.mock("../../gateway/mcp-grant-store.js", () => ({
+  bindMcpLoopbackClientGrantAdmission: () => true,
+  transferMcpLoopbackClientGrant: (params: { sourceToken: string; targetToken: string }) => {
+    state.transfers.push(params);
+    return true;
+  },
+  activateMcpLoopbackClientGrantCapture: () => ({}),
+  deactivateMcpLoopbackClientGrantCapture: () => {
+    state.deactivated += 1;
+    return true;
+  },
+}));
+// mock-isolation: the real module registers captures on the running loopback server.
+vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
+  beginMcpLoopbackToolCallCapture: (capture: NonNullable<typeof state.capture>) => {
+    state.capture = capture;
+  },
+  waitForMcpLoopbackToolCallCaptureIdle: async () => state.idle,
+  clearMcpLoopbackToolCallCapture: () => {
+    state.cleared += 1;
+  },
+}));
+
+const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
+const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
+
+const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
+
+async function open(options = {}, attemptOverrides = {}) {
+  const loopback = await openHarnessToolLoopback({
+    attempt: {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      provider: "p",
+      modelId: "m",
+      sandboxSessionKey: "agent:main:telegram:direct:1001",
+      senderId: null,
+      ...attemptOverrides,
+    } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
+    config: {},
+    assertActive: () => {},
+    signal: undefined,
+    questionAnswerAuthority: QUESTION_AUTHORITY as never,
+    options,
+  });
+  if (!loopback || !state.capture) {
+    throw new Error("loopback did not open");
+  }
+  return { loopback, capture: state.capture };
+}
+
+describe("openHarnessToolLoopback", () => {
+  beforeEach(() => {
+    state.capture = undefined;
+    state.transfers = [];
+    state.revoked = 0;
+    state.runPolicyDenied = [];
+    state.idle = true;
+    state.cleared = 0;
+    state.deactivated = 0;
+  });
+
+  it("serves each turn's grant on the session's stable bearer", async () => {
+    const { loopback } = await open({ excludedTools: ["sessions_yield"] });
+    const { bearer } = loopback;
+    expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
+    expect(loopback.url).toBe("http://127.0.0.1:4321/mcp");
+    expect(loopback.headers.Authorization).toBe(`Bearer ${bearer}`);
+    expect(loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
+    expect(loopback.toolNames).toEqual(["message", "exec"]);
+    expect(state.grantToolsAllow).toEqual(["message", "exec"]);
+    await open({ bearer });
+    expect(state.transfers).toEqual([
+      expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
+      expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
+    ]);
+  });
+
+  it("refuses a bearer core did not issue to this session", async () => {
+    const { loopback } = await open();
+    await expect(
+      open({ bearer: loopback.bearer }, { sessionKey: "agent:main:other" }),
+    ).rejects.toThrow(/not issued to this session/u);
+    await expect(open({ bearer: "b".repeat(64) })).rejects.toThrow(/not issued/u);
+  });
+
+  it("leaves tools the run policy denies out of the grant", async () => {
+    state.runPolicyDenied = ["exec"];
+    const { loopback } = await open({ excludedTools: ["sessions_yield"] });
+    expect(state.grantToolsAllow).toEqual(["message"]);
+    expect(loopback.toolNames).toEqual(["message"]);
+  });
+
+  it("builds tools for the attempt's policy session and question authority", async () => {
+    await open();
+    // The message tool's turn capability is minted for the policy session key; the attempt
+    // carries it as sandboxSessionKey.
+    expect(state.contextRun).toMatchObject({
+      runtimePolicySessionKey: "agent:main:telegram:direct:1001",
+      model: "m",
+      senderId: undefined,
+    });
+    expect(state.mintOptions?.bindQuestionAnswerAuthority?.()).toBe(QUESTION_AUTHORITY);
+  });
+
+  it("refuses a bearer that is not 64 hex characters", async () => {
+    await expect(open({ bearer: "short" })).rejects.toThrow(/64 lowercase hex/u);
+  });
+
+  it("returns message, spawn and cron facts from the captured calls, then revokes", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallStart?.({ toolName: "message", args: {} });
+    capture.onToolCallResult({
+      toolName: "message",
+      args: { action: "send", target: "chat-1", message: "hello" },
+      outcome: "completed",
+      result: {
+        content: [{ type: "text", text: "sent" }],
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            sourceReplyDelivered: true,
+          },
+        },
+      },
+    });
+    capture.onToolCallResult({
+      toolName: "sessions_spawn",
+      args: {},
+      outcome: "completed",
+      result: { details: { status: "accepted", runId: "r2", childSessionKey: "agent:main:sub" } },
+    });
+    capture.onToolCallResult({
+      toolName: "automations",
+      args: { action: "add" },
+      outcome: "completed",
+      result: {},
+    });
+    capture.onToolCallResult({
+      toolName: "automations",
+      args: { action: "add" },
+      outcome: "failed",
+    });
+    const facts = await loopback.close();
+    expect(facts).toMatchObject({
+      didSendViaMessagingTool: true,
+      sourceReplyDelivered: true,
+      messagingToolSentTexts: ["hello"],
+      toolCallCount: 1,
+      successfulCronAdds: 1,
+      acceptedSessionSpawns: [expect.objectContaining({ runId: "r2" })],
+    });
+    expect(state.revoked).toBe(1);
+    await loopback.close();
+    expect(state.revoked).toBe(1);
+  });
+
+  it("counts a confirmed send on the turn's own route as its final reply", async () => {
+    const { loopback, capture } = await open(
+      {},
+      { sourceReplyDeliveryMode: "message_tool_only", messageChannel: "telegram" },
+    );
+    capture.onToolCallResult({
+      toolName: "message",
+      args: { action: "send", message: "MSG-OK" },
+      outcome: "completed",
+      result: {
+        details: {
+          messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [] },
+        },
+      },
+    });
+    expect(await loopback.close()).toMatchObject({
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSentTexts: ["MSG-OK"],
+    });
+  });
+
+  it("does not count a progress send as the turn's reply", async () => {
+    const { loopback, capture } = await open(
+      {},
+      { sourceReplyDeliveryMode: "message_tool_only", messageChannel: "telegram" },
+    );
+    capture.onToolCallResult({
+      toolName: "message",
+      args: { action: "send", message: "MSG-OK", final: false },
+      outcome: "completed",
+      result: {
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            // The delivery receipt marks a progress post; the args alone decide nothing.
+            [Symbol.for("openclaw.messageDelivery.progressPost")]: {
+              text: "MSG-OK",
+              normalized: "msg-ok",
+              channel: "telegram",
+              messageIds: ["1"],
+            },
+          },
+        },
+      },
+    });
+    const facts = await loopback.close();
+    expect(facts.didSendViaMessagingTool).toBe(true);
+    expect(facts.didDeliverSourceReplyViaMessageTool).toBeUndefined();
+    expect(facts.messagingToolSentTexts).toEqual([]);
+  });
+
+  it("returns media a tool produced", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallResult({
+      toolName: "tts",
+      args: {},
+      outcome: "completed",
+      result: {
+        content: [{ type: "text", text: "Generated media." }],
+        details: { media: { mediaUrl: "/tmp/reply.opus", trustedLocalMedia: true } },
+      },
+    });
+    expect((await loopback.close()).toolMediaUrls).toEqual(["/tmp/reply.opus"]);
+  });
+
+  it("leaves a later turn's capture alone when an earlier turn closes late", async () => {
+    const first = await open();
+    const second = await open({ bearer: first.loopback.bearer });
+    await first.loopback.close();
+    expect(state.cleared).toBe(0);
+    expect(state.deactivated).toBe(0);
+    await second.loopback.close();
+    expect(state.cleared).toBe(1);
+    expect(state.deactivated).toBe(1);
+  });
+
+  it("counts a send still in flight at close as sent, so a retry cannot repeat it", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallStart?.({ toolName: "message", args: { action: "send", message: "hi" } });
+    state.idle = false;
+    expect((await loopback.close()).didSendViaMessagingTool).toBe(true);
+  });
+
+  it("does not count a message read as a send", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallResult({
+      toolName: "message",
+      args: { action: "read", target: "chat-1" },
+      outcome: "completed",
+      result: { content: [{ type: "text", text: "history" }] },
+    });
+    expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
+  });
+
+  it("does not count an undelivered message as sent", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallResult({
+      toolName: "message",
+      args: { action: "send", message: "hello" },
+      outcome: "failed",
+      result: {
+        details: {
+          messageDelivery: { status: "failed", partialDelivery: false, createdThreadIds: [] },
+        },
+      },
+    });
+    expect((await loopback.close()).didSendViaMessagingTool).toBe(false);
+  });
+});
