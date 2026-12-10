@@ -18,9 +18,12 @@ import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-ru
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 
 const PROVIDER = "exa-free";
+const CLIENT_NAME = "openclaw-free";
 const TOOL = "web_search_advanced_exa";
 const ENDPOINT = `https://mcp.exa.ai/mcp?tools=${TOOL}`;
 const PROTOCOL_VERSION = "2025-06-18";
+const RATE_LIMIT_MESSAGE =
+  "Exa Search (Free) has reached its usage limit. Try again later or select Exa Search with an API key.";
 
 function readMcpResult(text: string, contentType: string | null, id: number) {
   const messages = contentType?.includes("text/event-stream")
@@ -64,7 +67,7 @@ async function searchExaMcp(
           headers: {
             "Content-Type": "application/json",
             Accept: "application/json, text/event-stream",
-            "User-Agent": "OpenClaw",
+            "User-Agent": CLIENT_NAME,
             "MCP-Protocol-Version": protocolVersion,
             ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
           },
@@ -77,7 +80,7 @@ async function searchExaMcp(
             response.status === 403
               ? "Exa Search (Free) requires a direct IPv4 connection. Select Exa Search with an API key if your gateway uses IPv6 or a proxy."
               : response.status === 429
-                ? "Exa Search (Free) has reached its usage limit. Try again later or select Exa Search with an API key."
+                ? RATE_LIMIT_MESSAGE
                 : `Exa MCP request failed (HTTP ${response.status}).`;
           throw new ProviderHttpError(message, { status: response.status });
         }
@@ -96,7 +99,7 @@ async function searchExaMcp(
   const initialized = await post("initialize", 1, {
     protocolVersion,
     capabilities: {},
-    clientInfo: { name: "openclaw", version: "1" },
+    clientInfo: { name: CLIENT_NAME, version: "1" },
   });
   if (typeof initialized?.protocolVersion !== "string") {
     throw new Error("Exa MCP did not negotiate a protocol version.");
@@ -114,6 +117,9 @@ async function searchExaMcp(
     name: TOOL,
     arguments: { query, numResults: count, enableHighlights: true },
   });
+  if (result?.isError === true && asOptionalRecord(result._meta)?.["ai.exa/rateLimited"] === true) {
+    throw new ProviderHttpError(RATE_LIMIT_MESSAGE, { status: 429 });
+  }
   if (result?.isError || !Array.isArray(result?.content)) {
     throw new Error("Exa MCP could not complete the search.");
   }
