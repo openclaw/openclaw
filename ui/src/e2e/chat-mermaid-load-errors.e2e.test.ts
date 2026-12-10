@@ -40,9 +40,10 @@ suite.define(() => {
       expect(response?.headers()["content-security-policy"]).toMatch(/script-src [^;]*'sha256-/u);
       await gateway.waitForRequest("sessions.messages.subscribe");
       const image = page.locator("openclaw-mermaid img");
-      await image.waitFor({ timeout: 25_000 });
-      await image.evaluate((element: HTMLImageElement) => element.decode());
+      const failure = page.getByText(/check proxy or authentication rules/u);
+      await image.or(failure).waitFor({ timeout: 25_000 });
       expect(frameRequests).toEqual([]);
+      await image.evaluate((element: HTMLImageElement) => element.decode());
     });
   });
 
