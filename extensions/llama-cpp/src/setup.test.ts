@@ -268,7 +268,7 @@ describe("llama.cpp managed setup", () => {
     });
     const ctx = authContext(false);
     await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
-    expectConfirmation(ctx, "This recommendation uses CPU execution");
+    expectConfirmation(ctx, "so models will run on the CPU");
     expectConfirmation(ctx, "verified CPU runtime");
     expect(mocks.prepareServer).not.toHaveBeenCalled();
     expectNoDownload();
