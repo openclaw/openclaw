@@ -47,9 +47,15 @@ it("uses the captured source, including resolved shorthand facts, after another 
 });
 
 it.each(["env", "headers"] as const)(
-  "rejects a process-local sentinel at the Codex %s serialization boundary",
+  "rejects a reference or process-local sentinel at the Codex %s serialization boundary",
   (field) => {
     const sentinel = sealSecretSentinel("synthetic-upstream", { label: "mcp:test" });
+    expect(() =>
+      normalizeCodexMcpServerConfig("protected", {
+        command: "mcp",
+        [field]: { TOKEN: { source: "env", provider: "default", id: "MCP_TOKEN" } },
+      }),
+    ).toThrow("Gateway-managed secret delivery");
     expect(() =>
       normalizeCodexMcpServerConfig("protected", {
         command: "mcp",

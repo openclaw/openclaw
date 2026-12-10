@@ -24,7 +24,7 @@ import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { resolveVoiceModelRefs } from "../tts/voice-models.js";
 import { getPath } from "./path-utils.js";
 import { PROVIDER_REQUEST_SECRET_FIELD_GROUPS } from "./provider-request-secret-fields.js";
-import { collectMcpHeaderAssignments } from "./runtime-config-collectors-mcp.js";
+import { collectMcpSecretAssignments } from "./runtime-config-collectors-mcp.js";
 import { collectAgentMemorySearchAssignments } from "./runtime-config-collectors-memory.js";
 import { collectAgentSandboxAssignments } from "./runtime-config-collectors-sandbox.js";
 import { collectTtsApiKeyAssignments } from "./runtime-config-collectors-tts.js";
@@ -522,7 +522,7 @@ export function collectCoreConfigAssignments(params: {
     });
   }
 
-  collectMcpHeaderAssignments(params);
+  collectMcpSecretAssignments(params);
   collectAgentMemorySearchAssignments(params);
   collectGitHubAppAssignments(params);
   collectTalkAssignments(params);

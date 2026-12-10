@@ -4,7 +4,7 @@ import { getConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef } from "../config/types.secrets.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
-import { sealMcpHeaderSecretValue } from "./mcp-secret-values.js";
+import { isMcpSecretTargetEligible, sealMcpSecretValue } from "./mcp-secret-values.js";
 import {
   collectCanonicalSecretInputAssignment,
   type ResolverContext,
@@ -12,62 +12,67 @@ import {
 } from "./runtime-shared.js";
 import { isRecord } from "./shared.js";
 
-export function collectMcpHeaderAssignments(params: {
+export function collectMcpSecretAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
 }): void {
   for (const [name, server] of Object.entries(params.config.mcp?.servers ?? {})) {
-    const headers = isRecord(server.headers) ? server.headers : undefined;
-    if (!headers) {
-      continue;
-    }
     const transport = resolveConfiguredMcpTransport(server);
     const http =
       !readNonBlankString(server.command) &&
       Boolean(readNonBlankString(server.url)) &&
       (transport === undefined || transport === "sse" || transport === "streamable-http");
     const prefix = appendConfigPathSegment("mcp.servers", name);
-    for (const [header, value] of Object.entries(headers)) {
-      if (
-        typeof value === "string" &&
-        getConfigResolutionFacts(params.context.sourceConfig) === null
-      ) {
+    for (const field of ["headers", "env"] as const) {
+      const values = server[field];
+      if (!isRecord(values)) {
         continue;
       }
-      const path = appendConfigPathSegment(`${prefix}.headers`, header);
-      collectCanonicalSecretInputAssignment({
-        value,
-        path,
-        expected: "string",
-        defaults: params.defaults,
-        context: params.context,
-        active:
-          server.enabled !== false &&
-          http &&
-          !(server.auth === "oauth" && header.toLowerCase() === "authorization"),
-        inactiveReason: "MCP server, transport, or static authentication header is inactive.",
-        owner: {
-          ownerKind: "capability",
-          ownerId: `mcp:${name}`,
-          requiredForGateway: false,
-          disposition: "isolate",
-          contract: server,
-        },
-        apply: (resolved) => {
-          if (typeof resolved !== "string") {
-            if (!isSecretRef(resolved)) {
-              throw new Error(`${path}: MCP header secret value could not be prepared.`);
+      for (const [key, value] of Object.entries(values)) {
+        if (
+          typeof value === "string" &&
+          getConfigResolutionFacts(params.context.sourceConfig) === null
+        ) {
+          continue;
+        }
+        const pathSegments = ["mcp", "servers", name, field, key];
+        const path = appendConfigPathSegment(`${prefix}.${field}`, key);
+        collectCanonicalSecretInputAssignment({
+          value,
+          path,
+          expected: "string",
+          defaults: params.defaults,
+          context: params.context,
+          active:
+            server.enabled !== false &&
+            (field === "env"
+              ? isMcpSecretTargetEligible(params.config, pathSegments)
+              : http && !(server.auth === "oauth" && key.toLowerCase() === "authorization")),
+          inactiveReason:
+            "MCP server, transport, environment key, or static authentication header is inactive.",
+          owner: {
+            ownerKind: "capability",
+            ownerId: `mcp:${name}`,
+            requiredForGateway: false,
+            disposition: "isolate",
+            contract: server,
+          },
+          apply: (resolved) => {
+            if (typeof resolved !== "string") {
+              if (!isSecretRef(resolved)) {
+                throw new Error(`${path}: MCP secret value could not be prepared.`);
+              }
+              values[key] = resolved;
+              return;
             }
-            headers[header] = resolved;
-            return;
-          }
-          headers[header] = sealMcpHeaderSecretValue({
-            pathSegments: ["mcp", "servers", name, "headers", header],
-            value: resolved,
-          });
-        },
-      });
+            values[key] = sealMcpSecretValue({
+              pathSegments,
+              value: resolved,
+            });
+          },
+        });
+      }
     }
   }
 }

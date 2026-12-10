@@ -148,6 +148,7 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "gateway.remote.password",
     "gateway.remote.token",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
+  createOpenClawConfigSecretTargetEntry("mcp.servers.*.env.*"),
   createOpenClawConfigSecretTargetEntry("mcp.servers.*.headers.*"),
   // Command resolution targets; do not add these to migration plans, configure, or audit.
   ...[

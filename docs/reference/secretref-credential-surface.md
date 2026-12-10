@@ -122,6 +122,7 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 
 #### `mcp`
 
+- `mcp.servers.*.env.*`
 - `mcp.servers.*.headers.*`
 
 #### `memory`

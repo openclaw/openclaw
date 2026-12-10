@@ -16,6 +16,7 @@ import { logDebug } from "../logger.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
+import { isDangerousMcpStdioEnvVarName } from "./mcp-config-shared.js";
 import {
   buildMcpHttpFetch,
   buildMcpOAuthHttpFetch,
@@ -120,6 +121,15 @@ export function resolveMcpTransport(
     supportsParallelToolCalls: resolved.supportsParallelToolCalls,
   };
   if (resolved.kind === "stdio") {
+    const rawEnv = isRecord(rawServer) && isRecord(rawServer.env) ? rawServer.env : {};
+    if (
+      Object.entries(rawEnv).some(
+        ([key, value]) => !isDangerousMcpStdioEnvVarName(key) && isSecretRef(value),
+      )
+    ) {
+      assertSecretOwnerAvailable("capability", `mcp:${serverName}`);
+      throw new Error("MCP env SecretRefs must be prepared before creating a transport.");
+    }
     const transport = new OpenClawStdioClientTransport({
       command: resolved.command,
       args: resolved.args,

@@ -6,7 +6,11 @@ import {
 } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
-import { isMcpHeaderSecretPath, readMcpHeaderSecretValue } from "./mcp-secret-values.js";
+import {
+  isMcpSecretTargetEligible,
+  isMcpSecretPath,
+  readMcpSecretValue,
+} from "./mcp-secret-values.js";
 import { getPath } from "./path-utils.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "./target-registry.js";
@@ -39,8 +43,11 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
     if (params.allowedPaths && !params.allowedPaths.has(target.path)) {
       continue;
     }
+    if (!isMcpSecretTargetEligible(params.sourceConfig, target.pathSegments)) {
+      continue;
+    }
     if (
-      isMcpHeaderSecretPath(target.pathSegments) &&
+      isMcpSecretPath(target.pathSegments) &&
       typeof target.value === "string" &&
       getConfigResolutionFacts(params.sourceConfig) === null
     ) {
@@ -59,8 +66,8 @@ export function analyzeCommandSecretAssignmentsFromSnapshot(params: {
     }
 
     const runtimeValue = getPath(params.resolvedConfig, target.pathSegments);
-    const resolved = isMcpHeaderSecretPath(target.pathSegments)
-      ? readMcpHeaderSecretValue(runtimeValue)
+    const resolved = isMcpSecretPath(target.pathSegments)
+      ? readMcpSecretValue(runtimeValue)
       : runtimeValue;
     if (
       getAuthoredConfigSecretRef(params.resolvedConfig, target.path) ||

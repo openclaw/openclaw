@@ -12,7 +12,7 @@ import {
   TALK_TEST_PROVIDER_API_KEY_PATH_SEGMENTS as keySegments,
 } from "../test-utils/talk-test-provider.js";
 import { analyzeCommandSecretAssignmentsFromSnapshot } from "./command-config.js";
-import { sealMcpHeaderSecretValue } from "./mcp-secret-values.js";
+import { sealMcpSecretValue } from "./mcp-secret-values.js";
 import { setPathExistingStrict } from "./path-utils.js";
 
 const talkPath = { path: keyPath, pathSegments: [...keySegments] };
@@ -108,7 +108,7 @@ it("returns portable MCP credentials only for source-confirmed references", () =
   setPathExistingStrict(
     resolvedConfig,
     headerPath,
-    sealMcpHeaderSecretValue({
+    sealMcpSecretValue({
       pathSegments: headerPath,
       value: "Bearer ${OPAQUE_PROVIDER_BYTES}",
     }),

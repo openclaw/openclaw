@@ -9,8 +9,7 @@ import {
   type SecretRef,
 } from "../config/types.secrets.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
-import { isMcpHeaderSecretPath } from "./mcp-secret-values.js";
-import { isLikelySensitiveModelProviderHeaderName } from "./model-provider-header-policy.js";
+import { isMcpSecretPath, isSensitiveMcpSecretPath } from "./mcp-secret-values.js";
 import type { SecretsApplyPlan, SecretsPlanTarget } from "./plan.js";
 import { isRecord } from "./shared.js";
 import type { SecretTargetRegistryEntry } from "./target-registry-types.js";
@@ -82,7 +81,7 @@ export function buildConfigureCandidatesForScope(params: {
           : resolveAuthProfileProvider(authProfiles.store, entry.pathSegments);
       const resolved = resolveSecretInputRef({
         value:
-          isMcpHeaderSecretPath(entry.pathSegments) && typeof entry.value === "string"
+          isMcpSecretPath(entry.pathSegments) && typeof entry.value === "string"
             ? getConfigResolutionFacts(params.config) === null
               ? undefined
               : resolveConfigSecretRef({
@@ -97,9 +96,9 @@ export function buildConfigureCandidatesForScope(params: {
         defaults: params.config.secrets?.defaults,
       });
       if (
-        isMcpHeaderSecretPath(entry.pathSegments) &&
+        isMcpSecretPath(entry.pathSegments) &&
         !resolved.ref &&
-        !isLikelySensitiveModelProviderHeaderName(entry.pathSegments.at(-1) ?? "")
+        !isSensitiveMcpSecretPath(entry.pathSegments)
       ) {
         continue;
       }

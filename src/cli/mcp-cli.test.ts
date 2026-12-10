@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { setConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
-import { readMcpHeaderSecretValue } from "../secrets/mcp-secret-values.js";
+import { readMcpSecretValue } from "../secrets/mcp-secret-values.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
@@ -956,57 +956,61 @@ it("reports directories and continues past them on PATH", async () => {
   });
 });
 
-it.each([
-  ["probe", "docs", "--json"],
-  ["doctor", "docs", "--probe", "--json"],
-  ["configure", "docs", "--probe"],
-])("resolves only the selected server before mcp %s launches", async (...args) => {
-  const ref = { source: "env", provider: "default", id: "MCP_SELECTED_HEADER" };
-  const raw = "Bearer ${OPAQUE_CREDENTIAL_BYTES}";
-  await writeMcpServers({
-    docs: { url: "https://mcp.example.test", headers: { Authorization: ref } },
-    unrelated: {
-      url: "https://unrelated.example.test",
-      headers: {
-        Authorization: { ...ref, id: "MCP_UNRELATED_HEADER" },
+describe.each(["headers", "env"] as const)("MCP %s probe secrets", (field) => {
+  const key = field === "env" ? "API_KEY" : "Authorization";
+  it.each([
+    ["probe", "docs", "--json"],
+    ["doctor", "docs", "--probe", "--json"],
+    ["configure", "docs", "--probe"],
+  ])("resolves only the selected server before mcp %s launches", async (...args) => {
+    const ref = { source: "env", provider: "default", id: "MCP_SELECTED_HEADER" };
+    const raw = "Bearer ${OPAQUE_CREDENTIAL_BYTES}";
+    await writeMcpServers({
+      docs: {
+        ...(field === "env" ? { command: process.execPath } : { url: "https://mcp.example.test" }),
+        [field]: { [key]: ref },
       },
-    },
-  });
-  callGateway.mockResolvedValue({
-    assignments: [
-      {
-        path: "mcp.servers.docs.headers.Authorization",
-        pathSegments: ["mcp", "servers", "docs", "headers", "Authorization"],
-        value: raw,
+      unrelated: {
+        url: "https://unrelated.example.test",
+        headers: {
+          Authorization: { ...ref, id: "MCP_UNRELATED_HEADER" },
+        },
       },
-    ],
-    diagnostics: [],
-  });
-  const observed: unknown[] = [];
-  setCreateSessionMcpRuntimeOverride((params) => {
-    observed.push(params.cfg?.mcp?.servers);
-    expect(readMcpHeaderSecretValue(params.cfg?.mcp?.servers?.docs?.headers?.Authorization)).toBe(
-      raw,
-    );
-    return probeRuntime(params, "secret-probe", async () =>
-      catalog({
-        docs: { serverName: "docs", launchSummary: "synthetic HTTP", toolCount: 0 },
+    });
+    callGateway.mockResolvedValue({
+      assignments: [
+        {
+          path: `mcp.servers.docs.${field}.${key}`,
+          pathSegments: ["mcp", "servers", "docs", field, key],
+          value: raw,
+        },
+      ],
+      diagnostics: [],
+    });
+    const observed: unknown[] = [];
+    setCreateSessionMcpRuntimeOverride((params) => {
+      observed.push(params.cfg?.mcp?.servers);
+      expect(readMcpSecretValue(params.cfg?.mcp?.servers?.docs?.[field]?.[key])).toBe(raw);
+      return probeRuntime(params, "secret-probe", async () =>
+        catalog({
+          docs: { serverName: "docs", launchSummary: "synthetic HTTP", toolCount: 0 },
+        }),
+      );
+    });
+    await mcp(...args);
+    expect(observed).toHaveLength(1);
+    expect(observed[0]).not.toHaveProperty("unrelated");
+    expect(callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          allowedPaths: [`mcp.servers.docs.${field}.${key}`],
+        }),
       }),
     );
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp.servers.docs[field][key]).toEqual(
+      ref,
+    );
   });
-  await mcp(...args);
-  expect(observed).toHaveLength(1);
-  expect(observed[0]).not.toHaveProperty("unrelated");
-  expect(callGateway).toHaveBeenCalledWith(
-    expect.objectContaining({
-      params: expect.objectContaining({
-        allowedPaths: ["mcp.servers.docs.headers.Authorization"],
-      }),
-    }),
-  );
-  expect(
-    JSON.parse(await fs.readFile(configPath, "utf8")).mcp.servers.docs.headers.Authorization,
-  ).toEqual(ref);
 });
 
 it("keeps MCP read-only inspection and scalar add probes out of secret providers", async () => {

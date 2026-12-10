@@ -96,6 +96,15 @@ it("offers sensitive MCP headers and explicit routing refs but preserves benign 
     config: {
       mcp: {
         servers: {
+          local: {
+            command: "example",
+            env: {
+              API_KEY: "synthetic-plaintext",
+              REGION: "us-west",
+              COUNT: 3,
+              ROUTE: envRef("MCP_ROUTE"),
+            },
+          },
           docs: {
             url: "https://mcp.example.test",
             headers: {
@@ -117,5 +126,7 @@ it("offers sensitive MCP headers and explicit routing refs but preserves benign 
   ).toEqual([
     ["mcp.servers.docs.headers.Authorization", undefined],
     ["mcp.servers.docs.headers.X-Route", envRef("MCP_ROUTE")],
+    ["mcp.servers.local.env.API_KEY", undefined],
+    ["mcp.servers.local.env.ROUTE", envRef("MCP_ROUTE")],
   ]);
 });

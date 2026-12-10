@@ -83,7 +83,7 @@ export async function probeMcpServers(
   copyConfigResolutionFacts(config, probeConfig);
   const { resolveCommandSecretRefsViaGateway } = await import("./command-secret-gateway.js");
   const { discoverConfigSecretTargetsByIds } = await import("../secrets/target-registry.js");
-  const targetIds = new Set(["mcp.servers.*.headers.*"]);
+  const targetIds = new Set(["mcp.servers.*.env.*", "mcp.servers.*.headers.*"]);
   const allowedPaths = new Set(
     discoverConfigSecretTargetsByIds(probeConfig, targetIds)
       .filter(
