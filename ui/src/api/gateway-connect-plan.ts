@@ -18,7 +18,7 @@ import {
   type EventFrame,
   type HelloOk,
 } from "@openclaw/gateway-client/browser";
-import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
+import type { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
 import {
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
@@ -41,6 +41,9 @@ import {
   signDevicePayload,
 } from "../lib/nodes/index.ts";
 import { isTrustedRetryEndpoint, type GatewayBrowserCloseInfo } from "./gateway-connect-errors.ts";
+
+const CHAT_HISTORY_REPLACE_WINDOW: typeof GATEWAY_CLIENT_CAPS.CHAT_HISTORY_REPLACE_WINDOW =
+  "chat-history-replace-window";
 
 export type GatewayControlUiPluginTab = NonNullable<HelloOk["controlUiTabs"]>[number];
 export type GatewayControlUiPluginWidgetKind = NonNullable<HelloOk["controlUiWidgetKinds"]>[number];
@@ -296,7 +299,7 @@ export async function buildBrowserGatewayConnectPlan({
           "tool-events",
           "chat-only-assistant-text",
           "chat-queue-status",
-          GATEWAY_CLIENT_CAPS.CHAT_HISTORY_REPLACE_WINDOW,
+          CHAT_HISTORY_REPLACE_WINDOW,
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
