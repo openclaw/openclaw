@@ -24,6 +24,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type CommitOptions = {
   holdAfterApproval?: boolean;
   decisionDelayMs?: number;
+  expireBeforeDecision?: boolean;
   revokeBeforeDecision?: boolean;
   outcome?: "rollback" | "exit-before-commit";
 };
@@ -52,12 +53,14 @@ function createCommitFixture(options: CommitOptions = {}) {
   };
   const databaseOptions = { agentId: "main", path: databasePath };
   let pending: Promise<boolean> | undefined;
+  let gateStateBeforeDecision: number | undefined;
   return {
     database,
     gate,
     accepted: accepted.promise,
     exited,
     release,
+    gateStateBeforeDecision: () => gateStateBeforeDecision,
     value: () => database.prepare("SELECT value FROM proof").get()?.value,
     nextWrite: (run: () => void) => runOpenClawAgentWriteAdmission(databaseOptions, run),
     run(assertCurrent: () => void = () => {}) {
@@ -68,12 +71,16 @@ function createCommitFixture(options: CommitOptions = {}) {
           completion: "exit",
           dispatch: () => worker.postMessage("start", []),
           onCommitRequest: () => {
+            if (options.expireBeforeDecision) {
+              Atomics.store(new BigInt64Array(gate, 8, 1), 0, process.hrtime.bigint() - 1n);
+            }
             if (options.revokeBeforeDecision) {
               revokeSqliteReclamationCommit(gate);
             }
             if (options.decisionDelayMs) {
               Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, options.decisionDelayMs);
             }
+            gateStateBeforeDecision = Atomics.load(new Int32Array(gate), 0);
             authorize();
             accepted.resolve();
           },
@@ -152,6 +159,17 @@ test.each(["authority", "revocation"])(
     expect(fixture.value()).toBe(1);
   },
 );
+
+test("refuses an expired commit while the worker gate is still REQUESTED", async () => {
+  await using fixture = createCommitFixture({ expireBeforeDecision: true });
+  await expect(fixture.run()).rejects.toThrow("checkpoint expired");
+  expect(fixture.gateStateBeforeDecision()).toBe(5);
+  expect(fixture.value()).toBe(1);
+  await fixture.nextWrite(() => {
+    fixture.database.exec("BEGIN IMMEDIATE; UPDATE proof SET value = 3; COMMIT");
+  });
+  expect(fixture.value()).toBe(3);
+});
 
 test("refuses a current-authority decision beyond the native five-second cap", async () => {
   await using fixture = createCommitFixture({ decisionDelayMs: 6_000 });
