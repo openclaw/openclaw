@@ -473,7 +473,16 @@ async function resumeRestartStore(
             if (!selected) {
               return { result: undefined };
             }
-            const skip = restartResumeSkipReason(sessionKey, selected);
+            const saved = selected.resumeAfterRestart;
+            const admitted = saved?.admittedSource;
+            const directChat =
+              saved?.directChat === true ||
+              (admitted?.kind === "gateway" &&
+                admitted.localChat !== undefined &&
+                selected.lifecycleRunId !== undefined &&
+                saved?.sourceRunId === selected.lifecycleRunId &&
+                isVisibleSpawnedSession(sessionKey, { entry: selected }));
+            const skip = restartResumeSkipReason(sessionKey, selected, directChat);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
             if (!parked && !skip && selected.lifecycleRunId) {
               const queued = await readQueuedWriterInputForYieldedSession(
@@ -516,6 +525,7 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
+              directChat,
               parked,
               skip,
               // The restart-loop breaker is the resume budget: a run that keeps crashing the

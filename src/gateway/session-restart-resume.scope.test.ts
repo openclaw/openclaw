@@ -18,6 +18,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { operatorRecoverySnapshotFixture } from "./server/client-fixtures.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
@@ -48,13 +49,21 @@ it("retains the interrupted source across shutdown only within the same pending 
 /** A session whose process was lost (no graceful marker) with a message queued behind its work. */
 async function crashSession(
   name: string,
-  run: "chat" | "requester-settle" | "ended" | "none",
+  run: "chat" | "retained-chat" | "requester-settle" | "ended" | "none",
   written: string | undefined,
 ) {
   const target = { agentId: "main", sessionKey: `agent:main:${name}`, sessionId: name };
   // Database workers copy the environment when they start: set the scope before the first write.
   setScope(written);
-  replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 100 });
+  replaceSessionEntrySync(target, {
+    sessionId: target.sessionId,
+    updatedAt: 100,
+    ...(run === "retained-chat" && {
+      createdVia: "spawn" as const,
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+    }),
+  });
   const runId =
     run === "requester-settle"
       ? `announce:requester-settle:main:${target.sessionKey}:child-run`
@@ -87,6 +96,20 @@ async function crashSession(
   expect(loadExactSessionEntry(target)?.entry.lifecycleRestartScope).toBe(
     run === "none" ? undefined : written,
   );
+  if (run === "retained-chat") {
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {
+        scope: written,
+        sourceRunId: runId,
+        admittedSource: {
+          kind: "gateway",
+          snapshot: operatorRecoverySnapshotFixture("sender", "grant"),
+          localChat: {},
+        },
+      },
+    });
+  }
   const queued = await stageSessionPendingInput(target, {
     runId: `${name}-queued`,
     message: {
@@ -124,6 +147,7 @@ function observeAdmission() {
 // token is set, ends without a replay attempt. No token on either side behaves as before.
 it.for([
   { run: "chat", written: "token-a", startup: "token-a", resumes: true },
+  { run: "retained-chat", written: "token-a", startup: "token-a", resumes: true },
   { run: "chat", written: "token-a", startup: "token-b", resumes: false },
   { run: "chat", written: undefined, startup: "token-b", resumes: false },
   { run: "chat", written: "token-a", startup: undefined, resumes: false },
@@ -139,7 +163,7 @@ it.for([
   ({ run, written, startup, resumes }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot(cfg);
-      const name = `crash-${run}-${written ?? "none"}-${startup ?? "none"}`;
+      const name = `${run === "retained-chat" ? "dashboard:" : ""}crash-${run}-${written ?? "none"}-${startup ?? "none"}`;
       const { target, inputId } = await crashSession(name, run, written);
       const { admission, dispatch } = observeAdmission();
       try {
@@ -151,7 +175,13 @@ it.for([
           signal: new AbortController().signal,
           log: { warn: vi.fn() },
         });
-        const interrupted = run === "chat" || run === "requester-settle";
+        const interrupted = run === "chat" || run === "retained-chat" || run === "requester-settle";
+        if (run === "retained-chat") {
+          expect(admission.mock.calls[0]?.[0].operatorSource).toMatchObject({
+            kind: "gateway",
+            snapshot: { profileId: "sender" },
+          });
+        }
         expect(admission.mock.calls.length > 0).toBe(resumes && interrupted);
         expect(dispatch).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry.lifecycleRunId).toBeUndefined();

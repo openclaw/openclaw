@@ -199,11 +199,13 @@ export function resolveStartupRestartMarker(
   selected: InternalSessionEntry,
   sameRunAsSnapshot: boolean,
   {
+    directChat,
     parked,
     skip,
     windows,
     retained,
   }: {
+    directChat?: boolean;
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
@@ -266,6 +268,7 @@ export function resolveStartupRestartMarker(
           orphanedRun
             ? {
                 sourceRunId: orphanedRun,
+                ...(crashed && directChat && { directChat: true }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},
