@@ -381,6 +381,23 @@ it("retains the accepted history-header space while a touch holds the older row 
   expect(Math.abs(retained.getBoundingClientRect().top - top)).toBeLessThanOrEqual(2);
 });
 
+it("clears an immediate correction's row shift when the pane disconnects before rows measure", async () => {
+  const { host, session, viewport, virtualizer } = await mountPane(false, 120, undefined, 600);
+  const margin = virtualizer.options.scrollMargin;
+  const edge = viewport.getBoundingClientRect().top;
+  const above = expectDefined(
+    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])")].find(
+      (row) => row.getBoundingClientRect().bottom <= edge,
+    ),
+    "row above",
+  );
+  above.style.height = `${above.getBoundingClientRect().height + 45}px`;
+  await new Promise(requestAnimationFrame);
+  session.disconnect();
+  expect(session["layout"].rowShift).toBe(0);
+  expect(virtualizer.options.scrollMargin).toBe(margin);
+});
+
 it("settles a correction held by a stationary touch when the finger lifts", async () => {
   const { host, session, viewport } = await mountPane(false, 120, undefined, 600);
   const rows = [

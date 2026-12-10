@@ -264,6 +264,13 @@ export class TranscriptReadingPosition {
     this.queueReconcile();
   }
 
+  remap(rows: ReadonlyMap<string, string>): void {
+    const rowKey = this.anchor?.messageKey ? rows.get(this.anchor.messageKey) : undefined;
+    if (this.anchor && rowKey) {
+      this.anchor.rowKey = rowKey;
+    }
+  }
+
   release(): void {
     if (this.anchor) {
       this.anchor.pinned = false;
@@ -272,7 +279,9 @@ export class TranscriptReadingPosition {
 
   private locate(target: Element, row: HTMLElement, edge: number, element: HTMLDivElement): Anchor {
     const top = target.getBoundingClientRect().top;
-    const bubble = target.closest<HTMLElement>("[data-message-id]");
+    const bubble =
+      target.closest<HTMLElement>("[data-message-id]") ??
+      row.querySelector<HTMLElement>("[data-message-id]");
     const next = [...element.querySelectorAll<HTMLElement>("[data-message-id]")].find(
       (candidate) =>
         (target.compareDocumentPosition(candidate) &
@@ -478,6 +487,7 @@ export class TranscriptReadingPosition {
 
   reset(): void {
     this.settle(true);
+    this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {
       cancelAnimationFrame(this.settleFrame);
       this.settleFrame = null;

@@ -311,6 +311,39 @@ suite.define(() => {
     },
   );
 
+  it("keeps the message being read when older history merges its row", async () => {
+    const engine = "chromium";
+    await withEngine(engine, async (page) => {
+      const peer = (index: number) => ({
+        ...note(index),
+        role: "assistant",
+        provenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: "agent:main:survey",
+        },
+        senderSession: { sessionKey: "agent:main:survey", agentId: "main" },
+        __openclaw: { id: `note-${index}`, seq: index, runId: `survey-${index}` },
+      });
+      const gateway = await installMockGateway(
+        page,
+        pagedHistory([peer(41), ...notes(42, 80)], [...notes(1, 39), peer(40)]),
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = threadOf(page);
+      await thread.getByText("Field note 80.", { exact: false }).waitFor();
+      await waitForTranscriptScrollIdle(thread);
+      const target = thread.getByText("Field note 41.", { exact: false });
+      await requestOlder(page, thread, engine, gateway);
+      await placeAt(thread, target, 60);
+      const before = await topIn(thread, target);
+      await gateway.resolveDeferred("chat.history");
+      await expect.poll(() => historyMessageCount(paneOf(page))).toBe(80);
+      await waitForTranscriptScrollIdle(thread);
+      expect(Math.abs((await topIn(thread, target)) - before)).toBeLessThanOrEqual(1);
+    });
+  });
+
   it.each(engines)(
     "shows an older page that lands in a chat that still fits (%s)",
     async (engine) => {
