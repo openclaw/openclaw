@@ -108,8 +108,12 @@ extension OpenClawChatViewModel {
     /// the quote was delivered with the submitted message, and web behaves the
     /// same (chat-send.ts clears chatReplyTarget on accept by messageId alone).
     /// Selection identity is already stricter: a re-selected target survives.
-    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?) {
-        guard let target, self.replyTarget == target else { return }
-        self.replyTarget = nil
+    func consumeReplyTarget(_ target: OpenClawChatReplyTarget?, sessionKey: String) {
+        guard let target else { return }
+        if self.replyTarget == target {
+            self.replyTarget = nil
+        } else if self.savedReplyTargetsBySession[sessionKey] == target {
+            self.savedReplyTargetsBySession.removeValue(forKey: sessionKey)
+        }
     }
 }

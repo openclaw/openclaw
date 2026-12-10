@@ -963,10 +963,14 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialSessionTranscript(patched, entry, params, {
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
             cwd: runtimeCwd,
             isNew: createdNewEntry,
           });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");

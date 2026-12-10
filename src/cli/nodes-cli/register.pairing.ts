@@ -93,7 +93,7 @@ export function registerNodesPairingCommands(nodes: Command) {
       .action(async (opts: NodesRpcOpts) => {
         await runNodesReadCommand("pending", async (signal) => {
           const result = await callNodesGatewayCli("node.pair.list", opts, {}, { signal });
-          const { pending } = parsePairingList(result);
+          const { pending, paired } = parsePairingList(result);
           if (opts.json) {
             defaultRuntime.writeJson(pending);
             return;
@@ -108,6 +108,7 @@ export function registerNodesPairingCommands(nodes: Command) {
           const now = Date.now();
           const rendered = renderPendingPairingRequestsTable({
             pending,
+            paired,
             now,
             tableWidth,
             theme: { heading, muted },

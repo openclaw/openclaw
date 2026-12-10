@@ -423,7 +423,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const { readSessionEntryList } = await import("./session-entry-list.worker.js");
         return {
           kind: "session-entry-list" as const,
-          ...(await readSessionEntryList(request)),
+          ...readSessionEntryList(request),
         };
       }
       if (request.kind === "session-store-projection") {

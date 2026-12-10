@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import { afterEach, expect, it, vi } from "vitest";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import {
   approveChannelPairingCode,
   listChannelPairingRequests,
@@ -22,6 +24,9 @@ import { createPluginRuntimeMock } from "./test-helpers/plugin-runtime-mock.js";
 let stateDir: string;
 afterEach(async () => {
   resetGlobalHookRunner();
+  await flushLogger();
+  setLoggerOverride(null);
+  resetLogger();
   await closeStateDatabaseForTest();
   fs.rmSync(stateDir, { recursive: true, force: true });
 });
@@ -29,6 +34,11 @@ afterEach(async () => {
 function createPairingFixture() {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-scoped-pairing-"));
   const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  setLoggerOverride({
+    level: "warn",
+    consoleLevel: "silent",
+    file: path.join(stateDir, "test.log"),
+  });
   const core = createPluginRuntimeMock({
     channel: {
       pairing: {
@@ -111,4 +121,66 @@ it("keeps the pairing lifecycle and hooks bound to one account despite replaceme
   });
   await expect(pairing.readAllowFromStore()).resolves.toEqual([]);
   await expect(pairing.readStoreForDmPolicy("demo", " Beta ")).resolves.toEqual([request.id]);
+});
+
+it("replies without a code and warns when the account queue is full, but keeps pending senders silent", async () => {
+  const { pairing, list } = createPairingFixture();
+  const handler = vi.fn(async () => {});
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "channel_pairing_requested", handler }]),
+  );
+  const capture = createDiagnosticLogRecordCapture();
+  const sendPairingReply = vi.fn(async (_text: string) => {});
+  const onCreated = vi.fn();
+  const buildReplyText = vi.fn(({ code }: { code: string }) => `Pairing code: ${code}`);
+  const challenge = (senderId: string) =>
+    pairing.issueChallenge({
+      senderId,
+      senderIdLine: `Sender: ${senderId}`,
+      sendPairingReply,
+      onCreated,
+      buildReplyText,
+    });
+  try {
+    for (const sender of ["sender-1", "sender-2", "sender-3"]) {
+      const result = await challenge(sender);
+      expect(result.created).toBe(true);
+      expect(sendPairingReply).toHaveBeenLastCalledWith(`Pairing code: ${result.code}`);
+    }
+    expect(handler).toHaveBeenCalledTimes(3);
+    expect(sendPairingReply).toHaveBeenCalledTimes(3);
+    sendPairingReply.mockClear();
+    onCreated.mockClear();
+    buildReplyText.mockClear();
+
+    await expect(challenge("sender-1")).resolves.toEqual({ created: false });
+    expect(sendPairingReply).not.toHaveBeenCalled();
+    await capture.flush();
+    expect(capture.records).toEqual([]);
+    const pending = await list();
+
+    await expect(challenge("sender-4")).resolves.toEqual({ created: false });
+    expect(sendPairingReply).toHaveBeenCalledExactlyOnceWith(
+      "This bot is not taking new access requests right now. Try again later.",
+    );
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(buildReplyText).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(3);
+    await capture.flush();
+    expect(capture.records).toEqual([
+      expect.objectContaining({
+        level: "WARN",
+        attributes: expect.objectContaining({
+          channel: "demo",
+          accountId: "alpha",
+          senderId: "sender-4",
+          reason: "queue-full",
+        }),
+      }),
+    ]);
+    await expect(list()).resolves.toEqual(pending);
+    await expect(pairing.readAllowFromStore()).resolves.toEqual([]);
+  } finally {
+    capture.cleanup();
+  }
 });

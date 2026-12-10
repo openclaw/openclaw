@@ -14,6 +14,7 @@ import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { exactWorkspaceEntryExists } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
+import { omitIdentityAvatarDataUrls } from "./identity-file.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
@@ -24,9 +25,8 @@ import {
   type WorkspaceBootstrapFileName,
 } from "./workspace-bootstrap-policy.js";
 import {
-  projectWorkspaceBootstrapFileForPrompt,
   readWorkspaceBootstrapFile,
-  workspaceBootstrapFileReadLimit,
+  workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
 import type {
   WorkspaceFileSourceIdentity,
@@ -91,18 +91,13 @@ export function workspaceFilesShareSourceIdentity(left: object, right: object): 
 export async function readWorkspaceFileWithGuards(
   params: WorkspaceFilesystemReadCommand["input"],
 ): Promise<WorkspaceGuardedReadResult> {
-  const name = path.basename(params.filePath);
-  const maxBytes = workspaceBootstrapFileReadLimit(name);
-  const project = (content: string) =>
-    params.projectForPrompt && name === DEFAULT_IDENTITY_FILENAME
-      ? projectWorkspaceBootstrapFileForPrompt(content, name)
-      : content;
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   if (access) {
     if (!access.bridge.readFileWithSource) {
       throw new Error("Workspace bootstrap source identity is unavailable");
     }
     const filePath = path.relative(params.workspaceDir, params.filePath);
+    const maxBytes = workspaceBootstrapFileMaxBytes(path.basename(filePath));
     const assertCurrent = () => {
       if (getAgentWorkspaceAccess(params.workspaceDir) !== access) {
         throw new Error("Workspace access changed while loading bootstrap files");
@@ -124,7 +119,7 @@ export async function readWorkspaceFileWithGuards(
       }
       return {
         ok: true,
-        content: project(data.toString("utf-8")),
+        content: projectForPrompt(filePath, data.toString("utf-8")),
         sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
       };
     } catch (error) {
@@ -153,7 +148,6 @@ async function runWorkspaceFilesystemRead(
         filePath: input.filePath,
         workspaceDir: input.workspaceDir,
         rejectAliases: input.rejectAliases,
-        projectForPrompt: input.projectForPrompt,
       },
     });
     if (result.ok) {
@@ -206,17 +200,8 @@ export async function readLocalWorkspaceFileWithGuards(
 
       const sourceIdentity = [opened.path, opened.exactIdentity] as const;
       try {
-        const name = path.basename(params.filePath);
-        const maxBytes = workspaceBootstrapFileReadLimit(name);
-        const project = (content: string) =>
-          params.projectForPrompt && name === DEFAULT_IDENTITY_FILENAME
-            ? projectWorkspaceBootstrapFileForPrompt(content, name)
-            : content;
-        if (opened.stat.size > maxBytes) {
-          throw new RangeError(`File exceeds ${maxBytes} bytes`);
-        }
-        const content = await readWorkspaceBootstrapFile(opened.fd, name);
-        return { ok: true, content: project(content), sourceIdentity };
+        const content = await readWorkspaceBootstrapFile(opened.fd, path.basename(params.filePath));
+        return { ok: true, content: projectForPrompt(params.filePath, content), sourceIdentity };
       } finally {
         syncFs.closeSync(opened.fd);
       }
@@ -225,6 +210,12 @@ export async function readLocalWorkspaceFileWithGuards(
     // Non-transient read failure, or transient retries exhausted.
     return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
   }
+}
+
+function projectForPrompt(filePath: string, content: string): string {
+  return path.basename(filePath) === DEFAULT_IDENTITY_FILENAME
+    ? omitIdentityAvatarDataUrls(content)
+    : content;
 }
 
 function isTransientWorkspaceReadError(error: unknown): boolean {
@@ -273,7 +264,6 @@ export async function loadWorkspaceBootstrapFiles(
       const loaded = await readWorkspaceFileWithGuards({
         filePath: entry.filePath,
         workspaceDir: resolvedDir,
-        projectForPrompt: true,
       });
       return { entry, loaded };
     }),

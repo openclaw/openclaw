@@ -17,7 +17,7 @@ import {
 } from "./workspace-bootstrap-policy.js";
 import {
   readWorkspaceBootstrapFile,
-  workspaceBootstrapFileReadLimit,
+  workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
@@ -295,7 +295,7 @@ export async function executeWorkspaceFilesystemOperation(
             } catch (error) {
               if (error instanceof RangeError) {
                 log.warn(
-                  `Ignoring oversized sandbox seed file ${path.join(operation.seed, name)}: file exceeds the ${workspaceBootstrapFileReadLimit(name)}-byte limit`,
+                  `Ignoring oversized sandbox seed file ${path.join(operation.seed, name)}: file exceeds the ${workspaceBootstrapFileMaxBytes(name)}-byte limit`,
                 );
                 continue;
               }

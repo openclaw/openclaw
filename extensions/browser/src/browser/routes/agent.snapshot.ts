@@ -19,7 +19,10 @@ import {
   takeChromeMcpScreenshot,
   takeChromeMcpSnapshot,
 } from "../chrome-mcp.js";
-import { collectChromeMcpSnapshotUrls, withChromeMcpLabels } from "../chrome-mcp.snapshot-page.js";
+import {
+  collectChromeMcpSnapshotUrls,
+  takeChromeMcpLabeledScreenshot,
+} from "../chrome-mcp.snapshot-page.js";
 import { buildChromeMcpRouteSnapshot } from "../chrome-mcp.snapshot-result.js";
 import { flattenChromeMcpSnapshotToAriaResult } from "../chrome-mcp.snapshot.js";
 import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "../constants.js";
@@ -281,23 +284,15 @@ export function registerBrowserAgentSnapshotRoutes(
             return jsonError(res, 400, EXISTING_SESSION_LIMITS.snapshot.screenshotElement);
           }
           if (labels) {
-            const built = ref
-              ? undefined
-              : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshot(operation) });
-            const image = await withChromeMcpLabels(
-              {
-                ...operation,
-                refs: ref ? [ref] : Object.keys(built?.refs ?? {}),
-                clipToRef: Boolean(ref),
-              },
-              async (labelResult, capture) => {
-                const buffer = await capture({ uid: ref, fullPage, format: type });
-                return await saveBrowserScreenshot(
-                  { buffer, ...labelResult, truncated: built?.truncated },
-                  type,
-                );
-              },
-            );
+            const capture = await takeChromeMcpLabeledScreenshot({
+              ...operation,
+              ...(ref ? { refs: [ref] } : {}),
+              clipToRef: Boolean(ref),
+              uid: ref,
+              fullPage,
+              format: type,
+            });
+            const image = await saveBrowserScreenshot(capture, type);
             return jsonScreenshot(image);
           }
           const buffer = await takeChromeMcpScreenshot({
@@ -498,13 +493,12 @@ export function registerBrowserAgentSnapshotRoutes(
                 ? { ...finalizedBase, truncated: true }
                 : finalizedBase;
             if (plan.labels) {
-              const image = await withChromeMcpLabels(
-                { ...operation, refs: Object.keys(finalized.refs) },
-                async (labelResult, capture) => {
-                  const buffer = await capture({ format: "png" });
-                  return await saveBrowserScreenshot({ buffer, ...labelResult }, "png");
-                },
-              );
+              const capture = await takeChromeMcpLabeledScreenshot({
+                ...operation,
+                refs: Object.keys(finalized.refs),
+                format: "png",
+              });
+              const image = await saveBrowserScreenshot(capture, "png");
               return jsonSnapshot({ ...image, ...finalized });
             }
             return jsonSnapshot(finalized);

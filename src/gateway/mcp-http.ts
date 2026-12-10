@@ -343,6 +343,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   // Only a run-bound CLI grant carries a verified turn sender's audience.
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
+                  observeMemoryImport: boundClientGrant?.observeMemoryImport,
                   cfg: boundClientGrant?.toolPolicyConfig ?? cfg,
                   signal: requestAbort.signal,
                   authProfileStore: boundClientGrant?.toolAuth?.store,
