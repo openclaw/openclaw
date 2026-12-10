@@ -155,7 +155,9 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
       try {
         process.kill(-result.pid, "SIGKILL");
       } catch (error) {
-        if (error.code !== "ESRCH") throw error;
+        if (error.code !== "ESRCH") {
+          throw error;
+        }
       }
     }
     assert.equal(result.error, undefined, result.stderr);
@@ -328,10 +330,7 @@ try {
     }
     assert.ok(expected);
     for (const key of ["status", "signal", "stdout", "stderr", "output"]) {
-      assert.deepEqual(
-        observed[key],
-        expected[key] === undefined ? undefined : JSON.parse(JSON.stringify(expected[key])),
-      );
+      assert.equal(JSON.stringify(observed[key]), JSON.stringify(expected[key]));
     }
     if (removeProxy) {
       assert.equal(observed.code, "ENOENT");

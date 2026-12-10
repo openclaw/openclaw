@@ -34,7 +34,7 @@ function git(args, options = {}) {
 }
 
 function gitWithInput(args, input, options = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolveOutput, reject) => {
     let result;
     let closed = false;
     let inputClosed = false;
@@ -74,9 +74,9 @@ function gitWithInput(args, input, options = {}) {
           stderr,
           output: child.pid ? [null, stdout, stderr] : null,
         });
-        reject(error);
+        reject(error instanceof Error ? error : new Error(String(error)));
       } else {
-        resolve(result.stdout);
+        resolveOutput(result.stdout);
       }
     };
     const child = execFile(
@@ -1790,7 +1790,7 @@ async function continueSigning(pr, oid, commitPath) {
     state = "complete";
   }
   const snapshot = Object.entries(await captureAuthority())
-    .map(([path, oid]) => `${path} ${oid}`)
+    .map(([path, blobOid]) => `${path} ${blobOid}`)
     .join("\n");
   if (
     state === "source" &&
