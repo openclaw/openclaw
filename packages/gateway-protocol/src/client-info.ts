@@ -95,6 +95,7 @@ export const GATEWAY_CLIENT_CAPS = {
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
+  CHAT_HISTORY_REPLACE_WINDOW: "chat-history-replace-window",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   EXEC_APPROVALS: "exec-approvals",
   HEALTH_SUMMARY: "health-summary",

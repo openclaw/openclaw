@@ -128,12 +128,9 @@ async function projectChatHistoryDelta(
 ) {
   const maxBytes = Math.min(params.maxBytes ?? Infinity, CHAT_HISTORY_DELTA_MAX_BYTES);
   subagentCoordination.assertCurrent?.();
-  const page = result.kind === "page" ? result : undefined;
   if (!isAppendOnlySessionHistoryDelta(result)) {
-    // A budget-only reset can still reconcile the cached window. A destructive
-    // event in the returned prefix invalidates it even when more events remain.
-    const replaceWindow = !page || !isAppendOnlySessionHistoryDelta({ ...page, hasMore: false });
-    return { kind: "reset" as const, ...(replaceWindow ? { replaceWindow: true as const } : {}) };
+    // An unread suffix can contain a branch change; a bounded prefix cannot prove continuity.
+    return { kind: "reset" as const, replaceWindow: true };
   }
   const entryMessages = result.events.map((row) =>
     row.messageSeq === undefined

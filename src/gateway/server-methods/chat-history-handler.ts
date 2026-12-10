@@ -447,9 +447,20 @@ export async function handleChatHistoryRequest({
         !pendingFailure &&
         !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
+        const supportsReplacement = hasGatewayClientCap(
+          client?.connect.caps,
+          GATEWAY_CLIENT_CAPS.CHAT_HISTORY_REPLACE_WINDOW,
+        );
+        const respondReset = (replaceWindow?: boolean) =>
+          respond(
+            true,
+            replaceWindow && supportsReplacement
+              ? { kind: "reset", replaceWindow: true }
+              : { kind: "reset" },
+          );
         return async () => {
           if (!supportsDelta || !deltaCursor.startsWith(chatHistoryCursorPrefix)) {
-            respond(true, { kind: "reset", replaceWindow: true });
+            respondReset(true);
             return undefined;
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({
@@ -505,7 +516,7 @@ export async function handleChatHistoryRequest({
               return undefined;
             }
             if (delta.kind === "reset") {
-              respond(true, delta);
+              respondReset("replaceWindow" in delta && delta.replaceWindow === true);
               return undefined;
             }
             const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
