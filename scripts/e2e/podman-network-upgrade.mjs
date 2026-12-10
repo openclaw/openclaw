@@ -140,6 +140,7 @@ try {
   );
   const diagnostic = JSON.stringify({
     reason: report.reason,
+    releaseAdmission: report.origin?.releaseAdmission,
     failedStep: report.failedStep,
     steps: report.steps,
     error: report.error,
