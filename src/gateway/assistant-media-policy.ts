@@ -27,7 +27,7 @@ import {
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
-import { isPairedDeviceAccessCurrent, preparePairedDeviceAccess } from "./person-device-token.js";
+import { preparePairedDeviceAccess } from "./person-device-token.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 import { createProfileSessionEntryFilter } from "./session-sharing.js";
@@ -100,7 +100,6 @@ function resolveAssistantMediaReaderAuth(
 ): AuthorizedControlUiReadRequest | undefined {
   try {
     if (
-      (reader.pairedDeviceAccess && !isPairedDeviceAccessCurrent(reader.pairedDeviceAccess)) ||
       (reader.openclawIdPrincipal &&
         !isOpenClawIdTunnelPrincipalCurrent(reader.openclawIdPrincipal)) ||
       // Member session visibility and access policies require a durable person.

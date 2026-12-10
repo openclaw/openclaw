@@ -194,16 +194,39 @@ test("delegated browsers retain profile identity and enforce scopes and current 
           body: expect.stringContaining("missing scope"),
         });
         expect((await readHttp("/v1/models", "c", "operator.admin")).status).toBe(200);
-        // The same eligible tab issues a cookie for static proxy admins, never delegated admins.
+        const staticHeaders = {
+          ...TRUSTED_BROWSER_HEADERS,
+          "x-occ-identity": "external@example.test",
+          "x-openclaw-scopes": "operator.admin",
+        };
+        const ambientBootstrap = await fetch(
+          `http://127.0.0.1:${port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
+          { headers: staticHeaders },
+        );
+        expect(ambientBootstrap.status).toBe(200);
+        expect(ambientBootstrap.headers.getSetCookie()).toEqual([]);
+        expect(await ambientBootstrap.json()).toMatchObject({ pluginFrameGrants: [] });
+        const staticWs = await openWs(port, staticHeaders);
+        sockets.push(staticWs);
+        const staticConnect = await connectReq(staticWs, {
+          skipDefaultAuth: true,
+          deviceIdentityPath: join(
+            tempDirs.make("static-proxy-admin-"),
+            "client",
+            "credentials.sqlite",
+          ),
+          scopes: ["operator.admin"],
+          client: CONTROL_UI_CLIENT,
+          browserOrigin: BROWSER_ORIGIN,
+        });
+        expect(staticConnect.ok, JSON.stringify(staticConnect.error)).toBe(true);
+        const staticToken = (staticConnect.payload as HelloOk).auth?.deviceToken;
+        if (!staticToken) {
+          throw new Error("expected approved static administrator credential");
+        }
         const staticBootstrap = await fetch(
           `http://127.0.0.1:${port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
-          {
-            headers: {
-              ...TRUSTED_BROWSER_HEADERS,
-              "x-occ-identity": "external@example.test",
-              "x-openclaw-scopes": "operator.admin",
-            },
-          },
+          { headers: { ...staticHeaders, authorization: `Bearer ${staticToken}` } },
         );
         expect(staticBootstrap.status).toBe(200);
         expect(staticBootstrap.headers.getSetCookie()).toEqual([
