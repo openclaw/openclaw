@@ -64,8 +64,9 @@ it("requests an opaque comparison only for a registered email invitation", async
       proofKey: invite.proofKey,
     });
     expect(result).toMatchObject({ ok: true, inviteToken: "opaque-fixture" });
-    expect(new URL(String(issuer.mock.calls[1]?.[0])).href).toBe(endpoint);
-    expect(JSON.parse(String(issuer.mock.calls[1]?.[1]?.body))).toEqual({
+    const issued = new Request(...issuer.mock.calls[1]!);
+    expect(issued.url).toBe(endpoint);
+    expect(await issued.json()).toEqual({
       email: "bob@example.com",
       expiresAt: invite.cap.body.expires_at,
     });
