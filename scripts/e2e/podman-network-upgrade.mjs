@@ -176,8 +176,7 @@ const rpc = (method, params) =>
     ]),
   );
 const options = (key) => rpc("projects.moveSessionOptions", { sessionKey: key });
-const createSession = (key) =>
-  rpc("sessions.create", { key, label: "Podman network upgrade proof" });
+const createSession = (key) => rpc("sessions.create", { key });
 const list = () => json(output(["sandbox", "list", "--json"])).containers;
 const inspect = (name) => {
   const [value] = JSON.parse(execFileSync("podman", ["inspect", name], { env, encoding: "utf8" }));
