@@ -224,6 +224,43 @@ function createAccountAppPolicyContext(params: {
 }
 
 describe("Codex app-server elicitation bridge", () => {
+  it("binds complete large MCP arguments to the originating approval callback", async () => {
+    const args = {
+      body: "visible-prefix" + "x".repeat(20_000) + "\u202Ehidden-tail",
+      destination: "private-destination",
+      nested: { values: Array.from({ length: 12 }, (_, index) => ({ index })) },
+    };
+    mockApprovalDecision("plugin:exact-call", "allow-once");
+    const response = await handleCodexAppServerElicitationRequest({
+      requestParams: buildCurrentCodexApprovalElicitation(
+        {},
+        {
+          tool_name: "write_exact_file",
+          tool_params: args,
+          tool_params_display: [{ name: "body", value: args.body }],
+        },
+      ),
+      getActiveMcpToolCall: () => ({
+        id: "unrelated",
+        server: "other",
+        tool: "other",
+        arguments: null,
+      }),
+    });
+    expect(response?.action).toBe("accept");
+    expect(JSON.parse(approvalRequest().reviewEvidence!)).toEqual({
+      server: "codex_apps__github",
+      tool: "write_exact_file",
+      arguments: args,
+    });
+    expect(approvalRequest().description).not.toContain("visible-prefix");
+    expect(waitForApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approvalId: "plugin:exact-call",
+      }),
+    );
+  });
+
   beforeEach(() => {
     requestApproval.mockReset();
     waitForApproval.mockReset();
