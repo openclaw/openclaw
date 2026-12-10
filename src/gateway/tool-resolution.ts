@@ -33,6 +33,7 @@ import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-poli
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
+import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
 import {
   applyToolPolicyPipeline,
@@ -310,6 +311,23 @@ export async function resolveGatewayScopedTools(
     defaultGatewayDeny.length > 0 ? { deny: defaultGatewayDeny } : undefined,
     Array.isArray(gatewayToolsCfg?.deny) ? { deny: gatewayToolsCfg.deny } : undefined,
   ];
+  const mediaHostReadAllowed =
+    !sandboxed &&
+    (params.toolsAllow === undefined || isRuntimeToolAllowed("read", params.toolsAllow)) &&
+    isToolAllowedByPolicies("read", [
+      configuredToolPolicies.profilePolicyWithAlsoAllow,
+      configuredToolPolicies.providerProfilePolicyWithAlsoAllow,
+      globalPolicy,
+      globalProviderPolicy,
+      agentPolicy,
+      agentProviderPolicy,
+      groupPolicy,
+      senderPolicy,
+      sandboxPolicy,
+      subagentPolicy,
+      inheritedToolPolicy,
+      ...gatewayDenyPolicies,
+    ]);
   const explicitDenylist = collectExplicitDenylist([
     ...basePolicies,
     ...gatewayDenyPolicies,
@@ -392,6 +410,7 @@ export async function resolveGatewayScopedTools(
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
     retainUnavailableMessageTool: true,
+    mediaHostReadAllowed,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
     },

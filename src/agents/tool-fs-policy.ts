@@ -46,14 +46,6 @@ export function resolveToolFsConfig(params: { cfg?: OpenClawConfig; agentId?: st
   };
 }
 
-/**
- * Derive the filesystem policy for callers that build OpenClaw tools without one.
- * Mirrors the embedded runner: a session permission mode decides when present,
- * otherwise `tools.fs.workspaceOnly`. Keep the explicit `false` marker when the
- * effective policy is unrestricted so media tools apply the same host-read
- * contract as the embedded runner; callers that never derive a policy still
- * must not treat its absence as permission.
- */
 export function resolveOpenClawToolsFsPolicy(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
