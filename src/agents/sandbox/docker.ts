@@ -280,13 +280,7 @@ async function ensureSandboxContainerLifecycle<T>(
   const registryEntry = existingRegistryEntry;
   if (state.exists) {
     if (engine.id === "podman" && params.cfg.dangerous_network_mode !== true) {
-      const inspectedNetwork = await execContainer(engine, [
-        "inspect",
-        "-f",
-        "{{.HostConfig.NetworkMode}}",
-        state.id,
-      ]);
-      validateNetworkMode(inspectedNetwork.stdout.trim(), {
+      validateNetworkMode(state.networkMode, {
         backend: engine.id,
         allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
       });

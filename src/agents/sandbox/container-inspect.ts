@@ -156,7 +156,7 @@ export async function containerState(
     [
       "inspect",
       "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       name,
     ],
     { allowFailure: true },
@@ -192,6 +192,7 @@ export async function containerState(
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
+    networkMode: typeof data.NetworkMode === "string" ? data.NetworkMode : undefined,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
   };
