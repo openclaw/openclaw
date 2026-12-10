@@ -264,3 +264,28 @@ export function normalizeCodexAppServerArgs(
     ? rawArgs
     : normalized;
 }
+
+/**
+ * Rejects operator-supplied app-server arguments that cannot launch the native
+ * app-server. A configured argv replaces the managed one, so a missing
+ * `app-server` positional, or a value-taking option without its value, would
+ * otherwise start a wrong command line instead of failing where it is written.
+ */
+export function assertCodexAppServerArgsLaunchable(
+  args: readonly string[],
+  configPath = "plugins.entries.codex.config.appServer.args",
+): void {
+  if (args.length === 0) {
+    return;
+  }
+  const tokens = readCodexArgs(args);
+  const missingValue = tokens.find(
+    ({ name, value }) => CODEX_VALUE_OPTIONS.has(name) && value === undefined,
+  );
+  if (missingValue) {
+    throw new Error(`${configPath}: ${missingValue.name} requires a value`);
+  }
+  if (!tokens.some(({ name }) => name === "app-server")) {
+    throw new Error(`${configPath} must include the "app-server" subcommand`);
+  }
+}
