@@ -39,6 +39,10 @@ export function bindSubagentExecRequestOwners(
   });
 }
 
+export function readSubagentExecRequestOwners(entry: SubagentRunRecord) {
+  return requestBindings.get(getSubagentRunRuntimeKey(entry))?.owners;
+}
+
 /** Selection supplies current request custody or a freshly authorized session origin. */
 export function readSubagentExecRequestController(
   entry: SubagentRunRecord,
