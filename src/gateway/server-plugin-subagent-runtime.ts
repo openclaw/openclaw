@@ -390,7 +390,11 @@ export function createGatewaySubagentRuntime(
                 }
                 return { text: result.text, ...(usage ? { usage } : {}) };
               },
-              { priority: "background", abortSignal: signal },
+              {
+                priority: "background",
+                abortSignal: signal,
+                taskIdentity: { taskKind: "plugin-session-fork" },
+              },
             );
           },
         );
