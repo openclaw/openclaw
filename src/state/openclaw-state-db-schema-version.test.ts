@@ -33,6 +33,7 @@ import {
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { reconcileOpenClawStateSchemaPublicationAsync } from "./openclaw-state-schema-publication.async.js";
 import {
+  raiseStateSchemaMinReader,
   resolveStateSchemaVersionToPublish,
   writeStateSchemaContentVersion,
 } from "./openclaw-state-schema-publication.js";
@@ -434,6 +435,25 @@ it("publishes a monotonic state floor in the version writer's transaction", () =
 });
 
 describe("shared-state reader floor", () => {
+  it("preserves a newer writer's already-higher physical floor and rejects impossible raises", () => {
+    using database = openNodeSqliteDatabase(":memory:");
+    database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "config_machine_state"));
+    database.exec(
+      "ALTER TABLE config_machine_state ADD COLUMN min_reader INTEGER; PRAGMA user_version = 45",
+    );
+    database
+      .prepare("INSERT INTO config_machine_state VALUES (?, '45', 123, 44)")
+      .run(CONTENT_VERSION_KEY);
+    const before = database.prepare("SELECT * FROM config_machine_state").all();
+    raiseStateSchemaMinReader(database, 43);
+    expect(database.prepare("SELECT * FROM config_machine_state").all()).toEqual(before);
+    expect(() => raiseStateSchemaMinReader(database, 46)).toThrow(
+      "invalid shared state reader floor",
+    );
+    expect(database.prepare("SELECT * FROM config_machine_state").all()).toEqual(before);
+    expect(database.prepare("PRAGMA user_version").get()).toEqual({ user_version: 45 });
+  });
+
   it.each([
     { minReader: 42n, expected: 42 },
     { minReader: 43n, expected: 43 },

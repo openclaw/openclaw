@@ -27,7 +27,7 @@ import type { DB } from "./openclaw-state-db.generated.js";
 const TERMINAL_GRACE_MS = 5 * 60_000;
 
 /** Read the physical marker in this transaction; a cached admission can predate a fence. */
-function physicalStateReaderFloor(db: DatabaseSync): number {
+function physicalStateSchemaVersion(db: DatabaseSync): { version: number; minReader: number } {
   const row = tableExists(db, "config_machine_state")
     ? readStateSchemaContentVersionRow(db)
     : undefined;
@@ -40,7 +40,7 @@ function physicalStateReaderFloor(db: DatabaseSync): number {
   if (typeof floor !== "number" || !isValidSchemaMinReader(version, floor)) {
     throw new Error("invalid shared state reader floor");
   }
-  return floor;
+  return { version, minReader: floor };
 }
 type PublicationDatabase = Pick<DB, "update_runs"> & {
   config_machine_state: DB["config_machine_state"] & { min_reader?: number | null };
@@ -120,7 +120,7 @@ export function resolveStateSchemaVersionToPublish(
   db: DatabaseSync,
   minReader = STATE_DEFAULT_READER_FLOOR,
 ): number {
-  const effectiveMinReader = Math.max(minReader, physicalStateReaderFloor(db));
+  const effectiveMinReader = Math.max(minReader, physicalStateSchemaVersion(db).minReader);
   const published = readSqliteUserVersion(db);
   const physicalContent = tableExists(db, "config_machine_state")
     ? parseStateSchemaContentVersion(readStateSchemaContentVersionRow(db)?.value_json)
@@ -177,6 +177,26 @@ function stateReaderFloor(
     : {};
 }
 
+export function raiseStateSchemaMinReader(db: DatabaseSync, minReader: number): void {
+  const physical = physicalStateSchemaVersion(db);
+  if (!isValidSchemaMinReader(physical.version, minReader)) {
+    throw new Error("invalid shared state reader floor");
+  }
+  if (physical.minReader >= minReader) {
+    return;
+  }
+  const result = executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<PublicationDatabase>(db)
+      .updateTable("config_machine_state")
+      .set(stateReaderFloor(db, physical.version, minReader))
+      .where("state_key", "=", CONTENT_VERSION_KEY),
+  );
+  if (result.numAffectedRows !== 1n) {
+    throw new Error("Failed to establish shared state reader floor.");
+  }
+}
+
 /** Persist the content marker inside the schema owner's transaction. */
 export function writeStateSchemaContentVersion(
   db: EngineConnection,
@@ -195,7 +215,7 @@ export function writeStateSchemaContentVersion(
   }
   const effectiveMinReader = isPostgresSqlConnection(db)
     ? minReader
-    : Math.max(minReader, physicalStateReaderFloor(db));
+    : Math.max(minReader, physicalStateSchemaVersion(db).minReader);
   const floor = stateReaderFloor(db, OPENCLAW_STATE_SCHEMA_VERSION, effectiveMinReader);
   executeSqliteQuerySync(
     db,
@@ -252,7 +272,7 @@ export function advanceStateSchemaContentVersion(
   const requested = versions.minReader ?? versions.toVersion;
   const minReader = isPostgresSqlConnection(db)
     ? requested
-    : Math.max(requested, physicalStateReaderFloor(db));
+    : Math.max(requested, physicalStateSchemaVersion(db).minReader);
   const floor = stateReaderFloor(db, versions.toVersion, minReader);
   executeSqliteQuerySync(
     db,
