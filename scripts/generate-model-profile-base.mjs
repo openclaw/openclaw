@@ -125,6 +125,25 @@ for (const [name, exportName, sourcePath] of [
   }
 }
 
+const contextWindows = readFileSync(
+  new URL("../extensions/acpx/model-context-windows.json", import.meta.url),
+  "utf8",
+);
+const contextWindowsTarget = new URL(
+  "../src/agents/bundled-context-windows.generated.json",
+  import.meta.url,
+);
+if (process.argv.includes("--check")) {
+  if (readFileSync(contextWindowsTarget, "utf8") !== contextWindows) {
+    console.error(
+      "Regenerate bundled context windows with node scripts/generate-model-profile-base.mjs.",
+    );
+    process.exitCode = 1;
+  }
+} else {
+  writeFileSync(contextWindowsTarget, contextWindows);
+}
+
 // Each association names its authored profile and owning manifest, never a runtime model match.
 const manifestDefaultSources = [
   {

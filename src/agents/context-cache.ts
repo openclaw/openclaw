@@ -1,5 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { normalizeAcpGeminiModelId } from "./acp-model-metadata.js";
+import { resolveBundledContextWindowEstimate } from "./bundled-context-window-estimate.js";
 
 export type ContextWindowCacheState = {
   configuredTokenCache: Map<string, number>;
@@ -41,7 +41,7 @@ export function providerContextTokenCacheKey(
   kind?: "estimate",
 ): string {
   const prefix = kind === "estimate" ? "\0provider-estimate:" : "\0provider:";
-  return `${prefix}${normalizeProviderId(provider)}\0${normalizeAcpGeminiModelId(provider, modelId) ?? modelId}`;
+  return `${prefix}${normalizeProviderId(provider)}\0${resolveBundledContextWindowEstimate(provider, modelId)?.id ?? modelId}`;
 }
 
 /** Looks up cached context-token count for a model id. */

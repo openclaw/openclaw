@@ -14,7 +14,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAcpGeminiModelId, resolveAcpModelMetadata } from "./acp-model-metadata.js";
+import { resolveBundledContextWindowEstimate } from "./bundled-context-window-estimate.js";
 import {
   lookupCachedContextTokens as lookupContextTokens,
   lookupCachedContextWindow as lookupContextWindow,
@@ -90,7 +90,7 @@ function resolveConfiguredProviderModel(
     providerConfig,
     provider,
     (id) =>
-      normalizeAcpGeminiModelId(provider, id) ??
+      resolveBundledContextWindowEstimate(provider, id)?.id ??
       normalizeConfiguredProviderCatalogModelId(provider, id),
   );
   return findModel(model) ?? (bareModel === model ? undefined : findModel(bareModel));
@@ -296,7 +296,7 @@ export function resolveModelContextTokenProjectionFromCache(
         params.allowCacheLookup === false
           ? undefined
           : lookupContextTokens(providerContextTokenCacheKey(ref.provider, ref.model, "estimate")),
-        resolveAcpModelMetadata(ref.provider, ref.model)?.contextWindow,
+        resolveBundledContextWindowEstimate(ref.provider, ref.model)?.contextWindow,
       );
     if (routeWindow !== undefined) {
       return { contextTokens: routeWindow, authoredContextTokens };
