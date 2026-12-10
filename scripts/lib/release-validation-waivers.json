@@ -1043,6 +1043,66 @@
       "childRole": "productPerformance",
       "jobName": "Kova mock provider performance",
       "reason": "Release operator accepted this observed failure for 2026.11.33; original FRV findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-3 (node)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-6 (node)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live Codex GPT-5.6 Sol Ultra)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 4/4)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-6 (bun)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Live Matrix catalog / Run Matrix live QA lane",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
+    },
+    {
+      "targetVersion": "2026.11.33",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Docker product acceptance (artifact-only) / Docker E2E targeted lanes (update-first-hop-compat-2026.10.4)",
+      "reason": "Release operator accepted this observed intermittent failure for 2026.11.33 (FRV 48305723528 / 48469416704); original findings retained."
     }
   ]
 }
