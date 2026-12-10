@@ -116,7 +116,7 @@ struct WatchMessageJournalView: View {
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)
             }
-            if !isHeldCopy, let gatewayID = entry.owner?.gatewayStableID {
+            if let gatewayID = entry.owner?.gatewayStableID {
                 Text(verbatim: gatewayID)
                     .font(OpenClawType.caption)
                     .foregroundStyle(.secondary)

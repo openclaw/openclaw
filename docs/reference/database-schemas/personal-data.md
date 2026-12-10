@@ -66,34 +66,26 @@ IDs and imported content, never the text or Gateway ID. A nullable content hash
 records the older app's ID-only recent-message suppression policy; it is not
 proof of a matching body or successful execution.
 
-The iPhone captures both old Watch UserDefaults blobs before importing the
-queue. Ordinary unsent text becomes a non-dispatchable **Needs review** row.
-A conflicting body or an unseen body from a forgotten connection gets a separate
-`needsReview` row with a local UUID, the text and submission time. Its
-`legacyRecovery` kind includes the Gateway ID hash when known. Its Gateway ID
-is empty, so an older build finishing a pending Forget cannot delete the copy.
-It has no command, route generation or expiry. Copy and confirmed Discard act on that row independently of the
-original delivery.
+The iPhone reconciles a snapshot of both Watch preference blobs in one SQLite
+transaction. Ordinary
+unsent text becomes a **Needs review** row. Disputed text and unseen text from a
+forgotten connection get separate local UUIDs. These rows have no command,
+Gateway ID, route generation or expiry. Their `legacyRecovery` kind carries the
+Gateway ID hash when known, so a pending Forget can finish without deleting them.
 
-The same transaction records a `held:<ID hash>:<content hash>` receipt for each distinct
-recovered body. Reopening the journal or restoring stale preferences cannot
-recreate a discarded copy. Once two copies conflict, a bare recent ID cannot
-retire either body. When the phone saves the disputed copy, it also moves the original
-**Needs review** row to a local UUID and records the legacy ID hash in its kind. A text-free row at the old ID prevents the released reader from sending
-another command with that ID. Its ordinary recent-ID cleanup can retire the
-reservation. If the older reader discards the original first, opening the
-current delivery list releases the leftover reservation. A later
-retirement accompanied by the matching body can still retire that original. These tagged keys share the existing receipt table with
-ordinary ID hashes. All receipts contain hashes only and survive targeted Forget.
+Each distinct recovered body has a `held:<ID hash>:<content hash>` receipt.
+It survives Discard and Forget to suppress exact replays. A disputed original
+moves to a local UUID. A text-free row reserves its old ID for released readers.
+A matching body and retirement can retire the original. An older reader can
+retire the reservation by ID alone. If it discards the original first, the
+current app clears the orphaned reservation when it opens Message Delivery.
 
-After commit the phone checks both captured blobs and clears the executable
-queue. The recent-ID metadata stays readable by v2026.8.2 across cleanup
-and Discard. A successful import in v2026.12.7 clears both preferences,
-including the IDs v2026.8.2 would need on a subsequent downgrade. Confirmed Forget removes only that connection's old prompt links;
-held messages for the connection or with unknown ownership are recoverable
-before removal. The durable Forget operation also clears those links when it
-resumes after a restart. A newly written queue must be reconciled before
-irreversible cleanup. Full onboarding reset clears both old preference keys and client state.
+After commit the iPhone checks both blobs and clears the executable queue.
+v2026.8.2 can still read the recent IDs on a direct downgrade. v2026.12.7 clears
+both blobs on import, so a subsequent downgrade to v2026.8.2 loses those IDs.
+Confirmed Forget clears the connection’s old reply links. A new queue or a held
+note in scope pauses erasure until recovery. Full onboarding reset clears
+both preference keys and the client databases.
 
 New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing

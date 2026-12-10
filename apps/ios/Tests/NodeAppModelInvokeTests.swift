@@ -7458,6 +7458,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test @MainActor func `a disputed Watch copy only blocks Forget for its connection`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "watch-forget-\(UUID())")
+        defer { state.restore() }
         let defaults = UserDefaults.standard
         let queue = "watch.chat.command.queue.v1"
         let metadata = "watch.message.outbox.metadata.v1"
@@ -7467,6 +7471,19 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let other = " \(owner) "
         let id = UUID().uuidString
         let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        let fixture = try IngressTestHarness()
+        var profile = fixture.profileRows[0]
+        profile.stableID = owner
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(profile))
+        fixture.persisted = try String(data: JSONEncoder().encode(fixture.nextSession), encoding: .utf8)
+        let ingress = fixture.controller(useSavedProfiles: true)
+        let access = try await ingress.prepare(
+            route: .init(url: fixture.route.url, stableID: owner, tls: nil),
+            userInitiated: false,
+            admissionCheckpoint: ingress.admissionCheckpoint())
+        let session = try #require(access)
+        let saved = try #require(fixture.persisted)
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false, ingress: ingress)
         let db = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         defer {
             defaults.set(oldQueue, forKey: queue)
@@ -7486,7 +7503,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 ["promptID": "second", "gatewayStableID": owner],
             ],
         ]), forKey: metadata)
-        #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner) == false)
+        #expect(await controller.forgetGateway(stableID: owner) == false)
+        #expect(GatewaySettingsStore.loadGatewayRegistry().entries.contains { $0.id == profile.id })
+        let sessionWasPreserved = fixture.persisted == saved
+        #expect(sessionWasPreserved)
+        #expect(session.isCurrent())
         let held = try #require(model.heldWatchMessages.first { $0.needsRecovery(beforeForgetting: owner) })
         #expect(held.displayText == "Different")
         #expect(defaults.object(forKey: queue) == nil)
@@ -7503,8 +7524,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         ]])
         #expect(try await model.discardWatchMessage(held, in: journal) == .applied)
         #expect(try WatchMessageLegacyDefaults.prepare(defaults).legacyImport.recentMessageIDs == ["retired"])
-        #expect(await model.stageChatOfflineDataRemoval(gatewayID: owner))
-        #expect(model.commitChatOfflineDataRemoval(gatewayID: owner))
+        #expect(await controller.forgetGateway(stableID: owner))
     }
 
     @Test(arguments: ["before-stage", "before-commit", "replay-before-commit"])

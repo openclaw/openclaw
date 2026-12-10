@@ -2692,7 +2692,7 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let remaining = try await reopened.watchMessages.entries()
         #expect(remaining.compactMap(\.displayText) == [changed.text])
         #expect(!remaining.contains { $0.commandId == original.id })
-        let held = try #require(try await reopened.watchMessages.entries().first { $0.displayText == changed.text })
+        let held = try #require(remaining.first { $0.displayText == changed.text })
         #expect(try await reopened.watchMessages.discard(id: held.commandId, exactOwner: held.owner) == .applied)
         try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
         #expect(try await reopened.watchMessages.entries().compactMap(\.displayText).isEmpty)

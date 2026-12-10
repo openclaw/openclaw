@@ -178,21 +178,17 @@ extension OpenClawWatchMessageJournal {
             try db.execute(
                 sql: "INSERT OR IGNORE INTO grdb_migrations(identifier) VALUES (?)",
                 arguments: [Self.legacyImportIdentifier])
-            for gatewayID in try String.fetchAll(db, sql: """
-            SELECT DISTINCT gateway_id FROM watch_message_journal
-            WHERE kind = 'legacyRecovery' AND gateway_id IS NOT NULL
-            """) {
-                try db.execute(
-                    sql: """
-                    UPDATE watch_message_journal SET gateway_id = NULL, kind = ?
-                    WHERE kind = 'legacyRecovery' AND gateway_id = ?
-                    """,
-                    arguments: [OpenClawWatchMessageEntry.legacyRecoveryKind(gatewayID), gatewayID])
-            }
             return try Row.fetchAll(db, sql: """
             SELECT * FROM watch_message_journal
             WHERE kind = 'legacyRecovery' OR kind GLOB 'legacyRecovery:*' ORDER BY rowid
-            """).map(Self.decode)
+            """).map { row in
+                let entry = try Self.decode(row)
+                guard entry.kind == "legacyRecovery", let owner = entry.owner else { return entry }
+                try db.execute(
+                    sql: "UPDATE watch_message_journal SET gateway_id = NULL, kind = ? WHERE command_id = ?",
+                    arguments: [OpenClawWatchMessageEntry.legacyRecoveryKind(owner.gatewayStableID), entry.commandId])
+                return try Self.requireEntry(db, id: entry.commandId)
+            }
         }
     }
 
