@@ -447,7 +447,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     // Dirty keys retain failed background work for the next reader.
     void ensureMaterialized().catch(() => {});
   }
-  const { readSourceEntry, readChildLinks, readPreparedSpawnedBy } =
+  const { readSourceEntry, readChildLinks, linkedRows, readPreparedSpawnedBy } =
     rowRelations.createSessionRowRelationReads({
       env,
       inOwnerContext,
@@ -535,6 +535,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     lookup,
     prepareRegistryFacts,
     topology,
+    selectScope: (options) => scope.select(options),
     catalog,
     placementFacts,
     membership,
@@ -780,6 +781,58 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
+      pendingLinkedRows(queries) {
+        if (dirty.size === 0 && !membership.needsPreparation) {
+          return [];
+        }
+        const pendingChildren = new Map<records.Row, records.Row[]>();
+        for (const id of dirty) {
+          const row = rows.get(id);
+          const next = row?.sharingEntry;
+          if (
+            !row ||
+            !next ||
+            (next.parentSessionKey === row.storedEntry?.parentSessionKey &&
+              next.spawnedBy === row.storedEntry?.spawnedBy)
+          ) {
+            continue;
+          }
+          for (const ref of records.readSessionRowParents(
+            row,
+            next,
+            cfg,
+            metadata.current,
+            referenced,
+          )) {
+            const parent = referenced(ref);
+            if (parent) {
+              const children = pendingChildren.get(parent);
+              if (children) {
+                children.push(row);
+              } else {
+                pendingChildren.set(parent, [row]);
+              }
+            }
+          }
+        }
+        const pending: records.Lookup[] = [];
+        for (const row of linkedRows(queries, pendingChildren)) {
+          const {
+            agentId,
+            key,
+            storeTarget: { storePath },
+          } = row;
+          if (
+            row.unresolvedDatabaseFacts ||
+            row.entryAcquisitionPending ||
+            row.sharingEntry !== row.storedEntry ||
+            !membership.ready(storePath, key)
+          ) {
+            pending.push({ agentId, key, storePath });
+          }
+        }
+        return pending;
+      },
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
