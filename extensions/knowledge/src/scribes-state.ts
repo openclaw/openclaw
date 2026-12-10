@@ -524,10 +524,12 @@ export async function loadScribes(
       if (job?.payload?.message !== undefined && !scribe.unavailable) {
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
+        const saved = job.payload.toolsAllow;
         snapshot.runMessage =
           !tools ||
-          (Array.isArray(job.payload.toolsAllow) &&
-            String(job.payload.toolsAllow.toSorted()) === String(tools.toSorted()))
+          (Array.isArray(saved) &&
+            saved.length === tools.length &&
+            tools.every((tool) => saved.includes(tool)))
             ? check
             : check.state === "current"
               ? {
