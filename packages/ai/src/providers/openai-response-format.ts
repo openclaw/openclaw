@@ -4,10 +4,11 @@ import type { ResponseFormatTextConfig } from "openai/resources/responses/respon
 const JSON_SCHEMA_RESPONSE_FORMAT_NAME = "openclaw_response";
 const OLLAMA_CLOUD_ORIGIN = "https://ollama.com";
 
-export function lacksOpenAIJsonSchemaSupport(modelId: string | undefined): boolean {
-  if (typeof modelId !== "string") {
+export function lacksOpenAIJsonSchemaSupport(rawModelId: string | undefined): boolean {
+  if (typeof rawModelId !== "string") {
     return true;
   }
+  const modelId = rawModelId.startsWith("ft:") ? (rawModelId.split(":")[1] ?? "") : rawModelId;
   if (
     /^(?:gpt-3\.5|gpt-4(?:-|$)|o1-mini|o1-preview|chatgpt-|gpt-4o-(?:mini-)?(?:audio|realtime|search))/i.test(
       modelId,

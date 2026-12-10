@@ -762,6 +762,7 @@ describe("OpenAI completions sampling and response format", () => {
       "gpt-4o-2024-05-13",
       "gpt-4-turbo",
       "gpt-3.5-turbo",
+      "ft:gpt-3.5-turbo-0125:acme:assistant:abc123",
     ]) {
       expect(build(id)).not.toHaveProperty("response_format");
     }
@@ -773,6 +774,7 @@ describe("OpenAI completions sampling and response format", () => {
       "o1",
       "gpt-6.2-sol",
       "o5-mini",
+      "ft:gpt-4.1-2025-04-14:acme::abc123",
     ]) {
       expect(build(id).response_format).toMatchObject({ type: "json_schema" });
     }
