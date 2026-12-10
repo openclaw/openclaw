@@ -53,6 +53,7 @@ type StoredSettings = {
   linkPromptDismissed?: boolean;
 };
 type ChatAppActionError = { kind: "rejected"; message: string } | { kind: "unconfirmed" };
+type EnabledPreview = { key: string; enabled: boolean };
 
 /** Must match the Gateway's per-account key. */
 export function chatAppAccountKey(
@@ -97,6 +98,7 @@ export class ChatAppNotificationsState {
   private connectionId: string | null = null;
   private admin = false;
   private hasPersonalPreferences = true;
+  private enabledPreview: EnabledPreview | undefined;
   private generation = 0;
   constructor(
     readonly publish: () => void,
@@ -138,6 +140,7 @@ export class ChatAppNotificationsState {
     this.admin = hasOperatorAdminAccess(auth);
     this.accounts = [];
     this.settings = {};
+    this.enabledPreview = undefined;
     this.prompt = null;
     this.readError = null;
     this.hasPersonalPreferences = true;
@@ -153,11 +156,18 @@ export class ChatAppNotificationsState {
     this.generation++;
     this.client = null;
     this.available = false;
+    this.enabledPreview = undefined;
   }
 
   settingsFor(account: ChatAppAccount): ChatAppAccountSettings {
-    const accounts = this.settings.accounts;
     const key = chatAppAccountKey(account);
+    const stored = this.storedSettingsFor(key);
+    const preview = this.enabledPreview;
+    return preview?.key === key ? { ...stored, enabled: preview.enabled } : stored;
+  }
+
+  private storedSettingsFor(key: string): ChatAppAccountSettings {
+    const accounts = this.settings.accounts;
     return accounts && Object.hasOwn(accounts, key) ? (accounts[key] ?? {}) : {};
   }
 
@@ -231,6 +241,7 @@ export class ChatAppNotificationsState {
     work: (client: GatewayBrowserClient) => Promise<Result>,
     apply: (result: Result) => void | Promise<void>,
     confirmed: () => boolean,
+    enabledPreview?: EnabledPreview,
   ) {
     const client = this.client;
     const generation = this.generation;
@@ -238,6 +249,7 @@ export class ChatAppNotificationsState {
       return;
     }
     this.busy = true;
+    this.enabledPreview = enabledPreview;
     this.publish();
     try {
       const result = await work(client);
@@ -259,13 +271,14 @@ export class ChatAppNotificationsState {
       }
     } finally {
       if (generation === this.generation) {
+        this.enabledPreview = undefined;
         this.busy = false;
         this.publish();
       }
     }
   }
 
-  private save(next: StoredSettings, confirmed: () => boolean) {
+  private save(next: StoredSettings, confirmed: () => boolean, enabledPreview?: EnabledPreview) {
     return this.run(
       (client) =>
         client.request<UsersPrefsSetResult>(
@@ -287,24 +300,34 @@ export class ChatAppNotificationsState {
         }
       },
       confirmed,
+      enabledPreview,
     );
   }
 
   update(account: ChatAppAccount, patch: ChatAppAccountSettings) {
+    const key = chatAppAccountKey(account);
+    const enabled = patch.enabled;
+    if (
+      enabled !== undefined &&
+      !this.accounts.some((linked) => chatAppAccountKey(linked) === key)
+    ) {
+      return Promise.resolve();
+    }
     return this.save(
       {
         ...this.settings,
         accounts: {
           ...this.settings.accounts,
-          [chatAppAccountKey(account)]: { ...this.settingsFor(account), ...patch },
+          [key]: { ...this.storedSettingsFor(key), ...patch },
         },
       },
       () => {
-        const saved = this.settingsFor(account);
+        const saved = this.storedSettingsFor(key);
         return Object.entries(patch).every(
           ([field, value]) => stableStringify(Reflect.get(saved, field)) === stableStringify(value),
         );
       },
+      enabled === undefined ? undefined : { key, enabled },
     );
   }
 
