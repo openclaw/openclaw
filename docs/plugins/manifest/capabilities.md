@@ -288,10 +288,10 @@ Every plugin should set `activation.onStartup` intentionally. Set it to `true` o
 | `onConfigPaths`    | No       | `string[]`                                           | Root-relative config paths that should include this plugin in startup/load plans when the path is present and not explicitly disabled.                                                      |
 | `onCapabilities`   | No       | `Array<"provider" \| "channel" \| "tool" \| "hook">` | Broad capability hints used by control-plane activation planning. Prefer narrower fields when possible.                                                                                     |
 
-Set `activation.agentHarnessesUseProviderId` to `true` if each unloaded harness in
-`onAgentHarnesses` should retain its saved runtime only for the provider with the same ID. This lets OpenClaw
-discard an incompatible saved runtime before the plugin loads. Once registered,
-the harness’s `supports` method checks the selected route.
+With `activation.agentHarnessesUseProviderId: true`, an unloaded harness in
+`onAgentHarnesses` retains its saved runtime for the provider with the same ID.
+For a different provider, the route policy must explicitly list the runtime in
+`compatibleIds`. Once registered, the harness’s `supports` method checks the selected route.
 
 Activation planner consumers:
 

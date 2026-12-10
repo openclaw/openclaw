@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as providerRoutes from "../plugins/provider-model-routes.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -6,7 +7,7 @@ import {
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
-import { registerAgentHarness } from "./harness/registry.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "./harness/registry.js";
 import {
   resolveManualCompactionCliTarget,
   resolvePersistedSessionRuntimeId,
@@ -71,6 +72,40 @@ it.each([
     }),
   ).toBe(expected);
 });
+
+it.each([
+  [["acp-opencode"], "acp-opencode"],
+  [["openclaw"], undefined],
+  [undefined, undefined],
+] as const)(
+  "honors cross-provider compatible IDs %j for an unloaded ACP runtime",
+  (compatibleIds, expected) => {
+    const runtime = "acp-opencode";
+    expect(getRegisteredAgentHarness(runtime)).toBeUndefined();
+    const routes = vi.spyOn(providerRoutes, "resolveProviderModelRoutes");
+    onTestFinished(() => routes.mockRestore());
+    routes.mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-responses",
+          baseUrl: "https://other.example.test/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          // @ts-expect-error A provider can return a runtime policy without its compatibility list.
+          runtimePolicy: compatibleIds ? { compatibleIds } : {},
+        },
+      ],
+    });
+    expect(
+      resolveSessionRuntimeOverrideForProvider({
+        provider: "other",
+        entry: { agentRuntimeOverride: runtime },
+        cfg: { plugins: { entries: { acpx: { enabled: true } } } },
+      }),
+    ).toBe(expected);
+  },
+);
 
 describe("resolveManualCompactionCliTarget", () => {
   const compact = (

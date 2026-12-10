@@ -84,9 +84,15 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
       isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
   );
   if (owner) {
-    return owner.activation?.agentHarnessesUseProviderId && provider !== runtime
-      ? undefined
-      : runtime;
+    if (!owner.activation?.agentHarnessesUseProviderId || provider === runtime) {
+      return runtime;
+    }
+    const { modelProvider } = buildAgentHarnessSupportContext({
+      provider,
+      requestedRuntime: runtime,
+      config: params.cfg,
+    });
+    return modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime) ? runtime : undefined;
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }
