@@ -169,34 +169,6 @@ type UsageSessionVisibility = (
   target?: UsageSessionTarget,
 ) => boolean;
 
-/** Keys of the stored sessions the operator's boundary shows, by agent. */
-export async function listVisibleUsageSessionKeys(params: {
-  projection: SessionRowProjection;
-  agentId?: string;
-  visibilityFilter: UsageSessionVisibility;
-}): Promise<Map<string, string[]>> {
-  await params.projection.prepareSelection({ metadataOnly: true });
-  await params.projection.prepareMembership();
-  const selection = prepareSessionRowSelection(
-    params.projection,
-    params.agentId ? { agentId: params.agentId } : {},
-    { metadataPrepared: true },
-  );
-  const visible = new Map<string, string[]>();
-  for (const [key, entry] of selection.entries("all")) {
-    const target = selection.getTarget(key)!;
-    if (params.visibilityFilter(key, entry, target)) {
-      const keys = visible.get(target.agentId);
-      if (keys) {
-        keys.push(key);
-      } else {
-        visible.set(target.agentId, [key]);
-      }
-    }
-  }
-  return visible;
-}
-
 export async function selectUsageSessions(params: {
   config: OpenClawConfig;
   projection: SessionRowProjection;
