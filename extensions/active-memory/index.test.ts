@@ -793,6 +793,33 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("injects deep recall for a Chinese past-outcome question in escalate mode", async () => {
+    registerPluginConfig({ mode: "escalate" });
+    const outcome = "白色水平飾帶改成霧面。";
+    const currentUserMessage = "剛剛白色水平飾帶最後是怎麼處理的？";
+    mockSummary(outcome);
+
+    const result = await runPromptBuild({ prompt: currentUserMessage, currentUserMessage });
+
+    expect(result?.prependContext).toContain(outcome);
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "上次的配色留到明天最後決定用哪個？",
+    "請把「剛剛白色水平飾帶最後是怎麼處理的？」翻成英文。",
+  ])(
+    "skips deep recall for Chinese non-recall requests in escalate mode (%s)",
+    async (currentUserMessage) => {
+      registerPluginConfig({ mode: "escalate" });
+
+      const result = await runPromptBuild({ prompt: currentUserMessage, currentUserMessage });
+
+      expect(result?.prependContext).toContain("Active Memory intentionally skipped deep recall");
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not inject recall that completes after the turn authority closes", async () => {
     const { promise: recallGate, resolve: releaseRecall } = createDeferred<void>();
     mockSummary("- stale private memory", "stale private memory", recallGate);

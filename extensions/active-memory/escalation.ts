@@ -17,6 +17,13 @@ const RECALL_INTENT_PATTERNS = [
   /\bremind\s+(?:me|us)\s+(?:what|which|who|where|why|how)\b/iu,
 ];
 
+const CHINESE_PAST_OUTCOME_ENDINGS = [
+  "(?:最[後后])?是?(?:怎(?:[麼么][樣样]?|[樣样])|如何)[處处]理的",
+  "(?:最[後后]|[後后][來来]|[結结]果)是?(?:怎[麼么]?[樣样]|如何)了?",
+  "最[後后](?:[決决]定(?:了|用)?|[選选]了)(?:哪一?[個个種种]|什[麼么])",
+  "[結结]果是什[麼么]",
+].join("|");
+
 // Italian: completed discussions need a we/you auxiliary (plain "ho detto"
 // narrates the user's own day), an interrogative, or a sentence-initial
 // past-habit question (so "il computer che usavo" stays narration). "Ti
@@ -49,8 +56,13 @@ const ITALIAN_RECALL_INTENT_PATTERNS = {
 // shows that its future topic is itself the subject of retrospective recall.
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
   {
-    intent:
-      /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
+    intent: new RegExp(
+      [
+        String.raw`[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)`,
+        String.raw`^(?:[剛刚](?:[剛刚]|才)|稍早|先前|[之以]前|上[次回]|昨[天日]|[當当那][時时]|那次|前面)(?:(?![本這这]次)[^。.!！?？;；:：「」『』“”"'‘’]){0,30}?(?:${CHINESE_PAST_OUTCOME_ENDINGS})[呢啊]?\s*[?？]?$`,
+      ].join("|"),
+      "u",
+    ),
     future:
       /明(?:天|日|晚|年|早)|今(?:晚|夜|后|後)|[后後](?:天|日)|下(?:周|週|星期|(?:个|個)?月|次|回|礼拜|禮拜)|以(?:后|後)|之(?:后|後)|将来|將來|未来|未來|稍(?:后|後|晚)|待(?:会|會)|等(?:会|會|下)/u,
     retrospective:
