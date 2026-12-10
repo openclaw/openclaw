@@ -39,6 +39,7 @@ import {
   notifyProviderHttpResponse,
   sanitizeTransportPayloadText,
   stripSystemPromptCacheBoundary,
+  splitSystemPromptRelocatableBoundary,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import {
@@ -289,10 +290,22 @@ export function buildGoogleGenerativeAiParams(
     params.generationConfig = generationConfig;
   }
   if (!cachedContent && context.systemPrompt) {
+    const relocation = splitSystemPromptRelocatableBoundary(context.systemPrompt);
+    const runtime = relocation?.relocatable;
+    if (runtime) {
+      contents.unshift({
+        role: "user",
+        parts: [{ text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(runtime)) }],
+      });
+    }
     params.systemInstruction = {
       parts: [
         {
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
+          text: sanitizeTransportPayloadText(
+            stripSystemPromptCacheBoundary(
+              runtime ? relocation.remainingPrompt : context.systemPrompt,
+            ),
+          ),
         },
       ],
     };
