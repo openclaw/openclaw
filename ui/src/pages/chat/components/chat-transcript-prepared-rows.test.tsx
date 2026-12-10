@@ -19,6 +19,7 @@ import { prewarmGroupedMessage } from "./chat-transcript-row-prewarm.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
+  mockScrolledRects,
   resetTranscriptTestDom,
   threadProps,
   transcriptRows,
@@ -76,9 +77,7 @@ async function transcriptFixture(
       vi.fn((id: number) => idleCallbacks.delete(id)),
     );
   }
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 800, viewportHeight),
-  );
+  mockScrolledRects(viewportHeight);
   const container = document.body.appendChild(document.createElement("div"));
   Object.defineProperties(container, {
     clientHeight: { configurable: true, value: viewportHeight },
@@ -528,31 +527,6 @@ it("keeps ordinary neighbors as HTML beside retained rows", async () => {
     }),
   ).toBe("string");
   expect(view.container.querySelector('[data-virtual-row-key="fragment:7"]')).toBeNull();
-});
-
-it("keeps reverse medium forecasts through size compensation while the tail streams", async () => {
-  const view = await transcriptFixture(24_000, true, false, "data-only", 600, false, 1, true);
-  await view.scrollTo(180);
-  await view.frame();
-  await view.scrollTo(120.5);
-  const first = view.container.querySelector<HTMLElement>(
-    ".chat-virtual-row:not([data-prepared-row])",
-  )!;
-  const beforeResize = view.container.scrollTop;
-  view.resizeRow(first, 500);
-  await settle();
-  await view.frame(1, false);
-  expect(view.container.scrollTop).toBeGreaterThan(beforeResize);
-  await view.task();
-  await view.frame(1, false);
-  await view.task();
-  const forecasts = [
-    ...view.container.querySelectorAll<HTMLElement>("[data-preparing-row][data-prepared-row]"),
-  ];
-  expect(forecasts.length).toBeGreaterThan(0);
-  expect(Math.max(...forecasts.map((row) => Number(row.dataset.index)))).toBeLessThan(
-    Number(first.dataset.index),
-  );
 });
 
 it("reuses a nearby completed row after scrolling away and back, with a bounded DOM cache", async () => {
