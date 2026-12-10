@@ -42,7 +42,6 @@ type RegisteredTitle = {
   label: HTMLElement;
   display?: SessionTitleDisplay;
   lookup?: { scope: object; promise: Promise<void> };
-  /** Session whose title this registration currently displays. */
   titledKey?: string;
 };
 
@@ -190,7 +189,6 @@ export class SessionLinkTitler {
       if (resolved) {
         return resolved;
       }
-      // The link keeps displaying the title it resolved before its cache entry expired.
       const shown = this.shownTitles.get(target.sessionKey);
       if (shown?.scope === scope) {
         return shown.title;
@@ -199,8 +197,6 @@ export class SessionLinkTitler {
     if (!path) {
       return undefined;
     }
-    // An expired reference cache leaves the URL unresolved, but the reader still shows the
-    // title this URL resolved to, so search keeps matching it.
     const known = this.referenceSessions.get(this.sessionReference(path.target).cacheKey);
     const shown = known?.scope === scope ? this.shownTitles.get(known.sessionKey) : undefined;
     return shown?.scope === scope ? shown.title : undefined;
@@ -481,8 +477,6 @@ export class SessionLinkTitler {
         namespace: reference.namespace,
       };
       if (this.scope === scope) {
-        // Kept for the presentation lifetime, not the lookup cache lifetime: an evicted
-        // reference must not strand a title a loaded message is still displaying.
         this.referenceSessions.delete(reference.cacheKey);
         this.referenceSessions.set(reference.cacheKey, { scope, sessionKey: target.sessionKey });
       }
@@ -651,8 +645,6 @@ export class SessionLinkTitler {
     }
     this.titledAnchors.set(anchor, { scope: this.scope, key: target.sessionKey, title });
     entry.titledKey = target.sessionKey;
-    // Bounded by the presentation lifetime (cleared on scope retire), not by the lookup cache:
-    // a loaded message keeps its displayed title even after 100 other links resolve.
     this.shownTitles.delete(target.sessionKey);
     this.shownTitles.set(target.sessionKey, { scope: this.scope, title });
     // The producer retains this label across later rendering updates.
