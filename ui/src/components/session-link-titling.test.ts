@@ -397,6 +397,87 @@ describe("SessionLinkTitler", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps a displayed title searchable after the resolution cache expires", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(previewResponse({ title: "Quarterly capacity plan" }));
+    const { titler } = createTitler([], request);
+    const anchor = sessionAnchor();
+    await decorate(titler, anchor);
+    expect(anchor.textContent).toBe("Quarterly capacity plan");
+    expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    // Find compares what the reader sees, so the title stays searchable while it is displayed.
+    expect(anchor.textContent).toBe("Quarterly capacity plan");
+    expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
+  });
+
+  it("keeps a displayed title searchable after its anchor unregisters", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValue(previewResponse({ title: "Quarterly capacity plan" }));
+    const { titler } = createTitler([], request);
+    const anchor = sessionAnchor();
+    const unregister = titler.register(anchor, document.createElement("span"));
+    await titler.decorate(anchor);
+    expect(anchor.textContent).toBe("Quarterly capacity plan");
+
+    // Virtualized transcript rows drop their DOM while the message stays loaded.
+    unregister();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
+  });
+
+  it("keeps displayed titles beyond the lookup cache limit", async () => {
+    const request = vi.fn(async (method: string, params?: { sessionKey?: string }) =>
+      method === "sessions.resolve"
+        ? { ok: false }
+        : previewResponse({ sessionKey: params?.sessionKey, title: `Plan ${params?.sessionKey}` }),
+    );
+    const { titler } = createTitler([], request);
+    const keys: string[] = [];
+    for (let index = 0; index < 101; index += 1) {
+      const key = `agent:main:research-${index}`;
+      keys.push(key);
+      const anchor = sessionAnchor(key);
+      // Rows unmount as the thread scrolls, so only the displayed title carries the fact.
+      const unregister = titler.register(anchor, document.createElement("span"));
+      await titler.decorate(anchor);
+      unregister();
+    }
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    // The lookup cache holds 100 entries; loaded messages keep their displayed titles anyway.
+    expect(titler.readTitle(keys[0]!, "")).toBe(`Plan ${keys[0]}`);
+    expect(titler.readTitle(keys[100]!, "")).toBe(`Plan ${keys[100]}`);
+  });
+
+  it("keeps a URL-addressed title searchable after the reference cache expires", async () => {
+    const key = DASHBOARD_KEY;
+    const request = vi.fn(async (method: string) =>
+      method === "sessions.resolve"
+        ? { ok: true, key, agentId: "main" }
+        : previewResponse({ sessionKey: key, title: undefined, derivedTitle: "Derived plan" }),
+    );
+    const { host, titler } = createTitler([], request);
+    titler.context = sessionContext([], "https://chat.example");
+    const href = "/chat/main/d0effac9?view=details";
+    const link = renderMarkdown(titler, host, `[Plan](${href})`)();
+    await refresh(titler);
+    await refresh(titler);
+    expect(link.textContent).toBe("Derived plan");
+    expect(titler.readTitle("", href)).toBe("Derived plan");
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(link.textContent).toBe("Derived plan");
+    expect(titler.readTitle("", href)).toBe("Derived plan");
+  });
+
   it.each([false, true])("keeps unresolved URLs navigable (retired title: %s)", async (retired) => {
     const key = DASHBOARD_KEY;
     const request = vi.fn().mockResolvedValue({

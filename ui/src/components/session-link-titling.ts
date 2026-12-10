@@ -42,6 +42,8 @@ type RegisteredTitle = {
   label: HTMLElement;
   display?: SessionTitleDisplay;
   lookup?: { scope: object; promise: Promise<void> };
+  /** Session whose title this registration currently displays. */
+  titledKey?: string;
 };
 
 /** A session URL the loaded roster cannot identify; the Gateway resolves it on demand. */
@@ -69,6 +71,12 @@ export class SessionLinkTitler {
   private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
+  // Titles a reader still sees after the preview cache expired. Transcript search
+  // compares the displayed label, so it reads these before giving up on a link.
+  private readonly shownTitles = new Map<string, { scope: object; title: string }>();
+  // A URL whose reference cache entry expired still displays the title it resolved to, so
+  // remember which session each resolved reference pointed at.
+  private readonly referenceSessions = new Map<string, { scope: object; sessionKey: string }>();
   private refreshQueued = false;
   private readonly titledAnchors = new WeakMap<
     HTMLElement,
@@ -100,6 +108,8 @@ export class SessionLinkTitler {
   private retireTitles(): void {
     this.cache.clear();
     this.references.clear();
+    this.shownTitles.clear();
+    this.referenceSessions.clear();
     for (const resume of this.waiting.values()) {
       resume(false);
     }
@@ -148,6 +158,8 @@ export class SessionLinkTitler {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
         this.cancelQueuedLookup(entry);
+        // A virtualized row unmounts its DOM while the message stays loaded, so the displayed
+        // title stays searchable until the scope retires or the title itself clears.
       }
     };
   }
@@ -173,15 +185,40 @@ export class SessionLinkTitler {
   }
 
   readTitle(sessionKey: string, href: string): string | undefined {
-    this.currentScope();
+    const scope = this.currentScope();
     const parsed = !href && parseAgentSessionKey(sessionKey);
     const path = !parsed && this.sessionPath(href);
     const target = parsed
       ? { sessionKey, agentId: parsed.agentId, namespace: "chat" as const }
       : path && this.targetForPath(path);
-    return target && "sessionKey" in target
-      ? this.cachedOrSeededEntry(target)?.value?.title
-      : undefined;
+    if (target && "sessionKey" in target) {
+      const resolved = this.cachedOrSeededEntry(target)?.value?.title;
+      if (resolved) {
+        return resolved;
+      }
+      // The link keeps displaying the title it resolved before its cache entry expired.
+      const shown = this.shownTitles.get(target.sessionKey);
+      if (shown?.scope === scope) {
+        return shown.title;
+      }
+    }
+    if (!path) {
+      return undefined;
+    }
+    // An expired reference cache leaves the URL unresolved, but the reader still shows the
+    // title this URL resolved to, so search keeps matching it.
+    const known = this.referenceSessions.get(this.sessionReference(path.target).cacheKey);
+    const shown = known?.scope === scope ? this.shownTitles.get(known.sessionKey) : undefined;
+    return shown?.scope === scope ? shown.title : undefined;
+  }
+
+  private forgetShownTitle(sessionKey: string, owner?: RegisteredTitle): void {
+    for (const entry of this.registered.values()) {
+      if (entry !== owner && entry.titledKey === sessionKey) {
+        return;
+      }
+    }
+    this.shownTitles.delete(sessionKey);
   }
 
   private decorateEntry(
@@ -449,6 +486,12 @@ export class SessionLinkTitler {
         agentId: result.agentId,
         namespace: reference.namespace,
       };
+      if (this.scope === scope) {
+        // Kept for the presentation lifetime, not the lookup cache lifetime: an evicted
+        // reference must not strand a title a loaded message is still displaying.
+        this.referenceSessions.delete(reference.cacheKey);
+        this.referenceSessions.set(reference.cacheKey, { scope, sessionKey: target.sessionKey });
+      }
       const title = readNonBlankString(result.displayName);
       if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
         const value = { ...target, title };
@@ -606,11 +649,18 @@ export class SessionLinkTitler {
         anchor.classList.remove("markdown-session-link--titled");
         label.textContent = target.sessionKey;
         this.titledAnchors.delete(anchor);
+        entry.titledKey = undefined;
+        this.forgetShownTitle(target.sessionKey, entry);
         entry.display?.onTitle(undefined);
       }
       return;
     }
     this.titledAnchors.set(anchor, { scope: this.scope, key: target.sessionKey, title });
+    entry.titledKey = target.sessionKey;
+    // Bounded by the presentation lifetime (cleared on scope retire), not by the lookup cache:
+    // a loaded message keeps its displayed title even after 100 other links resolve.
+    this.shownTitles.delete(target.sessionKey);
+    this.shownTitles.set(target.sessionKey, { scope: this.scope, title });
     // The producer retains this label across later rendering updates.
     stampSessionTitleLabel(anchor, label, title);
     entry.display?.onTitle(title);
