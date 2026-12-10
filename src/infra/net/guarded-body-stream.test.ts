@@ -1,9 +1,11 @@
+import { createHook } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { promiseHooks } from "node:v8";
 import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { forceFullGc } from "../../test-utils/retention.js";
 import { makeStallingStream } from "../http-body.test-support.js";
+import { createMainThreadStallMonitor } from "../main-thread-stall.js";
 import { responseWithAbortSignal, wrapGuardedBodyStream } from "./guarded-body-stream.js";
 
 it("releases abandoned bodies before and after attaching their abort listener", async () => {
@@ -127,7 +129,7 @@ it("preserves clone metadata and lazy abort propagation", async () => {
 
 // Bun does not implement V8 promise hooks; the lifecycle tests above still run there.
 it.skipIf(Boolean(process.versions.bun))(
-  "forwards 1,000 chunks without per-chunk continuations or an extra async promise",
+  "attributes forwarding stalls without entering the async store or adding a continuation per chunk",
   async () => {
     const chunk = new Uint8Array([1, 2, 3]);
     let sent = 0;
@@ -163,9 +165,24 @@ it.skipIf(Boolean(process.versions.bun))(
       };
       return pending;
     };
+    let now = 0;
+    let storeEntries = 0;
+    const monitor = createMainThreadStallMonitor(() => now);
+    const asyncResources = createHook({
+      init(_id, type) {
+        if (type === "OpenClawAsyncStore") {
+          storeEntries++;
+        }
+      },
+    }).enable();
     const reader = wrapGuardedBodyStream({
       body,
-      refreshTimeout: () => refreshed++,
+      task: "http:provider:body",
+      refreshTimeout: () => {
+        if (++refreshed === 500) {
+          now += 300;
+        }
+      },
       cleanup: () => void released++,
     }).getReader();
     let promises = 0;
@@ -177,8 +194,14 @@ it.skipIf(Boolean(process.versions.bun))(
         identical &&= next.value === chunk;
         received++;
       }
+      expect.soft(storeEntries).toBeLessThanOrEqual(1);
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "http:provider:body", elapsedMs: 300, taskMs: 300 },
+      ]);
     } finally {
       stop();
+      asyncResources.disable();
+      monitor.stop();
       reader.releaseLock();
     }
     expect(received).toBe(1_000);

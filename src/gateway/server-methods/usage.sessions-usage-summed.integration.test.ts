@@ -806,6 +806,18 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
         }
         // Ada joined Bob's shared session.
         await addSessionMember(scopeOf("bob-shared"), { identityId: ada.id, addedBy: bob.id });
+        // A cron run that shares ada-1's session id, newer and owned by no viewer: each view
+        // resolves the session among the rows it may see.
+        const cronRun = "agent:main:cron:nightly:run:ada-1";
+        await upsertSessionEntryCore(
+          { agentId, sessionKey: cronRun, storePath },
+          {
+            sessionId: "ada-1",
+            updatedAt: now + 1_000,
+            visibility: "draft",
+            createdActor: { type: "agent", id: "main" },
+          },
+        );
         const refresh = () =>
           refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
         const request = { projection: "overview", range: "7d", mode: "specific" };
@@ -821,13 +833,9 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
               usageRoleConfig(getRuntimeConfig(), role),
             );
             const results = await Promise.all(worker.mock.results.map((item) => item.value));
-            // A reset family's earlier window has no instance owner, so instance views of
-            // this store take the per-session path; family views are summed in SQL.
-            if (params.groupBy === "family") {
-              expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
-                true,
-              );
-            }
+            expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
+              true,
+            );
             return result;
           } finally {
             worker.mockRestore();
@@ -879,7 +887,10 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
                     sessionId === "bob-shared" && boundary.profile === ada.id,
                   ),
               )
-              .map(([sessionId]) => key(sessionId))
+              .map(([sessionId]) =>
+                // Without a boundary the newer cron run owns the shared session.
+                sessionId === "ada-1" && !boundary.profile ? cronRun : key(sessionId),
+              )
               .toSorted();
             for (const groupBy of ["instance", "family"]) {
               const params = { ...request, groupBy };

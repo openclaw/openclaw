@@ -24,6 +24,10 @@ import {
 import { codexCatalogHomeId } from "./session-catalog-home-id.js";
 
 const LIST = "codex.cli.sessions.list";
+const authorizedContext = {
+  sendNodeEvent: async () => undefined,
+  prepareExecAuthorization: () => () => {},
+};
 
 type RunCommandBuffered =
   (typeof import("openclaw/plugin-sdk/process-runtime"))["runCommandBuffered"];
@@ -95,7 +99,14 @@ function nodeCommand(
   name = "codex.cli.session.resume",
   source: Parameters<typeof createCodexCliSessionNodeHostCommands>[0] = resolveCatalogSource,
 ) {
-  return createCodexCliSessionNodeHostCommands(source).find((entry) => entry.command === name)!;
+  const command = createCodexCliSessionNodeHostCommands(source).find(
+    (entry) => entry.command === name,
+  )!;
+  return {
+    ...command,
+    handle: (...[params, io, context]: Parameters<typeof command.handle>) =>
+      command.handle(params, io, { ...authorizedContext, ...context }),
+  };
 }
 
 async function writeHistory(records: Array<{ session_id: string; ts: number; text: string }>) {
@@ -325,6 +336,8 @@ it("keeps authorized resume execution available while native discovery is disabl
       cwd: tempDir,
       timeoutMs: 12_345,
     }),
+    undefined,
+    authorizedContext,
   );
 
   expect(JSON.parse(raw ?? "{}")).toEqual({
@@ -496,6 +509,7 @@ it("preserves the node-owned catalog home and rejects an unavailable source", as
     await expect(resumeNode(request)).resolves.toMatchObject({
       text: "final answer",
     });
+    expect(invoke.mock.calls[0]?.[0].sessionKey).toBe(request.sessionKey);
     expect(await fs.readFile(path.join(source.codexHome, "resumed"), "utf8")).toBe("yes");
     await expect(fs.stat(path.join(tempDir, "resumed"))).rejects.toMatchObject({
       code: "ENOENT",

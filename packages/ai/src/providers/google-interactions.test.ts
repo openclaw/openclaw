@@ -169,6 +169,58 @@ describe("google-interactions provider", () => {
   });
 
   it.each([
+    { status: 503, message: "Unavailable", perUserQuota: true, code: "google_plan_unavailable" },
+    {
+      status: 504,
+      message: "Deadline exceeded",
+      perUserQuota: true,
+      code: "google_plan_unavailable",
+    },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: true,
+      code: "google_plan_permission_propagating",
+    },
+    ...[
+      "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+      "Request had insufficient authentication scopes.",
+      "SERVICE_DISABLED",
+      "OAuth client is not authorized",
+    ].map((detail) => ({
+      status: 403,
+      message: `${detail}. Propagation of the new permission may take a few minutes.`,
+      perUserQuota: true,
+      code: "403",
+    })),
+    { status: 403, message: "Permission denied", perUserQuota: true, code: "403" },
+    { status: 403, message: "Permission may take a few minutes", perUserQuota: true, code: "403" },
+    { status: 401, message: "UNAUTHENTICATED", perUserQuota: true, code: "401" },
+    { status: 503, message: "Unavailable", perUserQuota: false, code: "503" },
+    { status: 504, message: "Deadline exceeded", perUserQuota: false, code: "504" },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: false,
+      code: "403",
+    },
+  ])(
+    "attributes opening failures without local replay: %j",
+    async ({ status, message, perUserQuota, code }) => {
+      const fetchMock = vi.fn(async () => Response.json({ error: { message } }, { status }));
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(message);
+      expect(result.errorCode).toBe(code);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
     {
       details: [
         {
@@ -961,6 +1013,27 @@ describe("google-interactions provider", () => {
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toContain("deadline expired");
     expect(result.errorCode).toBe("gateway_timeout");
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
+    { status: 403, message: "Propagation of the new permission may take a few minutes." },
+  ])("does not stamp plan policy after streaming starts: $status", async ({ status, message }) => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse(
+        `data: ${JSON.stringify({ event_type: "error", error: { code: status, message } })}\n\n`,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain(message);
+    expect(result.errorCode).not.toEqual(expect.stringMatching(/^google_plan_/));
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   // Google documents completed, requires_action and incomplete; anything else is not a finished turn.

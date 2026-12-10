@@ -15,6 +15,7 @@ import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
 import { resolveFastModeForElapsed, resolveFastModeState } from "../../agents/fast-mode.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { registerProviderStreamForModel } from "../../agents/provider-stream.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import {
   hasObservedModelUsage,
@@ -206,6 +207,7 @@ export const executePreparedWorkerInference = async (
       model: approved.model,
       agentId: target.agentId,
       sessionEntry: target.sessionEntry,
+      sessionModel: resolveSessionSpeedModelRef(config, target.sessionEntry, target.agentId),
     });
     const fastModeSetting = promptCacheContext.fastMode ?? fastMode.requestMode;
     const fastModeStartedAtMs =
@@ -366,9 +368,13 @@ export const executePreparedWorkerInference = async (
           : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
-          ...promptCacheContext,
           api: model.api,
-          sessionId: request.sessionId,
+          agentId: target.agentId,
+          provider: approved.provider,
+          modelId: approved.model,
+          baseUrl: model.baseUrl,
+          authProfileId: prepared.auth.profileId,
+          promptCacheKey: promptCacheContext.promptCacheKey,
         }),
       });
       for await (const event of events) {
