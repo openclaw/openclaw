@@ -152,7 +152,7 @@ function transformAssistant<TApi extends Api>(
   let hasFollowingText = false;
   for (let i = content.length - 1; i >= 0; i--) {
     const block = content[i];
-    if (block.type !== "text") {
+    if (block?.type !== "text") {
       hasFollowingText = false;
     } else if (!hasFollowingText) {
       const text = block.text.trimEnd();
