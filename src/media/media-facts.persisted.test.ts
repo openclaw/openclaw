@@ -6,6 +6,7 @@ import {
   normalizeMediaFacts,
   PERSISTED_LEGACY_MEDIA_KEYS,
   readPersistedMediaFacts,
+  resolveMediaFactKind,
 } from "./media-facts.js";
 
 const canonicalFact = { path: "/media/canonical.png", contentType: "image/png" };
@@ -349,6 +350,16 @@ describe("canonical image media facts", () => {
     },
   ])("classifies $name at the shared image-fact owner", ({ fact, expected }) => {
     expect(isImageMediaFact(fact)).toBe(expected);
+  });
+
+  it.each([
+    {
+      name: "a placeholder MIME from the channel",
+      fact: { path: "/tmp/voice-note.caf", contentType: "unknown", kind: "unknown" as const },
+      expected: "audio",
+    },
+  ])("classifies $name from the filename instead of the placeholder", ({ fact, expected }) => {
+    expect(resolveMediaFactKind(fact)).toBe(expected);
   });
 
   it("classifies video from separate filename metadata when its source is opaque", () => {
