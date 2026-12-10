@@ -19,7 +19,10 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-capability.js";
+import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
+import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -31,6 +34,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
+import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -344,4 +348,228 @@ it("selects only granted operations, including the overlapping oldest-first sinc
   const undo = { ...(await pair()), undo: true };
   await expect(call("merge", undo)).rejects.toThrow(/No permitted/);
   await expect(call("unmerge", undo)).resolves.toHaveProperty("id");
+});
+
+it("persists observed listing activity through the plugin-harness tool surface", async () => {
+  const f = await register();
+  const scribeKey = "agent:main:scribe";
+  const sourceKey = "agent:main:readable";
+  const messages = [
+    { role: "user", timestamp: 1001, content: "Earlier context." },
+    { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
+  ];
+  let listedAt = 1046;
+  const gateway = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockImplementation(async ({ method, params }) => {
+      if (method === "sessions.list") {
+        return {
+          sessions: [{ key: sourceKey, sessionId: "src-1", updatedAt: listedAt }],
+          hasMore: false,
+        };
+      }
+      if (method === "sessions.resolve") {
+        return { key: sourceKey, agentId: "main" };
+      }
+      if (method === "chat.history") {
+        const { offset = 0, limit = messages.length } = (params ?? {}) as {
+          offset?: number;
+          limit?: number;
+        };
+        const start = Math.max(0, messages.length - offset - limit);
+        return {
+          messages: messages.slice(start, messages.length - offset),
+          offset,
+          nextOffset: messages.length - start,
+          hasMore: start > 0,
+          totalMessages: messages.length,
+        };
+      }
+      throw new Error(`Unexpected gateway call: ${method}`);
+    });
+  onTestFinished(() => gateway.mockRestore());
+  const pluginResolve = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockImplementation(async ({ options }) => {
+      f.context.toolBindings = options?.toolBindings;
+      return f.registeredTools();
+    });
+  onTestFinished(() => pluginResolve.mockRestore());
+  const { admittedAttempt, closeAdmissions } = admissionFixture();
+  onTestFinished(closeAdmissions);
+  const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(clearRuntimeConfigSnapshot);
+
+  const openSurface = async (runId: string, extraBindings?: Record<string, unknown>) => {
+    const { attempt } = await admittedAttempt(runId, {
+      config,
+      sessionKey: scribeKey,
+      workspaceDir: f.f.stateRoot,
+      cwd: f.f.stateRoot,
+      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      toolBindings: { knowledge_scribe: "conversations" },
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    onTestFinished(host.close);
+    const tools = await host.capabilities.createToolSurfaceAsync!({
+      config,
+      agentId: "main",
+      sessionKey: attempt.sessionKey,
+      workspaceDir: f.f.stateRoot,
+      cwd: f.f.stateRoot,
+      toolConstructionPlan: {
+        includeBaseCodingTools: false,
+        includeShellTools: false,
+        includeChannelTools: false,
+        includeOpenClawTools: true,
+        includePluginTools: true,
+      },
+      toolBindings: { knowledge_scribe: "conversations", ...extraBindings },
+    });
+    return (name: string) =>
+      expectDefined(
+        tools.find((candidate) => candidate.name === name),
+        name,
+      );
+  };
+
+  const finishInput = {
+    sessionKey: sourceKey,
+    through: 1003,
+    lessons: [
+      {
+        excerpt: "We chose glass for underwater legibility.",
+        text: "The team chose glass for underwater legibility.",
+        kind: "decision",
+      },
+    ],
+  };
+
+  const first = await openSurface("codex-scribe-1");
+  expect((await first("sessions_list").execute("list-1", {})).details).toMatchObject({
+    sessions: [expect.objectContaining({ key: sourceKey, updatedAt: listedAt })],
+    hasMore: false,
+  });
+  expect(
+    (
+      await first("knowledge_plan_conversations").execute("plan-1", {
+        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
+      })
+    ).details,
+  ).toEqual({ pending: [sourceKey], covered: [] });
+
+  for (const [args, expected] of [
+    [
+      { sessionKey: sourceKey, offset: 1, limit: 1, conversationOnly: true },
+      { offset: 1, hasMore: false },
+    ],
+    [
+      { sessionKey: sourceKey, limit: 1, conversationOnly: true },
+      { offset: 0, nextOffset: 1, hasMore: true },
+    ],
+    [
+      { sessionKey: sourceKey, offset: 0, maxChars: 10, conversationOnly: true },
+      { offset: 0, contentTruncated: true },
+    ],
+    [
+      { sessionKey: sourceKey, offset: 0, limit: 1, conversationOnly: true },
+      { offset: 0, nextOffset: 1, hasMore: true },
+    ],
+  ] as const) {
+    expect(
+      (await first("sessions_history").execute("hist-incomplete", args)).details,
+    ).toMatchObject(expected);
+    await expect(
+      first("knowledge_finish_conversation").execute("finish-incomplete", finishInput),
+    ).rejects.toThrow("No complete read");
+  }
+
+  expect(
+    (
+      await first("sessions_history").execute("hist-page-1", {
+        sessionKey: sourceKey,
+        offset: 1,
+        limit: 1,
+        conversationOnly: true,
+      })
+    ).details,
+  ).toMatchObject({ offset: 1, hasMore: false, contentTruncated: false });
+  const published = await first("knowledge_finish_conversation").execute(
+    "finish-complete",
+    finishInput,
+  );
+  expect(published.details).toMatchObject({ state: "published", through: 1003 });
+  const { requestId, items } = published.details as {
+    requestId: string;
+    items: Array<{ key: string; id: string }>;
+  };
+  const checkpointId = expectDefined(
+    items.find((item) => item.key === "checkpoint")?.id,
+    "checkpoint item",
+  );
+  expect((await f.detail(checkpointId)).body).toContain(`\t${listedAt}\t${requestId}`);
+
+  const unchanged = await openSurface("codex-scribe-2");
+  await unchanged("sessions_list").execute("list-same", {});
+  expect(
+    (
+      await unchanged("knowledge_plan_conversations").execute("plan-same", {
+        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
+      })
+    ).details,
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey: sourceKey, updatedAt: listedAt, through: 1003, requestId }],
+  });
+
+  listedAt += 1;
+  const advanced = await openSurface("codex-scribe-3", {
+    knowledge_finish_conversation: () => 999_999,
+  });
+  await advanced("sessions_list").execute("list-newer", {});
+  expect(
+    (
+      await advanced("knowledge_plan_conversations").execute("plan-newer", {
+        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
+      })
+    ).details,
+  ).toEqual({
+    pending: [sourceKey],
+    covered: [],
+    previousCursors: [{ sessionKey: sourceKey, through: 1003 }],
+  });
+  await expect(
+    advanced("knowledge_finish_conversation").execute("finish-forged-binding", {
+      ...finishInput,
+      lessons: [],
+    }),
+  ).rejects.toThrow("No complete read");
+
+  const incremental = await advanced("sessions_history").execute("hist-incremental", {
+    sessionKey: sourceKey,
+    offset: 0,
+    limit: 1,
+    conversationOnly: true,
+  });
+  expect(incremental.details).toMatchObject({ offset: 0, hasMore: false });
+  const refreshed = await advanced("knowledge_finish_conversation").execute("finish-refresh", {
+    ...finishInput,
+    lessons: [],
+  });
+  expect(refreshed.details).toMatchObject({
+    state: "published",
+    requestId,
+    alreadyPublished: true,
+  });
+  expect(
+    (
+      await advanced("knowledge_plan_conversations").execute("plan-refreshed", {
+        sources: [{ sessionKey: sourceKey, updatedAt: listedAt }],
+      })
+    ).details,
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey: sourceKey, updatedAt: listedAt, through: 1003, requestId }],
+  });
 });
