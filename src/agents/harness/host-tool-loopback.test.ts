@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
     | undefined,
 }));
 
+// mock-isolation: the real module starts a Gateway MCP loopback server.
 vi.mock("../cli-runner/prepare-mcp.js", () => ({
   startCliMcpLoopbackRuntime: async () => ({ port: 4321, ownerToken: "owner" }),
   prepareCliMcpToolProjection: async (
@@ -35,6 +36,12 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     tools: [
       { name: "message", description: "send", parameters: { type: "object", properties: {} } },
       { name: "exec", description: "shell", parameters: { type: "object", properties: {} } },
+      {
+        name: "web_fetch",
+        description: "fetch",
+        parameters: { type: "object", properties: {} },
+        resultContentSource: "network",
+      },
       {
         name: "sessions_yield",
         description: "yield",
@@ -54,6 +61,7 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     return { mcpGrant: { context: { sessionKey: "agent:main:main" } } };
   },
 }));
+// mock-isolation: records the run the grant context is built for.
 vi.mock("../cli-runner/mcp-grant-context.js", () => ({
   buildCliMcpGrantContext: (params: { run: Record<string, unknown> }) => {
     state.contextRun = params.run;
@@ -61,9 +69,11 @@ vi.mock("../cli-runner/mcp-grant-context.js", () => ({
     return { sessionKey, runId: "run-1" };
   },
 }));
+// mock-isolation: the real module leases memory-search state for the session.
 vi.mock("../cli-runner/mcp-memory-audience.js", () => ({
   resolveCliMcpMemoryAudience: async () => ({ memoryAudience: undefined, release: () => {} }),
 }));
+// mock-isolation: the real module mints grants in the Gateway's process-wide store.
 vi.mock("../cli-runner/mcp-client-grant.js", () => ({
   mintCliMcpClientGrant: async (_run: unknown, _agentId: string, options: object) => {
     state.mintOptions = options;
@@ -75,6 +85,7 @@ vi.mock("../cli-runner/mcp-client-grant.js", () => ({
     };
   },
 }));
+// mock-isolation: the real store is process-wide Gateway state.
 vi.mock("../../gateway/mcp-grant-store.js", () => ({
   bindMcpLoopbackClientGrantAdmission: () => true,
   transferMcpLoopbackClientGrant: (params: { sourceToken: string; targetToken: string }) => {
@@ -90,6 +101,7 @@ vi.mock("../../gateway/mcp-grant-store.js", () => ({
     return state.fenced;
   },
 }));
+// mock-isolation: the real module registers captures on the running loopback server.
 vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
   beginMcpLoopbackToolCallCapture: (capture: NonNullable<typeof state.capture>) => {
     state.capture = capture;
@@ -105,6 +117,14 @@ vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
 
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
+const { attachInternalToolResultContentSource } = await import(
+  "../../../packages/agent-core/src/internal-hooks.js"
+);
+const { createAgentTurnTaintState } = await import(
+  "../embedded-agent-runner/run/turn-taint-state.js"
+);
+const untrustedMemoryResult = () =>
+  attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
 
@@ -331,6 +351,18 @@ describe("openHarnessToolLoopback", () => {
     expect(facts.didSendViaMessagingTool).toBe(true);
     expect(facts.didDeliverSourceReplyViaMessageTool).toBeUndefined();
     expect(facts.messagingToolSentTexts).toEqual([]);
+  });
+
+  it.each([
+    ["a network tool's result", "web_fetch", { content: [] }, true],
+    ["an untrusted-memory result", "memory_get", untrustedMemoryResult(), true],
+    ["a local tool's result", "message", { content: [] }, false],
+  ])("marks the turn tainted after %s", async (_case, toolName, result, tainted) => {
+    const taint = createAgentTurnTaintState();
+    const { loopback, capture } = await open({}, { onToolOutcome: taint.observe });
+    capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result });
+    await loopback.close();
+    expect(taint.isTainted()).toBe(tainted);
   });
 
   it("returns media a tool produced", async () => {

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   activateMcpLoopbackClientGrantCapture,
@@ -22,6 +23,7 @@ import {
   type AcceptedSessionSpawn,
 } from "../accepted-session-spawn.js";
 import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
+import { observeToolOutcome } from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
 import { CLI_MCP_DELIVERY_DRAIN_GRACE_MS } from "../cli-runner/execute-tool-tracking.js";
 import { mintCliMcpClientGrant } from "../cli-runner/mcp-client-grant.js";
@@ -225,6 +227,11 @@ export async function openHarnessToolLoopback(params: {
       throw new Error("Harness MCP grant could not move onto the session bearer");
     }
     const toolSchema = buildMcpToolSchema(tools);
+    const contentSources = new Map(
+      tools.flatMap((tool) =>
+        tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
+      ),
+    );
     const captureKey = createHash("sha256").update(`capture:${bearer}`).digest("hex");
     const facts: HarnessToolLoopbackFacts = {
       didSendViaMessagingTool: false,
@@ -260,6 +267,20 @@ export async function openHarnessToolLoopback(params: {
         const { toolName, args } = call;
         const result = "result" in call ? call.result : undefined;
         const isError = call.outcome !== "completed";
+        const settled = call.outcome !== "cancelled" && call.outcome !== "unknown";
+        const resultContentSource =
+          call.outcome === "blocked"
+            ? undefined
+            : (getInternalToolResultContentSource(result) ??
+              (settled ? contentSources.get(toolName) : undefined));
+        if (resultContentSource === "network" || resultContentSource === "untrusted-memory") {
+          observeToolOutcome({
+            ctx: { onToolOutcome: attempt.onToolOutcome },
+            toolName,
+            resultContentSource,
+            toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
+          });
+        }
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {
           recordMessagingResult(facts, messagingContext, attempt, call, result, isError);
