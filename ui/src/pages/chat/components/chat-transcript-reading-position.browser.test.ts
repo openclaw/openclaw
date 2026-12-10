@@ -136,3 +136,67 @@ it("keeps the reader when history lands above it during an overscroll bounce tha
   position.onScroll();
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
+
+it("keeps a reader scroll that lands between a correction and the next reconcile", async () => {
+  const { viewport, rows, position } = readingPosition(200);
+  rows[0]!.style.height = "160.375px";
+  position.reconcile();
+  const reader = rows[3]!;
+  viewport.scrollTop -= 24;
+  const scrolled = viewport.scrollTop;
+  const top = reader.getBoundingClientRect().top;
+  position.reconcile();
+  await new Promise(requestAnimationFrame);
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(scrolled);
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it.each([
+  ["touch", 40],
+  ["Home", 0],
+] as const)("settles a correction held at the start after %s", (input, settled) => {
+  const { viewport, rows, position } = readingPosition(200);
+  const column = rows[0]!.parentElement!;
+  const state = position["host"].offsetState;
+  state.touching = input === "touch";
+  state.nativeInputActive = input === "Home";
+  state.inputTargetsStart = input === "Home";
+  rows[0]!.style.height = "160px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+  expect(column.style.marginTop).toBe("-40px");
+  viewport.scrollTop = 0;
+  position.onScroll();
+  state.touching = state.nativeInputActive = false;
+  position.settle();
+  expect(viewport.scrollTop).toBe(settled);
+  expect(column.style.marginTop).toBe("");
+});
+
+it("folds a held shrink as soon as the reader scrolls into the start", () => {
+  const { viewport, rows, position } = readingPosition(200);
+  const column = rows[0]!.parentElement!;
+  position["host"].offsetState.nativeInputActive = true;
+  rows[0]!.style.height = "40px";
+  position.reconcile();
+  expect(column.style.marginTop).toBe("80px");
+  viewport.scrollTop = 40;
+  position.onScroll();
+  expect(viewport.scrollTop).toBe(0);
+  expect(column.style.marginTop).toBe("");
+});
+
+it("grows the scroll range before compensating growth above a reader at the end", () => {
+  const { viewport, rows, position } = readingPosition(0);
+  const content = rows[0]!.parentElement!.parentElement!;
+  content.style.cssText = "height:1200px;contain:size layout";
+  viewport.scrollTop = 800;
+  position.capture();
+  const reader = rows[8]!;
+  const top = reader.getBoundingClientRect().top;
+  rows[0]!.style.height = "160px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(840);
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
