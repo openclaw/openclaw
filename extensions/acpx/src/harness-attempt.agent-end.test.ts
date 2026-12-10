@@ -537,7 +537,7 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
-  it("does not grant a standing permission without an approval under Full access", async () => {
+  it("allows a request that offers only a standing grant under Full access", async () => {
     const { decision, requestApproval } = await answerPermission(
       { permissionMode: "full" },
       {
@@ -551,8 +551,8 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         },
       },
     );
-    expect(requestApproval).toHaveBeenCalledTimes(1);
-    expect(decision).toEqual({ outcome: "reject_once" });
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(decision).toEqual({ outcome: "allow_once" });
   });
 
   it.each([

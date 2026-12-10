@@ -31,8 +31,8 @@ only those senders, and pairing-store approvals do not widen `open` access.
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot only sends the pairing message when a new request is created (roughly once per hour per sender).
-- Pending DM pairing requests are capped at **3 per channel account**; additional requests are ignored until one expires or is approved.
+- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
+- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, the standard pairing reply asks new senders to try again later, without a code. OpenClaw logs a warning with the `queue-full` reason. Requests can resume after one expires, is approved, or is dismissed.
 
 ### Approve from the Control UI
 
