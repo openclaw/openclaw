@@ -31,6 +31,25 @@ async function handleChatSendWithOptions(
   );
 }
 
+export function preparePluginRuntimeChatSend(options: GatewayRequestHandlerOptions): {
+  handler: GatewayRequestHandlerOptions;
+  trustedSystemInput: boolean;
+} {
+  const sourceTool = options.client?.internal?.pluginRuntimeInputSourceTool;
+  return sourceTool
+    ? {
+        handler: {
+          ...options,
+          params: {
+            ...options.params,
+            systemInputProvenance: { kind: "external_user", sourceTool },
+          },
+        },
+        trustedSystemInput: true,
+      }
+    : { handler: options, trustedSystemInput: false };
+}
+
 /** Only sessions.steerActive supplies this source-authenticated operation. */
 export async function handleActiveSteerChat(
   options: GatewayRequestHandlerOptions,
@@ -44,7 +63,13 @@ export async function handleChatSend(
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
 ): Promise<void> {
-  await handleChatSendWithOptions(options, onAdmissionOwned, externalAuthorityAdmission);
+  const prepared = preparePluginRuntimeChatSend(options);
+  await handleChatSendWithOptions(
+    prepared.handler,
+    onAdmissionOwned,
+    externalAuthorityAdmission,
+    prepared.trustedSystemInput ? { trustedSystemInput: true } : undefined,
+  );
 }
 
 /** The ordinary chat owner retains the exact human-reviewed continuation through settlement. */

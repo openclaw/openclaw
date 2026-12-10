@@ -90,6 +90,8 @@ export type GatewayClient = Pick<
     /** Host-bound owner for one plugin approval request, without reviewer authority. */
     pluginApprovalRequestOwnerId?: string;
     pluginRuntimeOwnerId?: string;
+    /** Host-composed input source for one principal-bound plugin operation. */
+    pluginRuntimeInputSourceTool?: string;
     /** Host-attested session provenance for a trusted official plugin node invocation. */
     nodeInvokeApprovalSessionKey?: string;
     /** Plugin-owned in-process invoke hooks; never accepted from Gateway wire params. */

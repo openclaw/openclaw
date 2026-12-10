@@ -389,7 +389,7 @@ export function createGatewayControlUiIngressFactory(params: {
     const requestPrincipal = async <T>(
       method: string,
       requestParams: Record<string, unknown>,
-      requestOptions?: { signal?: AbortSignal },
+      requestOptions?: { signal?: AbortSignal; sourceOperation?: string },
       ingressContext?: RemoteControlUiIngressContext,
     ): Promise<T> => {
       host.admissionSignal.throwIfAborted();
@@ -412,6 +412,13 @@ export function createGatewayControlUiIngressFactory(params: {
       };
       const hasCurrentClientAuthority = () => assertionSucceeds(assertRequestCurrent);
       assertRequestCurrent();
+      const sourceOperation = requestOptions?.sourceOperation?.trim();
+      if (sourceOperation && !/^[a-z][a-z0-9._-]{0,63}$/u.test(sourceOperation)) {
+        throw new GatewayControlUiIngressError(
+          "invalid-options",
+          "Plugin source operation must be a lowercase operation id.",
+        );
+      }
       const internal: NonNullable<GatewayClient["internal"]> = {
         authenticatedOperator: true,
         remoteIngressPrincipal: principalSnapshot,
@@ -420,6 +427,9 @@ export function createGatewayControlUiIngressFactory(params: {
         operatorAccessAuthority: principalSnapshot.operatorAccessAuthority,
         openclawIdPrincipal: principalSnapshot.openclawIdPrincipal,
         pluginRuntimeOwnerId: pluginId,
+        ...(sourceOperation
+          ? { pluginRuntimeInputSourceTool: `plugin:${pluginId}:${sourceOperation}` }
+          : {}),
       };
       const client: GatewayClient = {
         connectionSignal: requestSignal,

@@ -51,8 +51,22 @@ export function prepareSessionCreateOpening(params: {
   const agentOpening = caller && (params.agentCreated || spawn);
   const principal =
     params.sourceAccepted || agentOpening ? captureAgentTurnPrincipal(client) : client;
+  const pluginInputSourceTool = client?.internal?.pluginRuntimeInputSourceTool;
   if (!agentOpening || !principal) {
-    return { client: principal };
+    return {
+      client: principal,
+      ...(principal && pluginInputSourceTool
+        ? {
+            internalInput: {
+              systemInputProvenance: {
+                kind: "external_user" as const,
+                sourceTool: pluginInputSourceTool,
+              },
+              suppressCommandInterpretation: false,
+            },
+          }
+        : {}),
+    };
   }
   params.assertCurrent();
   caller.assertCurrent?.();

@@ -15,6 +15,10 @@ const newer = {
   lastActivityAt: 1_000,
 };
 const deadline = { signal: expect.any(AbortSignal) };
+const attributedDeadline = {
+  signal: expect.any(AbortSignal),
+  sourceOperation: "message.send",
+};
 const accepted = (runId: string) => ({
   key: newer.key,
   sessionId: newer.sessionId,
@@ -218,7 +222,7 @@ describe("MCP relay data operations", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.create",
       { agentId: "main", message: "new question" },
-      deadline,
+      attributedDeadline,
     );
 
     const configured = await fixture("research");
@@ -248,7 +252,7 @@ describe("MCP relay data operations", () => {
           message: "continue",
           idempotencyKey: expect.any(String),
         },
-        deadline,
+        attributedDeadline,
       ],
       ["agent.wait", { runId: "accepted-run", timeoutMs: 50_000 }, undefined],
     ]);
