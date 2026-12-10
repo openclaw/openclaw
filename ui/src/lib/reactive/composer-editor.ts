@@ -1,3 +1,4 @@
+import type { MentionAgentSource } from "../../pages/chat/components/chat-composer-mention-menu-state.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
 import { registerComposerActivation } from "../composer-input.ts";
@@ -11,6 +12,7 @@ import { listen } from "./listener.ts";
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
+  getAgentSource?: () => MentionAgentSource | undefined,
 ) {
   const application = useOptionalApplication();
   return elementRef<HTMLTextAreaElement>((node) => {
@@ -39,6 +41,36 @@ export function createReferenceComposerBinding(
         requestActivation();
       },
     );
+    let agentProbe: typeof import("../chat/agent-references.ts") | undefined;
+    const agentsLoader = createIdleImport(
+      () => import("../chat/agent-references.ts"),
+      (module) => {
+        agentProbe = module;
+        requestActivation();
+      },
+    );
+    // Agent tokens are plain text until the roster says one is real, so loading the parser
+    // waits for an `@` in a draft that could use it.
+    function mayHaveAgentChips() {
+      const source = getAgentSource?.();
+      if (!source || !node.value.includes("@")) {
+        return false;
+      }
+      if (!agentProbe) {
+        void agentsLoader.load().catch(() => undefined);
+        return false;
+      }
+      return agentProbe
+        .readAgentReferences(node.value, source.agents, {
+          selfAgentId: source.selfAgentId,
+          pluginIds: source.pluginIds,
+        })
+        .some(
+          ({ start, end }) =>
+            editingSkillValue !== node.value ||
+            !(start < node.selectionStart && node.selectionStart <= end),
+        );
+    }
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     // Both admissions and recipient transfers share the one deferred handoff.
     async function activate(forTransfer = false) {
@@ -54,12 +86,14 @@ export function createReferenceComposerBinding(
             forTransfer,
             editingSkillValue,
             previousInput,
+            getAgentSource,
           );
           if (editor) {
             entryHistory = previousInput = undefined;
             editingSkillValue = undefined;
             native.abort();
             skillsLoader.dispose();
+            agentsLoader.dispose();
             skillProbe?.dispose();
             skillProbe = undefined;
           }
@@ -115,7 +149,8 @@ export function createReferenceComposerBinding(
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
-          skillProbe?.hasReferences(editingSkillValue)
+          skillProbe?.hasReferences(editingSkillValue) ||
+          mayHaveAgentChips()
         ) {
           void activate();
         } else if (!skillProbe && node.value.includes("$")) {

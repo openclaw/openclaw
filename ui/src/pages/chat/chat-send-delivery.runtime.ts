@@ -1,6 +1,7 @@
 import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { readAgentMentionSpans } from "../../lib/chat/agent-references.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
@@ -25,6 +26,7 @@ import {
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
+import { freezeQueuedAgentMentions } from "./chat-send-agent-mentions.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, sendQueuedChatMessage } from "./chat-send-delivery.ts";
@@ -126,6 +128,7 @@ export async function sendPreparedChatQueueItem(
             sendState: host.connected && host.client ? "sending" : "waiting-reconnect",
             sessionKey,
             agentId: item.agentId ?? scopedAgentIdForSession(host, sessionKey),
+            agentMentions: freezeQueuedAgentMentions(host, item, sessionKey),
           })) ?? "pending";
       }
       if (typeof prepared === "string") {
@@ -300,6 +303,9 @@ export async function sendPreparedChatQueueItem(
           workContext: prepared.workContext,
           appContext: prepared.appContext,
           mentions: submitted.mentions,
+          agentMentions: prepared.intent
+            ? undefined
+            : readAgentMentionSpans(submitted.text, prepared.agentMentions),
           attachments: attachments.length ? attachments : undefined,
           runId,
           sessionKey,

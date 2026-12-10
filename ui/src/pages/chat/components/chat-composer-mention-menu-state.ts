@@ -3,8 +3,15 @@ import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
+import type { GatewayAgentRow } from "../../../api/types.ts";
+import {
+  AGENT_MENTION_LIMIT,
+  readAgentReferences,
+} from "../../../lib/chat/agent-references.ts";
+import { rankAgentMentions, type MentionAgentRow } from "../../../lib/chat/agent-mention-menu.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
+import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
@@ -17,6 +24,17 @@ export type HumanMentionDirectory = {
   /** This owner can invite someone new to the claw from the picker. */
   inviteNew?: boolean;
   members?: readonly { identityId: string }[];
+};
+
+/** Roster-backed agent suggestions are synchronous: no request, just the current `agents.list`. */
+export type MentionAgentSource = {
+  /** Changes when the roster's owner (connection or session agent) changes, not on every refresh. */
+  ownerKey: string;
+  agents: readonly GatewayAgentRow[];
+  /** The session's own agent is never offered. */
+  selfAgentId?: string;
+  /** Ids a plugin owns at the start of the draft; those agents are hidden there only. */
+  pluginIds?: ReadonlySet<string>;
 };
 
 export type HumanMentionMenuHost = {
@@ -97,6 +115,7 @@ export type MentionMenuState = {
   search: MentionSearch | null;
   index: number;
   selectedProfileId: string | undefined;
+  agents: readonly MentionAgentRow[];
 };
 
 /** One bounded suggestion lifecycle shared by existing- and new-session composers. */
@@ -109,7 +128,9 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     search: null,
     index: 0,
     selectedProfileId: undefined,
+    agents: [],
   });
+  let agentSource: MentionAgentSource | undefined;
   const selectedAvatars = new Map<string, string>();
   const selectedInviteOptions = new Map<
     string,
@@ -173,6 +194,33 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     directory = next ? { ...next } : undefined;
   }
 
+  function syncAgentSource(next: MentionAgentSource | undefined) {
+    if (agentSource?.ownerKey !== next?.ownerKey) {
+      setState(close);
+    }
+    // The roster may refresh while the menu is open; suggestions re-rank on the next edit.
+    agentSource = next;
+  }
+
+  function rankAgents(value: string, target: MentionTarget): readonly MentionAgentRow[] {
+    const source = agentSource;
+    if (!source) {
+      return [];
+    }
+    const references = readAgentReferences(value, source.agents, {
+      selfAgentId: source.selfAgentId,
+      pluginIds: source.pluginIds,
+    });
+    // A full message cannot take another agent; People keeps working.
+    if (references.length >= AGENT_MENTION_LIMIT) {
+      return [];
+    }
+    return rankAgentMentions(source.agents, target.query, {
+      selfAgentId: source.selfAgentId,
+      hiddenIds: target.start === 0 ? source.pluginIds : undefined,
+    });
+  }
+
   function cancelSearch() {
     generation += 1;
     clearTimeout(timer);
@@ -183,7 +231,13 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     const wasOpen = draft.target !== null;
     cancelSearch();
     latestInput = undefined;
-    Object.assign(draft, { target: null, search: null, index: 0, selectedProfileId: undefined });
+    Object.assign(draft, {
+      target: null,
+      search: null,
+      index: 0,
+      selectedProfileId: undefined,
+      agents: [],
+    });
     if (wasOpen) {
       onOpenChange?.(false);
     }
@@ -206,7 +260,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
-    const target = directory ? findMentionTarget(value, caret) : null;
+    const target = directory || agentSource ? findMentionTarget(value, caret) : null;
+    const agents = target ? rankAgents(value, target) : [];
     // Only typing may extend a full-name query. Moving into untouched prose or
     // another @ must retire the current invocation, not start a different search.
     const previous = draft.target;
@@ -214,7 +269,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       intent === "selection" &&
       previous !== null &&
       (value !== previous.value || target?.start !== previous.start || selectionEnd > previous.end);
-    if (!target || leftTarget || (!previous && intent !== "trigger")) {
+    // Without a people directory, an @ with no matching agent has nothing to show.
+    if (!target || leftTarget || (!previous && intent !== "trigger") || (!directory && !agents.length)) {
       if (previous) {
         close(draft);
       }
@@ -229,7 +285,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       draft.selectedProfileId = undefined;
     }
     draft.target = target;
-    if (previous?.start !== target.start || previous.query !== target.query) {
+    draft.agents = agents;
+    if (directory && (previous?.start !== target.start || previous.query !== target.query)) {
       searchPeople(draft);
     }
     if (!previous) {
@@ -290,29 +347,41 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       if (!draft.target || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
         return;
       }
-      if (draft.search?.kind === "error" && event.key === "Tab") {
+      if (draft.search?.kind === "error" && event.key === "Tab" && !draft.agents.length) {
         return;
       }
       const users = draft.search?.kind === "ready" ? draft.search.result.users : [];
       const invites = canInviteNew(draft, host);
+      // Navigation order matches the groups on screen: people, their invite row, then agents.
+      const firstAgent = users.length + (invites ? 1 : 0);
       handled = handleComposerMenuKeydown(event, {
-        count: users.length + (invites ? 1 : 0),
+        count: firstAgent + draft.agents.length,
         index: draft.index,
         consumeEmpty: true,
         close: () => close(draft),
         move: (index) => {
           draft.index = index;
           draft.selectedProfileId = users[index]?.profileId;
-          return users[index]
-            ? paneDomId(host.paneId, `mention-option-${index}`)
-            : invites
-              ? paneDomId(host.paneId, "mention-option-invite")
-              : null;
+          if (users[index]) {
+            return paneDomId(host.paneId, `mention-option-${index}`);
+          }
+          if (invites && index === users.length) {
+            return paneDomId(host.paneId, "mention-option-invite");
+          }
+          return draft.agents[index - firstAgent]
+            ? paneDomId(host.paneId, `mention-agent-${index - firstAgent}`)
+            : null;
         },
-        select: () =>
-          users[draft.index]
-            ? engine?.select(draft, users[draft.index]!, host)
-            : engine?.inviteNew(draft, host),
+        select: () => {
+          if (users[draft.index]) {
+            return engine?.select(draft, users[draft.index]!, host);
+          }
+          if (invites && draft.index === users.length) {
+            return engine?.inviteNew(draft, host);
+          }
+          const agent = draft.agents[draft.index - firstAgent];
+          return agent ? selectAgent(draft, agent, host) : undefined;
+        },
       });
     });
     return handled;
@@ -325,6 +394,47 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       draft.search?.kind === "ready" &&
       host.getMentions().length < MAX_HUMAN_MENTIONS
     );
+  }
+
+  /** Agents are text: `@<agentId> ` replaces the typed query, and chips re-derive from it. */
+  function selectAgent(draft: MentionMenuState, agent: MentionAgentRow, host: HumanMentionMenuHost) {
+    const textarea = host.getTextarea();
+    const current = textarea?.value ?? host.getDraft();
+    update(
+      draft,
+      textarea ?? { value: current, selectionStart: current.length, selectionEnd: current.length },
+    );
+    const target = draft.target;
+    if (!target || target.value !== current) {
+      return;
+    }
+    const replacement = `@${agent.id} `;
+    const next = `${current.slice(0, target.start)}${replacement}${current.slice(target.end)}`;
+    const mentions = updateHumanMentions(current, next, host.getMentions(), {
+      value: current,
+      start: target.start,
+      end: target.end,
+      inputType: "insertReplacementText",
+    });
+    host.commitDraft(next, mentions);
+    const caret = target.start + replacement.length;
+    close(draft);
+    queueMicrotask(() => {
+      const currentTextarea = host.getTextarea();
+      if (currentTextarea !== textarea) {
+        return;
+      }
+      focusComposerInput(currentTextarea, { preventScroll: true });
+      selectComposerInput(currentTextarea, caret, caret);
+    });
+  }
+
+  function agentBase(host?: HumanMentionMenuHost) {
+    const users = state.search?.kind === "ready" ? state.search.result.users.length : 0;
+    const invite = host
+      ? canInviteNew(state, host)
+      : directory?.inviteNew === true && state.search?.kind === "ready";
+    return users + (invite ? 1 : 0);
   }
 
   function externalAccess(
@@ -364,27 +474,36 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     selectedInviteOptions,
     externalAccess,
     syncDirectory,
+    syncAgentSource,
     update: (input: MentionInput, intent: MentionIntent = "selection") =>
       setState((draft) => update(draft, input, intent)),
     close: () => setState(close),
     dispose,
     handleKeydown,
     canInviteNew: (host: HumanMentionMenuHost) => canInviteNew(state, host),
-    activeId: (paneId: string) =>
-      state.search?.kind !== "ready"
-        ? null
-        : state.search.result.users[state.index]
-          ? paneDomId(paneId, `mention-option-${state.index}`)
-          : directory?.inviteNew && state.index === state.search.result.users.length
-            ? paneDomId(paneId, "mention-option-invite")
-            : null,
-    activeLabel: () =>
-      state.search?.kind !== "ready"
-        ? ""
-        : (state.search.result.users[state.index]?.displayName ??
-          (directory?.inviteNew && state.index === state.search.result.users.length
-            ? t("chat.mentions.inviteNew")
-            : "")),
+    agentBase,
+    hasPeople: () => directory !== undefined,
+    activeId: (paneId: string, host?: HumanMentionMenuHost) => {
+      const users = state.search?.kind === "ready" ? state.search.result.users : [];
+      const base = agentBase(host);
+      return users[state.index]
+        ? paneDomId(paneId, `mention-option-${state.index}`)
+        : state.index === users.length && base > users.length
+          ? paneDomId(paneId, "mention-option-invite")
+          : state.agents[state.index - base]
+            ? paneDomId(paneId, `mention-agent-${state.index - base}`)
+            : null;
+    },
+    activeLabel: (host?: HumanMentionMenuHost) => {
+      const users = state.search?.kind === "ready" ? state.search.result.users : [];
+      const base = agentBase(host);
+      return (
+        users[state.index]?.displayName ??
+        (state.index === users.length && base > users.length
+          ? t("chat.mentions.inviteNew")
+          : (state.agents[state.index - base]?.name ?? ""))
+      );
+    },
     inviteNew: (host: HumanMentionMenuHost) => setState((draft) => engine?.inviteNew(draft, host)),
     select: (person: MentionPerson, host: HumanMentionMenuHost) =>
       setState((draft) => engine?.select(draft, person, host)),
@@ -398,6 +517,13 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
             selectedProfileId: undefined,
           });
         }
+      }),
+    selectAgent: (agent: MentionAgentRow, host: HumanMentionMenuHost) =>
+      setState((draft) => selectAgent(draft, agent, host)),
+    hoverAgent: (offset: number, host: HumanMentionMenuHost) =>
+      setState((draft) => {
+        draft.index = agentBase(host) + offset;
+        draft.selectedProfileId = undefined;
       }),
     retry: () => setState(searchPeople),
   };

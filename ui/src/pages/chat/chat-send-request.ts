@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { t } from "../../i18n/index.ts";
+import type { AgentReference } from "../../lib/chat/agent-references.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
@@ -31,6 +32,8 @@ export async function requestChatSend(
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
+    /** Agent spans over `message`; frozen by the delivery owner before the first attempt. */
+    agentMentions?: readonly AgentReference[];
     attachments?: ChatAttachment[];
     runId: string;
     sessionKey?: string;
@@ -111,6 +114,7 @@ export async function requestChatSend(
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),
         ...(params.mentions?.length ? { mentions: params.mentions } : {}),
+        ...(params.agentMentions?.length ? { agentMentions: params.agentMentions } : {}),
         ...(params.useTalkSettings ? { useTalkSettings: true } : {}),
         ...(params.intent ? { intent: params.intent } : {}),
         deliver: false,

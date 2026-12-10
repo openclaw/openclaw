@@ -17,6 +17,7 @@ import type { WidgetInputPreview } from "../../../../src/shared/widget-input-pre
 import type { CyberAccessProgram } from "../../api/types.ts";
 import type { BrowserTabTarget } from "../../components/browser/browser-target.ts";
 import type { IconName } from "../../components/icon-data.ts";
+import type { AgentReference } from "./agent-references.ts";
 import type { SenderIdentity } from "./sender-label.ts";
 
 export type { HumanMention };
@@ -183,6 +184,8 @@ export type ChatQueueItem = {
   workContextUnavailable?: true;
   text: string;
   mentions?: readonly HumanMention[];
+  /** Agent spans frozen when delivery first starts, so every retry sends identical params. */
+  agentMentions?: readonly AgentReference[];
   createdAt: number;
   /** Stable arrival position; only an explicit reorder moves an existing input. */
   orderKey?: number;

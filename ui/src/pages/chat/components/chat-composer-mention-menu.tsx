@@ -22,6 +22,9 @@ import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 const HumanMentionMenuOptions = lazy(() => import("./chat-composer-mention-menu-options.tsx"), {
   export: "HumanMentionMenuOptions",
 });
+const AgentMentionMenuOptions = lazy(() => import("./chat-composer-mention-menu-options.tsx"), {
+  export: "AgentMentionMenuOptions",
+});
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -41,7 +44,9 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
   const wrapNotice = () =>
     !limited() && (error() === "accessDenied" || error() === "profileUnavailable");
   const message = () =>
-    limited()
+    !menu().hasPeople()
+      ? null
+      : limited()
       ? t("chat.mentions.limit")
       : error()
         ? t(`chat.mentions.${error()}`)
@@ -55,9 +60,10 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
         class={wrapNotice() ? "mention-menu mention-menu--wrap" : "mention-menu"}
         label={t("chat.mentions.menu")}
         trackScroll={false}
-        activeId={menu().activeId(host().paneId)}
+        activeId={menu().activeId(host().paneId, host())}
         revision={menu().state.search}
       >
+        <Show when={menu().hasPeople()}>
         <div class="slash-menu-group" aria-busy={loading() ? "true" : "false"}>
           <div role="status">
             <MenuHeading label={message() ?? t("chat.mentions.menu")} />
@@ -78,7 +84,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
             <ChatLazyBoundary
               fallback={
                 <ComposerMenuLoadingRows
-                  activeId={menu().activeId(host().paneId)}
+                  activeId={menu().activeId(host().paneId, host())}
                   rows={
                     result()?.users.map((person, index) => ({
                       id: paneDomId(host().paneId, `mention-option-${index}`),
@@ -99,7 +105,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
             <ComposerMenuOption
               id={paneDomId(host().paneId, "mention-option-invite")}
               active={
-                menu().activeId(host().paneId) === paneDomId(host().paneId, "mention-option-invite")
+                menu().activeId(host().paneId, host()) === paneDomId(host().paneId, "mention-option-invite")
               }
               select={() => menu().inviteNew(host())}
               hover={() => menu().hoverInvite()}
@@ -123,6 +129,31 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
             <MenuHeading label={t("chat.mentions.truncated")} />
           </Show>
         </div>
+        </Show>
+        <Show when={menu().state.agents.length > 0}>
+          <div class="slash-menu-group">
+            <div role="presentation">
+              <MenuHeading label={t("chat.mentions.groupAgents")} />
+            </div>
+            <ChatLazyBoundary
+              fallback={
+                <ComposerMenuLoadingRows
+                  activeId={menu().activeId(host().paneId, host())}
+                  rows={menu().state.agents.map((agent, index) => ({
+                    id: paneDomId(host().paneId, `mention-agent-${index}`),
+                    name: agent.name,
+                    description: `@${agent.id}`,
+                    select: () => menu().selectAgent(agent, host()),
+                    hover: () => menu().hoverAgent(index, host()),
+                  }))}
+                />
+              }
+              onClose={() => menu().close()}
+            >
+              <AgentMentionMenuOptions args={props.args} />
+            </ChatLazyBoundary>
+          </div>
+        </Show>
       </ComposerMenu>
     </Show>
   );

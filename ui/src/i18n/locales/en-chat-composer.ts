@@ -251,6 +251,7 @@ const catalog = {
     },
     mentions: {
       menu: "Mention a person",
+      groupAgents: "Agents",
       empty: "No people found",
       truncated: "Keep typing to find more people.",
       online: "Online",
