@@ -175,8 +175,6 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
       .then(eb.ref("event_json"))
       .end()
       .as("candidate"),
-    // Reading this trailing column can traverse an inline payload's overflow pages.
-    // Only a compressed candidate needs its decoded byte count.
     eb
       .case()
       .when(eb.and([eb("event_json", "is", null), eb("navigation_json", "is", null)]))

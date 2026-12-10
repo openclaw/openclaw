@@ -138,7 +138,6 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         }
         return bytes;
       });
-      // Observe column evaluation even when SQLite discards the row before returning it.
       fixtureDb.exec(`CREATE TEMP VIEW transcript_events AS
         SELECT session_id, seq, created_at, event_json, event_zstd, navigation_json,
           observe_cold_byte_count(session_id, seq, event_utf8_bytes) AS event_utf8_bytes
