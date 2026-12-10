@@ -470,6 +470,9 @@ export function renderRecordedAssistantFailureCopy(
       return `⚠️ ${copy}`;
     }
   }
+  if (raw === "Sandbox container mount inspection timed out.") {
+    return "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+  }
   if (raw === "Worker inference result exceeds the transcript message limit.") {
     return "The worker could not save the model response because it exceeded the message size limit. Retry with a smaller response or continue on the Gateway. Earlier actions may have completed; verify their results before continuing.";
   }

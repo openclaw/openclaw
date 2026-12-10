@@ -22,6 +22,16 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  it("identifies a recorded sandbox mount inspection timeout", () => {
+    expect(
+      renderRecordedAssistantFailureCopy({
+        errorMessage: "Sandbox container mount inspection timed out.",
+      }),
+    ).toBe(
+      "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.",
+    );
+  });
+
   it("preserves safe expired-key recovery in terminal output and history", () => {
     const raw = "401 PRIVATE_PROVIDER_DETAIL Authorization: Bearer synthetic-secret-canary";
     const expiredKeyCopy =

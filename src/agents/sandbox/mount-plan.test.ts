@@ -8,6 +8,7 @@ import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   prepareSandboxMountPlan,
   compareSandboxMountPlan,
+  resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
 } from "./mount-plan.js";
 
@@ -321,6 +322,26 @@ describe("managed mount plan", () => {
     expect(plan.binds).toContain("/custom/data:/workspace/data/:ro");
     expect(plan.binds.some((mount) => mount.startsWith("/host/hidden:"))).toBe(false);
   });
+});
+
+it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
+  const deadline = new AbortController();
+  using timeout = vi.spyOn(AbortSignal, "timeout");
+  timeout.mockReturnValueOnce(deadline.signal);
+  const aborted = new DOMException("Aborted", "AbortError");
+  vi.mocked(execContainer)
+    .mockImplementationOnce(async (_engine, _args, opts) => {
+      expect(opts?.signal).toBe(deadline.signal);
+      deadline.abort();
+      throw aborted;
+    })
+    .mockRejectedValueOnce(aborted);
+  const params = { engine, containerName: "fixture", mounts: [] };
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
+    message: "Sandbox container mount inspection timed out.",
+    cause: aborted,
+  });
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
 });
 
 describe("retained mount identity", () => {
