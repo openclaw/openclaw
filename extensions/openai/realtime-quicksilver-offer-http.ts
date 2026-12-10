@@ -70,27 +70,14 @@ export function applyRealtimeOfferCorsHeaders(
  */
 export const REALTIME_OFFER_TOKEN_HEADER = "X-OpenClaw-Realtime-Token";
 
-function readSingleHeaderToken(value: string | string[] | undefined): string | undefined {
-  const header = Array.isArray(value) ? (value.length === 1 ? value[0] : undefined) : value;
-  if (typeof header !== "string") {
-    return undefined;
-  }
-  const token = header.trim();
-  // One token. A comma or whitespace is a combined header, not a reservation.
-  if (!token || /[\s,]/.test(token)) {
-    return undefined;
-  }
-  return token;
-}
-
 export function readOfferBearerToken(req: IncomingMessage): string | undefined {
-  const dedicated = readSingleHeaderToken(req.headers[REALTIME_OFFER_TOKEN_HEADER.toLowerCase()]);
-  if (dedicated) {
-    return dedicated;
+  // Node joins repeated headers with ", "; a combined value is not a reservation.
+  const dedicated = req.headers[REALTIME_OFFER_TOKEN_HEADER.toLowerCase()];
+  const token = typeof dedicated === "string" ? dedicated.trim() : "";
+  if (/^[^\s,]+$/.test(token)) {
+    return token;
   }
-  const authorization = req.headers.authorization;
-  const authorizationValue = Array.isArray(authorization) ? authorization[0] : authorization;
-  return authorizationValue?.trim().match(/^Bearer\s+([^\s]+)$/i)?.[1];
+  return req.headers.authorization?.trim().match(/^Bearer\s+([^\s]+)$/i)?.[1];
 }
 
 /**
