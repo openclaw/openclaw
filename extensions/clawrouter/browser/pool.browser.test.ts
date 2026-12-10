@@ -3,7 +3,6 @@ import type {
   ControlUiPage,
   ControlUiViewContext,
 } from "openclaw/plugin-sdk/control-ui";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { flush } from "solid-js";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import type { ClawRouterPoolResult } from "../pool.ts";
@@ -13,7 +12,7 @@ async function fixture() {
   const abort = new AbortController();
   const listeners = new Set<() => void>();
   const request = vi.fn<ControlUiHost["request"]>();
-  const first = createDeferred<ClawRouterPoolResult>();
+  const first = Promise.withResolvers<ClawRouterPoolResult>();
   request.mockReturnValueOnce(first.promise);
   const connection = {
     connected: true,
@@ -124,22 +123,21 @@ const pool: ClawRouterPoolResult = {
 
 it("retains accepted pool content through refresh failure and clears the alert during retry", async () => {
   const f = await fixture();
-  expect(f.button.disabled).toBe(true);
+  expect(f.button.disabled).toBe(false);
+  expect(f.button.getAttribute("aria-disabled")).toBe("true");
   expect(f.container.textContent).toContain("Loading pool status");
-  expect(f.button.textContent).toBe("Refreshing");
   f.first.resolve(pool);
-  await vi.waitFor(() => expect(f.button.disabled).toBe(false));
-  expect(f.container.textContent).toContain("fixture-model");
+  await vi.waitFor(() => expect(f.container.textContent).toContain("fixture-model"));
+  expect(f.button.getAttribute("aria-disabled")).toBeNull();
   const content = f.summary();
-  const failed = createDeferred<ClawRouterPoolResult>();
+  const failed = Promise.withResolvers<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(failed.promise);
   f.button.click();
   f.button.click();
   flush();
   expect(f.request).toHaveBeenCalledTimes(2);
   expect(f.summary()).toBe(content);
-  expect(f.button.disabled).toBe(true);
-  expect(f.button.textContent).toBe("Refreshing");
+  expect(f.button.getAttribute("aria-disabled")).toBe("true");
   expect(f.container.textContent).not.toContain("Loading pool status");
   failed.reject(new Error("fixture-private is unavailable"));
   await vi.waitFor(() =>
@@ -149,7 +147,7 @@ it("retains accepted pool content through refresh failure and clears the alert d
   );
   expect(f.container.textContent).not.toContain("is unavailable");
   expect(f.summary()).toBe(content);
-  const retry = createDeferred<ClawRouterPoolResult>();
+  const retry = Promise.withResolvers<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(retry.promise);
   f.button.click();
   await vi.waitFor(() => expect(f.alert()).toBeNull());
@@ -185,7 +183,7 @@ it("allows Refresh after the Gateway reports the pool is unavailable", async () 
 it("retires reads when hidden or access changes without publishing their late result", async () => {
   const f = await fixture();
   f.update(false);
-  const current = createDeferred<ClawRouterPoolResult>();
+  const current = Promise.withResolvers<ClawRouterPoolResult>();
   f.request.mockReturnValueOnce(current.promise);
   f.update(true);
   f.first.reject(new Error("retired request"));

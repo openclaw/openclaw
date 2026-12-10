@@ -1,6 +1,7 @@
 import { createSignal, onSettled } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
+import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
@@ -42,6 +43,7 @@ import { profileDirectory } from "../../lib/profile-directory.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { rememberSectionLocation } from "../../lib/section-navigation.ts";
 import { showToast } from "../../lib/toast.ts";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
 import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
@@ -624,6 +626,16 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (editorOwnedDiscovery && current.cronEditingJob?.id !== selectedJobId) {
         if (current === cron && routeSelection.target?.jobId === selectedJobId) {
           routeSelection.target = null;
+          const { pathname, search } = window.location;
+          if (
+            active &&
+            gateway.isCurrent(connectionScope) &&
+            routeIdFromPath(pathname, currentContext.basePath) === "cron" &&
+            cronRoute.resolveCronRouteData(search).jobId === selectedJobId
+          ) {
+            rememberSectionLocation(currentContext.gateway, "automations", null);
+            currentContext.replace("cron", { search: "" });
+          }
         }
         deliveryDirectory.retireExitedEditor(current, connectionScope, editorGeneration);
       }

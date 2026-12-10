@@ -41,7 +41,8 @@ struct IOSMediaArtifactLoader: Sendable {
 
     func tileThumbnail(
         from response: ArtifactsDownloadResult,
-        expectedGatewayID: String) async throws -> OpenClawChatMediaData
+        expectedGatewayID: String,
+        ifNoneMatch: String? = nil) async throws -> OpenClawChatMediaData
     {
         guard response.artifact.type == "image" else { throw LoadError.unsupportedMediaType }
         let preview: ArtifactsDownloadResult
@@ -59,6 +60,7 @@ struct IOSMediaArtifactLoader: Sendable {
             kind: .image,
             expectedGatewayID: expectedGatewayID,
             maximumBytes: Self.tilePreviewBytes,
+            ifNoneMatch: ifNoneMatch,
             identifyBufferedMedia: { data in
                 guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                       CGImageSourceGetCount(source) > 0,
@@ -69,7 +71,7 @@ struct IOSMediaArtifactLoader: Sendable {
         return media
     }
 
-    private static func thumbnailResponse(
+    static func thumbnailResponse(
         _ response: ArtifactsDownloadResult,
         width: Int) throws -> ArtifactsDownloadResult
     {
@@ -89,20 +91,55 @@ struct IOSMediaArtifactLoader: Sendable {
         from response: ArtifactsDownloadResult,
         expectedGatewayID: String) async throws -> OpenClawChatLoadedMedia
     {
-        if response.url != nil, response.data == nil, response.artifact.mimetype != "image/gif" {
-            let preview = try Self.thumbnailResponse(response, width: 960)
+        let (media, _) = try await self.imageRepresentation(
+            response,
+            variant: .intermediate,
+            cachedVariant: .intermediate,
+            etag: nil,
+            gatewayID: expectedGatewayID)
+        return .data(media)
+    }
+
+    func imageRepresentation(
+        _ response: ArtifactsDownloadResult,
+        variant: OpenClawChatImageVariant,
+        cachedVariant: OpenClawChatImageVariant,
+        etag: String?,
+        gatewayID: String) async throws -> (OpenClawChatMediaData, OpenClawChatImageVariant)
+    {
+        if variant == .thumbnail {
             do {
-                return try await self.load(
-                    response: preview,
-                    kind: .image,
-                    expectedGatewayID: expectedGatewayID,
-                    maximumBytes: 256 * 1024)
+                return try await (
+                    self.tileThumbnail(
+                        from: response,
+                        expectedGatewayID: gatewayID,
+                        ifNoneMatch: cachedVariant == .thumbnail ? etag : nil),
+                    .thumbnail)
             } catch LoadError.requestFailed(statusCode: 404) {
-                // The Gateway cannot render every format (such as animated PNG). Its original still opens.
-                try Task.checkCancellation()
+                throw LoadError.invalidResponse
             }
         }
-        return try await self.load(response: response, kind: .image, expectedGatewayID: expectedGatewayID)
+        if variant == .intermediate, response.url != nil, response.data == nil,
+           response.artifact.mimetype != "image/gif"
+        {
+            let preview = try Self.thumbnailResponse(response, width: 960)
+            do {
+                guard case let .data(media) = try await self.load(
+                    response: preview,
+                    kind: .image,
+                    expectedGatewayID: gatewayID,
+                    maximumBytes: 256 * 1024,
+                    ifNoneMatch: cachedVariant == .intermediate ? etag : nil)
+                else { throw LoadError.invalidResponse }
+                return (media, .intermediate)
+            } catch LoadError.requestFailed(statusCode: 404) { try Task.checkCancellation() }
+        }
+        guard case let .data(media) = try await self.load(
+            response: response,
+            kind: .image,
+            expectedGatewayID: gatewayID,
+            ifNoneMatch: cachedVariant == .original ? etag : nil) else { throw LoadError.invalidResponse }
+        return (media, .original)
     }
 
     func load(
@@ -111,10 +148,15 @@ struct IOSMediaArtifactLoader: Sendable {
         playback: OpenClawChatPlaybackMode? = nil,
         expectedGatewayID: String,
         maximumBytes: Int? = nil,
+        ifNoneMatch: String? = nil,
         identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil) async throws -> OpenClawChatLoadedMedia
     {
         try await OpenClawChatMediaArtifactLoader.load(
-            response: response, kind: kind, playback: playback, identifyBufferedMedia: identifyBufferedMedia)
+            response: response,
+            kind: kind,
+            playback: playback,
+            ifNoneMatch: ifNoneMatch,
+            identifyBufferedMedia: identifyBufferedMedia)
         { path in
             guard let connection = await self.connectionProvider(),
                   connection.gatewayID == expectedGatewayID,

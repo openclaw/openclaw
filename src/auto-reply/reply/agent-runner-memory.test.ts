@@ -384,6 +384,23 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it.each([false, true])(
+    "flushes below the threshold only for a pending idle compaction (pending=%s)",
+    async (pending) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        replyOperation: undefined,
+        ...(pending ? { compactionPending: true as const } : {}),
+      });
+      expect(result.outcome).toBe(pending ? "completed" : "skipped");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(pending ? 1 : 0);
+      expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
+    },
+  );
+
   it.each([
     { failure: "error payload", outcome: "failed", initialFailures: 0 },
     // Caller cancellation must not consume a flush attempt.

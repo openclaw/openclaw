@@ -46,7 +46,7 @@ vi.mock("./send-context.js", () => ({
 vi.mock("./file-consent-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./file-consent-helpers.js")>()),
   requiresFileConsent: mockState.requiresFileConsent,
-  prepareFileConsentActivityFs: vi.fn(),
+  prepareFileConsentActivity: vi.fn(),
 }));
 
 vi.mock("./graph-upload.js", async (importOriginal) => {

@@ -831,10 +831,12 @@ public enum OpenClawChatMediaKind: String, Sendable {
 public struct OpenClawChatMediaData: Sendable {
     public let data: Data
     public let mimeType: String
+    public let etag: String?
 
-    public init(data: Data, mimeType: String) {
+    public init(data: Data, mimeType: String, etag: String? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.etag = etag
     }
 }
 
