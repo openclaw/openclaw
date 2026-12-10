@@ -96,8 +96,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
   | {
       action: "proceed";
-      /** Hand the settled turn to the next model fallback, which continues its transcript. */
-      transcriptContinuationFallback?: { unsettledTail: boolean };
+      settledToolContinuation?: { unsettledTail: boolean; canFallback: boolean };
     }
 > {
   const {
@@ -666,16 +665,10 @@ export async function recoverEmbeddedRunAttempt(input: {
       attempt.finalPromptText,
     );
   }
-  // Profile rotation and original-prompt replay still require replay-safe evidence.
-  if (
-    !currentAttemptReplaySafe ||
-    (failureReason === "rate_limit" && !attempt.replayMetadata.replaySafe)
-  ) {
-    // A rate limit the same model cannot wait out may still move a settled turn to
-    // the next configured model. That candidate continues this transcript with the
-    // recorded tool results; it never resends the request or reruns the tools.
+  const mayContinueAfterTools = failureReason === "auth" || failureReason === "rate_limit";
+  if (!currentAttemptReplaySafe || (mayContinueAfterTools && !attempt.replayMetadata.replaySafe)) {
     if (
-      failureReason === "rate_limit" &&
+      mayContinueAfterTools &&
       !promptError &&
       !outputLimitFailure &&
       settledRunTools &&
@@ -684,19 +677,23 @@ export async function recoverEmbeddedRunAttempt(input: {
       !externalAbort &&
       attempt.itemLifecycle.activeCount === 0 &&
       !isTerminalAssistantError(attemptAssistant) &&
-      // These modes omit history; their continuation would replay the same request.
       params.modelRun !== true &&
-      params.promptMode !== "none" &&
-      runInput.fallbackConfigured &&
-      params.isFinalFallbackAttempt === false &&
-      // Later candidates read the continuation from this run's registered context.
-      getAgentRunContext(params.runId) !== undefined
+      params.promptMode !== "none"
     ) {
-      recordRecoveryDecision("accepted", "settled_tools_fallback");
-      return {
-        action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: !rejectedWithoutOutput },
-      };
+      const canFallback =
+        runInput.fallbackConfigured &&
+        params.isFinalFallbackAttempt === false &&
+        getAgentRunContext(params.runId) !== undefined;
+      if (
+        canFallback ||
+        (failureReason === "auth" && (runtime.lastProfileId || runtime.runtimeAuthState))
+      ) {
+        recordRecoveryDecision("accepted", "settled_tools_fallback");
+        return {
+          action: "proceed",
+          settledToolContinuation: { unsettledTail: !rejectedWithoutOutput, canFallback },
+        };
+      }
     }
     recordRecoveryDecision("rejected", "replay_unsafe");
     return { action: "proceed" };

@@ -651,7 +651,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       const fixture = await recoverAfterTransportDrop(overCap);
       expect(fixture.recovery).toEqual({
         action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: false },
+        settledToolContinuation: { unsettledTail: false, canFallback: true },
       });
       expect(sleepWithAbort).not.toHaveBeenCalled();
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({

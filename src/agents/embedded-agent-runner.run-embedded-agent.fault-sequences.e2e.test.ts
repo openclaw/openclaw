@@ -829,20 +829,21 @@ it("continues recorded writes after provider overflow", async () => {
 });
 
 it.each([
-  { retryFirst: false, tool: "settled" },
-  { retryFirst: false, tool: "unsettled" },
-  { retryFirst: true, tool: "settled" },
-  { retryFirst: true, tool: "unsettled" },
-  { retryFirst: true, tool: "approval-pending" },
+  { retryFirst: false, tool: "settled", status: 401 },
+  { retryFirst: false, tool: "settled", status: 429 },
+  { retryFirst: false, tool: "unsettled", status: 429 },
+  { retryFirst: true, tool: "settled", status: 429 },
+  { retryFirst: true, tool: "unsettled", status: 429 },
+  { retryFirst: true, tool: "approval-pending", status: 429 },
 ] as const)(
-  "continues settled tool work on the model fallback after an over-cap shared 429 (tool=$tool, retryFirst=$retryFirst)",
-  async ({ retryFirst, tool }) => {
+  "continues settled tool work on the model fallback after HTTP $status (tool=$tool, retryFirst=$retryFirst)",
+  async ({ retryFirst, tool, status }) => {
     await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
       const {
         appendSessionTranscriptMessageByIdentity: appendMessage,
         readVisibleSessionTranscriptMessageEntries: readMessages,
       } = await import("../plugin-sdk/session-transcript-runtime.js");
-      const runId = `shared-429-after-exec-${retryFirst ? "retry" : "direct"}-${tool}`;
+      const runId = `after-tool-${status}-${retryFirst ? "retry" : "direct"}-${tool}`;
       const target = {
         agentId: "test",
         sessionId: `session:${runId}`,
@@ -879,7 +880,9 @@ it.each([
       const limited = buildEmbeddedRunnerAssistant({
         stopReason: "error",
         errorMessage:
-          "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+          status === 401
+            ? "HTTP 401: invalid authentication credentials"
+            : "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
       });
       const firstLimit = retryFirst
         ? buildEmbeddedRunnerAssistant({
@@ -888,7 +891,7 @@ it.each([
           })
         : limited;
       const messages = [user, exec, executed, firstLimit];
-      writeProfiles(agentDir, { openai: 1, groq: true });
+      writeProfiles(agentDir, { openai: status === 401 ? 2 : 1, groq: true });
       runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
         for (const message of messages) {
           await appendMessage({ ...target, message });
@@ -940,10 +943,13 @@ it.each([
           replayMetadata: replayMetadataFromState(params.initialReplayState),
         };
       };
-      if (retryFirst) {
-        runEmbeddedAttemptMock.mockImplementationOnce((params) =>
-          continueWithoutTools(params, limited, { providerRetryMaxDelayMs: 60_000 }),
-        );
+      if (retryFirst || status === 401) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+          if (status === 401) {
+            expect(params.authProfileId).toBe("openai:p2");
+          }
+          return continueWithoutTools(params, limited, { providerRetryMaxDelayMs: 60_000 });
+        });
       }
       runEmbeddedAttemptMock.mockImplementationOnce((params) => {
         const assistant = buildEmbeddedRunnerAssistant({
@@ -975,7 +981,7 @@ it.each([
         runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
       ).toEqual([
         ["openai", "mock-1"],
-        ...(retryFirst ? [["openai", "mock-1"]] : []),
+        ...(retryFirst || status === 401 ? [["openai", "mock-1"]] : []),
         ...(tool === "settled" ? [["groq", "mock-2"]] : []),
       ]);
       const transcript = await readMessages(target);
@@ -989,7 +995,9 @@ it.each([
       expect(outcome).toMatchObject({
         provider: "groq",
         model: "mock-2",
-        attempts: [{ provider: "openai", model: "mock-1", reason: "rate_limit" }],
+        attempts: [
+          { provider: "openai", model: "mock-1", reason: status === 401 ? "auth" : "rate_limit" },
+        ],
       });
       expect(outcome.result.payloads).toEqual([
         expect.objectContaining({ text: "The deploy finished." }),

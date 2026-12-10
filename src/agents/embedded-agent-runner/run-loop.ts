@@ -542,7 +542,7 @@ export async function runPreparedEmbeddedLoop(
           rateLimitRetriesExhausted: failoverRetryController.rateLimitRetriesExhausted,
           traceAttempts,
           suspensionSessionId: sessionPromptState.sessionId ?? params.sessionId,
-          transcriptContinuationFallback: recovery.transcriptContinuationFallback,
+          settledToolContinuation: recovery.settledToolContinuation,
         });
         preparedRuntime.setThinkLevel(assistantFailureOutcome.thinkLevel);
         authRetryPending = assistantFailureOutcome.authRetryPending;
@@ -550,6 +550,10 @@ export async function runPreparedEmbeddedLoop(
         overloadProfileRotations = assistantFailureOutcome.overloadProfileRotations;
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
+          if (recovery.settledToolContinuation) {
+            sessionPromptState.markOwnedTranscriptRetry();
+            sessionPromptState.continueFromCurrentTranscript(recovery.settledToolContinuation);
+          }
           continue;
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;
