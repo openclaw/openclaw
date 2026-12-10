@@ -107,7 +107,18 @@ function applyGoogleServiceTierPricing(
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
 }
 
-function isPlanAllowanceError(errorText: string): boolean {
+function readPlanErrorCode(
+  errorText: string,
+  status: number,
+  modelId: string,
+):
+  | "google_plan_not_on_plan"
+  | "google_plan_region_unsupported"
+  | "google_plan_allowance_exhausted"
+  | undefined {
+  if (status !== 400 && status !== 429) {
+    return undefined;
+  }
   let error: Record<string, unknown> | undefined;
   try {
     const json = errorText.trimStart();
@@ -121,7 +132,28 @@ function isPlanAllowanceError(errorText: string): boolean {
   } catch {
     error = undefined;
   }
+  if (status === 400) {
+    const message = readStringField(error, "message");
+    if (
+      error?.code === "invalid_request" &&
+      message === `Model ${modelId} is not supported for per-user quota requests.`
+    ) {
+      return "google_plan_not_on_plan";
+    }
+    if (
+      (error?.code === "invalid_request" ||
+        error?.code === "failed_precondition" ||
+        error?.code === 400) &&
+      (message === "User location is not supported" ||
+        message === "User location is not supported for the API use.")
+    ) {
+      return "google_plan_region_unsupported";
+    }
+    return undefined;
+  }
   let minuteQuota = false;
+  let monthlyQuota = false;
+  let zeroQuota = false;
   for (const value of Array.isArray(error?.details) ? error.details : []) {
     const detail = asOptionalRecord(value);
     let identifiers: unknown[] = [];
@@ -129,6 +161,7 @@ function isPlanAllowanceError(errorText: string): boolean {
       identifiers = (Array.isArray(detail.violations) ? detail.violations : []).flatMap(
         (violation) => {
           const quota = asOptionalRecord(violation);
+          zeroQuota ||= quota?.quotaValue === 0 || quota?.quotaValue === "0";
           return [quota?.quotaId, quota?.quotaMetric];
         },
       );
@@ -141,17 +174,21 @@ function isPlanAllowanceError(errorText: string): boolean {
         continue;
       }
       if (/month|per[_-]?30[_-]?days/i.test(identifier)) {
-        return true;
+        monthlyQuota = true;
       }
       minuteQuota ||= /per[_-]?minute/i.test(identifier);
     }
   }
-  return (
-    !minuteQuota &&
-    /\bmonthly\b.*\b(?:allowance|limit)\b|\b(?:allowance|limit)\b.*\bmonthly\b|\bAI Ultra\b.*\ballowance\b/i.test(
-      readStringField(error, "message") ?? errorText,
-    )
-  );
+  if (zeroQuota) {
+    return "google_plan_not_on_plan";
+  }
+  return monthlyQuota ||
+    (!minuteQuota &&
+      /\bmonthly\b.*\b(?:allowance|limit)\b|\b(?:allowance|limit)\b.*\bmonthly\b|\bAI Ultra\b.*\ballowance\b/i.test(
+        readStringField(error, "message") ?? errorText,
+      ))
+    ? "google_plan_allowance_exhausted"
+    : undefined;
 }
 
 export const streamGoogleInteractions: StreamFunction<
@@ -298,13 +335,21 @@ export const streamGoogleInteractions: StreamFunction<
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
+        const planErrorCode = options?.perUserQuota
+          ? readPlanErrorCode(errorText, response.status, model.id)
+          : undefined;
         throw Object.assign(
           new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
           {
             status: response.status,
             headers: response.headers,
-            ...(options?.perUserQuota && response.status === 429 && isPlanAllowanceError(errorText)
-              ? { code: "google_plan_allowance_exhausted", type: "usage_limit_reached" }
+            ...(planErrorCode
+              ? {
+                  code: planErrorCode,
+                  ...(planErrorCode === "google_plan_allowance_exhausted"
+                    ? { type: "usage_limit_reached" }
+                    : {}),
+                }
               : {}),
           },
         );

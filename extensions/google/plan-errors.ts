@@ -1,11 +1,12 @@
 import type { ProviderFailoverErrorContext } from "openclaw/plugin-sdk/plugin-entry";
 
-const UPGRADE_URL =
-  "https://one.google.com/settings?expand=upgrade&g1_last_touchpoint=64&g1_landing_page=75&utm_source=ai_studio&utm_campaign=ais_gemini_api_upsell&utm_medium=web";
+const UPGRADE_URL = "https://ai.dev/ultra";
 
 type PlanError =
   | { kind: "allowance"; resetsIn?: string }
   | { kind: "not-entitled" }
+  | { kind: "not-on-plan" }
+  | { kind: "region" }
   | { kind: "failed" };
 
 function readPlanReset(errorMessage: string): string | undefined {
@@ -43,6 +44,12 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
   if (code === "google_plan_allowance_exhausted") {
     return { kind: "allowance", resetsIn: readPlanReset(errorMessage) } satisfies PlanError;
   }
+  if (code === "google_plan_not_on_plan") {
+    return { kind: "not-on-plan" } satisfies PlanError;
+  }
+  if (code === "google_plan_region_unsupported") {
+    return { kind: "region" } satisfies PlanError;
+  }
   // API keys get 402 too (prepaid credit used up), so a refusal counts only when it names the plan.
   if (
     (httpStatus === 402 || httpStatus === 403) &&
@@ -59,6 +66,9 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
       return "rate_limit" as const;
     case "not-entitled":
       return "billing" as const;
+    case "not-on-plan":
+    case "region":
+      return "route_unavailable" as const;
     case "failed":
       return "server_error" as const;
     default:
@@ -69,10 +79,15 @@ export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
 export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string | undefined {
   const error = readPlanError(ctx);
   if (error?.kind === "allowance") {
-    return `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""} Until then, use a Gemini API key.`;
+    return `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""}\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect`;
+  }
+  if (error?.kind === "not-on-plan") {
+    return "This model or feature isn't included in your Google AI Ultra plan.\nChoose Gemini 4 Hydrogen, Neon, Carbon, or Gemini 3.5 Flash-Lite, or use a Gemini API key. Guide: https://ai.dev/connect";
+  }
+  if (error?.kind === "region") {
+    return "Google AI Ultra plan access isn't available in your region.\nCheck Google's supported regions and turn off VPNs or proxies that route through an unsupported region: https://ai.dev/connect";
   }
   if (error?.kind === "not-entitled") {
-    // Chat titles the notice with the first line, so the long upgrade link goes below it.
     return `This Google account has no eligible Google AI Ultra plan.\nUpgrade to Google AI Ultra: ${UPGRADE_URL}\nOr use a Gemini API key.`;
   }
   return undefined;
