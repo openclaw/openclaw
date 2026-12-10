@@ -409,9 +409,11 @@ it("waits out a saturated store lane instead of failing a chat session read", ()
     const lane = preparation.sessionStoreLane;
     const realRun = lane.pool.run.bind(lane.pool);
     const capacity = createDeferredCore();
+    const refused = createDeferredCore();
     let calls = 0;
     const run = vi.spyOn(lane.pool, "run").mockImplementation(async (prepare, options) => {
       if (calls++ === 0) {
+        refused.resolve();
         throw new WorkerTaskError(
           "worker task capacity reached [task=sessionTranscript.session-target-prepare pool pending tasks: pendingTasks=128 maxPendingTasks=128 inputBytes=1]",
           "overloaded",
@@ -420,47 +422,57 @@ it("waits out a saturated store lane instead of failing a chat session read", ()
       }
       return realRun(prepare, options);
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      // The chat.metadata/chat.startup read path: discovery, inventory and exact rows.
       const read = lookup.withGatewaySessionStoreTarget(
         { cfg, key, agentId: "main", env, projection: "full" },
         (target) => target.store[key]?.sessionId,
       );
+      const outcome = Promise.allSettled([read]);
       let settled = false;
-      void read.then(
-        () => {
-          settled = true;
-        },
-        () => {
-          settled = true;
-        },
-      );
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 100);
+      void outcome.then(() => {
+        settled = true;
       });
-      // The refused preparation waits for the pool's drain signal instead of surfacing UNAVAILABLE.
+      await refused.promise;
+      await vi.advanceTimersByTimeAsync(100);
       expect(settled).toBe(false);
       expect(run).toHaveBeenCalledTimes(1);
       capacity.resolve();
       await expect(read).resolves.toBe("capacity-wait");
       expect(calls).toBeGreaterThan(1);
-      expect(run.mock.calls.length).toBe(calls);
+      await outcome;
     } finally {
       capacity.resolve();
+      refused.resolve();
+      vi.useRealTimers();
       run.mockRestore();
     }
   }));
 
 it("bounds the capacity wait and keeps the pool's retry hint", async () => {
-  const capacity = createDeferredCore();
-  const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
-    capacityAvailable: capacity.promise,
-  });
-  const run = vi.fn().mockRejectedValue(overloaded);
-  const startedAt = performance.now();
-  await expect(preparation.runSessionReadWithCapacityWait(run, 25)).rejects.toBe(overloaded);
-  expect(run.mock.calls.length).toBeGreaterThanOrEqual(2);
-  expect(performance.now() - startedAt).toBeLessThan(1_000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const capacity = createDeferredCore();
+    const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+      capacityAvailable: capacity.promise,
+    });
+    const run = vi.fn().mockRejectedValue(overloaded);
+    const pending = preparation.runSessionReadWithCapacityWait(run, 25);
+    const outcome = Promise.allSettled([pending]);
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(24);
+    expect(settled).toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).rejects.toBe(overloaded);
+    expect(run).toHaveBeenCalledTimes(1);
+    await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("stops waiting for capacity when the caller aborts", async () => {

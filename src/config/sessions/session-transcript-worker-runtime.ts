@@ -289,8 +289,9 @@ export function retainSessionHistoryWorkerDatabase(
                     );
                 await options.prepareRead?.(validation);
                 return runSessionReadWithCapacityWait(
-                  () =>
-                    requestLane.pool.run(
+                  () => {
+                    const attemptRemaining = remainingTime();
+                    return requestLane.pool.run(
                       () => {
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);
@@ -360,7 +361,7 @@ export function retainSessionHistoryWorkerDatabase(
                           inputBytes +
                           (validation?.inputBytes ?? 0) +
                           (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
-                        timeoutMs: remaining,
+                        timeoutMs: attemptRemaining,
                         signal: requestSignal,
                         pointRead,
                         diagnosticOperation,
@@ -388,7 +389,8 @@ export function retainSessionHistoryWorkerDatabase(
                           }
                         },
                       },
-                    ),
+                    );
+                  },
                   Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
                   requestSignal,
                 );

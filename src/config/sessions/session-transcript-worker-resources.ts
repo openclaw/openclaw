@@ -492,12 +492,6 @@ export function acquireSessionTranscriptReadResource(storePath: string): History
   return resource;
 }
 
-/**
- * Foreground session reads ride out a transient admission refusal instead of failing their
- * caller. A saturated pool reports `overloaded` with a `capacityAvailable` drain notification,
- * so wait for that notification (bounded) and submit again once a slot frees. The cap itself
- * never moves: a burst longer than the wait still refuses the request with its retry hint.
- */
 export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
 
 export async function runSessionReadWithCapacityWait<T>(
@@ -523,6 +517,9 @@ export async function runSessionReadWithCapacityWait<T>(
         throw error;
       }
       await waitForCapacityOrDeadline(error.capacityAvailable, remaining, signal);
+      if (deadline - performance.now() <= 0) {
+        throw error;
+      }
     }
   }
 }
