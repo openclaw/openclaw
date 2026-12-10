@@ -724,8 +724,10 @@ async function prepareCliRunContextWithinReadFence(
         : params.skillLibraryAuthoring,
     );
   const nativeWebSearchSelected =
-    backendResolved.projectNativeToolAuthority?.(managedNativeTools).includes("web_search") ===
-      true && resolveCliNativeWebSearchEnabled(params, backendResolved);
+    resolveCliNativeWebSearchEnabled(params, backendResolved) &&
+    managedNativeTools.some((name) =>
+      backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+    );
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
       ? {
