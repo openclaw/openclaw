@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// An owner's member invite link, `https://<claw>/join#i=<invite_id>.<secret>&r=<fp(R) hex>`
+/// An owner's member invite link, `https://<claw>/_loader/invite#i=<invite_id>.<secret>&r=<fp(R) hex>`
 /// (invites.ts). The secret is transient: it is never Codable, logged or shown, and it is erased
 /// once the redemption proof is computed.
 public struct OpenClawIDInviteLink: Sendable {
@@ -16,7 +16,8 @@ public struct OpenClawIDInviteLink: Sendable {
     public init(_ text: String) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf16.count <= 2048, let url = URLComponents(string: text), url.scheme == "https",
-              let host = url.host?.lowercased(), url.user == nil, url.password == nil, url.path == "/join",
+              let host = url.host?.lowercased(), url.user == nil, url.password == nil,
+              url.path == "/_loader/invite" || url.path == "/join",
               url.query == nil, let fragment = url.percentEncodedFragment
         else { throw OpenClawIDNodeEnrollmentError.invalidLink }
         let hostname = url.port.map { "\(host):\($0)" } ?? host

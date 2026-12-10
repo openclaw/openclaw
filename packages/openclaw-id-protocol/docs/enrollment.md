@@ -153,7 +153,7 @@ Not modeled here (Gateway work): pending-redemption expiry after 7 days, and per
    **proof key** = HKDF-SHA-256(secret, salt `openclaw/invite/v1`, info `proof-key`), signs an
    InviteCap with `secret_hash = SHA-256(proof key)`, and registers cap + proof key
    **directly** at the Gateway. Discovery never sees the secret or the proof key.
-2. Link: `https://<host>/join#i=<invite_id>.<base64url secret>&r=<fp(R) hex>`. Email invitations append an opaque
+2. Link: `https://<host>/_loader/invite#i=<invite_id>.<base64url secret>&r=<fp(R) hex>`. Email invitations append an opaque
    `invite_token`. The owner Control UI requests it with `returning: "invite_token"` on its Gateway
    registration RPC. Older callers and the tunnel HTTP API keep email-only invitations. After checking and recording the owner's invite, the Gateway confirms its issuer advertises
    `openclaw_invite_comparison_endpoint` in OIDC discovery, then posts only the invite's
@@ -162,7 +162,9 @@ Not modeled here (Gateway work): pending-redemption expiry after 7 days, and per
    email. A missing token (including issuer unavailability) leaves email sign-in available.
    The loader reads the optional sign-in field from the original fragment, separately from the
    redemption fields. Neither the link secret nor the proof key is sent to the issuer. The
-   Gateway checks the signed audience at redemption.
+   Gateway checks the signed audience at redemption. The invitation has a dedicated loader
+   path even without a token. Older loaders cannot open it. The current loader also accepts
+   historical `/join` links and directs them to email sign-in when they lack a token.
 3. The invitee signs in, makes D_I and W_I, and mails a self-signed `InviteRedemption` with
    required display `label` and
    `proof = HMAC-SHA-256(proof key, "openclaw/invite-proof/v1\0" || JCS({ account_id,

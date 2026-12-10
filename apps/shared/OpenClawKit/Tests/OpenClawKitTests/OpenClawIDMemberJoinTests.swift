@@ -85,6 +85,8 @@ struct OpenClawIDMemberJoinTests {
         let fragment = try #require(link.split(separator: "#").last)
         #expect(try OpenClawIDInviteLink("  \(link)\n").hostname == "team-k7x2q.crabd.me")
         #expect(try OpenClawIDInviteLink(link + "&x=1").inviteID == vectors.text("invite", "invite_id"))
+        let browserLink = link.replacingOccurrences(of: "/join#", with: "/_loader/invite#")
+        #expect(try OpenClawIDInviteLink(browserLink).inviteID == vectors.text("invite", "invite_id"))
         for bad in [
             link.replacingOccurrences(of: "https://", with: "http://"),
             link.replacingOccurrences(of: "/join#", with: "/joined#"),

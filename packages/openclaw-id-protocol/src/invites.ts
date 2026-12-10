@@ -56,9 +56,9 @@ export async function inviteSecretHash(proofKey: Uint8Array): Promise<string> {
   return bytesToHex(await sha256(proofKey));
 }
 
-/** Builds `https://<host>/join#i=<invite_id>.<secret>&r=<fp hex>`. The fragment never reaches a server. */
+/** Builds `https://<host>/_loader/invite#i=<invite_id>.<secret>&r=<fp hex>`. The fragment never reaches a server. */
 export function buildInviteLink(host: string, link: InviteLink): string {
-  return `https://${host}/join#i=${link.invite_id}.${bytesToBase64url(link.secret)}&r=${link.root_fp.slice(3)}`;
+  return `https://${host}/_loader/invite#i=${link.invite_id}.${bytesToBase64url(link.secret)}&r=${link.root_fp.slice(3)}`;
 }
 
 /** Parses the fragment of an invite link (with or without the leading `#`). */
