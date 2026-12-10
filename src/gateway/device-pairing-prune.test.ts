@@ -190,6 +190,29 @@ describe("pruneSupersededSilentPairingsAfterApproval", () => {
     }
   });
 
+  test("keeps a pairing a saved automation runs on", async () => {
+    const baseDir = await makeStateDir();
+    for (const deviceId of ["cli-automation", "cli-idle", "cli-anchor"]) {
+      await pairSilentDevice(baseDir, deviceId);
+    }
+    const job = {
+      id: "job-1",
+      operatorSource: { source: { snapshot: { device: { deviceId: "cli-automation" } } } },
+    };
+    const context = Object.assign(createPruneContext(), {
+      cron: {
+        list: async () => [{ id: job.id }],
+        getJob: (id: string) => (id === job.id ? job : undefined),
+      } as unknown as NonNullable<PruneContext["cron"]>,
+    });
+
+    const pruned = await prune(context);
+
+    expect(pruned.map((entry) => entry.deviceId)).toEqual(["cli-idle"]);
+    const paired = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
+    expect(paired.toSorted()).toEqual(["cli-anchor", "cli-automation"]);
+  });
+
   test("retires stale node siblings across both pairing stores", async () => {
     const baseDir = await makeStateDir();
     await pairSilentDevice(baseDir, "node-stale", ["node"]);

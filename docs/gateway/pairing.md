@@ -494,6 +494,9 @@ Boundaries:
 - Owner-approved and QR/setup-code (bootstrap) pairings are never removed
   automatically. Records approved before provenance existed stay protected,
   even after a later silent re-approval of the same device id.
+- A pairing a saved automation runs on is kept, so a job created from a CLI
+  turn keeps running after another local CLI state directory pairs. Remove the
+  pairing with `openclaw devices remove <deviceId>` to revoke those jobs.
 - Currently connected devices are skipped, so concurrent local sessions with
   separate state directories keep their tokens while live. Records approved
   within the last minute are also skipped, so simultaneous pairing handshakes
