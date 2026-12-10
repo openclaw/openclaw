@@ -146,8 +146,9 @@ const controlUiPerformanceBudgets = {
   // measured 353,239 B gzip / 1,801,735 B raw, plus 64 B each.
   // Vyctor approved the Outputs file name row (2026-12-10):
   // measured 353,313 B gzip on main d1f05be6e939 (+74 B), plus 64 B of headroom.
-  totalCssGzipBytes: 353_377,
-  totalCssRawBytes: 1_801_799,
+  // Vyctor approved the docked side conversation: measured on 9f00e98c91f5.
+  totalCssGzipBytes: 353_440,
+  totalCssRawBytes: 1_802_347,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.
