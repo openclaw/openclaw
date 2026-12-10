@@ -81,7 +81,7 @@ export type GatewayIdentityProfileCheck = {
   assertCurrent: () => void;
 };
 
-/** A bridge proof authenticates identity only. Existing pairing/role/scope owners still decide. */
+/** A hybrid identity proof authenticates identity only. Existing pairing/role/scope owners still decide. */
 export async function prepareGatewayIdentityProfile(
   connect: ConnectParams,
   facts: {

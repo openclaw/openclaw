@@ -69,13 +69,13 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   const { db } = openOpenClawStateDatabase();
   withEngineStoreAdmission(() =>
     db.exec(
-      "CREATE TRIGGER refuse_bridge_partition BEFORE INSERT ON plugin_state_entries WHEN NEW.plugin_id = 'core:openclaw-id' AND NEW.entry_key LIKE 'identity-key-set:%' BEGIN SELECT RAISE(ABORT, 'bridge partition fault'); END;",
+      "CREATE TRIGGER refuse_hybrid_identity_partition BEFORE INSERT ON plugin_state_entries WHEN NEW.plugin_id = 'core:openclaw-id' AND NEW.entry_key LIKE 'identity-key-set:%' BEGIN SELECT RAISE(ABORT, 'hybrid identity partition fault'); END;",
     ),
   );
   try {
     await expect(claw.authority.submit(wire, "local_operator", admission)).rejects.toThrow();
   } finally {
-    withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_bridge_partition"));
+    withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_hybrid_identity_partition"));
   }
   expect((await readStoredClaw())?.authority?.identity_key_sets).toBeUndefined();
   expect(physicalFloor()).toMatchObject({ value_json: "43", min_reader: 42 });

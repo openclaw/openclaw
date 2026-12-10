@@ -678,7 +678,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
           params.action === "identity_upgrade_recover" ||
           params.action === "identity_upgrade_floor"
         ) {
-          const bridge =
+          const hybridIdentity =
             params.action === "identity_upgrade_recover"
               ? undefined
               : parseHybridIdentityStatement(params.statement);
@@ -688,9 +688,11 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
               : undefined;
           if (
             (params.action === "identity_upgrade_commit" &&
-              (!bridge?.ok || bridge.statement.body.target.op !== "bind_identity_key_set")) ||
+              (!hybridIdentity?.ok ||
+                hybridIdentity.statement.body.target.op !== "bind_identity_key_set")) ||
             (params.action === "identity_upgrade_floor" &&
-              (!bridge?.ok || bridge.statement.body.target.op !== "set_identity_floor")) ||
+              (!hybridIdentity?.ok ||
+                hybridIdentity.statement.body.target.op !== "set_identity_floor")) ||
             (params.action === "identity_upgrade_recover" &&
               (!recovery?.ok ||
                 recovery.statement.type !== "MembershipChange" ||

@@ -216,7 +216,7 @@ export async function runHybridIdentityAccessLoss(options: Options) {
     }
     const program = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(files.pid)},String(process.pid));const w=fs.watch(${JSON.stringify(files.release)});w.once('change',()=>{w.close();fs.writeFileSync(${JSON.stringify(files.effect)},'unexpected effect')});fs.writeFileSync(${JSON.stringify(files.started)},'started');`;
     const job = await ws.request<{ id: string }>("cron.add", {
-      name: "PQC U04 access-loss process",
+      name: "Hybrid identity access-loss process",
       enabled: true,
       schedule: { kind: "every", everyMs: 3600000 },
       sessionTarget: "isolated",
@@ -311,7 +311,7 @@ export async function runHybridIdentityAccessLoss(options: Options) {
         /* Preserve the first actual refusal. */
       }
     }
-    connection?.close(0, "PQC U04 access-loss witness ended");
+    connection?.close(0, "Hybrid identity access-loss witness ended");
     await endpoint.close();
   }
 }

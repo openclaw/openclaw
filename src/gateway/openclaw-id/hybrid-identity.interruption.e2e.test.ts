@@ -1,4 +1,4 @@
-// This release proof is admitted only by the isolated U04 first-proof supervisor.
+// This release proof is admitted only by the isolated identity-upgrade proof supervisor.
 // It uses the existing physical store and actual Gateway RPC, not a test claw.
 import assert from "node:assert/strict";
 import {
@@ -130,7 +130,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "hybrid-identity-first-proof")(
         client = undefined;
       }
       if (server) {
-        await server.close({ reason: "PQC U04 exact writer interruption" });
+        await server.close({ reason: "Hybrid identity writer interruption" });
         server = undefined;
       }
       assert.deepEqual(await dbIdentity(), physical);

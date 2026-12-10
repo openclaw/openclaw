@@ -91,7 +91,7 @@ export function createOpenClawIdRemovalEffects(params: {
         throw new Error("invalid committed hybrid identity");
       }
       // The existing device lifecycle owns WebSocket and HTTP node transports.
-      // Retire this identity's old admissions once; a bridge client can reconnect.
+      // Retire this identity's old admissions once; a hybrid identity client can reconnect.
       const context = params.context();
       context.invalidateClientsForDevice?.(deviceId, {
         reason: "openclaw-id-identity-floor",

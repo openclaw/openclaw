@@ -258,7 +258,7 @@ async function recertify(client: GatewayClient, seq: number) {
     {
       device_pub: devicePub,
       peer_keys: [baseline.ownerPeer],
-      label: "PQC U04 isolated owner",
+      label: "Hybrid identity isolated owner",
       scope: "owner",
       caps: [...OWNER_CAPABILITIES],
       issued_at: now,
@@ -535,7 +535,7 @@ async function beforeBindingCases() {
   }
 }
 
-type Bridge = {
+type HybridIdentityProof = {
   signers: HybridIdentitySigner[];
   privateKey: ReturnType<typeof createPrivateKey>;
   wrongHost?: boolean;
@@ -545,7 +545,7 @@ type Bridge = {
 };
 const hellos = new WeakMap<GatewayClient, HelloOk>();
 async function connect(
-  bridge?: Bridge,
+  hybridIdentity?: HybridIdentityProof,
   request: { identity?: typeof identity; role?: string; scopes?: string[] } = {},
 ): Promise<GatewayClient> {
   let resolve!: () => void;
@@ -555,20 +555,20 @@ async function connect(
     reject = no;
   });
   const proof =
-    bridge &&
+    hybridIdentity &&
     createGatewayHybridIdentityDeviceAuth({
       clawId: baseline.clawId,
-      host: bridge.wrongHost ? "redirected.invalid" : new URL(url).host,
-      signers: bridge.signers,
+      host: hybridIdentity.wrongHost ? "redirected.invalid" : new URL(url).host,
+      signers: hybridIdentity.signers,
       providers: {
-        ed25519: (message) => (bridge.edSigner ?? ed).sign(message),
-        "ml-dsa-87": async (message) => sign(null, message, bridge.privateKey),
+        ed25519: (message) => (hybridIdentity.edSigner ?? ed).sign(message),
+        "ml-dsa-87": async (message) => sign(null, message, hybridIdentity.privateKey),
       },
     });
   const client = new GatewayClient({
     url,
     token,
-    deviceIdentity: request.identity ?? bridge?.identity ?? identity,
+    deviceIdentity: request.identity ?? hybridIdentity?.identity ?? identity,
     sharedStateMode: "read-only",
     clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
     mode: GATEWAY_CLIENT_MODES.BACKEND,
@@ -579,7 +579,7 @@ async function connect(
       ? {
           hybridIdentityDeviceAuth: async (params) => {
             const wire = await proof(params);
-            return bridge?.mutateAuth ? bridge.mutateAuth(wire) : wire;
+            return hybridIdentity?.mutateAuth ? hybridIdentity.mutateAuth(wire) : wire;
           },
         }
       : {}),
@@ -639,7 +639,7 @@ async function competingOwners(client: GatewayClient) {
       {
         device_pub: pub,
         peer_keys: [peer],
-        label: `PQC U04 ${name}`,
+        label: `Hybrid identity ${name}`,
         scope: "owner",
         caps: [...OWNER_CAPABILITIES],
         issued_at: now,
@@ -804,7 +804,7 @@ async function retainedOwner(name: string) {
     row,
     signer,
     identity: ownerIdentity,
-    bridge: {
+    hybridIdentity: {
       signers: row.signers as HybridIdentitySigner[],
       privateKey: ml,
       edSigner: signer,
@@ -813,15 +813,15 @@ async function retainedOwner(name: string) {
   };
 }
 
-async function afterFloorCases(bridge: Bridge) {
-  const client = await connect(bridge);
+async function afterFloorCases(hybridIdentity: HybridIdentityProof) {
+  const client = await connect(hybridIdentity);
   try {
     const before = await status(client);
     assert.equal(before.binding?.floor, "ed25519-ml-dsa-87");
     const challenge: Record<string, unknown> = {};
     let captured = "";
     const capturing = await connect({
-      ...bridge,
+      ...hybridIdentity,
       mutateAuth: (wire) => {
         captured = wire;
         return wire;
@@ -829,7 +829,10 @@ async function afterFloorCases(bridge: Bridge) {
     });
     await capturing.stopAndWait();
     assert(captured);
-    challenge.reused = await requireIdentityRefusal({ ...bridge, mutateAuth: () => captured });
+    challenge.reused = await requireIdentityRefusal({
+      ...hybridIdentity,
+      mutateAuth: () => captured,
+    });
     for (const [name, change] of Object.entries({
       nonce: { nonce: "0".repeat(32) },
       time: { signed_at: 0 },
@@ -838,14 +841,14 @@ async function afterFloorCases(bridge: Bridge) {
       credential: { credential_digest: "0".repeat(96) },
     })) {
       challenge[name] = await requireIdentityRefusal({
-        ...bridge,
+        ...hybridIdentity,
         mutateAuth: async (wire) => {
           const p = JSON.parse(wire);
           return signHybridIdentityEnvelope(
             "device-auth",
             { ...p.body, ...change },
             p.signers,
-            providers(bridge.privateKey),
+            providers(hybridIdentity.privateKey),
             4,
           );
         },
@@ -860,7 +863,7 @@ async function afterFloorCases(bridge: Bridge) {
     const bad: Record<string, unknown> = {};
     for (const algorithm of ["ed25519", "ml-dsa-87"] as const) {
       bad[algorithm] = await requireIdentityRefusal({
-        ...bridge,
+        ...hybridIdentity,
         mutateAuth: (wire) => corruptSignature(wire, algorithm),
       });
       assert.deepEqual(await status(client), before);
@@ -871,7 +874,7 @@ async function afterFloorCases(bridge: Bridge) {
       "no silent fallback": { badBridge: bad, subsequentLegacy: legacy },
       "floor retained after restart": before.binding,
     });
-    const restricted = await connect(bridge, { scopes: ["operator.read"] });
+    const restricted = await connect(hybridIdentity, { scopes: ["operator.read"] });
     const denied: Record<string, unknown> = {};
     try {
       assert.deepEqual(hellos.get(restricted)?.auth.scopes, ["operator.read"]);
@@ -908,9 +911,9 @@ async function afterFloorCases(bridge: Bridge) {
       },
       "no signer-derived privilege": { before, after: await status(client) },
     });
-    const publicKey = createPublicKey(bridge.privateKey);
+    const publicKey = createPublicKey(hybridIdentity.privateKey);
     const message = Buffer.from("hybrid identity maintained-provider negative");
-    const signature = sign(null, message, bridge.privateKey);
+    const signature = sign(null, message, hybridIdentity.privateKey);
     assert.equal(signature.length, 4627);
     assert.equal(publicKey.export({ type: "spki", format: "der" }).subarray(-2592).length, 2592);
     assert(verify(null, message, publicKey, signature));
@@ -943,7 +946,7 @@ async function afterFloorCases(bridge: Bridge) {
     );
     const selected = await retainedOwner(race.winner);
     const root = await rootSigner();
-    const active = await connect(selected.bridge);
+    const active = await connect(selected.hybridIdentity);
     const oldHello = hellos.get(active)!;
     await active.stopAndWait();
     const beforeRevoke = await status(client);
@@ -954,7 +957,7 @@ async function afterFloorCases(bridge: Bridge) {
         seq: beforeRevoke.seq,
         target_fp: await fingerprint(selected.row.devicePub),
         target_kind: "owner_device",
-        reason: "PQC U04 isolated recovery proof",
+        reason: "Hybrid identity isolated recovery proof",
         root_epoch: ROOT_EPOCH,
         issued_at: Math.floor(Date.now() / 1000),
       },
@@ -965,7 +968,7 @@ async function afterFloorCases(bridge: Bridge) {
     });
     assert.equal(removal.status, "applied");
     const revoked = await status(client);
-    const revokedConnect = await requireIdentityRefusal(selected.bridge);
+    const revokedConnect = await requireIdentityRefusal(selected.hybridIdentity);
     const stale = await requireRpcRefusal(
       client,
       "identity_upgrade_commit",
@@ -992,10 +995,10 @@ async function afterFloorCases(bridge: Bridge) {
           hybridIdentityDeviceAuth: createGatewayHybridIdentityDeviceAuth({
             clawId: baseline.clawId,
             host: new URL(url).host,
-            signers: selected.bridge.signers,
+            signers: selected.hybridIdentity.signers,
             providers: {
               ed25519: (m) => selected.signer.sign(m),
-              "ml-dsa-87": async (m) => sign(null, m, selected.bridge.privateKey),
+              "ml-dsa-87": async (m) => sign(null, m, selected.hybridIdentity.privateKey),
             },
           }),
         }),
@@ -1027,7 +1030,7 @@ async function afterFloorCases(bridge: Bridge) {
     });
     assert(recoveredState.binding?.recovery);
     assert.equal(recoveredState.binding.recovery.membership_seq, recoveredState.seq);
-    const restored = await connect(selected.bridge);
+    const restored = await connect(selected.hybridIdentity);
     await restored.stopAndWait();
     await witness("S16", {
       "revocation sequence": { before: beforeRevoke.seq, revoked: revoked.seq },
@@ -1124,10 +1127,10 @@ async function afterFloorCases(bridge: Bridge) {
   }
 }
 
-async function requireIdentityRefusal(bridge?: Parameters<typeof connect>[0]) {
+async function requireIdentityRefusal(hybridIdentity?: Parameters<typeof connect>[0]) {
   let unexpected: GatewayClient;
   try {
-    unexpected = await connect(bridge);
+    unexpected = await connect(hybridIdentity);
   } catch (error) {
     // A timeout, disconnect, unavailable Gateway or local signing error proves nothing
     // about the server's identity floor. Require its correlated protocol response.
@@ -1312,9 +1315,9 @@ if (phase === "staged-before-binding") {
   assert.equal(saved.existingDeviceId, identity.deviceId);
   const ml = createPrivateKey({ key: await fs.readFile(keyPath), type: "pkcs8", format: "der" });
   assert.equal(ml.asymmetricKeyType, "ml-dsa-87");
-  const bridge = { signers: saved.signers as HybridIdentitySigner[], privateKey: ml };
+  const hybridIdentity = { signers: saved.signers as HybridIdentitySigner[], privateKey: ml };
   if (phase === "staged-after-floor") {
-    await afterFloorCases(bridge);
+    await afterFloorCases(hybridIdentity);
   } else if (phase === "recover-floor") {
     const client = await connect();
     try {
@@ -1342,7 +1345,7 @@ if (phase === "staged-before-binding") {
         {
           device_pub: devicePub,
           peer_keys: [baseline.ownerPeer],
-          label: "PQC U04 isolated owner",
+          label: "Hybrid identity isolated owner",
           scope: "owner",
           caps: [...OWNER_CAPABILITIES],
           issued_at: now,
@@ -1392,7 +1395,7 @@ if (phase === "staged-before-binding") {
       const wire = await signHybridIdentityEnvelope(
         "MembershipChange",
         body,
-        bridge.signers,
+        hybridIdentity.signers,
         providers(ml),
       );
       assert.equal(
@@ -1400,7 +1403,7 @@ if (phase === "staged-before-binding") {
           .status,
         "applied",
       );
-      const upgraded = await connect(bridge);
+      const upgraded = await connect(hybridIdentity);
       try {
         const after = await status(upgraded);
         assert.equal(after.binding?.floor, "ed25519-ml-dsa-87");
@@ -1435,8 +1438,8 @@ if (phase === "staged-before-binding") {
     }
   } else {
     const legacyRefusal = await requireIdentityRefusal();
-    const redirectedRefusal = await requireIdentityRefusal({ ...bridge, wrongHost: true });
-    const client = await connect(bridge);
+    const redirectedRefusal = await requireIdentityRefusal({ ...hybridIdentity, wrongHost: true });
+    const client = await connect(hybridIdentity);
     try {
       const current = await status(client);
       assertIdentity(current);
@@ -1458,7 +1461,7 @@ if (phase === "staged-before-binding") {
             role: otherHello.auth.role,
             scopes: otherHello.auth.scopes,
           },
-          "full bridge accepted": { current, hello: hellos.get(client)?.server },
+          "hybrid identity authentication accepted": { current, hello: hellos.get(client)?.server },
         });
       }
       if (phase === "verify-compatible-rollback") {
