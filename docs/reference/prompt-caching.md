@@ -754,7 +754,7 @@ Key design choices:
 
 If you see unexpected `cacheWrite` spikes after a config or workspace change, check whether the change lands above or below the cache boundary. Moving volatile content below the boundary (or stabilizing it) usually resolves the issue.
 
-Native OpenAI Responses routes, and Chat Completions routes without an explicit
+OpenAI Responses routes, and Chat Completions routes without an explicit
 message-cache breakpoint, move the bounded Runtime facts line to the first
 emitted user message. This keeps session
 identifiers behind the system-and-tools prefix on compatible local servers.

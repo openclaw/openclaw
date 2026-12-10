@@ -90,6 +90,7 @@ describe("buildOpenAIResponsesParams runtime facts", () => {
   it.each([
     ["instructions", reasoningModel],
     ["developer input", { ...reasoningModel, compat: { cachesInstructions: false } }],
+    ["proxy", { ...reasoningModel, baseUrl: "https://proxy.example/v1" }],
   ] as const)(
     "keeps sessions on two hosts byte-identical before the user turn (%s)",
     (_, model) => {
@@ -108,13 +109,4 @@ describe("buildOpenAIResponsesParams runtime facts", () => {
       });
     },
   );
-
-  it("leaves runtime facts in the prompt on non-native endpoints", () => {
-    const proxy = { ...reasoningModel, baseUrl: "https://proxy.example/v1" };
-    const params = build(proxy, "alpha", "question");
-
-    expect(JSON.stringify([params.instructions, params.input.slice(0, -1)])).toContain(
-      "host=alpha",
-    );
-  });
 });
