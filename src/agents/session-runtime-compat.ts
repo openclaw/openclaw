@@ -59,12 +59,15 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   cfg?: OpenClawConfig;
 }): string | undefined {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
+  if (runtime === "openclaw") {
+    return runtime;
+  }
   const provider = params.provider?.trim().toLowerCase();
   if (!provider || !runtime || isDefaultAgentRuntimeId(runtime)) {
     return undefined;
   }
-  if (runtime === "openclaw") {
-    return runtime;
+  if (runtime === "codex") {
+    return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
@@ -77,9 +80,6 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
       }),
     );
     return support.supported ? runtime : undefined;
-  }
-  if (runtime === "codex") {
-    return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??

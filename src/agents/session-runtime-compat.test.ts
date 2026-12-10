@@ -45,6 +45,7 @@ it.each([
 });
 
 it.each([
+  [undefined, { agentRuntimeOverride: "openclaw" }, "openclaw"],
   ["anthropic", { ...lockedCodex, agentRuntimeOverride: "claude-cli" }, "codex"],
   ...[undefined, "codex", "claude-cli"].map(
     (agentHarnessId) =>
