@@ -314,7 +314,6 @@ export async function sendSessionControllerSteer(
   let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
   let admitted = false;
   steer.result = (async (): Promise<ChatSteerResult> => {
-    // The request authorizes admission only; a later withdrawal belongs to the input's own source.
     const attempt = await steer.retry(target, () => {
       if (!admitted) {
         assertCurrent();
