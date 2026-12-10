@@ -160,6 +160,7 @@ function datedAssertion(text: string, occurrence: string, field: ClaimDateField)
     .join(" ")
     .normalize("NFKC")
     .toLowerCase()
+    .replace(/(?<!\S)\||\|(?!\S)/gu, " ")
     .replace(/[\s,.;:!?]+/gu, " ")
     .trim();
   return { assertion, matched, conflict };

@@ -203,17 +203,14 @@ export class MemoryScribeWork {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its facts without a checkpoint and report that the file could not be confirmed.`;
       }
       const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
-      if (this.workspaceOnly) {
-        const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-        if (path === "DREAMS.md") {
-          return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete" and file ${fileArg}.`;
-        }
-        return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
-      }
+      const fileArg = this.workspaceOnly ? { path, sha256: file.sha256 } : { path };
       if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { path }, result: { excerpt: "", items: [{ kind: "skip", text: "<explain the diary review>" }] } })}.`;
+        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: fileArg })}.`;
       }
-      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: { path }, result: { excerpt: "<exact passage>", items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. Standing preferences and decisions are durable. Only use kind "skip" for an omitted detail, with its reason as text.`;
+      if (this.workspaceOnly) {
+        return `${read} Call knowledge_memory_import_progress with {"operation":"complete","file":${JSON.stringify(fileArg)},"result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
+      }
+      return `${read} Use save for earlier batches and quotations. For the file’s final batch, call knowledge_memory_import_progress with ${JSON.stringify({ operation: "complete", file: fileArg, result: { excerpt: "<exact passage>", items: [{ kind: "fact", text: "<fact from that passage>" }] } })}. Replace the example with this source’s evidence and items, including facts already known. Standing preferences and decisions are durable. When no durable fact is present, use a single "skip" item with the reason as its text.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
@@ -254,6 +251,9 @@ export class MemoryScribeWork {
   }
 
   formatReport = (text: string): string | undefined => {
+    if (this.lastError && "checkFailed" in this.lastError) {
+      return this.report();
+    }
     const status = reportedStatus(text) ?? "";
     if ((!status && this.sources) || /^Scribe status\s*:\s*done\b/i.test(status)) {
       return this.report();

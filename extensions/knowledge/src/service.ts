@@ -466,7 +466,7 @@ export function createKnowledgeService(
           savedMemoryImport &&
           (check
             ? decision
-            : !decision ||
+            : (!decision && (input.operation !== "complete" || sourcePath !== "DREAMS.md")) ||
               sourcePath === "workspace" ||
               sourcePath === "lancedb" ||
               ("files" in input && input.files?.length) ||

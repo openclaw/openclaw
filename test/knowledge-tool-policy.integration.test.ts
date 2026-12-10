@@ -597,7 +597,32 @@ it("keeps the inventory error when an import cannot start", async () => {
   await expect(run({ operation: "check" })).rejects.toThrow(/Knowledge access unavailable/i);
   const report = work.formatReport("There is no private Knowledge access in this conversation.");
   expect(report).toMatch(/^Scribe status: failed.*Knowledge access unavailable/i);
+  expect(work.formatReport("Scribe status: failed — Import stopped.")).toBe(report);
   expect(work.continueIncomplete(report!)).toBeUndefined();
+});
+
+it("completes a checked diary and an empty review with saved memories selected", async () => {
+  const { f, run, check, key, checkpoints } = await registerMemoryImport(
+    () => ({ entries: [] }),
+    8192,
+    ["memory-md", "dreams"],
+  );
+  await writeFile(join(f.f.root, "DREAMS.md"), "A diary entry.");
+  await writeFile(join(f.f.root, "MEMORY.md"), "A draft heading.");
+  await check("workspace");
+  await expect(run({ operation: "complete", file: { path: "DREAMS.md" } })).resolves.toMatchObject({
+    completed: ["DREAMS.md"],
+  });
+  await expect(
+    run({
+      operation: "complete",
+      file: { path: "MEMORY.md" },
+      result: { excerpt: "", items: [{ kind: "skip", text: "Only a heading." }] },
+    }),
+  ).resolves.toMatchObject({ completed: ["MEMORY.md"], noDurableFacts: "Only a heading." });
+  expect(await checkpoints.lookup(key("DREAMS.md"))).toBe(
+    createHash("sha256").update("A diary entry.").digest("hex"),
+  );
 });
 
 it("dates claims in a daily note only from their cited passages", async () => {
@@ -606,7 +631,11 @@ it("dates claims in a daily note only from their cited passages", async () => {
   ]);
   const dated = "The Orchard committee met on March 2, 2022.";
   const undated = "The Elm group meets at noon.";
-  const excerpt = dated + " " + undated;
+  const excerpt =
+    dated +
+    " " +
+    undated +
+    "\n| 2026-12-10 | Alderboard met |\n| 2026-12-15 | Rowanboard adjourned |";
   const path = "memory/2022-03-02.md";
   await mkdir(join(f.f.root, "memory"), { recursive: true });
   await writeFile(join(f.f.root, path), excerpt);
@@ -619,11 +648,15 @@ it("dates claims in a daily note only from their cited passages", async () => {
       items: [
         { kind: "event", text: dated, occurred_at: "2022-03-02" },
         { kind: "event", text: undated, occurred_at: "2022-03-02" },
+        { kind: "event", text: "Alderboard met", occurred_at: "2026-12-10" },
+        { kind: "event", text: "Rowanboard adjourned", occurred_at: "2026-12-10" },
       ],
     },
   });
   for (const [query, date] of [
     ["Orchard", "2022-03-02"],
+    ["Alderboard", "2026-12-10"],
+    ["Rowanboard", undefined],
     ["Elm", undefined],
   ] as const) {
     const [hit] = await hits(query);

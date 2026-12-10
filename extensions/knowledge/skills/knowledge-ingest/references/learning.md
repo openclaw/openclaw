@@ -127,10 +127,10 @@ completed path with the same hash is already covered. Leave all originals intact
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
    citation, then records completion. For a large source, use `operation: "save"`
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
-   `"save"` retains the facts without a checkpoint. Only for a source that
-   contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
+   `"save"` retains the facts without a checkpoint. For a source with no durable
+   facts, give a specific reason in the completion form shown by the tool.
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
-   cite the diary entry, then complete its path and hash. A legacy file-only
+   cite the diary entry, then complete the listed file using its returned reference. A legacy file-only
    import that exposes `knowledge_remember` uses it for workspace claims and
    retains its original path-and-hash completion call.
 5. Follow each `nextAction`. Finish the other files if a source cannot be read
