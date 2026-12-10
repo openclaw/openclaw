@@ -156,7 +156,7 @@ it.each(["delta", "error"] as const)(
   },
 );
 
-it("refits growing run-only bodies but skips sequence-only Gateway updates", () => {
+it("refits growing run-only bodies without republishing unchanged history", () => {
   const { host, messages } = residentHistory(50, "x".repeat(4_000), 350);
   const receive = (seq: number, message?: Record<string, unknown>) =>
     handleChatGatewayEvent(host, {
@@ -175,9 +175,16 @@ it("refits growing run-only bodies but skips sequence-only Gateway updates", () 
   expect(host.chatMessages).toBe(stableMessages);
   expect(host.chatHistoryPagination).toBe(stablePagination);
 
+  const changed = { role: "assistant", content: "still within resident capacity" };
+  receive(3, changed);
+  expect(getChatSessionProjection(host).runs.growing?.message).toBe(changed);
+  expect(host.chatMessages).toBe(stableMessages);
+  expect(host.chatHistoryPagination).toBe(stablePagination);
+
   const grown = { role: "assistant", content: "y".repeat(1_800_000) };
-  receive(3, grown);
+  receive(4, grown);
   expect(host.chatMessages).toEqual(messages.slice(50));
+  expect(host.chatHistoryPagination).not.toBe(stablePagination);
   expect(getChatSessionProjection(host).runs.growing?.message).toBe(grown);
   expect(host.chatMessages).not.toContain(grown);
   expect(

@@ -17,11 +17,12 @@ import {
   intrinsicChatHistorySource,
   ordinaryChatSendMessages,
 } from "./chat-history-cost.ts";
-import type {
-  ChatHistoryCursor,
-  ChatHistoryPagination,
-  ChatHistorySegment,
-  ChatTranscriptReaderSnapshot,
+import {
+  sameChatHistoryPagination,
+  type ChatHistoryCursor,
+  type ChatHistoryPagination,
+  type ChatHistorySegment,
+  type ChatTranscriptReaderSnapshot,
 } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_REQUEST_LIMIT,
@@ -643,7 +644,10 @@ export function projectResidentChatHistory(
       messages: admitted.messages,
       pinnedRunIds,
     }),
-    pagination: admitted.pagination,
+    // Run-body accounting must not invalidate the pane when its window is unchanged.
+    pagination: sameChatHistoryPagination(pagination, admitted.pagination)
+      ? pagination
+      : admitted.pagination,
   };
 }
 
