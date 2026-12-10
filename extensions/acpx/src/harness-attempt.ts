@@ -43,7 +43,7 @@ type ToolLoopback = NonNullable<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
 >;
-const OPENCLAW_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
+const LOOPBACK_TOOL_TITLE_PREFIXES = ["openclaw_", "mcp_openclaw_"];
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -459,7 +459,7 @@ export async function runAcpHarnessAttempt(params: {
     };
     const openclawToolTitles = new Set(
       loopback?.toolNames.flatMap((name) =>
-        OPENCLAW_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
+        LOOPBACK_TOOL_TITLE_PREFIXES.map((prefix) => `${prefix}${name}`),
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) =>
