@@ -273,6 +273,12 @@ function expectRejectedLoad(
 }
 
 describe("shared Docker image artifacts", () => {
+  it("prevents shared image preparation from writing Actions caches", () => {
+    const job = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml").jobs
+      .prepare_docker_e2e_image;
+    expect(job["cache-mode"]).toBe("read");
+  });
+
   it("requires the browser image only for executing cron requester lanes", () => {
     const steps: WorkflowStep[] = readWorkflow(
       ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",

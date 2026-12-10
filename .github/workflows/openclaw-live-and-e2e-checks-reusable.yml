@@ -2607,6 +2607,7 @@ jobs:
 
   prepare_docker_e2e_image:
     name: Prepare shared Docker E2E image
+    cache-mode: read
     needs: validate_selected_ref
     if: inputs.prepare_only || inputs.include_release_path_suites || inputs.include_openwebui || inputs.docker_lanes != ''
     runs-on: *linux_runner_xlarge
