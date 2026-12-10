@@ -214,7 +214,6 @@ export type EmbeddedAgentRunMeta = {
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */
     terminalPresentation?: boolean;
-    /** Owner-authored public explanation; history shows it instead of error-derived copy. */
     notice?: string;
   };
   failureSignal?: EmbeddedRunFailureSignal;
