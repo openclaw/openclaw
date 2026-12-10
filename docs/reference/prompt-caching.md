@@ -367,7 +367,7 @@ same record as a cache touch, so a prewarmed cache is not pruned as expired.
 Each settled run and each prewarm also records `promptCacheExpiresAt` on the
 session row: the cache touch plus the lifetime the provider proved (Anthropic's
 observed 5-minute or 1-hour write tier, or the OpenAI Responses lifetime). The
-Control UI counts down to it beside the context ring and in `/usage`.
+Control UI counts down to it in the context ring's Usage table and in `/usage`.
 
 Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 

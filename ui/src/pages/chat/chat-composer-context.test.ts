@@ -602,22 +602,31 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
-  it("counts down the prompt cache until it expires, and hides it during a run", () => {
+  it("shows the prompt cache time as a usage row, never beside the ring", () => {
     const now = Date.now();
-    const timer = (root: ParentNode) => root.querySelector('.context-usage__cache[role="timer"]');
-    const warm = renderComposer({
-      session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 },
-      sessions: defaultSessions() as never,
-    });
-    expect(timer(warm)?.textContent).toMatch(/^3:1[12]$/);
-    expect(timer(warm)?.getAttribute("aria-label")).toMatch(/^Prompt cache warm for 3:1[12]$/);
-    for (const overrides of [
-      { session: { promptCacheExpiresAt: now - 1 } },
-      { session: { promptCacheExpiresAt: now + 60_000 }, runActive: true },
-      { session: {} },
-    ]) {
-      const container = renderComposer({ ...overrides, sessions: defaultSessions() as never });
-      expect(timer(container)).toBeNull();
+    const cacheRow = (root: ParentNode) =>
+      root.querySelector('.context-usage__usage [data-chat-usage-row="prompt-cache"]');
+    const cell = (root: ParentNode) => cacheRow(root)?.querySelector<HTMLElement>('[role="cell"]');
+    const render = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) =>
+      renderComposer({ sessions: defaultSessions() as never, ...overrides });
+
+    const warm = render({ session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 } });
+    expect(warm.querySelector(".context-usage > :not(details)")).toBeNull();
+    expect(cacheRow(warm)?.querySelector('[role="rowheader"]')?.textContent).toBe("Prompt cache");
+    expect(cell(warm)?.textContent).toMatch(/^warm for 3:1[12]$/);
+    expect(cell(warm)?.tagName).toBe("B");
+
+    const long = render({ session: { promptCacheExpiresAt: now + 2 * 3_600_000 } });
+    expect(cell(long)?.textContent).toMatch(/^warm until \d/);
+
+    for (const [overrides, text] of [
+      [{ session: { promptCacheExpiresAt: now - 1 } }, "expired"],
+      [{ session: { promptCacheExpiresAt: now + 60_000 }, runActive: true }, "—"],
+    ] as const) {
+      const container = render(overrides);
+      expect(cell(container)?.textContent).toBe(text);
+      expect(cell(container)?.tagName).toBe("SPAN");
     }
+    expect(cacheRow(render({ session: {} }))).toBeNull();
   });
 });
