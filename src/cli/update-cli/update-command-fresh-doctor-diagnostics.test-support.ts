@@ -7,7 +7,10 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { readTriageUpdateFailure, writeTriageUpdateFailure } from "../../commands/triage-update.js";
+import {
+  readTriageUpdateArtifact,
+  writeTriageUpdateFailure,
+} from "../../commands/triage-update.js";
 import { readReleasedTriageUpdateFailure } from "../../commands/triage-update.released-reader.test-support.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "../../infra/update-doctor-result.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
@@ -276,7 +279,9 @@ export function registerFreshDoctorDiagnosticTests({
       { result: updateResult },
       { env: process.env, outputPath: path.join(root, "failure.json") },
     );
-    for (const read of [readTriageUpdateFailure, readReleasedTriageUpdateFailure]) {
+    const readCurrent: typeof readReleasedTriageUpdateFailure = async (input, redaction) =>
+      (await readTriageUpdateArtifact(input, redaction)).failure;
+    for (const read of [readCurrent, readReleasedTriageUpdateFailure]) {
       const failure = await read(outputPath, { env: process.env, stateDir });
       expect(failure).toMatchObject({
         result: {
