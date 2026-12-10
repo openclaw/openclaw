@@ -63,6 +63,7 @@ export function captureMemoryExactSessionReader(
   };
   return {
     source,
+    memoryOwner: identity?.kind === "memory" ? identity : undefined,
     agentId,
     path: captured.path,
     read(sessionKey: string, projection?: SessionEntryProjection) {
