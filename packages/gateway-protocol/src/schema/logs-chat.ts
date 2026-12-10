@@ -14,12 +14,16 @@ import {
   CHAT_INPUT_RUN_ID_MAX_CHARS,
   CHAT_MESSAGE_MAX_CHARS,
 } from "./chat-history-constants.js";
+import { AgentMentionsSchema } from "./agent-mentions.js";
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
 import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
+
+export * from "./agent-mentions.js";
 
 export const LogsTailParamsSchema = closedObject({
   cursor: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -426,6 +430,8 @@ export const ChatSendParamsSchema = closedObject({
   retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
+  // Agents addressed with `@agentId`; routed via agent-to-agent, never the human mention inbox.
+  agentMentions: Type.Optional(withSince("2026.12", AgentMentionsSchema)),
   appContext: Type.Optional(
     Type.Array(
       closedObject({
