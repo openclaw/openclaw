@@ -310,6 +310,11 @@ openclaw models list
     principal has `bedrock:ListInferenceProfiles`, profiles appear alongside
     foundation models in `openclaw models list`.
 
+    Application inference profile ARNs are opaque. OpenClaw reads the backing
+    Claude model through `bedrock:GetInferenceProfile` to apply its thinking,
+    effort, sampling, and caching rules. If the principal can't call it, set
+    `params.canonicalModelId` (for example `claude-opus-4-8`) on the model entry.
+
   </Accordion>
 
   <Accordion title="Service tier">
