@@ -158,7 +158,7 @@ it.skipIf(process.platform === "win32")(
           });
           expect(events[0]?.toolCallId).not.toBe("outer-cell");
           expect(outer.content).toEqual([
-            { type: "text", text: expect.stringContaining('"status":"completed"') },
+            { type: "text", text: expect.stringContaining("filtered shell output") },
           ]);
         } finally {
           harness.dispose();
