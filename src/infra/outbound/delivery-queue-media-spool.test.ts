@@ -6,6 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
+import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { createImageProcessor } from "../../media/media-services.js";
 import { loadWebMedia } from "../../media/web-media.js";
@@ -43,8 +48,12 @@ vi.mock("@openclaw/fs-safe/store", async (importOriginal) => {
   };
 });
 
-const { pruneOrphanedDeliveryQueueMedia, releaseSpoolArtifacts, stageQueuePayloadMedia } =
-  await import("./delivery-queue-media-spool.js");
+const {
+  omitOversizedPayloadMedia,
+  pruneOrphanedDeliveryQueueMedia,
+  releaseSpoolArtifacts,
+  stageQueuePayloadMedia,
+} = await import("./delivery-queue-media-spool.js");
 const { enqueueDelivery } = await import("./delivery-queue-storage.js");
 const { pruneExpiredDeliveryQueueTombstones } = await import("../delivery-queue-sqlite.js");
 const { loadDeliveryQueueEntry, seedDeliveryQueueEntry } =
@@ -422,3 +431,58 @@ it("omits oversized media with a visible receipt only for the delivery admission
     }),
   ).rejects.toThrow();
 }, 120_000);
+
+it("keeps reply routing metadata and a visible receipt beside a native presentation", async () => {
+  const oversized = "/tmp/full-page.png";
+  const receipt = "⚠️ full-page.png: Too large to attach. Look for this file in Files.";
+  const presentation = {
+    blocks: [{ type: "buttons" as const, buttons: [{ label: "Open", value: "open" }] }],
+  };
+  const payload = setReplyPayloadMetadata(
+    {
+      text: "Pick one",
+      mediaUrl: oversized,
+      presentation,
+      presentationTextMode: "fallback" as const,
+    },
+    { replyTargetSuppressed: true },
+  );
+
+  const reduced = omitOversizedPayloadMedia(payload, new Set([oversized]));
+
+  expect(getReplyPayloadMetadata(reduced)).toEqual({ replyTargetSuppressed: true });
+  expect(reduced.text).toBe(`Pick one\n${receipt}`);
+  const rendered = await renderPresentationForDelivery(
+    {
+      renderPresentation: (native) => ({
+        text: native.presentation.blocks
+          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+          .join("\n"),
+      }),
+    },
+    reduced,
+  );
+  expect(rendered.text).toBe(receipt);
+  expect(payload.presentation).toBe(presentation);
+  expect(presentation.blocks).toHaveLength(1);
+  // No native renderer: the authored fallback text carries the receipt once.
+  expect((await renderPresentationForDelivery({}, reduced)).text).toBe(`Pick one\n${receipt}`);
+
+  // No authored fallback text: block labels stay the plain-text source, receipt included once.
+  const unlabeled = omitOversizedPayloadMedia(
+    { mediaUrl: oversized, presentation, presentationTextMode: "fallback" },
+    new Set([oversized]),
+  );
+  expect(unlabeled.text).toBeUndefined();
+  const plain = (await renderPresentationForDelivery({}, unlabeled)).text ?? "";
+  expect(plain).toContain("Open");
+  expect(plain.split(receipt)).toHaveLength(2);
+
+  // Text beside a presentation that is not fallback text keeps the receipt in the text.
+  const authored = omitOversizedPayloadMedia(
+    { text: "Report", mediaUrl: oversized, presentation },
+    new Set([oversized]),
+  );
+  expect(authored.text).toBe(`Report\n${receipt}`);
+  expect(authored.presentation).toBe(presentation);
+});

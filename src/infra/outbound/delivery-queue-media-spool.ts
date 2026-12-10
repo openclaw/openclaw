@@ -10,7 +10,11 @@ import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-sourc
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRastermillError } from "rastermill";
-import { appendReplyMediaFailures } from "../../auto-reply/reply-payload.js";
+import {
+  appendReplyMediaFailures,
+  copyReplyPayloadMetadata,
+  type ReplyMediaFailure,
+} from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { resolveDeliveryQueueMediaDir } from "../../config/paths.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -97,24 +101,34 @@ export function omitOversizedPayloadMedia(
   if (omitted.length === 0) {
     return payload;
   }
-  const next = { ...payload };
+  const next = copyReplyPayloadMetadata(payload, { ...payload });
   if (payload.mediaUrl !== undefined && oversized.has(payload.mediaUrl)) {
     delete next.mediaUrl;
   }
   if (payload.mediaUrls) {
     next.mediaUrls = payload.mediaUrls.filter((mediaUrl) => !oversized.has(mediaUrl));
   }
-  next.text = appendReplyMediaFailures(
-    payload.text,
-    omitted.map((source, index) => {
-      const kind = mediaKindFromMime(mimeTypeFromFilePath(source));
-      return {
-        code: "file-too-large",
-        kind: kind === "image" || kind === "audio" || kind === "video" ? kind : "document",
-        label: sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
-      };
-    }),
-  );
+  const failures = omitted.map((source, index): ReplyMediaFailure => {
+    const kind = mediaKindFromMime(mimeTypeFromFilePath(source));
+    return {
+      code: "file-too-large",
+      kind: kind === "image" || kind === "audio" || kind === "video" ? kind : "document",
+      label: sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
+    };
+  });
+  const receipt = appendReplyMediaFailures(undefined, failures);
+  if (payload.presentation && payload.presentationTextMode === "fallback" && receipt) {
+    // Fallback text is dropped for native rendering, so the receipt must also be a block.
+    next.presentation = {
+      ...payload.presentation,
+      blocks: [...payload.presentation.blocks, { type: "text", text: receipt }],
+    };
+    // Without authored fallback text the blocks stay the plain-text source; keep it that way.
+    if (!payload.text?.trim()) {
+      return next;
+    }
+  }
+  next.text = appendReplyMediaFailures(payload.text, failures);
   return next;
 }
 
