@@ -2755,9 +2755,6 @@ openclaw-tooltip:last-child > .refresh-button,
   font: inherit;
   font-size: 13px;
 
-  > .oc-menu-item__check {
-    display: none;
-  }
   .agent-select__avatar {
     width: 20px;
     height: 20px;
@@ -2767,7 +2764,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .agent-select__option-state {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
 }
 
 .agent-select__option-check {
