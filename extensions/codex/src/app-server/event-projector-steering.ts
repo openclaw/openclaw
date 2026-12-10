@@ -28,6 +28,11 @@ export class CodexSteeringAssistantSegments {
   private readonly pending = new Map<string, SteeringAssistantPrefix>();
   private readonly occurrences = new Map<string, AssistantOccurrences>();
   private readonly receiptIds = new Map<string, readonly string[]>();
+  // Bytes of a cut answer streamed while its steer is being submitted. Codex may
+  // abandon that answer for the steer, so they stay off the live stream until
+  // Codex consumes the steer and continues the same answer, or completes it.
+  private readonly heldAfterCut = new Map<string, { text: string; released: boolean }>();
+  private readonly retracted = new Set<string>();
 
   beginSnapshot(): void {
     this.pending.clear();
@@ -89,7 +94,65 @@ export class CodexSteeringAssistantSegments {
     return this.visible.has(itemId);
   }
 
+  /**
+   * Decides what a delta may stream. Undefined while held: bytes of a cut answer
+   * streamed while its steer was being submitted wait until Codex consumes the steer
+   * and continues the same answer. A retracted answer that streams on is re-sent whole.
+   */
+  passStream(itemId: string, delta: string): { delta: string; resend: boolean } | undefined {
+    if (this.retracted.delete(itemId)) {
+      this.heldAfterCut.delete(itemId);
+      return { delta, resend: true };
+    }
+    const held = this.heldAfterCut.get(itemId);
+    if (!held) {
+      return { delta, resend: false };
+    }
+    if (!held.released) {
+      held.text += delta;
+      return undefined;
+    }
+    this.heldAfterCut.delete(itemId);
+    return { delta: held.text + delta, resend: false };
+  }
+
+  /** Codex consumed steering input: a cut answer that streams on is continuing. */
+  recordSteerConsumed(): void {
+    for (const held of this.heldAfterCut.values()) {
+      held.released = true;
+    }
+  }
+
+  /**
+   * Codex abandons an answer it was streaming when it consumes a steer. A visible,
+   * incomplete answer with no committed prefix was never persisted, so it leaves
+   * the live stream instead of lingering beside the next answer.
+   */
+  retractAbandoned(itemId: string) {
+    if (
+      !this.visible.has(itemId) ||
+      this.completed.has(itemId) ||
+      this.persisted.has(itemId) ||
+      this.heldAfterCut.has(itemId) ||
+      this.retracted.has(itemId)
+    ) {
+      return undefined;
+    }
+    this.retracted.add(itemId);
+    const occurrence = this.occurrences.get(itemId);
+    return {
+      itemId,
+      occurrenceId: occurrence?.current ?? occurrence?.ids.at(-1),
+      text: "",
+      delta: "",
+      replace: true as const,
+    };
+  }
+
   recordCompletion(itemId: string): void {
+    // A completion owns the whole answer; held bytes reach the transcript through it.
+    this.heldAfterCut.delete(itemId);
+    this.retracted.delete(itemId);
     // Replays cannot move a completed answer past a later native handoff.
     if (!this.completed.has(itemId)) {
       this.completed.set(itemId, this.handoffGeneration);
@@ -162,6 +225,9 @@ export class CodexSteeringAssistantSegments {
     // another occurrence even before the captured candidate becomes durable.
     if (occurrence) {
       delete occurrence.current;
+    }
+    if (!completed && !this.heldAfterCut.has(itemId)) {
+      this.heldAfterCut.set(itemId, { text: "", released: false });
     }
     return { itemId: mirrorItemId, text: remainder, split, occurrenceIds };
   }
