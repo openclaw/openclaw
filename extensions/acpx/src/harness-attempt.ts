@@ -32,6 +32,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import { lastRecordedRequestId } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -213,7 +214,7 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    const lastRequestId = status.lastRequestId;
+    const lastRequestId = lastRecordedRequestId(status.lastRequestId);
     const previousAssistantIndex = lastRequestId
       ? entries.findLastIndex(
           (entry) =>
