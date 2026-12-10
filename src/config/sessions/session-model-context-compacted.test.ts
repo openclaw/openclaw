@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
@@ -12,6 +13,7 @@ import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-op
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
+import { readCompactedModelContextPageSequences } from "./session-accessor.sqlite-model-context-navigation.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
   resolveSqliteTranscriptScope,
@@ -21,6 +23,7 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
@@ -69,6 +72,52 @@ async function readWorker(
     await relay.finish();
   }
 }
+
+it("collects rewrite receipts for occupied pages without reading each discarded position", () => {
+  const db = new DatabaseSync(":memory:");
+  let positionsRead = 0;
+  try {
+    db.function("observe_position", (position) => {
+      positionsRead++;
+      return position;
+    });
+    db.exec(`
+      CREATE TABLE events (
+        session_id TEXT NOT NULL, active_position INTEGER NOT NULL, event_seq INTEGER NOT NULL,
+        PRIMARY KEY (session_id, active_position), UNIQUE (session_id, event_seq)
+      );
+      CREATE TEMP VIEW session_transcript_active_events AS
+        SELECT session_id, observe_position(active_position) AS active_position, event_seq FROM events;
+    `);
+    const insert = db.prepare("INSERT INTO events VALUES (?, ?, ?)");
+    for (let position = 0; position < 1024; position++) {
+      // The active path may visit sequence pages out of raw order.
+      insert.run("dense", position, position < 512 ? position + 1024 : position - 512);
+    }
+    insert.run("dense", 1024, 512);
+    insert.run("dense", 1025, 2048);
+    insert.run("sparse", 0, 513);
+    insert.run("sparse", 1, 2 ** 40);
+
+    const pages = (sessionId: string, prefixLength: number, indexedSeq: number, suffix: number[]) =>
+      new Set(
+        readCompactedModelContextPageSequences(
+          { db },
+          sessionId,
+          prefixLength,
+          indexedSeq,
+          suffix.map((event_seq) => ({ event_seq })),
+        ).map((seq) => Math.floor(seq / MODEL_CONTEXT_PAGE_SIZE)),
+      );
+    expect(pages("dense", 1024, 2048, [512, 2048])).toEqual(new Set([0, 1, 2, 4]));
+    expect(positionsRead).toBe(0);
+    expect(pages("sparse", 1, 2 ** 40, [2 ** 40])).toEqual(
+      new Set([1, 2 ** 40 / MODEL_CONTEXT_PAGE_SIZE]),
+    );
+  } finally {
+    db.close();
+  }
+});
 
 const cases = [
   "compaction",
