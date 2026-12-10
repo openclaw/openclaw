@@ -131,9 +131,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let transientRetryBudget: number | undefined;
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
-  // Consecutive outages count failed-request time as well as backoff. A completed
-  // successful model response ends the outage and replenishes its retry budget.
+  // Consecutive outages count failed-request time as well as backoff while a fallback
+  // can take over. A completed successful model response ends the outage and
+  // replenishes its retry budget.
   let transientRetryWindowStartMs: number | null = null;
+  // When the last retry wait ended; the attempt since then has its own timeout.
+  let transientRetryResumedAtMs: number | null = null;
 
   const resolveProfileFailureReason = (
     failoverReason: FailoverReason | null,
@@ -262,6 +265,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         rateLimitSeen = false;
         sharedTpmFallback = false;
         transientRetryWindowStartMs = null;
+        transientRetryResumedAtMs = null;
       }
     },
     advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
@@ -441,6 +445,20 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const nowMs = monotonicNow();
+      const noFallbackAvailable =
+        !fallbackConfigured ||
+        params.isFinalFallbackAttempt === true ||
+        retry.failoverEligible === false;
+      if (
+        noFallbackAvailable &&
+        transientRetryWindowStartMs !== null &&
+        transientRetryResumedAtMs !== null
+      ) {
+        // The window bounds time-to-failover. With nothing to fail over to, a stalled
+        // attempt already spent its own timeout and must cost one retry, not the window.
+        transientRetryWindowStartMs += nowMs - transientRetryResumedAtMs;
+      }
+      transientRetryResumedAtMs = nowMs;
       // The window opens with the failing request that starts the outage; a refused call
       // leaves none behind (it is committed below only when this retry proceeds).
       const retryWindowStartMs = transientRetryWindowStartMs ?? nowMs;
@@ -449,10 +467,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const windowed =
         retry.retryDelaysMs !== undefined ||
         !((rateLimit && !sharedTpmFallback) || retry.reason === "output_limit");
-      const noFallbackAvailable =
-        !fallbackConfigured ||
-        params.isFinalFallbackAttempt === true ||
-        retry.failoverEligible === false;
       const statedWaitWithinCap =
         retry.retryAfterMs !== undefined &&
         Number.isFinite(retry.retryAfterMs) &&
@@ -585,6 +599,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         // Exclude honored provider-stated sleep time from the 90s unstated-outage window.
         transientRetryWindowStartMs += Math.max(0, monotonicNow() - sleepStartMs);
       }
+      transientRetryResumedAtMs = monotonicNow();
       recordDecision("accepted", "backoff_completed");
       transientRetryCount += 1;
       if (retry.reason === "output_limit") {

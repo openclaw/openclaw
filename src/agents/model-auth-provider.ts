@@ -339,6 +339,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
       store,
       mode: mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+      accountId: credential?.type === "oauth" ? credential.accountId : undefined,
     });
   };
 

@@ -880,6 +880,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     isCurrent,
     ...entrySelection,
+    residentAgentIds: () => byAgent.keys(),
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),
     snapshot: (query: records.Lookup, options: records.SnapshotOptions = {}) =>
