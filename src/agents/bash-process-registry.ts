@@ -122,6 +122,7 @@ export interface ProcessSession {
   totalOutputChars: number;
   /** Live chunks become frozen text at completion, releasing the chunk graph. */
   pendingOutput: PendingStreams | string;
+  pollHasStdout?: true;
   pendingStdoutChars: number;
   pendingStderrChars: number;
   /** Output was dropped from the pending poll buffers since their last drain. */
@@ -457,6 +458,16 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
 /** Drains pending chunks in producer callback order for a process poll. */
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
+  if (
+    !session.pollHasStdout &&
+    (!session.exited || session.exitReason === "overall-timeout") &&
+    session.bracketedPasteEnabled === undefined &&
+    typeof pending !== "string" &&
+    pending.stdout.length &&
+    /\S/.test(pending.stdout.text())
+  ) {
+    session.pollHasStdout = true;
+  }
   const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
   const outputDropped = session.pendingOutputDropped;
   // Draining a terminal record must not reopen it to late producer callbacks.

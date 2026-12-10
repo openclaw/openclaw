@@ -34,7 +34,7 @@ export function markShellPollResult<T extends object>(
   }
   if (
     session.exitReason === "overall-timeout" &&
-    session.aggregated.trim() &&
+    session.pollHasStdout &&
     !isMutatingToolCall("exec", { command: session.command }) &&
     !getInternalToolResultProvenance(result)
   ) {

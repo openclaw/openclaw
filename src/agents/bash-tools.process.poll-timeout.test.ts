@@ -23,7 +23,7 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createWriteTool } from "./sessions/tools/index.js";
-import { bindShellProcess } from "./shell-call-receipt.js";
+import { bindShellProcess, isPartialReadPoll } from "./shell-call-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import {
   createToolSearchCatalogRef,
@@ -401,6 +401,25 @@ test.each([
     }
   },
 );
+
+test.each([
+  ["stderr only", "", false],
+  ["evicted stdout", "match" + " ".repeat(64), false],
+  ["merged PTY diagnostics", "missing path", true],
+] as const)("does not treat %s as partial read output", async (_case, stdout, pty) => {
+  const { session, poll } = harness({
+    command: "rg needle reports",
+    maxOutputChars: 32,
+    bracketedPasteEnabled: pty ? false : undefined,
+  });
+  bindShellProcess(session, shellCallReceipt("scheduled-report", "exec"));
+  appendOutput(session, "stdout", stdout);
+  appendOutput(session, "stderr", "rg: missing path");
+  markExited(session, 1, null, "failed", "overall-timeout", false);
+  const result = await poll();
+  expect(isToolResultError(result)).toBe(true);
+  expect(isPartialReadPoll(result, "poll")).toBe(false);
+});
 
 test.each(["read", "Read"])(
   "a cron output write does not recover a missing input file (%s)",
