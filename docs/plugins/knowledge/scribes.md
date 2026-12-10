@@ -537,15 +537,19 @@ and the prompt its runs get before anything is saved or run.
   skills and read the files in their skill folders, follow the
   `knowledge-source-ingest` skill so each run starts where the last one
   stopped, and save what is worth remembering. Its automation allows only
-  `skills_read`, which can't open a file outside a skill's folder, and
-  Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
+  `skills_read`, which can't open a file outside a skill's folder, the source's
+  read-only MCP tools, and Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
   other files, change the source, run commands, or use other plugins' tools.
   It runs daily at 7:00 AM.
   Its detail shows it follows `knowledge-source-ingest` from Knowledge.
+- A plugin's MCP server tools count when the server marks them read-only
+  (MCP `readOnlyHint`). The drafted scribe's automation allows those tools and
+  none of the server's other tools, so a plugin that offers only MCP servers
+  gets a drafted scribe when at least one of its tools is marked read-only, and
+  none otherwise. Knowledge reads this from the tools the agent's main session
+  has, which list a server's tools only after that session has connected to it.
 - Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
-  extra suggestion. A plugin that offers only MCP servers or tools gets no
-  drafted scribe, because a drafted run can't tell which of those tools only
-  read.
+  extra suggestion.
 - Each source gets its own automation, also when two names differ only in
   punctuation. A plugin or skill whose name is longer than a drafted scribe's id
   allows gets no suggestion.

@@ -49,6 +49,7 @@ export function fixture(world: {
   plugins?: unknown[];
   components?: Record<string, unknown>;
   skills?: unknown[];
+  effective?: unknown[];
   assess?: (input: { source: string; skills: { name: string; content: string }[] }) => unknown;
 }) {
   installScribeDialogStub();
@@ -112,6 +113,8 @@ export function fixture(world: {
         return { plugins: world.plugins ?? [] };
       case "skills.status":
         return { skills: world.skills ?? [] };
+      case "tools.effective":
+        return { groups: [{ tools: world.effective ?? [] }] };
       case "skills.files.get":
         return { path: params?.path, name: "skill", content: `Notes kept in ${params?.path}` };
       case "plugins.inspect": {

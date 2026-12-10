@@ -238,17 +238,34 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
       { id: "field-notes", name: "Field notes", enabled: true, origin: "global" },
       { id: "brain", name: "Brain", enabled: true, origin: "global" },
       { id: "hidden", name: "Hidden", enabled: true, origin: "global" },
+      { id: "crm", name: "CRM", enabled: true, origin: "global" },
     ],
     components: {
       "field.notes": { skills: ["dot-notes"] },
       "field-notes": { skills: ["dash-notes"] },
       brain: { skills: [], mcpServers: ["brain"] },
       hidden: { skills: ["hidden-notes"] },
+      crm: { mcpServers: ["crm"] },
     },
-    assess: ({ source, skills }) =>
+    effective: [
+      {
+        id: "crm__search",
+        source: "mcp",
+        mcpServer: "crm",
+        mcpReadOnly: true,
+        description: "Find deals.",
+      },
+      { id: "crm__delete", source: "mcp", mcpServer: "crm", description: "Delete a deal." },
+      { id: "brain__write", source: "mcp", mcpServer: "brain", description: "Write a note." },
+    ],
+    assess: ({ source, skills, tools }) =>
       source === "recipes"
         ? { worth: false, reason: "It only sets a cooking style." }
-        : { worth: true, reason: `Holds ${source}.`, recipe: `Read ${skills[0]!.content}.` },
+        : {
+            worth: true,
+            reason: `Holds ${source}.`,
+            recipe: `Read ${skills[0]?.content ?? tools.map((tool) => tool.description).join(" ")}.`,
+          },
     skills: [
       { name: "dot-notes", source: "openclaw-extra", ...usable },
       { name: "dash-notes", source: "openclaw-extra", ...usable },
@@ -266,22 +283,21 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     ].map((skill) => Object.assign(skill, { filePath: `/skills/${skill.name}/SKILL.md` })),
   });
   const view = await render();
-  expect(view.textContent).toContain("Suggested for what you installed · 4");
+  expect(view.textContent).toContain("Suggested for what you installed · 5");
   for (const title of ["Notes A", "Brain", "Hidden", "drafts", "forged", "blocked"]) {
     expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
   }
-  for (const [started, [title, skill]] of [
-    ["Field Notes", "dot-notes"],
-    ["Field notes", "dash-notes"],
+  for (const [started, [title, read]] of [
+    ["Field Notes", "Notes kept in /skills/dot-notes/SKILL.md"],
+    ["Field notes", "Notes kept in /skills/dash-notes/SKILL.md"],
+    ["CRM", "Find deals."],
   ].entries()) {
     ui.s.scribe = "";
     buttonNamed(rows(await render(), `Learn from ${title}`)[0]!, "Set up…").click();
     await flush();
     const dialog = [...page.querySelectorAll("dialog")].at(-1)!;
     expect(dialog.textContent).toContain(`Holds ${title}.`);
-    expect(dialog.querySelector("textarea")!.value).toContain(
-      `Read Notes kept in /skills/${skill}/SKILL.md.`,
-    );
+    expect(dialog.querySelector("textarea")!.value).toContain(`Read ${read}.`);
     expect(writes(calls).filter(([method]) => method === "cron.add")).toHaveLength(started);
     buttonNamed(dialog, "Start").click();
     await flush();
@@ -299,12 +315,18 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
   expect(adds.map((add) => add.declarationKey)).toEqual([
     "knowledge:scribe:knowledge:p-field-dnotes",
     "knowledge:scribe:knowledge:p-field--notes",
+    "knowledge:scribe:knowledge:p-crm",
   ]);
   for (const add of adds) {
     const { toolsAllow } = add.payload as { toolsAllow: string[] };
     expect(toolsAllow).toContain("skills_read");
     expect(toolsAllow.filter((tool) => FILE_OR_ANY.has(tool))).toEqual([]);
   }
+  expect(
+    adds.map(({ payload }) =>
+      (payload as { toolsAllow: string[] }).toolsAllow.filter((tool) => tool.includes("__")),
+    ),
+  ).toEqual([[], [], ["crm__search"]]);
 });
 
 it("pauses a drafted scribe whose source is gone, keeping its history", async () => {

@@ -786,7 +786,7 @@ export function createKnowledgeService(
       if (context.source !== "session-action") {
         throw operatorOnly();
       }
-      return assessSource(api.runtime.llm, input.source, input.skills);
+      return assessSource(api.runtime.llm, input.source, input.skills, input.tools);
     },
   };
 }

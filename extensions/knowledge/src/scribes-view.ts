@@ -364,7 +364,11 @@ async function setUpDraft(
         ).content,
       })),
     );
-    const answer = await ui.base.invoke("scribe_assess", { source: drafted.source, skills });
+    const answer = await ui.base.invoke("scribe_assess", {
+      source: drafted.source,
+      skills,
+      tools: [...drafted.tools],
+    });
     if (answer.worth && answer.recipe) {
       start(
         ui,

@@ -657,7 +657,7 @@ export const contract = defineFeatureContract({
     scribe_assess: {
       kind: "action",
       description:
-        "Decide from an installed source's skills whether a scribe could learn from it, and draft its run recipe when it can. Starts no work and saves nothing.",
+        "Decide from an installed source's skills and read-only tools whether a scribe could learn from it, and draft its run recipe when it can. Starts no work and saves nothing.",
       input: Type.Object(
         {
           source: text(80),
@@ -666,7 +666,14 @@ export const contract = defineFeatureContract({
               { name: text(64), content: Type.String({ maxLength: 65_536 }) },
               { additionalProperties: false },
             ),
-            { minItems: 1, maxItems: 8 },
+            { maxItems: 8 },
+          ),
+          tools: Type.Array(
+            Type.Object(
+              { id: text(128), description: Type.String({ maxLength: 4000 }) },
+              { additionalProperties: false },
+            ),
+            { maxItems: 64 },
           ),
         },
         { additionalProperties: false },

@@ -100,7 +100,11 @@ export type ScribeDefinition = {
   requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
   supplied?: SuppliedScribe;
   /** Installed source Knowledge drafts this scribe for, and the skill files Set up reads. */
-  drafted?: { source: string; skills: readonly { name: string; file: string }[] };
+  drafted?: {
+    source: string;
+    skills: readonly { name: string; file: string }[];
+    tools: readonly { id: string; description: string }[];
+  };
   unavailable?: { plugin?: string };
 };
 

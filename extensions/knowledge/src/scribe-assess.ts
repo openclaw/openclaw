@@ -12,31 +12,36 @@ const ANSWER = {
   additionalProperties: false,
 };
 
-const prompt = (source: string, skills: readonly { name: string; content: string }[]) =>
+type Skill = { name: string; content: string };
+type Tool = { id: string; description: string };
+
+const prompt = (source: string, skills: readonly Skill[], tools: readonly Tool[]) =>
   [
-    "Knowledge can add a scribe: a scheduled run that reads a source and saves the decisions, commitments, project news and facts about people and projects worth remembering. The run can only open the skills below with skills_read, and the files inside those skill folders, plus use Knowledge's own tools. It can't open other files, run commands, call other tools, or reach the internet.",
+    "Knowledge can add a scribe: a scheduled run that reads a source and saves the decisions, commitments, project news and facts about people and projects worth remembering. The run can only open the skills below with skills_read and the files inside those skill folders, call the read-only tools below, and use Knowledge's own tools. It can't open other files, run commands, call other tools, or change anything in the source.",
     "",
     `Decide whether such a run could read content from ${JSON.stringify(source)} that is worth remembering. Answer no when the skills only change how the agent works (writing style, formatting, coding help, tool or provider setup), or when what they describe can only be reached with tools the run doesn't have.`,
     "",
     "Answer with:",
     "- worth: true or false.",
     "- reason: one plain sentence for the person setting it up, under 200 characters: what the source holds, or why there is nothing to learn. No file paths or tool names.",
-    "- recipe: only when worth is true. Instructions for each run, under 1500 characters: which files or folders inside which skill's folder to read (paths relative to that folder), what in them is worth saving, and what to skip. Don't repeat the limits above.",
+    "- recipe: only when worth is true. Instructions for each run, under 1500 characters: which files inside which skill's folder to read (paths relative to that folder) or which tools to call, what is worth saving, and what to skip. Don't repeat the limits above.",
     "",
     ...skills.map(
       (skill) => `<skill name=${JSON.stringify(skill.name)}>\n${skill.content}\n</skill>`,
     ),
+    ...tools.map((tool) => `<tool name=${JSON.stringify(tool.id)}>\n${tool.description}\n</tool>`),
   ].join("\n");
 
 export async function assessSource(
   llm: OpenClawPluginApi["runtime"]["llm"],
   source: string,
-  skills: readonly { name: string; content: string }[],
+  skills: readonly Skill[],
+  tools: readonly Tool[],
 ) {
   const result = await llm.complete({
     purpose: "knowledge.scribe-assess",
     systemPrompt: "Answer only with the one JSON value the schema describes.",
-    messages: [{ role: "user", content: prompt(source, skills) }],
+    messages: [{ role: "user", content: prompt(source, skills, tools) }],
     outputSchema: ANSWER,
     execution: { mode: "isolated-agent-runtime", timeoutMs: 180_000 },
   });

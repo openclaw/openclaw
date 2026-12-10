@@ -54,9 +54,10 @@ const label = (value: unknown) =>
     : undefined;
 
 type Skill = { name: string; file: string };
-type Source = { id: string; name: string; skills: Skill[] };
+type Tool = { id: string; description: string };
+type Source = { id: string; name: string; skills: Skill[]; tools: Tool[] };
 
-function draftScribe({ id, name, skills }: Source): ScribeDefinition {
+function draftScribe({ id, name, skills, tools }: Source): ScribeDefinition {
   return {
     id,
     title: `Learn from ${name}`,
@@ -64,7 +65,7 @@ function draftScribe({ id, name, skills }: Source): ScribeDefinition {
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
-    drafted: { source: name, skills },
+    drafted: { source: name, skills, tools },
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
@@ -76,19 +77,31 @@ function draftScribe({ id, name, skills }: Source): ScribeDefinition {
   };
 }
 
+export const draftedTools = (scribe: ScribeDefinition) => [
+  ...DRAFTED_TOOLS,
+  ...(scribe.drafted?.tools.map((tool) => tool.id) ?? []),
+];
+
 export function assessedScribe(
   scribe: ScribeDefinition & { drafted: NonNullable<ScribeDefinition["drafted"]> },
   reason: string,
   recipe: string,
 ): ScribeDefinition {
-  const { source, skills } = scribe.drafted;
-  const names = listWords(skills.map((skill) => skill.name));
+  const { source, skills, tools } = scribe.drafted;
+  const reads = [
+    ...(skills.length
+      ? [
+          `open the ${listWords(skills.map((skill) => skill.name))} skill${skills.length > 1 ? "s" : ""} with skills_read and read files inside a skill's folder with skills_read and their path in that folder as relativePath`,
+        ]
+      : []),
+    ...(tools.length ? [`call ${listWords(tools.map((tool) => tool.id))}, which only read`] : []),
+  ];
   return {
     ...scribe,
     supplied: {
       ...scribe.supplied!,
       blurb: reason,
-      work: `Read what is new in ${source}. Open the ${names} skill${skills.length > 1 ? "s" : ""} with skills_read, and read files inside a skill's folder with skills_read and their path in that folder as relativePath. This run has only skills_read and Knowledge's tools, so it can't open other files or change ${source}.\n\n${recipe}\n\nFollow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${source} holds nothing new worth remembering, say so in the status line.`,
+      work: `Read what is new in ${source}: ${reads.join(", and ")}. This run has only those tools and Knowledge's tools, so it can't open other files or change ${source}.\n\n${recipe}\n\nFollow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${source} holds nothing new worth remembering, say so in the status line.`,
     },
   };
 }
@@ -123,24 +136,51 @@ export async function suggestScribes(
       typeof skill.filePath === "string" ? [[skill.name, skill.filePath] as const] : [],
     ),
   );
+  let effective: Promise<unknown[]> | undefined;
+  const readOnlyTools = async (pluginId: string, servers: readonly unknown[]) => {
+    effective ??= host
+      .request<{ groups?: { tools?: unknown[] }[] }>("tools.effective", {
+        agentId,
+        sessionKey: `agent:${agentId}:main`,
+      })
+      .then((answer) => (answer.groups ?? []).flatMap((group) => group.tools ?? []))
+      .catch(() => []);
+    return (await effective).flatMap((tool) =>
+      isRecord(tool) &&
+      tool.source === "mcp" &&
+      tool.mcpReadOnly === true &&
+      tool.deniedBySession !== true &&
+      typeof tool.id === "string" &&
+      (tool.pluginId === pluginId || servers.includes(tool.mcpServer))
+        ? [
+            {
+              id: tool.id,
+              description: typeof tool.description === "string" ? tool.description : "",
+            },
+          ]
+        : [],
+    );
+  };
   const fromPlugins = await Promise.all(
     (plugins?.plugins ?? []).flatMap((plugin) => {
+      const pluginId = isRecord(plugin) && typeof plugin.id === "string" ? plugin.id : undefined;
       const name = isRecord(plugin) ? label(plugin.name) : undefined;
       const id =
+        pluginId &&
         isRecord(plugin) &&
-        typeof plugin.id === "string" &&
         plugin.enabled === true &&
         plugin.origin !== "bundled" &&
-        !covered.has(plugin.id)
-          ? draftId("p", plugin.id)
+        !covered.has(pluginId)
+          ? draftId("p", pluginId)
           : undefined;
-      return isRecord(plugin) && name && id
+      return pluginId && name && id
         ? [
             host
-              .request<{ components?: { skills?: unknown } }>("plugins.inspect", {
-                pluginId: plugin.id,
-              })
-              .then(({ components }) => ({
+              .request<{ components?: { skills?: unknown; mcpServers?: unknown } }>(
+                "plugins.inspect",
+                { pluginId },
+              )
+              .then(async ({ components }) => ({
                 id,
                 name,
                 skills: Array.isArray(components?.skills)
@@ -149,6 +189,9 @@ export async function suggestScribes(
                         ? [{ name: skill, file: visible.get(skill)! }]
                         : [],
                     )
+                  : [],
+                tools: Array.isArray(components?.mcpServers)
+                  ? await readOnlyTools(pluginId, components.mcpServers)
                   : [],
               }))
               .catch(() => undefined),
@@ -162,9 +205,11 @@ export async function suggestScribes(
         ? draftId("s", skill.name)
         : undefined;
     const file = visible.get(skill.name);
-    return id && file ? [{ id, name: skill.name, skills: [{ name: skill.name, file }] }] : [];
+    return id && file
+      ? [{ id, name: skill.name, skills: [{ name: skill.name, file }], tools: [] }]
+      : [];
   });
   return [...fromPlugins, ...fromClawHub].flatMap((source) =>
-    source?.skills.length ? [draftScribe(source)] : [],
+    source && (source.skills.length || source.tools.length) ? [draftScribe(source)] : [],
   );
 }
