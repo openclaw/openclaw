@@ -28,7 +28,6 @@ type AttemptPromptPreflightState = {
  * compaction belongs to the request boundary and provider-overflow recovery.
  */
 export async function prepareEmbeddedAttemptPromptPreflight(input: {
-  appendOnlyRuntimeContext?: boolean;
   attempt: AttemptPromptPreflightParams;
   contextEnginePromptAuthority: NonNullable<AssembleResult["promptAuthority"]>;
   contextTokenBudget: number;
@@ -47,7 +46,6 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
 }): Promise<AttemptPromptPreflightState> {
   const { attempt } = input;
   const boundaryOptions = {
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
     ...(input.timezone ? { timezone: input.timezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
   };

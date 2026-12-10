@@ -90,6 +90,22 @@ export function buildCliVisibleReplyGuidance(
   });
 }
 
+/** The local Claude plugin delivers current facts privately, outside its reusable system prompt. */
+export function splitCliRuntimeFacts(
+  systemPrompt: string,
+  run: {
+    runtimeFactsInTurn?: boolean;
+    backendId: string;
+    privateContext: boolean;
+    hookResult?: ResolvedPromptBuildHookResult;
+  },
+) {
+  return run.runtimeFactsInTurn ||
+    (run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim())
+    ? splitSystemPromptRelocatableBoundary(systemPrompt)
+    : undefined;
+}
+
 export async function prepareCliTurnPromptContext(
   params: Parameters<typeof buildMediaTaskRuntimeContext>[0] & {
     backend: CliBackendConfig;
@@ -117,14 +133,7 @@ export async function prepareCliTurnPromptContext(
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
-  // The local Claude plugin delivers current facts privately, outside its reusable system prompt.
-  const runtimeFacts =
-    params.runtimeFactsInTurn ||
-    (params.backendId === "claude-cli" &&
-      params.privateContext &&
-      !params.hookResult?.systemPrompt?.trim())
-      ? splitSystemPromptRelocatableBoundary(params.systemPrompt)
-      : undefined;
+  const runtimeFacts = splitCliRuntimeFacts(params.systemPrompt, params);
   let systemPrompt = runtimeFacts?.remainingPrompt ?? params.systemPrompt;
   const prependContext = params.prependContext
     .filter((value): value is string => Boolean(value?.trim()))

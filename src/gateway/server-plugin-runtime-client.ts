@@ -41,6 +41,7 @@ export function createSyntheticPluginRuntimeClient(
       | "operatorRoleActor"
       | "openclawIdPrincipal"
       | "operatorRunAuthority"
+      | "scheduledRequesterCeiling"
       | "operatorAccessAuthority"
       | "runtimeContextFragments"
       | "internalDeliverySuppressErrors"
@@ -77,6 +78,9 @@ export function createSyntheticPluginRuntimeClient(
       ...(params?.openclawIdPrincipal ? { openclawIdPrincipal: params.openclawIdPrincipal } : {}),
       ...(params?.operatorRunAuthority
         ? { operatorRunAuthority: params.operatorRunAuthority }
+        : {}),
+      ...(params?.scheduledRequesterCeiling
+        ? { scheduledRequesterCeiling: params.scheduledRequesterCeiling }
         : {}),
       ...(params?.operatorAccessAuthority !== undefined
         ? { operatorAccessAuthority: params.operatorAccessAuthority }

@@ -288,6 +288,11 @@ agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
 an access policy supplied by a plugin.
 
+A role's agent list also covers requests that name an agent's workspace or
+memory: `memory.search`, `memory.get`, `memory.status`, `agents.files.*`,
+`agents.workspace.*` and `doctor.memory.*` refuse an agent outside the list.
+When such a request omits the agent, the Gateway default agent must be in the list.
+
 ```json5
 {
   gateway: {
@@ -1250,7 +1255,7 @@ Project RPCs use these scopes:
 | `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                     |
 | `projects.register`, `projects.remove` | `operator.admin`.                                                                                                                                                                                             |
 | `projects.rename`                      | `operator.admin`. Renames a registered or cloned project; agent-workspace projects are rejected.                                                                                                              |
-| `projects.searchRemote`                | `operator.read`.                                                                                                                                                                                              |
+| `projects.searchRemote`                | `operator.write`.                                                                                                                                                                                             |
 
 `repositoryIdentity` describes only an already discoverable project, not a clone
 URL or permission to read private repository content. Origins outside the

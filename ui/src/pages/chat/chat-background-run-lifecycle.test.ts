@@ -8,7 +8,10 @@ import { chatItemGroups } from "./chat-agent-run-grouping.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
 import { readProjectedContinuation } from "./chat-turn-boundary.ts";
-import { projectTranscriptChain } from "./components/chat-transcript-message-index.ts";
+import {
+  projectTranscriptChain,
+  projectTranscriptIndex,
+} from "./components/chat-transcript-message-index.ts";
 import { rememberLiveTerminalRun } from "./terminal-message-identity.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 
@@ -51,6 +54,7 @@ function fixture(messages: unknown[], activeRunIds: string[], localRunId: string
     activeRunIds,
     runWorking: activeRunIds.length > 0,
     searchActive: false,
+    showToolCalls: true,
   };
   return { items, options, runId, chain: projectTranscriptChain(items, options) };
 }
@@ -58,6 +62,61 @@ const frames = (chain: ReturnType<typeof projectTranscriptChain>) =>
   chain.transcriptItems.filter((item) => item.kind === "agent-run-frame");
 
 describe("background run lifecycle projection", () => {
+  it.each([
+    { status: "completed", active: false, prompt: true, frame: undefined },
+    { status: "completed", active: false, prompt: false, frame: undefined },
+    { status: "completed", active: true, prompt: true, frame: "active" },
+    { status: "failed", active: false, prompt: true, frame: "completed" },
+  ])(
+    "projects reaction work with status=$status, active=$active, prompt loaded=$prompt",
+    ({ status, active, prompt, frame }) => {
+      const runId = "reaction";
+      const callId = "reaction-call";
+      const messages = [
+        ...(prompt ? [makeMessage("prompt", 1, { role: "user", runId })] : []),
+        makeMessage("call", 2, {
+          runId,
+          content: [
+            { type: "toolCall", id: callId, name: "message", arguments: { action: "react" } },
+          ],
+          activity: [
+            {
+              itemId: `tool:${callId}`,
+              toolCallId: callId,
+              kind: "tool",
+              name: "message",
+              title: "React to message",
+              phase: "end",
+              status,
+              hideFromChannelProgress: status === "completed",
+            },
+          ],
+        }),
+        ...(status === "failed"
+          ? [
+              makeMessage("result", 3, {
+                role: "toolResult",
+                runId,
+                toolCallId: callId,
+                toolName: "message",
+                content: "Reaction failed.",
+                isError: true,
+              }),
+            ]
+          : []),
+      ];
+      const result = fixture(messages, active ? [runId] : []);
+      expect(frames(result.chain).map(({ outcome }) => outcome.kind)).toEqual(frame ? [frame] : []);
+      const index = projectTranscriptIndex(result.chain, new Map(), {
+        assistantName: "Assistant",
+        currentAgentId: "main",
+      });
+      expect(
+        index.rows.some((row) => row.kind === "item" && row.item.kind === "activity-run"),
+      ).toBe(false);
+    },
+  );
+
   it.each([false, true])(
     "keeps an active tool run without a local send, compaction=%s",
     (compaction) => {

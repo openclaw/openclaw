@@ -560,7 +560,8 @@ Actions log backpressure outside the tests while preserving process and output
 closure checks before resource cleanup. With tests outstanding, the launcher captures
 thread stacks and Swift tasks after five minutes without a completion or when two
 minutes remain in the job, including time spent on setup and compilation. A reported
-600-second test timeout also triggers the same one-time snapshot.
+600-second test timeout also triggers the same one-time snapshot. With less than
+30 seconds left, the launcher saves native stack addresses before resolving symbols.
 The default-profile capture artifact retains each invocation's directory, so
 browser sign-in captures from the bulk suite survive the later Quick Chat run.
 
@@ -1192,8 +1193,8 @@ remains the explicit operator override for attempting a different budget.
 
 ## Control UI size budgets
 
-`pnpm ui:build` produces and verifies the bundle, then reports its compressed
-sizes. Budget violations do not prevent artifact generation. The separate
+`pnpm ui:build` produces and verifies the bundle without measuring its budgets,
+so budget violations do not prevent artifact generation. The separate
 `control-ui-performance` job enforces the budgets without blocking other jobs
 from building or testing the same source.
 
@@ -1205,12 +1206,13 @@ and raw sizes describe the bytes on the wire, including identity fallback when
 a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
-Every production UI build checks generated protocol validators before building
-or reusing cached output. After changing a schema used by the Control UI, run
-`pnpm ui:validators:gen` and commit the generated
-JavaScript and declarations. The generator compiles the canonical Gateway schemas
-without shipping their compiler or schema builders to the browser;
-`pnpm ui:validators:check` verifies that the output is current.
+Source installation and production builds prepare protocol validators before
+consuming them. The Control UI build also prepares them before looking up its
+bundle cache. Commit the canonical schemas and generator changes, not the
+generated JavaScript and declarations. `pnpm protocol:validators:prepare` refreshes
+them explicitly, and `pnpm ui:validators:check` verifies that the generated files
+are current. The browser still receives standalone validators, not the compiler
+or schema builders.
 
 Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
 1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest

@@ -40,15 +40,6 @@
   overflow: hidden;
 }
 
-.chat-message-disclosure--forwarded:not(.is-expanded) > .chat-message-disclosure__content {
-  max-height: calc(var(--chat-text-size) * 1.6 * 2.5);
-}
-
-.chat-message-disclosure--forwarded:has(> .chat-message-disclosure__toggle[hidden])
-  > .chat-message-disclosure__content {
-  max-height: none;
-}
-
 .chat-message-disclosure:not(.is-expanded):not(.chat-message-disclosure--description):has(
     > .chat-message-disclosure__toggle:not([hidden])
   )
@@ -72,9 +63,7 @@
 }
 
 .chat-message-disclosure__original {
-  margin-block-start: var(--space-3);
-  border-block-start: 1px solid var(--border-strong);
-  padding-block-start: var(--space-3);
+  margin-block-start: var(--chat-block-gap);
 }
 
 .chat-message-disclosure__toggle {
@@ -104,7 +93,9 @@
 }
 
 /* Forwarded assistant cards have 13px padding instead of the user's 16px. */
-.chat-group.assistant .chat-message-disclosure--forwarded > .chat-message-disclosure__toggle {
+.chat-group.assistant.chat-group--forwarded
+  .chat-message-disclosure
+  > .chat-message-disclosure__toggle {
   top: 4.5px;
 }
 
@@ -1146,10 +1137,9 @@
   --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20'/></svg>");
 }
 
-/* Same glyph as icons.pencilSparkles, using the file-kind mask convention. */
 :is(.chat-text, .sidebar-markdown) a.markdown-file-link[data-file-kind="skill"]::before,
 .chat-skill-reference::before {
-  --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M10 3H8'/><path d='m15.007 5.008 3.987 3.986'/><path d='M20 15v4'/><path d='M21.174 6.813a2.82 2.82 0 0 0-3.986-3.987L3.842 16.175a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z'/><path d='M22 17h-4'/><path d='M4 5v4'/><path d='M6 7H2'/><path d='M9 2v2'/></svg>");
+  --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/><path d='M20 3v4'/><path d='M22 5h-4'/><path d='M4 17v2'/><path d='M5 18H3'/></svg>");
 }
 
 :is(.chat-text, .sidebar-markdown) a.markdown-file-link[data-file-kind="component"]::before {
@@ -1233,17 +1223,15 @@
   margin-top: 0;
 }
 
-:is(.chat-text, .sidebar-markdown) .markdown-external-image {
+:where(.chat-text, .sidebar-markdown) .markdown-external-image {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.35em 0.75em;
   width: 100%;
-  max-width: 100%;
   margin-top: 0.75em;
   padding: 0.7em 0.8em;
-  border: 0;
   background: var(--bg-muted);
   color: var(--muted);
 }
@@ -1605,8 +1593,7 @@
 
 /* Only top-level blocks share message rhythm; list/quote interiors keep their
    own spacing. Reset edge margins so a first or last block adds no extra gap. */
-.chat-text > *,
-.chat-text > .markdown-external-image {
+.chat-text > * {
   margin-block: 0;
 }
 
@@ -1654,18 +1641,20 @@
   margin-block-start: inherit;
 }
 
-.chat-text > :where(:not(:first-child)),
-.chat-text > .markdown-external-image:where(:not(:first-child)) {
-  margin-block-start: var(--chat-block-gap);
+/* Put the gap on the preceding block. A heading + * selector can invalidate
+   the entire document when an unrelated tooltip is removed during streaming. */
+.chat-text > :where(:not(:last-child)) {
+  margin-block-end: var(--chat-block-gap);
 }
 
-.chat-text > :where(h1, h2, h3, h4, h5, h6):where(:not(:first-child)) {
-  margin-block-start: calc(var(--chat-block-gap) * 1.5);
+.chat-text > :where(:has(+ :is(h1, h2, h3, h4, h5, h6))) {
+  margin-block-end: calc(var(--chat-block-gap) * 1.5);
 }
 
-/* A heading sits close to what it introduces, including a sub-heading. */
-.chat-text > :where(h1, h2, h3, h4, h5, h6) + * {
-  margin-block-start: calc(var(--chat-block-gap) * 0.4);
+/* A heading introduces even another heading; image cards keep a full gap. */
+.chat-text
+  > :where(h1, h2, h3, h4, h5, h6):where(:not(:last-child, :has(+ .markdown-external-image))) {
+  margin-block-end: calc(var(--chat-block-gap) * 0.4);
 }
 
 .chat-text :where(h1, h2, h3, h4, h5, h6) {

@@ -61,7 +61,7 @@ async function openSession(sessionId: string) {
         isOpenAIResponsesApi: true,
         preparedUserTurnMessage: { role: "user", content: "hello" },
         sessionManager: manager,
-        transcriptPolicy: { inHistorySystemUpdates: true },
+        transcriptPolicy: {},
         userMessageBoundary: { getUserTranscriptContexts: () => [] },
       };
     });

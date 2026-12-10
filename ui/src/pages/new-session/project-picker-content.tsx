@@ -28,7 +28,7 @@ import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, parentFolderDisplayName } from "./path.ts";
+import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -266,10 +266,14 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       }
     }
   };
+  // Retired catalogs clear immediately; remote search receipts don't change local matches.
+  const acceptedProjects = createMemo(() =>
+    !props.nativeTerminal && projectsReady() ? projects() : undefined,
+  );
+  const localQuery = createMemo(() => foldSearchCase(view().query).normalize("NFC"));
   const localProjects = createMemo(() => {
-    // Retired catalogs clear immediately; a live refresh keeps local filtering responsive.
-    const accepted = !props.nativeTerminal && projectsReady() ? projects() : [];
-    const query = foldSearchCase(view().query).normalize("NFC");
+    const accepted = acceptedProjects() ?? [];
+    const query = localQuery();
     // Search only the display name and the identity projected by the Gateway, never origins or paths.
     return query
       ? accepted.filter((project) =>
@@ -330,8 +334,16 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           !props.params.submitting &&
           !props.params.pendingPlacement
         ) {
-          props.params.place.browser.selectGatewayBrowser(
-            props.params.place.folder.trim() || view().workspace,
+          const place = props.params.place;
+          const projectRoot =
+            !props.nativeTerminal && !place.remotePlacement
+              ? place.browser.selectedProject()?.repoRoot
+              : undefined;
+          place.browser.selectGatewayBrowser(
+            projectRoot &&
+              (place.isAdmin() || isKnownWorkspacePath(place.knownWorkspaceRoots(), projectRoot))
+              ? projectRoot
+              : place.folder.trim() || view().workspace,
           );
         }
       }}

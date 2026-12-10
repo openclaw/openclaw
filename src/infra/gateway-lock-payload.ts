@@ -111,7 +111,7 @@ export class GatewayLockNamespaceError extends Error {
     super(
       `cannot verify Gateway ownership from this process${lockPath ? ` at ${lockPath}` : ""}. ${
         legacyLock
-          ? `Legacy holder ${holder.pid ?? "unknown"} has no PID namespace evidence. It may already have stopped. Independently verify that no Gateway using this state is running on this host or in any sharing container. With a current OpenClaw CLI using the same state and profile, run \`openclaw gateway recover-lock --json\`, then \`openclaw gateway recover-lock --confirm <confirmation> --json\` with the returned confirmation. Retry Doctor afterward.`
+          ? `Legacy holder ${holder.pid ?? "unknown"} has no PID namespace evidence. It may already have stopped. Independently verify that no Gateway using this state is running on this host or in any sharing container. If the lock remains, use a current OpenClaw CLI with the same state and profile. Run \`openclaw gateway recover-lock --json\`, then \`openclaw gateway recover-lock --confirm <confirmation> --json\` with the returned confirmation. Retry the original command afterward.`
           : describeGatewayLockHolder(holder, lockPath)
       }`,
     );

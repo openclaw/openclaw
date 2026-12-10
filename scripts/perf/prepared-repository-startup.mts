@@ -1,20 +1,33 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full]
+// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full|bind-witness|bind-idle]
 // Synthetic-only, no provider. Measures real registration/bind and Gateway startup
 // through the node runtime and authenticated loopback workspace-transfer route.
 // Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createPreparedStartupTrace } from "./prepared-startup-trace.mjs";
 
 assert.ok(process.argv[2], "Supply a new fixture directory");
 const root = path.resolve(process.argv[2]);
 const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
-assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
+const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
+assert.ok(
+  [
+    "prepared",
+    "snapshot",
+    "full",
+    "refreshed",
+    "refresh-full",
+    "bind-witness",
+    "bind-idle",
+  ].includes(mode),
+);
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
@@ -24,6 +37,12 @@ process.env.OPENCLAW_STATE_DIR = path.join(root, "gateway-state");
 process.env.OPENCLAW_CONFIG_PATH = path.join(root, "openclaw.json");
 process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.OPENCLAW_PREPARED_STARTUP_TRACE = path.join(root, "steps.jsonl");
+const observer = new URL("./prepared-startup-observer.mjs", import.meta.url);
+process.env.NODE_OPTIONS =
+  `${process.env.NODE_OPTIONS ?? ""} --import=${fileURLToPath(observer)}`.trim();
+await import(observer.href);
+const trace = createPreparedStartupTrace();
 const { createProjectSetupScript } =
   await import("../../src/gateway/worker-environments/project-setup-script.js");
 const { NodeWorkerWorkspaceRuntime } = await import("../../src/node-host/node-worker-workspace.js");
@@ -48,12 +67,72 @@ const { captureWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest-worker.js");
 const { serializeWorkerWorkspaceManifest } =
   await import("../../src/gateway/worker-environments/workspace-manifest.js");
+const { prepareRepositoryWorkerProjectSource } =
+  await import("../../src/gateway/worker-environments/repository-project-admission.js");
 const rows: Array<Record<string, unknown>> = [];
+const { NodeWorkerPreparedWorkspaceStore } =
+  await import("../../src/node-host/node-worker-prepared-workspace-store.js");
+for (const method of ["find", "register", "bind"] as const) {
+  trace.wrap(NodeWorkerPreparedWorkspaceStore.prototype, method, `node DB ${method}`);
+}
 const gitAuthor = { name: "Synthetic Benchmark", email: "synthetic@example.invalid" };
 const url = "https://github.com/example/synthetic.git";
 const assertCurrent = () => {};
+function createFreshNode(env: NodeJS.ProcessEnv) {
+  type Runtime = InstanceType<typeof NodeWorkerWorkspaceRuntime>;
+  const child = fork(fileURLToPath(new URL("./prepared-repository-node.mts", import.meta.url)), {
+    env,
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+  let sequence = 0;
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  child.on("message", (reply: { id: number; value?: unknown; error?: string }) => {
+    const operation = pending.get(reply.id)!;
+    pending.delete(reply.id);
+    if (reply.error) {
+      operation.reject(new Error(reply.error));
+    } else {
+      operation.resolve(reply.value);
+    }
+  });
+  child.on("exit", (code) => {
+    for (const operation of pending.values()) {
+      operation.reject(new Error(`Node exited: ${code}`));
+    }
+    pending.clear();
+  });
+  const call = <T,>(method: string, args: unknown[]) =>
+    new Promise<unknown>((resolve, reject) => {
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      child.send({ id, method, args });
+    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+  return {
+    prepare: (...args: Parameters<Runtime["prepare"]>) =>
+      call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
+    exec: (...args: Parameters<Runtime["exec"]>) =>
+      call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
+    launch: () => call<void>("launch", []),
+    inspect: () => call<void>("inspect", []),
+    quiescence: {
+      close: async () => {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        await call("close", []);
+        await exited;
+      },
+    },
+    processes: { close: async () => {} },
+  };
+}
 try {
   for (let sample = 0; sample < sampleCount; sample++) {
+    trace.reset();
+    const sampleStartedAt = performance.timeOrigin + performance.now();
     const sampleRoot = path.join(root, String(sample));
     const nodeHome = path.join(sampleRoot, "node");
     const snapshot =
@@ -120,15 +199,75 @@ try {
     }
     const env = {
       ...process.env,
+      ...(trustedAncestors ? { OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: trustedAncestors } : {}),
       HOME: nodeHome,
       OPENCLAW_STATE_DIR: path.join(nodeHome, "state"),
     };
-    let runtime = new NodeWorkerWorkspaceRuntime({ env, ephemeral: true });
+    const runtimeOptions = {
+      env,
+      ephemeral: true,
+      filesystemIsolation: process.platform === "linux",
+    };
+    if (mode === "bind-witness" || mode === "bind-idle") {
+      // One unchanged checkout, fresh serving nodes, independent journals. A real
+      // launch between READY and claim selects the existing full-walk baseline.
+      for (let pairSample = 0; pairSample < sampleCount; pairSample++) {
+        const node = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, `witness-state-${pairSample}`),
+        });
+        const registration = {
+          action: "register" as const,
+          ...identity,
+          workspaceDir,
+          homeDir,
+          sourceManifestRef: base.manifestRef,
+          preparedManifestRef: prepared.manifestRef,
+        };
+        try {
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const registerStart = performance.now();
+          await node.prepare(registration);
+          const registrationMs = performance.now() - registerStart;
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const launched = pairSample % 2 === 0;
+          if (launched) {
+            await node.launch();
+          }
+          const start = performance.now();
+          const result = await node.prepare({
+            action: "bind",
+            ...identity,
+            sessionId: `session-${pairSample}`,
+            sessionKey: `agent:main:synthetic-${pairSample}`,
+            ownerEpoch: 1,
+          });
+          assert.equal(result.verifiedInitialState, true);
+          assert.equal(result.preparedManifestRef, prepared.manifestRef);
+          const row = {
+            sample: pairSample,
+            launched,
+            registrationMs,
+            bindMs: performance.now() - start,
+          };
+          rows.push(row);
+          console.log(JSON.stringify(row));
+        } finally {
+          await node.quiescence.close();
+        }
+      }
+      break;
+    }
+    let runtime = snapshot ? createFreshNode(env) : new NodeWorkerWorkspaceRuntime(runtimeOptions);
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
       const start = performance.now();
       try {
-        return await operation();
+        return await trace.measure(name, operation);
       } finally {
         phases[name] = performance.now() - start;
       }
@@ -273,11 +412,71 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        runtime = new NodeWorkerWorkspaceRuntime({
-          env: { ...env, OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state") },
-          ephemeral: true,
+        // Preparation has exited. The restored reserve registers on its serving
+        // node with a fresh process-global computation pool, then reports READY.
+        runtime = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
         });
         await timed("forkRegistration", () => runtime.prepare(registration));
+      }
+      const store = getSessionRepositoryWorkspaceStore();
+      const repository = await store.create({
+        ...session,
+        url,
+        runSetupScript: true,
+        assertCurrent,
+      });
+      // Only source HTTP is substituted. The source/agent admission owners run
+      // normally, without reading this host's native GitHub credentials.
+      const originalFetch = globalThis.fetch;
+      const sourceRequests: string[] = [];
+      const tree = git("rev-parse", "HEAD^{tree}");
+      globalThis.fetch = async (input) => {
+        const pathname = new URL(new Request(input).url).pathname;
+        sourceRequests.push(pathname);
+        return trace.measure(`source HTTP ${pathname}`, async () => {
+          let value: unknown;
+          if (pathname === "/repos/example/synthetic") {
+            value = {
+              node_id: "R_synthetic",
+              clone_url: url,
+              private: false,
+              default_branch: "main",
+            };
+          } else if (pathname.startsWith("/repos/example/synthetic/commits/")) {
+            value = { sha: baseCommit, commit: { tree: { sha: tree } } };
+          } else if (pathname === `/repos/example/synthetic/git/trees/${tree}`) {
+            value = { sha: tree, truncated: false, tree: [] };
+          } else {
+            throw new Error(`Unexpected synthetic source request: ${pathname}`);
+          }
+          return new Response(JSON.stringify(value));
+        });
+      };
+      try {
+        const sourceInput = {
+          namespace: identity.gatewayNamespace,
+          repository: { agentId: session.agentId, url },
+          getConfig: () => ({ agents: { entries: { main: { workspace: sampleRoot } } } }),
+          assertCurrent,
+          readNativeCredential: async () => undefined,
+        };
+        const admitted = await prepareRepositoryWorkerProjectSource(sourceInput);
+        sourceRequests.length = 0;
+        await timed("workspacePreparation", async () => {
+          await trace.measure("Gateway repository owner", async () => {
+            await store.prepare(repository.workspaceId);
+          });
+          await trace.measure("Gateway source admission", () =>
+            prepareRepositoryWorkerProjectSource({
+              ...sourceInput,
+              knownRecipe: () => ({ setupRecipe: admitted.setupRecipe, recipe: admitted.recipe }),
+            }),
+          );
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
       }
       attached = true;
       const bound = await timed("bind", () =>
@@ -302,30 +501,26 @@ try {
         supportsNativeQuiescence: async () => true,
         supportsGitResults: async () => true,
         runWorkspaceCommand: (command) =>
-          runtime.exec(
-            {
-              ...identity,
-              sessionId: session.sessionId,
-              sessionKey: command.sessionKey,
-              generation: 1,
-              argv: [...command.argv],
-              input: command.input,
-              timeoutMs: command.timeoutMs,
-              resetWorkspace: command.resetWorkspace,
-              seed: command.seed,
-              transfer: command.transfer,
-              quiescence: command.quiescence,
-            },
-            command.signal,
-            { url: `ws://127.0.0.1:${address.port}` },
+          trace.measure("node RPC workspace.exec", () =>
+            runtime.exec(
+              {
+                ...identity,
+                sessionId: session.sessionId,
+                sessionKey: command.sessionKey,
+                generation: 1,
+                nativeProcessOwner: true,
+                argv: [...command.argv],
+                input: command.input,
+                timeoutMs: command.timeoutMs,
+                resetWorkspace: command.resetWorkspace,
+                seed: command.seed,
+                transfer: command.transfer,
+                quiescence: command.quiescence,
+              },
+              command.signal,
+              { url: `ws://127.0.0.1:${address.port}` },
+            ),
           ),
-      });
-      const store = getSessionRepositoryWorkspaceStore();
-      const repository = await store.create({
-        ...session,
-        url,
-        runSetupScript: true,
-        assertCurrent,
       });
       let phase: string | undefined;
       let phaseStart = performance.now();
@@ -393,10 +588,19 @@ try {
           assert.equal(checkpoint.gitHistory.unavailableReason, undefined);
         },
       );
-      rows.push({ sample, phasesMs: phases });
+      const receiptRaw = await fs.readFile(process.env.OPENCLAW_PREPARED_STARTUP_TRACE, "utf8");
+      const receipts: Array<{ name: string; startMs: number; elapsedMs: number }> = receiptRaw
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      trace.includeReceipts(receipts.filter((receipt) => receipt.startMs >= sampleStartedAt));
+      rows.push({ sample, phasesMs: phases, sourceRequests, timingTree: trace.snapshot() });
+      trace.print();
       console.log(JSON.stringify(rows.at(-1)));
     } finally {
       await runtime.quiescence.close();
+      await runtime.processes.close();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -406,6 +610,7 @@ try {
   }
 } finally {
   await closeOpenClawStateDatabaseAsync();
+  trace.close();
 }
 console.log(
   JSON.stringify(
@@ -413,6 +618,21 @@ console.log(
       fileCount,
       sampleCount,
       mode,
+      scope:
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Node registration and bind bodies; fresh serving nodes alternate a launch after READY with no launch"
+          : "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+      omitted: [
+        "Dispatch admission, placement attachment and credential writes",
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Gateway source admission, repository startup and artifact transfer"
+          : "Source HTTP latency and credential probing: fixed anonymous source responses",
+        "Runtime artifact qualification: existing deployment artifact producers are outside this fixture",
+        "Node RPC transport latency",
+        ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),
+        "AWS lazy storage reads and production repository content sizes",
+        "Cold page cache: fixture creation warms pages; snapshot mode isolates Node/pool memory only",
+      ],
       platform: process.platform,
       node: process.version,
       loadAverage: os.loadavg(),

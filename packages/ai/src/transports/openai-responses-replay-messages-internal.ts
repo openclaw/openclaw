@@ -26,7 +26,6 @@ import {
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
-import { anchorRuntimeContextCarriers } from "./openai-responses-carrier-anchoring.js";
 import {
   isSafeResponsesReplayItemId,
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
@@ -325,10 +324,12 @@ function convertResponsesMessagesWithStyle(
   if (replayPlan.anchor) {
     options?.onItemRecovery?.();
   }
+  const host = getAiTransportHost();
+  const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw")
-      : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+      ? transformProviderMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      : host.transformTransportMessages(source, model, normalizeToolCallId, {
           toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
           preserveUnframedToolResults: preparedRequestSuffix.has(context),
@@ -339,7 +340,6 @@ function convertResponsesMessagesWithStyle(
     transformMessages(replayPlan.messages),
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
-  const immutable = getAiTransportHost().immutableData;
   const instructionRole = resolveResponsesInstructionRole(model);
   if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
     const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
@@ -359,7 +359,7 @@ function convertResponsesMessagesWithStyle(
     }
     messages.push(...input);
   }
-  const replayMessages = anchorRuntimeContextCarriers(transformedMessages);
+  const replayMessages = transformedMessages;
   let msgIndex = 0;
   let recoveryAnchor = replayPlan.anchor;
   let pastRecoveryBoundary = false;

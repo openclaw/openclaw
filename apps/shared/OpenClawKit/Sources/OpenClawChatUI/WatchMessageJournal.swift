@@ -323,10 +323,20 @@ public actor OpenClawWatchMessageJournal {
 
     public func pendingReceipts(owner: OpenClawWatchMessageOwner? = nil) async throws -> [OpenClawWatchMessageEntry] {
         let now = Self.nowMs
-        return try await self.entries(owner: owner).filter {
-            $0.destination == .watch && [.receiptReady, .tombstone].contains($0.phase) &&
-                $0.receipt?.terminal != nil && ($0.expiresAtMs ?? 0) > now
-        }
+        return try await self.entries(owner: owner).filter { Self.isPendingReceipt($0, nowMs: now) }
+    }
+
+    public func recoverySnapshot() async throws
+        -> (entries: [OpenClawWatchMessageEntry], pendingReceipts: [OpenClawWatchMessageEntry])
+    {
+        let now = Self.nowMs
+        let entries = try await self.entries()
+        return (entries, entries.filter { Self.isPendingReceipt($0, nowMs: now) })
+    }
+
+    private static func isPendingReceipt(_ entry: OpenClawWatchMessageEntry, nowMs: Int64) -> Bool {
+        entry.destination == .watch && [.receiptReady, .tombstone].contains(entry.phase) &&
+            entry.receipt?.terminal != nil && (entry.expiresAtMs ?? 0) > nowMs
     }
 
     @discardableResult

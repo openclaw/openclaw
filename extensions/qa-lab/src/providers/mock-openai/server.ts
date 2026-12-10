@@ -38,6 +38,7 @@ import {
 import {
   type StreamEvent,
   type MockOpenAiRequestKind,
+  type FindMockToolPlan,
   type MockCompactionSummaryFaultMode,
   type QaMockProviderDispatchRequest,
   type QaMockProviderDispatchResult,
@@ -372,6 +373,7 @@ async function buildResponsesPayload(
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
+    findPlan: FindMockToolPlan;
   },
 ) {
   const model = typeof body.model === "string" ? body.model : "";
@@ -500,7 +502,12 @@ async function buildResponsesPayload(
     return pendingWait;
   }
   if (scenarioState.compactionRetryActive) {
-    if (isCanonicalCompactionRetryWriteResult(toolOutput)) {
+    if (
+      isCanonicalCompactionRetryWriteResult(
+        toolOutput,
+        readScenarioToolCompletion(toolDeclarationBody, input, allInputText, options.findPlan),
+      )
+    ) {
       scenarioState.compactionRetryActive = false;
       return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
     }
@@ -1848,7 +1855,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       scenarioState.compactionRetryActive =
         activeTask.prompt === undefined
           ? scenarioState.compactionRetryActive ||
-            (toolOutput !== "" && isCanonicalCompactionRetryWriteResult(toolOutput))
+            (toolOutput !== "" &&
+              isCanonicalCompactionRetryWriteResult(
+                toolOutput,
+                readScenarioToolCompletion(toolDeclarationBody, input, allInputText, findPlan),
+              ))
           : compactionRequested ||
             taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
             taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
@@ -1938,6 +1949,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind,
           compactionSummaryFaultMode,
+          findPlan,
         });
       }
     } finally {
@@ -2015,7 +2027,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             onResponseSent: () => terminalRequesterSettleGate.onResponseSent(terminalRequester),
           }
         : {}),
-      ...(failure ? { failure } : {}),
+      ...(failure
+        ? {
+            failure,
+            recordHttpFailureStatus: (status: number) => {
+              recorded.httpStatus = status;
+              recorded.httpFinishedAt = Date.now();
+            },
+          }
+        : {}),
       ...(uxStream ? { deltaIntervalMs: uxStream.deltaIntervalMs } : {}),
       ...((() => {
         const telegramPause = resolveTelegramChannelStreamingPause(currentPrompt);
@@ -2167,6 +2187,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       }
       if (url.pathname === "/v1/responses") {
         const dispatched = await dispatchResponses({ body, raw, headers: req.headers });
+        const recordStatus = dispatched.recordHttpFailureStatus;
+        if (recordStatus) {
+          res.once("finish", () => recordStatus(res.statusCode));
+        }
         await writeMockOpenAiResponsesHttp(res, body.stream === true, dispatched);
         return;
       }

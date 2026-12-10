@@ -57,12 +57,12 @@ export function isDiagnosticsHeapSnapshotParams(
 export function isPluginsCredentialsInspectParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/plugin-credentials.js").PluginsCredentialsInspectParamsSchema
+  typeof import("../../schema/plugin-credentials-schemas.js").PluginsCredentialsInspectParamsSchema
 >;
 export function isPluginsSkillsReadParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/plugin-skills.js").PluginsSkillsReadParamsSchema
+  typeof import("../../schema/plugin-skills-schemas.js").PluginsSkillsReadParamsSchema
 >;
 export function isPresenceActivityParams(
   value: unknown,
@@ -72,42 +72,42 @@ export function isPresenceActivityParams(
 export function isPresenceQueryParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/presence.js").PresenceQueryParamsSchema
+  typeof import("../../schema/presence-schemas.js").PresenceQueryParamsSchema
 >;
 export function isSkillsLibraryListParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryListParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryListParamsSchema
 >;
 export function isSkillsLibraryReadParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryReadParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryReadParamsSchema
 >;
 export function isSkillsLibrarySaveParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibrarySaveParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibrarySaveParamsSchema
 >;
 export function isSkillsLibraryMutateParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryMutateParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryMutateParamsSchema
 >;
 export function isSkillsLibraryActivateParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryActivateParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryActivateParamsSchema
 >;
 export function isSkillsLibraryImportParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryImportParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryImportParamsSchema
 >;
 export function isSkillsLibraryUploadParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/skill-library.js").SkillsLibraryUploadParamsSchema
+  typeof import("../../schema/skill-library-schemas.js").SkillsLibraryUploadParamsSchema
 >;
 export function isSystemEventParams(
   value: unknown,
@@ -117,12 +117,12 @@ export function isSystemEventParams(
 export function isWebSearchStatusParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/web-search.js").WebSearchStatusParamsSchema
+  typeof import("../../schema/web-search-schemas.js").WebSearchStatusParamsSchema
 >;
 export function isWebSearchTestParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/web-search.js").WebSearchTestParamsSchema
+  typeof import("../../schema/web-search-schemas.js").WebSearchTestParamsSchema
 >;
 export function isWorkerExecApprovalParams(
   value: unknown,
@@ -132,17 +132,17 @@ export function isWorkerExecApprovalParams(
 export function isWorkerGatewayToolInvokeParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/worker-gateway-tool.js").WorkerGatewayToolInvokeParamsSchema
+  typeof import("../../schema/worker-gateway-tool-schemas.js").WorkerGatewayToolInvokeParamsSchema
 >;
 export function isWorkerGatewayToolCancelParams(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/worker-gateway-tool.js").WorkerGatewayToolCancelParamsSchema
+  typeof import("../../schema/worker-gateway-tool-schemas.js").WorkerGatewayToolCancelParamsSchema
 >;
 export function isWorkerGatewayToolUpdateFrame(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/worker-gateway-tool.js").WorkerGatewayToolUpdateFrameSchema
+  typeof import("../../schema/worker-gateway-tool-schemas.js").WorkerGatewayToolUpdateFrameSchema
 >;
 export function isSessionsDispatchParams(
   value: unknown,
@@ -2853,12 +2853,12 @@ export function isWorkerTurnAdmissionResponseFrame(
 export function isWorkerGatewayToolResponseFrame(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/worker-gateway-tool.js").WorkerGatewayToolResponseFrameSchema
+  typeof import("../../schema/worker-gateway-tool-schemas.js").WorkerGatewayToolResponseFrameSchema
 >;
 export function isWorkerGatewayToolCancelResponseFrame(
   value: unknown,
 ): value is import("typebox").Static<
-  typeof import("../../schema/worker-gateway-tool.js").WorkerGatewayToolCancelResponseFrameSchema
+  typeof import("../../schema/worker-gateway-tool-schemas.js").WorkerGatewayToolCancelResponseFrameSchema
 >;
 export function isWorkerHeartbeatResponseFrame(
   value: unknown,
@@ -2894,4 +2894,9 @@ export function isWorkerExecApprovalResponseFrame(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema/worker-exec-approval-schemas.js").WorkerExecApprovalResponseFrameSchema
+>;
+export function isWorkerToolAdmissionResponseFrame(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema/worker-tool-admission.js").WorkerToolAdmissionResponseFrameSchema
 >;

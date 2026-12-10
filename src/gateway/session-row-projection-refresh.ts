@@ -5,7 +5,6 @@ import {
   DEFAULT_WORKER_PENDING_TASKS,
 } from "../infra/worker-task-capacity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { yieldSessionListWork } from "./session-projection-work.js";
 import { withSessionRowDatabaseFacts } from "./session-row-database-facts.js";
@@ -13,10 +12,12 @@ import type { SessionRowSelectionPreparationOptions } from "./session-row-prepar
 import { isColdArchivedSessionRow as isCold } from "./session-row-projection-archive.js";
 import { createSessionRowMaterializer } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
-import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
+type SelectionScope = { agentId?: string; paths: ReadonlyMap<string, number> };
 // Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
 const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
@@ -40,15 +41,17 @@ export function createSessionRowRefresh(
     lookup: (query: records.Lookup) => records.Row | undefined;
     prepareRegistryFacts: () => Promise<void> | undefined;
     topology: () => Promise<void>;
-    catalog: {
-      needsInitialRead: boolean;
-      needsCurrentRead: boolean;
-      isRefreshing: boolean;
-      refresh: () => Promise<unknown>;
-      prepareCurrent: (signal?: AbortSignal) => Promise<void>;
-    };
+    selectScope: (
+      options: NonNullable<SessionRowSelectionPreparationOptions["scope"]>,
+    ) => SelectionScope;
+    catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
-    membership: { prepare: () => Promise<void>; needsPreparation: boolean };
+    membership: {
+      prepare: () => Promise<void>;
+      needsPreparation: boolean;
+      needsPreparationIn: (paths: Iterable<string>) => boolean;
+      ready: (storePath: string, key: string) => boolean;
+    };
     metadataReady: () => boolean;
   },
 ) {
@@ -68,6 +71,12 @@ export function createSessionRowRefresh(
   const selectionPreparations = new Map<string, Promise<void>>();
   // Admission and the background drain must share each pending database acquisition.
   let refreshing: Promise<void> | undefined;
+  function owesTranscriptFacts(row: records.Row) {
+    const facts = row.retainedDatabaseFacts;
+    return Boolean(
+      facts && !isIncognitoSessionKey(row.key) && owesSessionRowTranscriptFacts(facts),
+    );
+  }
   function releaseExactRead(id: string, read: ExactRowPreparation) {
     exactReads.delete(id);
     exactReadBytes -= read.bytes;
@@ -78,10 +87,18 @@ export function createSessionRowRefresh(
         const selected = new Set(
           [...batch.keys()].filter((id) => {
             const row = owner.rows.get(id);
-            return row && (owner.dirty.has(id) || !records.ready(row));
+            return row && (owner.dirty.has(id) || !records.ready(row) || owesTranscriptFacts(row));
           }),
         );
         if (selected.size > 0) {
+          // Cached selection facts that owe display facts are not this read's answer.
+          for (const id of selected) {
+            const row = owner.rows.get(id)!;
+            if (row.pendingDatabaseFacts && owesTranscriptFacts(row)) {
+              row.pendingDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
           await owner.runAsOwner(() => readRows(selected, { materializeCold: true }));
           for (;;) {
             // Wake each key once its accepted slice finishes, not every page after every slice.
@@ -144,22 +161,14 @@ export function createSessionRowRefresh(
     queries: readonly records.Lookup[],
     fromSelection: boolean,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: ReadonlyMap<string, number>,
   ) {
     const { cfg } = owner.state();
     const selected = new Set<string>();
     let inputBytes = 0;
     for (let index = 0; index < queries.length; index++) {
       const query = queries[index]!;
-      if (
-        !fromSelection &&
-        isIncognitoSessionKey(
-          resolveStoredSessionKeyForAgentStore({
-            cfg,
-            sessionKey: query.key,
-            agentId: query.agentId,
-          }),
-        )
-      ) {
+      if (!fromSelection && resolveIncognitoSessionStoreKey(cfg, query.agentId, query.key)) {
         continue;
       }
       const row = selectedRows ? selectedRows[index] : owner.lookup(query);
@@ -167,7 +176,19 @@ export function createSessionRowRefresh(
         continue;
       }
       const id = records.identity(row);
-      if ((!owner.dirty.has(id) && records.ready(row)) || selected.has(id)) {
+      if (
+        // A display row reads owed transcript facts once per request.
+        (!owner.dirty.has(id) &&
+          records.ready(row) &&
+          (!owesTranscriptFacts(row) || prepared?.has(id))) ||
+        selected.has(id) ||
+        // A ready row republished after this request's worker read reaches the next request;
+        // retained facts still install without another read.
+        (records.ready(row) &&
+          prepared?.has(id) &&
+          prepared.get(id) !== row.databaseFactsRevision &&
+          rowNeedsDatabaseRead(id))
+      ) {
         continue;
       }
       const bytes = exactRowInputBytes(id);
@@ -185,19 +206,30 @@ export function createSessionRowRefresh(
     }
     return selected;
   }
+  /**
+   * `prepared` holds one request's read rows by facts revision. Unfinished reads continue;
+   * a row republished since its read is served as published.
+   */
   function prepareExactRows(
     queries: readonly records.Lookup[],
     fromSelection = false,
     selectedRows?: readonly (records.Row | undefined)[],
+    prepared?: Map<string, number>,
   ): Promise<void> | undefined {
     if (owner.state().disposed) {
       return undefined;
     }
-    const selected = pendingExactRows(queries, fromSelection, selectedRows);
+    const selected = pendingExactRows(queries, fromSelection, selectedRows, prepared);
     if (selected.size === 0) {
       return undefined;
     }
     const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
+    // A joined bulk read skips materialization; its rows get their one exact read after it.
+    for (const id of selected) {
+      if (!bulkReads.has(id)) {
+        prepared?.set(id, owner.rows.get(id)!.databaseFactsRevision);
+      }
+    }
     const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
     const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
@@ -234,7 +266,7 @@ export function createSessionRowRefresh(
     }
     // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
     return Promise.all([exact, ...joined]).then(() =>
-      fromSelection ? undefined : prepareExactRows(queries),
+      fromSelection ? undefined : prepareExactRows(queries, false, undefined, prepared),
     );
   }
   function readRows(
@@ -251,12 +283,51 @@ export function createSessionRowRefresh(
         prepareRegistryFacts: owner.prepareRegistryFacts,
         cfg: owner.state().cfg,
         env: owner.env,
+        // Roster selection reads cached facts only; reads that materialize display rows derive the rest.
+        transcript: options.materialize !== false,
       },
       {
         refreshPending: options.materialize === false ? () => false : materializer.refreshPending,
         accept: (ids, facts) => materializer.accept(ids, facts, options),
       },
     );
+  }
+  function needsSelectionMembership(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
+    candidateIds?: () => Iterable<string>,
+  ) {
+    if (scope) {
+      return owner.membership.needsPreparationIn(scope.paths.keys());
+    }
+    if (!owner.membership.needsPreparation) {
+      return false;
+    }
+    if (!candidateIds) {
+      return true;
+    }
+    for (const id of candidateIds()) {
+      const row = owner.rows.get(id);
+      if (row && !owner.membership.ready(row.storeTarget.storePath, row.key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  function* selectionDirtyIds(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
+    candidateIds?: () => Iterable<string>,
+  ) {
+    for (const id of candidateIds?.() ?? owner.dirty) {
+      const row = scope && owner.rows.get(id);
+      if (
+        !scope ||
+        (row &&
+          scope.paths.has(row.storeTarget.storePath) &&
+          (!scope.agentId || row.agentId === scope.agentId))
+      ) {
+        yield id;
+      }
+    }
   }
   function selectionNeedsPreparation(
     options: SessionRowSelectionPreparationOptions = {},
@@ -271,14 +342,16 @@ export function createSessionRowRefresh(
     if (
       state.topologyDirty ||
       !state.registryPrepared ||
-      (includeCatalog && owner.catalog.needsInitialRead) ||
-      (options.requireCurrentCatalog && owner.catalog.needsCurrentRead) ||
-      owner.membership.needsPreparation
+      (includeCatalog && owner.catalog.needsInitialRead)
     ) {
       return true;
     }
+    const scope = options.scope && owner.selectScope(options.scope);
+    if (needsSelectionMembership(scope, candidateIds)) {
+      return true;
+    }
     // Accepted database facts already own selection metadata, even while display is dirty.
-    for (const id of candidateIds?.() ?? owner.dirty) {
+    for (const id of selectionDirtyIds(scope, candidateIds)) {
       if (rowNeedsDatabaseRead(id, metadataOnly)) {
         return true;
       }
@@ -325,16 +398,6 @@ export function createSessionRowRefresh(
   ): Promise<void> | undefined {
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
-    if (options.requireCurrentCatalog && owner.catalog.needsCurrentRead) {
-      const scopeSignal = getAsyncWorkSignal();
-      const signal =
-        scopeSignal && options.catalogSignal
-          ? AbortSignal.any([scopeSignal, options.catalogSignal])
-          : (scopeSignal ?? options.catalogSignal);
-      return owner
-        .runAsOwner(() => owner.catalog.prepareCurrent(signal))
-        .then(() => prepareSelection(options, candidateIds));
-    }
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
       void owner.runAsOwner(() => owner.catalog.refresh());
     }
@@ -351,11 +414,10 @@ export function createSessionRowRefresh(
       }
       return undefined;
     }
-    const preparationKey = metadataOnly
-      ? includeCatalog
-        ? "metadata-catalog"
-        : "metadata"
-      : "full";
+    const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
+    const preparationKey = options.scope
+      ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
+      : mode;
     const selectionPending = !candidateIds && selectionPreparations.get(preparationKey);
     if (selectionPending) {
       return selectionPending;
@@ -383,15 +445,16 @@ export function createSessionRowRefresh(
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
           }
-          if (owner.membership.needsPreparation) {
+          const scope = options.scope && owner.selectScope(options.scope);
+          if (needsSelectionMembership(scope, candidateIds)) {
             candidates = undefined;
+            await owner.membership.prepare();
           }
-          await owner.membership.prepare();
           if (!candidates) {
             // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
             // Restart only when another preparation owner or a joined read changes readiness.
             if (owner.state().registryPrepared) {
-              for (const id of candidateIds?.() ?? owner.dirty) {
+              for (const id of selectionDirtyIds(scope, candidateIds)) {
                 const row = owner.rows.get(id);
                 if (
                   row?.entryAcquisitionPending &&
@@ -403,7 +466,7 @@ export function createSessionRowRefresh(
                 }
               }
             }
-            candidates = (candidateIds?.() ?? owner.dirty)[Symbol.iterator]();
+            candidates = selectionDirtyIds(scope, candidateIds);
           }
           if (includeCatalog && owner.catalog.needsInitialRead) {
             await owner.catalog.refresh();

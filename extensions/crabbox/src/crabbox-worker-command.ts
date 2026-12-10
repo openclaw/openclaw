@@ -90,7 +90,6 @@ export async function runCrabboxCommand(params: {
     params.signal?.throwIfAborted();
     throw crabboxExecutionError(params.action, error);
   }
-  // The runner owns child/tree settlement; cancellation must not release that custody early.
   params.signal?.throwIfAborted();
   if (json && result.stdoutTruncatedBytes) {
     throw new Error(

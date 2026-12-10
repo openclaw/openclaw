@@ -281,6 +281,32 @@ still load, but a call throws `PluginCapabilityRemovedError` with code
 `sessions.compact` method, or own compaction in a context engine plugin.
 `shouldCompact` keeps working. The `CompactionSummaryPrompt` type was removed.
 
+`generateSummary` was also removed from `openclaw/plugin-sdk/agent-sessions`.
+That export is gone, so a plugin that imports it from that subpath fails to
+load.
+
+### Compaction providers
+
+`api.registerCompactionProvider(...)` was removed together with the
+`agents.defaults.compaction.provider` setting. OpenClaw writes every compaction
+checkpoint itself, so a separate summarization backend has no caller. A plugin
+that still calls it fails registration with
+`api.registerCompactionProvider is not a function`, and none of its other tools,
+hooks or engines register. Remove the call. To own how a session is compacted,
+register a context engine with `api.registerContextEngine(...)`: OpenClaw calls
+its `compact()` for `/compact`, `sessions.compact` and overflow recovery, and
+skips its own automatic checkpoint when the engine sets `ownsCompaction`.
+
+`openclaw doctor --fix` deletes `compaction.provider` from existing configs. A
+`compaction.provider: "lossless-claw"` setting moves to the context-engine slot.
+
+### Anthropic server compaction plan
+
+`resolveAnthropicServerCompactionPlan` was removed from
+`openclaw/plugin-sdk/provider-stream-shared` together with Anthropic server-side
+compaction and the `anthropicServerCompaction` model parameter. It has no
+replacement: compaction always runs through the OpenClaw checkpoint.
+
 ## Migration reference
 
 These mappings cover both removed July 2026 surfaces and later-window active

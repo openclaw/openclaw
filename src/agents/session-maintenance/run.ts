@@ -63,6 +63,7 @@ export type SessionMaintenanceRequest = {
   lifecycleGeneration: string;
   startedAt: number;
   oneShotCliRun?: boolean;
+  compactionPending?: true;
 };
 
 /** Prepare the original complete source cohort before handing data to the synchronous scheduler. */
@@ -124,6 +125,7 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationToolPolicy"
     | "requesterOrigin"
     | "operatorProfileId"
+    | "sessionUserProfileId"
     | "conversationId"
     | "messageThreadId"
     | "groupId"
@@ -166,6 +168,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
       operatorProfileId: run.operatorProfileId,
+      sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,
       messageThreadId: run.messageThreadId,
       groupId: run.groupId,
@@ -378,6 +381,7 @@ export function scheduleSessionMaintenance(
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
+                                compactionPending: request.compactionPending,
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

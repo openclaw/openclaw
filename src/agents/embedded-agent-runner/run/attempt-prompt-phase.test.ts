@@ -389,7 +389,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     runtime.sessionManager = sessionManager;
     runtime.sessionPromptState = state;
     runtime.toolResultPromptProjectionState = state.toolResults;
-    runtime.transcriptPolicy.inHistorySystemUpdates = true;
     const submit = expectDefined(
       mocks.submitPrompt.getMockImplementation(),
       "prompt submission fixture",

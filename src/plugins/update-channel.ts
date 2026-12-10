@@ -298,6 +298,7 @@ async function syncPluginsForUpdateChannelWithLease(
           workTimeoutMs: params.workTimeoutMs,
           expectedPluginId: targetPluginId,
           logger,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         let result:

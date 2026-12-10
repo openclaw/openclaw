@@ -687,7 +687,15 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         }),
       });
       await resume();
-      expect(reads).toHaveLength(1);
+      // The appended transcript leaves the receipt's preview owed; the row's exact read settles it.
+      expect(reads.slice(1)).toEqual([
+        [
+          expect.objectContaining({
+            sessionKey: query.key,
+            transcriptPreview: "Current transcript",
+          }),
+        ],
+      ]);
       expect(projection.describe(query)?.retainedDatabaseFacts).toMatchObject({
         sessionKey: query.key,
         entry: expect.objectContaining({ label: "committed value" }),
@@ -714,7 +722,7 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         acpMeta: acp,
         activitySummaryWatermark: readSessionTranscriptWatermark(transcriptScope),
       });
-      expect(reads).toHaveLength(1);
+      expect(reads).toHaveLength(2);
       expect(sharedFactReads(sharedReads)).toEqual([]);
       await writeTranscript(transcriptScope, "assistant", "Combined entry and transcript");
       await projection.ensureMaterialized();
@@ -723,7 +731,7 @@ it("replaces accepted entry, board, and watermark facts through a worker receipt
         hasBoard: true,
         activitySummaryWatermark: readSessionTranscriptWatermark(transcriptScope),
       });
-      expect(reads).toHaveLength(1);
+      expect(reads).toHaveLength(2);
       expect(sharedFactReads(sharedReads)).toEqual([]);
     },
     { acpMeta: acp },

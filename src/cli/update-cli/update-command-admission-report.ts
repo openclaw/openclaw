@@ -131,10 +131,9 @@ export async function tryRunReleaseUpdateCommand(
     const switching =
       prepared.installKind === "package" &&
       (prepared.requestedChannel ?? (tagOverride ? null : channelConfig.storedChannel)) === "dev";
-    const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
     const releaseRoute =
       (prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride))) ||
-      (prepared.installKind === "git" && staysGit);
+      (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
     const legacyRoute = (resident: boolean): false => {
       if (resident) {
@@ -194,7 +193,12 @@ export async function tryRunReleaseUpdateCommand(
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
-    if (prepared.installKind === "package" && !switching) {
+    if (
+      !switching &&
+      (prepared.installKind === "package" ||
+        prepared.requestedChannel === "stable" ||
+        prepared.requestedChannel === "beta")
+    ) {
       const requested = tagOverride ?? "";
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
@@ -220,18 +224,6 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    if (outcome && "sha" in outcome) {
-      prepared.devTarget =
-        devTarget?.mode === "tracked"
-          ? { ...devTarget, upstreamSha: outcome.sha }
-          : {
-              mode: "detached",
-              ref: outcome.sha,
-              ...(outcome.cursor ? { cursor: outcome.cursor } : {}),
-            };
-      prepared.timeoutMs = outcome.timeoutMs;
-      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
-    }
     return { status: outcome?.status, launcher };
   });
 }

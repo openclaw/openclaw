@@ -1,6 +1,10 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type {
+  ContextEngineRuntimeContext,
+  ContextEngineRuntimeSettings,
+} from "../../../context-engine/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   hasRuntimeContextMarker,
@@ -13,6 +17,7 @@ import {
   formatContextOverflowLimitGuidance,
 } from "../../../shared/assistant-error-format.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
+import { declineEngineCompaction } from "../../context-pressure.js";
 import {
   extractObservedOverflowTokenCount,
   extractObservedOverflowContextWindow,
@@ -116,25 +121,7 @@ async function recoverRejectedEarlierHistory(
   });
   const { result, previousSessionId } = compaction;
   input.assertRecoveryActive();
-  if (result.ok && result.compacted && input.contextEngine.maintain) {
-    const adoptedSession = input.getActiveSession();
-    await runContextEngineMaintenance({
-      ...(await input.prepareRecoverySession()),
-      contextEngine: input.contextEngine,
-      sessionId: adoptedSession.id,
-      sessionKey: input.runParams.sessionKey,
-      sessionTarget: adoptedSession.target,
-      sessionFile: adoptedSession.file,
-      reason: "compaction",
-      runtimeContext: compaction.runtimeContext,
-      runtimeSettings: compaction.runtimeSettings,
-      config: input.runParams.config,
-      agentId: input.sessionAgentId,
-      contextEngineAgentId: input.contextEngineAgentId,
-      abortSignal: input.runParams.abortSignal,
-    });
-    input.assertRecoveryActive();
-  }
+  await maintainAfterRecoveryCompaction(input, compaction);
   await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
   input.assertRecoveryActive();
   if (!result.ok || !result.compacted) {
@@ -148,6 +135,73 @@ async function recoverRejectedEarlierHistory(
   await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
   input.assertRecoveryActive();
   return { action: "retry" };
+}
+
+/** An engine with `maintain()` sees the compacted session before the run continues. */
+async function maintainAfterRecoveryCompaction(
+  input: EmbeddedRunCompactionRecoveryInput,
+  compaction: {
+    result: { ok: boolean; compacted: boolean };
+    runtimeContext: ContextEngineRuntimeContext;
+    runtimeSettings: ContextEngineRuntimeSettings;
+  },
+): Promise<void> {
+  if (!compaction.result.ok || !compaction.result.compacted || !input.contextEngine.maintain) {
+    return;
+  }
+  const adoptedSession = input.getActiveSession();
+  await runContextEngineMaintenance({
+    ...(await input.prepareRecoverySession()),
+    contextEngine: input.contextEngine,
+    sessionId: adoptedSession.id,
+    sessionKey: input.runParams.sessionKey,
+    sessionTarget: adoptedSession.target,
+    sessionFile: adoptedSession.file,
+    reason: "compaction",
+    runtimeContext: compaction.runtimeContext,
+    runtimeSettings: compaction.runtimeSettings,
+    config: input.runParams.config,
+    agentId: input.sessionAgentId,
+    contextEngineAgentId: input.contextEngineAgentId,
+    abortSignal: input.runParams.abortSignal,
+  });
+  input.assertRecoveryActive();
+}
+
+/**
+ * The context engine asked for a compaction and the request boundary stopped at a settled
+ * tool batch. Run the engine's `compact()` once; a compaction that compacts nothing declines
+ * later requests for the rest of the run. The caller continues the turn either way.
+ */
+export async function compactForEngineRequest(
+  input: EmbeddedRunCompactionRecoveryInput,
+): Promise<void> {
+  const { provider, model } = input.modelSelection;
+  if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
+    declineEngineCompaction(input.runParams.runId);
+    log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
+    return;
+  }
+  input.assertRecoveryActive();
+  const compaction = await compactEmbeddedRunForRecovery(input, {
+    tokenBudget: input.contextTokenBudget,
+    diagId: createRunRecoveryDiagId(),
+    trigger: "budget",
+  });
+  input.assertRecoveryActive();
+  await maintainAfterRecoveryCompaction(input, compaction);
+  const { result, previousSessionId } = compaction;
+  await input.runOwnsCompactionAfterHook("engine-requested compaction", result, previousSessionId);
+  input.assertRecoveryActive();
+  if (result.compacted) {
+    input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
+    return;
+  }
+  declineEngineCompaction(input.runParams.runId);
+  log.warn(
+    `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
+      `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
+  );
 }
 
 /**
@@ -333,25 +387,7 @@ export async function recoverEmbeddedRunOverflow(
     previousSessionId !== undefined &&
     requiresTranscriptContinuation &&
     input.attempt.toolMetas.some((entry) => entry.codeModeSuspended === true);
-  if (result.ok && result.compacted && input.contextEngine.maintain) {
-    const adoptedSession = input.getActiveSession();
-    await runContextEngineMaintenance({
-      ...(await input.prepareRecoverySession()),
-      contextEngine: input.contextEngine,
-      sessionId: adoptedSession.id,
-      sessionKey: input.runParams.sessionKey,
-      sessionTarget: adoptedSession.target,
-      sessionFile: adoptedSession.file,
-      reason: "compaction",
-      runtimeContext: compaction.runtimeContext,
-      runtimeSettings: compaction.runtimeSettings,
-      config: input.runParams.config,
-      agentId: input.sessionAgentId,
-      contextEngineAgentId: input.contextEngineAgentId,
-      abortSignal: input.runParams.abortSignal,
-    });
-    input.assertRecoveryActive();
-  }
+  await maintainAfterRecoveryCompaction(input, compaction);
   await input.runOwnsCompactionAfterHook("overflow recovery", result, previousSessionId);
   input.assertRecoveryActive();
   if (result.compacted) {
@@ -385,7 +421,10 @@ export async function recoverEmbeddedRunOverflow(
   );
 }
 
-/** Only a provider's own overflow rejection triggers recovery; local pressure never does. */
+/**
+ * A provider's overflow rejection triggers recovery, as does the host refusing a context
+ * engine's assembled view over the window. Other local pressure never does.
+ */
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
   if (input.aborted || input.signalOwnedInterruption) {
     return undefined;

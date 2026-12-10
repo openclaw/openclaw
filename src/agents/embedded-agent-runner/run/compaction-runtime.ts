@@ -89,13 +89,15 @@ export type EmbeddedRunCompactionRecoveryInput = {
   usageAccumulator: UsageAccumulator;
 } & ReturnType<typeof createEmbeddedRunCompactionRuntime>;
 
-/** The single recovery compaction after a provider rejected the request as too large. */
+/** One recovery compaction: the provider rejected the request as too large, or the engine asked. */
 type RecoveryCompactionRequest = {
   tokenBudget: number;
   diagId: string;
   currentTokenCount?: number;
   /** Summarize down to the minimum recent tail instead of the configured `keepRecentTokens`. */
   minimumTail?: true;
+  /** The context engine asked at a settled tool boundary; defaults to a provider overflow. */
+  trigger?: "budget";
 };
 
 /** The host owns recovery progress even when the engine produces no hook notices. */
@@ -179,7 +181,8 @@ async function executeRecoveryCompaction(
     sessionId: activeSession.id,
     sessionKey: input.resolvedSessionKey,
   };
-  const reason = "overflow recovery";
+  const reason =
+    recovery.trigger === "budget" ? "engine-requested compaction" : "overflow recovery";
   await input.runOwnsCompactionBeforeHook(reason);
   owner.assertActive();
   const runtimeContext = {
@@ -216,7 +219,7 @@ async function executeRecoveryCompaction(
     onCompactionHookMessages: input.onCompactionHookMessages,
     ...(input.attempt.promptCache ? { promptCache: input.attempt.promptCache } : {}),
     runId: runParams.runId,
-    trigger: "overflow",
+    trigger: recovery.trigger ?? "overflow",
     ...(recovery.currentTokenCount !== undefined
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
@@ -228,7 +231,7 @@ async function executeRecoveryCompaction(
   let failure: EmbeddedAgentCompactResult["failure"];
   const runtimeSettings = input.buildRuntimeSettings({
     tokenBudget: recovery.tokenBudget,
-    degradedReason: "context_overflow",
+    ...(recovery.trigger === "budget" ? {} : { degradedReason: "context_overflow" }),
   });
   const compactParams: Parameters<ContextEngine["compact"]>[0] = {
     sessionId: activeSession.id,
@@ -247,7 +250,7 @@ async function executeRecoveryCompaction(
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     force: true,
-    reason: "overflow",
+    reason: recovery.trigger ?? "overflow",
     compactionTarget: "budget",
     runtimeContext,
     runtimeSettings,

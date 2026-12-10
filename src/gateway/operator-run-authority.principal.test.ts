@@ -1352,8 +1352,7 @@ it.for([
           lifecycle === "demoted" ||
           lifecycle === "revoked" ||
           lifecycle === "pending-disabled" ||
-          lifecycle === "pending-removed" ||
-          (lifecycle === "restart" && kind === "local-none")
+          lifecycle === "pending-removed"
         ) {
           expect(deferred).toBeUndefined();
         } else {

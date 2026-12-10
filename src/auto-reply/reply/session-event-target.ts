@@ -15,6 +15,8 @@ import {
 import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
+  expandToolGroups,
+  normalizeToolPolicyName,
   readToolAllowlistIntersection,
 } from "../../agents/tool-policy-shared.js";
 import {
@@ -437,10 +439,14 @@ export async function prepareSessionEventTargetForHost(
     if (scope?.scheduledRequester) {
       scope.scheduledRequester = {
         requester: scope.scheduledRequester.requester,
+        // Job notices keep "refused = no grant"; only a scheduled occurrence fails on a refusal.
         grant: await admitScheduledRequesterGrant(
           getSessionEventRuntimeConfig(),
           target.agentId,
           scope.scheduledRequester.requester,
+        ).then(
+          (admission) => admission?.grant,
+          () => undefined,
         ),
       };
     }
@@ -534,6 +540,16 @@ export function readSessionEventTargetOperatorAuthority(
   target: SessionEventTarget,
 ): AdmittedRunOperatorAuthority | undefined {
   return targetScopes.get(target)?.operatorAuthority;
+}
+
+/** The recorded schedule requester survives a durable event handoff without borrowing its receiver. */
+export function readSessionEventTargetScheduledRequesterRef(
+  target: SessionEventTarget,
+): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
+  const scope = targetScopes.get(target);
+  return scope?.operatorSource
+    ? { kind: "operator-source", source: scope.operatorSource }
+    : scope?.scheduledRequester?.requester;
 }
 
 export function readSessionEventTargetScheduledOrigin(
@@ -671,9 +687,15 @@ export function intersectSessionEventToolsAllow(
     return undefined;
   }
   const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [...new Set(restrictions.flat())].filter((name) =>
-    matchers.every((matches) => matches(name)),
-  );
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((entry) =>
+          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
   return attachToolAllowlistIntersection(candidates, restrictions);
 }
 

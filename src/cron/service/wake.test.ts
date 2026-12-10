@@ -187,8 +187,35 @@ describe("wake (cron timer)", () => {
   );
 
   it.each([
+    [8, "open"],
+    [9, "interval"],
+  ] as const)(
+    "lets a reminder at %i:00 precede a closed interval only before its window opens",
+    async (hour, expected) => {
+      const interval = receiverJob({
+        id: "interval",
+        schedule: { kind: "every", everyMs: 3_600_000 },
+        activeHours: restrictedHours,
+        state: { nextRunAtMs: 3_600_000 },
+      });
+      const at = hour * 3_600_000;
+      const open = receiverJob({
+        id: "open",
+        schedule: { kind: "at", at: new Date(at).toISOString() },
+        state: { nextRunAtMs: at },
+      });
+      const { state, deferSessionEvent } = createState([interval, open]);
+      await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
+      expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+        [expected, expected === "open" ? at : interval.state.nextRunAtMs],
+      ]);
+    },
+  );
+
+  it.each([
     ["00:03", undefined, "waiting"],
     ["00:08", undefined, "open"],
+    ["00:08", "at", "open"],
     ["00:08", "cron", "repeat"],
     ["00:04", "every", "waiting"],
   ] as const)(
@@ -206,7 +233,9 @@ describe("wake (cron timer)", () => {
         state: { nextRunAtMs: at },
       });
       const jobs = [waiting, open];
-      if (competing) {
+      if (competing === "at") {
+        open.activeHours = { ...restrictedHours, start: "00:06" };
+      } else if (competing) {
         jobs.push(
           receiverJob({
             id: "repeat",
