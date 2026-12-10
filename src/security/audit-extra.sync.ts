@@ -11,6 +11,7 @@ import { getBlockedBindReason } from "../agents/sandbox/validate-sandbox-securit
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
+import { isProbablyCloudSyncedPath } from "../commands/doctor-state-storage-platform.js";
 import { mergeAccountConfig } from "../config/channel-account-config.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -37,17 +38,6 @@ type GatewayAuthSharedSecretReuse = {
   label: GatewayAuthSharedSecretLabel;
   source: "config" | "override";
 };
-
-function isProbablySyncedPath(p: string): boolean {
-  const s = p.toLowerCase();
-  return (
-    s.includes("icloud") ||
-    s.includes("dropbox") ||
-    s.includes("google drive") ||
-    s.includes("googledrive") ||
-    s.includes("onedrive")
-  );
-}
 
 function isGatewayRemotelyExposed(cfg: OpenClawConfig): boolean {
   const bind = typeof cfg.gateway?.bind === "string" ? cfg.gateway.bind : "loopback";
@@ -331,15 +321,18 @@ function collectToolExposureContexts(cfg: OpenClawConfig): {
 export function collectSyncedFolderFindings(params: {
   stateDir: string;
   configPath: string;
+  env?: NodeJS.ProcessEnv;
 }): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
-  if (isProbablySyncedPath(params.stateDir) || isProbablySyncedPath(params.configPath)) {
+  const { stateDir, configPath, env = process.env } = params;
+  if (isProbablyCloudSyncedPath(stateDir, env) || isProbablyCloudSyncedPath(configPath, env)) {
     findings.push({
       checkId: "fs.synced_dir",
       severity: "warn",
       title: "State/config path looks like a synced folder",
       detail: `stateDir=${params.stateDir}, configPath=${params.configPath}. Synced folders (iCloud/Dropbox/OneDrive/Google Drive) can leak tokens and chat history onto other devices.`,
-      remediation: `Keep OPENCLAW_STATE_DIR on a local-only volume and re-run "${formatCliCommand("openclaw security audit --fix")}".`,
+      remediation:
+        "Move any synced paths to a local-only volume and update OPENCLAW_STATE_DIR or OPENCLAW_CONFIG_PATH as needed.",
     });
   }
   return findings;
