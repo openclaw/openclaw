@@ -276,11 +276,14 @@ export class TranscriptReadingPosition {
     this.queueReconcile();
   }
 
-  remap(rows: ReadonlyMap<string, string>): void {
-    const key = this.anchor?.messageKey ?? this.anchor?.nextKey;
+  remap(rows: ReadonlyMap<string, string>, rowKeys: readonly string[]): void {
+    const anchor = this.anchor;
+    const key =
+      anchor?.messageKey ??
+      (anchor?.rowKey && rowKeys.includes(anchor.rowKey) ? undefined : anchor?.nextKey);
     const rowKey = key ? rows.get(key) : undefined;
-    if (this.anchor && rowKey) {
-      this.anchor.rowKey = rowKey;
+    if (anchor && rowKey) {
+      anchor.rowKey = rowKey;
     }
   }
 

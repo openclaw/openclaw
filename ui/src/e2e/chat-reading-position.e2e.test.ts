@@ -156,7 +156,7 @@ async function scrollUp(
   }
 }
 
-function pagedHistory(recent: ReturnType<typeof notes>, older: ReturnType<typeof notes>) {
+function pagedHistory(recent: readonly unknown[], older: readonly unknown[]) {
   const total = recent.length + older.length;
   return {
     heldMethods: ["chat.history"],
