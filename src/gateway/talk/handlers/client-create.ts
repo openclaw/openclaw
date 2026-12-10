@@ -464,6 +464,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
+        ...(params.language ? { language: params.language } : {}),
         ...launchOptions,
       };
       const assertCommitAllowed = composeSessionSourceAssertion(

@@ -739,3 +739,18 @@ it("rejects relay voice records", async () => {
   });
   expectErrorResponse(respond, expect.stringContaining("does not allow this transcript source"));
 });
+
+it("forwards optional language hints to createBrowserSession and omits them when unset", async () => {
+  const { create, createBrowserSession, respond } = browserFixture();
+  await create({ language: "es" });
+  expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
+  expect(createBrowserSession).toHaveBeenLastCalledWith(
+    expect.objectContaining({ language: "es" }),
+  );
+
+  createBrowserSession.mockClear();
+  await create({});
+  const unsetRequest = createBrowserSession.mock.calls[0]?.[0];
+  expect(unsetRequest).toBeDefined();
+  expect("language" in (unsetRequest ?? {})).toBe(false);
+});
