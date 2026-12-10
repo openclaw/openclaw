@@ -26,13 +26,14 @@ export function chatHistoryRequestParams(
             : {}),
         }
       : {};
+  const compactPage = compactOpening && cursor === undefined;
   return {
     sessionKey,
-    toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+    toolResultMaxChars: compactPage ? 512 : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
     knownState,
     ...(requestAgentId ? { agentId: requestAgentId } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
-    limit: compactOpening && cursor === undefined ? 24 : 80,
+    limit: compactPage ? 8 : 80,
     maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
     ...(inputRunIds.length ? { inputRunIds } : {}),
   };

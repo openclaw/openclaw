@@ -460,7 +460,7 @@ describe("chat pane connection lifecycle", () => {
           "sessions.messages.subscribe",
           expect.objectContaining({
             key: h.state.sessionKey,
-            initialHistory: expect.objectContaining({ limit: 24 }),
+            initialHistory: expect.objectContaining({ limit: 8 }),
           }),
           expect.anything(),
         ],

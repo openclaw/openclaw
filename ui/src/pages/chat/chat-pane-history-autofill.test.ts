@@ -188,7 +188,7 @@ it.each([
       sessionId: "current",
     });
     await loadChatHistory(state, { startup: true, deferBranches: true });
-    expect(request.mock.calls[0]?.[1]).toMatchObject({ limit: 24 });
+    expect(request.mock.calls[0]?.[1]).toMatchObject({ limit: 8 });
     vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
     request.mockClear();
   } else {
