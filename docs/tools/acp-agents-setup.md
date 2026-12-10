@@ -252,7 +252,7 @@ remembered consent, OpenClaw approves the agent's ACP tool permission requests
 without an approval prompt. A request still becomes an OpenClaw approval when
 the chat runs without Full access, or when the turn tightens exec with
 `/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
-`tools.exec.security`. A request that offers only a standing grant also asks.
+`tools.exec.security`.
 
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents
