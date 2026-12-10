@@ -4,6 +4,7 @@ import { decodePostgresError } from "./postgres-sync/protocol.js";
 import {
   classifyGatewayStorageFailure,
   isLocalStorageOutcomeError,
+  isSqliteDiskFullError,
 } from "./sqlite-error-diagnostics.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
@@ -178,5 +179,73 @@ it("never invokes getters, proxy traps, or array iterators", () => {
   const aggregate = new AggregateError([], "Cleanup");
   Object.defineProperty(aggregate, "errors", { value: errors });
   expect(hasSqliteWorkerOutcomeUnknown(aggregate)).toBe(true);
+  expect(unsafe).not.toHaveBeenCalled();
+});
+
+it("classifies direct and worker-wrapped disk-full failures without matching unrelated or secondary errors", () => {
+  const sqliteFull = Object.assign(new Error("database or disk is full"), {
+    code: "ERR_SQLITE_ERROR",
+    errcode: 13,
+    errstr: "database or disk is full",
+  });
+  const shmsize = Object.assign(new Error("disk I/O error"), {
+    code: "ERR_SQLITE_ERROR",
+    errcode: 4874,
+    errstr: "disk I/O error",
+  });
+  const uncertainFull = Object.assign(
+    new SqliteWorkerError(
+      "SQLite worker stopped before its result was received: database or disk is full",
+      "outcome-unknown",
+    ),
+    { cause: sqliteFull },
+  );
+  const unavailableFull = Object.assign(
+    new SqliteWorkerError("database or disk is full", "unavailable"),
+    { cause: sqliteFull },
+  );
+  const cleanupWrapped = new AggregateError(
+    [uncertainFull, new Error("cleanup failed")],
+    "SQLite worker failure and cleanup failed",
+    { cause: uncertainFull },
+  );
+  const corruptWithFullCleanup = new AggregateError(
+    [Object.assign(new Error("database disk image is malformed"), { errcode: 11 }), sqliteFull],
+    "SQLite worker failure and cleanup failed",
+    { cause: sqliteFull },
+  );
+
+  expect(isSqliteDiskFullError(sqliteFull)).toBe(true);
+  expect(isSqliteDiskFullError(shmsize)).toBe(true);
+  expect(isSqliteDiskFullError(codedError("ENOSPC"))).toBe(true);
+  expect(isSqliteDiskFullError(codedError("SQLITE_FULL"))).toBe(true);
+  expect(isSqliteDiskFullError(codedError("SQLITE_IOERR_SHMSIZE"))).toBe(true);
+  expect(isSqliteDiskFullError(new Error("database or disk is full"))).toBe(true);
+  expect(isSqliteDiskFullError(uncertainFull)).toBe(true);
+  expect(isSqliteDiskFullError(unavailableFull)).toBe(true);
+  expect(isSqliteDiskFullError(cleanupWrapped)).toBe(true);
+
+  expect(isSqliteDiskFullError(corruptWithFullCleanup)).toBe(false);
+  expect(isSqliteDiskFullError(unknownOutcome())).toBe(false);
+  expect(isSqliteDiskFullError(Object.assign(new Error("disk I/O error"), { errcode: 266 }))).toBe(
+    false,
+  );
+  expect(
+    isSqliteDiskFullError(Object.assign(new Error("database is locked"), { errcode: 5 })),
+  ).toBe(false);
+  expect(isSqliteDiskFullError(codedError("EACCES"))).toBe(false);
+
+  const unsafe = unsafeGetter();
+  const hostile = new Error("Ordinary failure");
+  Object.defineProperty(hostile, "code", { get: unsafe });
+  Object.defineProperty(hostile, "errcode", { get: unsafe });
+  Object.defineProperty(hostile, "cause", { get: unsafe });
+  expect(isSqliteDiskFullError(hostile)).toBe(false);
+  expect(isSqliteDiskFullError(new Proxy(sqliteFull, { getOwnPropertyDescriptor: unsafe }))).toBe(
+    false,
+  );
+  const cyclic = new Error("Cyclic failure");
+  Object.defineProperty(cyclic, "cause", { value: cyclic });
+  expect(isSqliteDiskFullError(cyclic)).toBe(false);
   expect(unsafe).not.toHaveBeenCalled();
 });

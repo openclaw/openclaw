@@ -366,7 +366,37 @@ const SQLITE_BUSY_RESULT_CODE = 5;
 const SQLITE_LOCKED_RESULT_CODE = 6;
 const SQLITE_CORRUPT_RESULT_CODE = 11;
 const SQLITE_NOTADB_RESULT_CODE = 26;
+const SQLITE_IOERR_SHMSIZE_RESULT_CODE = 10 | (19 << 8);
 const SQLITE_PRIMARY_RESULT_CODE_MASK = 0xff;
+
+export function isSqliteDiskFullError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (
+    let current: unknown = error, depth = 0;
+    depth < 8 &&
+    current !== null &&
+    typeof current === "object" &&
+    !isProxy(current) &&
+    !seen.has(current);
+    depth += 1
+  ) {
+    seen.add(current);
+    if (
+      classifyStorageFailure(current) === "SQLITE_FULL" ||
+      errorCode(current) === "SQLITE_IOERR_SHMSIZE" ||
+      readOwnErrorDataProperty(current, "errcode") === SQLITE_IOERR_SHMSIZE_RESULT_CODE
+    ) {
+      return true;
+    }
+    const errors =
+      current instanceof AggregateError ? readOwnErrorDataProperty(current, "errors") : undefined;
+    current =
+      Array.isArray(errors) && !isProxy(errors) && errors.length > 0
+        ? readOwnErrorDataProperty(errors, "0")
+        : readOwnErrorDataProperty(current, "cause");
+  }
+  return false;
+}
 
 export function sqliteErrorCode(error: unknown): string | undefined {
   const code = asOptionalObjectRecord(error)?.code;
