@@ -874,6 +874,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect(await sections.first().getByRole("button", { name: "View all" }).count()).toBe(1);
     const matrixCard = explore.locator(`[data-plugin-id="${matrixDiscoveryPlugin.id}"]`).first();
     await matrixCard.waitFor();
+    const left = (target: Locator) =>
+      target.evaluate((element) => element.getBoundingClientRect().left);
+    const firstTile = sections.first().locator(".plugin-catalog-row__main > :first-child").first();
+    expect(await left(firstTile)).toBeCloseTo(await left(sections.first().locator("h2")), 0);
     expect(await matrixCard.getByText("@openclaw", { exact: true }).count()).toBe(1);
     expect(await matrixCard.getByLabel("Official", { exact: true }).count()).toBe(1);
     expect(await matrixCard.getByText(/downloads/u).count()).toBe(0);
@@ -899,6 +903,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await expect
       .poll(() => explore.locator(".plugin-catalog-grid--results .plugin-catalog-card").count())
       .toBe(1);
+    const resultTile = explore.locator(
+      ".plugin-catalog-grid--results .plugin-catalog-row__main > :first-child",
+    );
+    expect(await left(resultTile)).toBeCloseTo(await left(search), 0);
     await matrixCard.locator(".plugin-catalog-card__primary-link").click();
     await expect
       .poll(() => new URL(page.url()).pathname)
@@ -981,6 +989,15 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect(
       await visibleCards(page.locator(".plugin-catalog-grid--results .plugin-catalog-card")),
     ).toBe(3);
+    const left = (target: Locator) =>
+      target.evaluate((element) => element.getBoundingClientRect().left);
+    expect(
+      await left(
+        page
+          .locator(".plugin-catalog-grid--results .plugin-catalog-row__main > :first-child")
+          .first(),
+      ),
+    ).toBeCloseTo(await left(explore.getByRole("searchbox", { name: "Search plugins" })), 0);
     expect(await explore.locator(".plugin-catalog-section").count()).toBe(0);
   });
 

@@ -1608,6 +1608,7 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 /* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
   --catalog-row-columns: 2;
+  --catalog-row-inset: 12px;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1652,6 +1653,8 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 
 .plugin-catalog-results--rows .plugin-catalog-section {
   gap: 10px;
+  margin-inline: calc(-1 * var(--catalog-row-inset));
+  padding-inline: var(--catalog-row-inset);
 }
 
 .plugin-catalog-results--rows .plugin-catalog-section__header h2 {
@@ -1663,11 +1666,12 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .plugin-catalog-results--rows .plugin-catalog-grid {
   grid-template-columns: repeat(var(--catalog-row-columns), minmax(0, 1fr));
   gap: 4px 28px;
+  margin-inline: calc(-1 * var(--catalog-row-inset));
 }
 
 .plugin-catalog-results--rows .plugin-catalog-card {
   gap: 0;
-  padding: 10px 12px;
+  padding: 10px var(--catalog-row-inset);
   border: 0;
   border-radius: calc(14px * var(--openclaw-corner-radius-scale));
   background: transparent;
@@ -1880,9 +1884,12 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     display: none;
   }
 
+  .plugin-catalog-results--rows {
+    --catalog-row-inset: 8px;
+  }
+
   .plugin-catalog-results--rows .plugin-catalog-card {
-    margin-inline: -8px;
-    padding: 9px 8px;
+    padding-block: 9px;
   }
 
   .plugin-catalog-results--rows .plugin-catalog-card:hover {
