@@ -471,9 +471,7 @@ export function createKnowledgeService(
                     ? nextMemoryImportRead(finishing.file, offset)
                     : undefined;
                 if (finishing.operation === "complete" && nextRead) {
-                  throw new Error(
-                    `The scribe has not read all of ${path}. Save any facts from earlier pages with operation "save". ${nextRead}`,
-                  );
+                  throw new Error(`The scribe has not read all of ${path}. ${nextRead}`);
                 }
                 let counts;
                 if (learning) {
