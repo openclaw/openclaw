@@ -397,6 +397,7 @@ it("prepares an idle archive without traversing unrelated subagent history", asy
         visited++;
         yield entry;
       }
+      return undefined;
     });
     try {
       return await prepare(params);

@@ -208,21 +208,23 @@ export function captureExecRequestSubagentSelection(params: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
   };
 }): ExecRequestSubagentSelection {
-  const { cfg, controller, owners, requesterTurnRunId } = params;
+  const { cfg, controller: admittedController, owners, requesterTurnRunId } = params;
   const origin =
     requesterTurnRunId === undefined ? (params.sessionOrigin ?? params.candidateOrigin) : undefined;
   if (
     origin &&
-    (origin.target.sessionKey !== controller.controllerSessionKey ||
-      origin.target.agentId !== controller.controllerAgentId)
+    (origin.target.sessionKey !== admittedController.controllerSessionKey ||
+      origin.target.agentId !== admittedController.controllerAgentId)
   ) {
     throw new Error("Native Stop origin does not match its admitted controller.");
   }
   const lookup = subagentRuns.readLookup;
   const controlled = lookup
-    .selectControllers(new Set([controller.controllerSessionKey.trim()]))
+    .selectControllers(new Set([admittedController.controllerSessionKey.trim()]))
     .map((id) => subagentRuns.get(id)!)
-    .filter((entry) => !ensureSubagentControllerOwnsRun({ cfg, controller, entry }));
+    .filter(
+      (entry) => !ensureSubagentControllerOwnsRun({ cfg, controller: admittedController, entry }),
+    );
   const native = lookup.selectExecRequests(owners, origin?.target.sessionKey);
   if (!controlled.length && !native.length && !owners.length) {
     return { runs: [], ownsRoot: () => false };
@@ -271,8 +273,8 @@ export function captureExecRequestSubagentSelection(params: {
         turnIds.add(turnRunId);
       }
     }
-    const requesterRuns = listSubagentRunsForRequester(controller.controllerSessionKey, {
-      requesterAgentId: controller.controllerAgentId,
+    const requesterRuns = listSubagentRunsForRequester(admittedController.controllerSessionKey, {
+      requesterAgentId: admittedController.controllerAgentId,
     });
     const runsById = new Map(
       requesterRuns
@@ -295,18 +297,18 @@ export function captureExecRequestSubagentSelection(params: {
           isRequesterSettleWakeForRun({
             entry,
             runId,
-            requesterSessionKey: controller.controllerSessionKey,
-            requesterAgentId: controller.controllerAgentId,
+            requesterSessionKey: admittedController.controllerSessionKey,
+            requesterAgentId: admittedController.controllerAgentId,
             runsById,
           })
         ) {
-          capture(entry, controller);
+          capture(entry, admittedController);
         }
       }
     }
   } else {
     for (const entry of controlled) {
-      capture(entry, controller);
+      capture(entry, admittedController);
     }
   }
   let selectedByOrigin = false;
@@ -318,11 +320,7 @@ export function captureExecRequestSubagentSelection(params: {
     } else if (origin) {
       let originOwner: ExecRequestOwner | undefined;
       const originController = readSubagentExecRequestController(entry, (owner) => {
-        if (
-          origin &&
-          execRequestMatches(owner, origin.target) &&
-          origin.acceptsRequest(owner.identity)
-        ) {
+        if (execRequestMatches(owner, origin.target) && origin.acceptsRequest(owner.identity)) {
           originOwner = owner;
           return true;
         }
