@@ -108,31 +108,6 @@ which can be started again.
   Defaults are every channel the Slack bot is a member of, from the last 7
   days, without the user token or direct messages.
 
-### Connect GBrain
-
-In **Settings → MCP**, connect each GBrain server and make `list_pages` and
-`get_page` available to the agent that runs the scribe. These are the only
-GBrain tools the scribe calls. In **Knowledge → Scribes**, select
-**Learn from GBrain → Set up…**, check the servers you want, and choose
-**Once** or **Keep learning**. No server is selected by default. The scribe
-needs OpenClaw Code Mode and write access to a private Knowledge store. A run
-with only Codex’s native exec is not supported by the bundled scribe.
-
-**Keep learning** checks every minute while catching up and can wait up to one
-hour when all selected servers are caught up. Choose a custom interval in the
-scribe settings, or use **Choose sources…** to edit the selection. The date
-range is the initial window for each newly added server; changing it does not
-reset a server’s existing cursor. Removing a server stops future reads without
-deleting anything already in Knowledge. An unreadable or unverified page stays
-pending and does not count as imported.
-
-If you already use the standalone Learn from GBrain plugin and your scribe
-can use Code Mode, use **Choose sources…** on its existing scribe to switch
-to the bundled run instructions.
-Check the selection and pause the job before switching if a run is active.
-The bundled scribe reuses the checkpoint and does not require uninstalling the
-standalone plugin or creating a second automation.
-
 ### The Granola plugin
 
 Learn from Granola reads meetings with the tools of the Granola plugin, which
@@ -293,6 +268,31 @@ workspace and model settings, but not earlier runs' history, so it reads the
 skills that ship with the installed Knowledge rather than copies from earlier
 runs. Open a run from **Recent runs** to read what it did. Ongoing scribes also
 appear on the Automations page.
+
+### Connect GBrain
+
+In **Settings → MCP**, connect each GBrain server and make `list_pages` and
+`get_page` available to the agent that runs the scribe. These are the only
+GBrain tools the scribe calls. In **Knowledge → Scribes**, select
+**Learn from GBrain → Set up…**, check the servers you want, and choose
+**Once** or **Keep learning**. No server is selected by default. The scribe
+needs OpenClaw Code Mode and write access to a private Knowledge store. A run
+with only Codex’s native exec is not supported by the bundled scribe.
+
+**Keep learning** checks every minute while catching up and can wait up to one
+hour when all selected servers are caught up. Choose a custom interval in the
+scribe settings, or use **Choose sources…** to edit the selection. The date
+range is the initial window for each newly added server; changing it does not
+reset a server’s existing cursor. Removing a server stops future reads without
+deleting anything already in Knowledge. An unreadable or unverified page stays
+pending and does not count as imported.
+
+If you already use the standalone Learn from GBrain plugin and your scribe
+can use Code Mode, use **Choose sources…** on its existing scribe to switch
+to the bundled run instructions.
+Check the selection and pause the job before switching if a run is active.
+The bundled scribe reuses the checkpoint and does not require uninstalling the
+standalone plugin or creating a second automation.
 
 <a id="example-prompt" />
 
