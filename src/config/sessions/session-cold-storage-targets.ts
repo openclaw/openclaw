@@ -1,5 +1,8 @@
 import { resolve } from "node:path";
-import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
+import {
+  isAgentDatabaseRegistryChangedError,
+  prepareOpenClawAgentDatabaseRegistrySnapshotRead,
+} from "../../state/openclaw-agent-db-registry-listing.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawConfig } from "../types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
@@ -108,7 +111,7 @@ export async function withSessionColdStorageInventory<T>(
   return { result, assertCurrent };
 }
 
-export async function prepareSessionColdStorageTargets(
+async function prepareSessionColdStorageTargetsOnce(
   config: OpenClawConfig,
   assertCallerCurrent?: () => void,
 ) {
@@ -143,4 +146,26 @@ export async function prepareSessionColdStorageTargets(
     assertCallerCurrent,
   );
   return { stores, assertCurrent };
+}
+
+export async function prepareSessionColdStorageTargets(
+  config: OpenClawConfig,
+  assertCallerCurrent?: () => void,
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prepareSessionColdStorageTargetsOnce(config, assertCallerCurrent);
+    } catch (error) {
+      if (!isAgentDatabaseRegistryChangedError(error)) {
+        throw error;
+      }
+      assertCallerCurrent?.();
+      if (attempt === 2) {
+        throw new Error(
+          "Cold maintenance deferred after two agent database registry changes during target discovery",
+          { cause: error },
+        );
+      }
+    }
+  }
 }
