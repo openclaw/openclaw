@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveSandboxedSessionCreation } from "openclaw/plugin-sdk/gateway-config-runtime";
+import { resolveSandboxedSessionCreation } from "openclaw/plugin-sdk/realtime-voice";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";

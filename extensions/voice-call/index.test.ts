@@ -24,8 +24,8 @@ vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
 const resolveSandboxedSessionCreationMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
 );
-vi.mock("openclaw/plugin-sdk/gateway-config-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-config-runtime")>()),
+vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/realtime-voice")>()),
   resolveSandboxedSessionCreation: resolveSandboxedSessionCreationMock,
 }));
 

@@ -28,14 +28,18 @@ import type { ContextWindowInfo } from "../context-window-guard.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
 import type { FailoverReason } from "../failover/signal.js";
 import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
+import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
+
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
@@ -66,6 +70,7 @@ export type RunCliAgentParams = Pick<
   | "chatId"
   | "bashElevated"
   | "toolsAllow"
+  | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
   | "toolBindings"
@@ -79,6 +84,7 @@ export type RunCliAgentParams = Pick<
   /** Session identity used only for sandbox and tool-policy resolution. */
   runtimePolicySessionKey?: string;
   sessionEntry?: SessionEntry;
+  cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
   /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
   disableCliLiveSession?: boolean;
@@ -102,8 +108,11 @@ export type RunCliAgentParams = Pick<
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
-  /** Internal backend control command: reuse the native session without recording a conversation turn. */
-  controlOperation?: "compact";
+  /**
+   * Internal backend control command: reuse the native session with its turns' request prefix
+   * without recording a conversation turn. `fork` answers a session fork on a forked resume.
+   */
+  controlOperation?: "compact" | "fork";
   /** A loopback returned classified content to this turn, even if no CLI call id matches. */
   onToolResultTaint?: () => void;
   /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
@@ -128,6 +137,7 @@ export type RunCliAgentParams = Pick<
   /** Static portion of extraSystemPrompt (excluding per-message inbound metadata) for session reuse hashing. */
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
+  cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
   /** Consume the backend fork argument on this resume invocation only. */
@@ -144,8 +154,6 @@ export type RunCliAgentParams = Pick<
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Private seam: report the credential/runtime owner only after a successful real turn. */
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
-  /** An unbound scheduled run may use native login, never a host credential profile. */
-  nativeAuthOnly?: true;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   /** Effective turn-local exec policy resolved before entering the CLI runtime. */
   execOverrides?: ExecPolicyOverrides;
@@ -225,6 +233,7 @@ export function captureCliRunStartTime() {
 }
 
 export type PreparedCliRunContext = {
+  memoryScribe?: MemoryScribeWork;
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   /** Original host policy, retained before native tool translation consumes runtime caps. */
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
@@ -248,6 +257,10 @@ export type PreparedCliRunContext = {
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;
+  /** Rebuild only process-owned resources for an accepted same-turn recovery. */
+  prepareRecoveryProcess?: () => Promise<
+    Pick<PreparedCliRunContext, "preparedBackend" | "claudeSkillsPlugin">
+  >;
   /** Enforced timeout of this run's managed Claude MCP server, when present. */
   managedMcpToolTimeoutMs?: number;
   executionTarget: CliExecutionTarget;
@@ -274,6 +287,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   /** Native skill plugin launch args and its Skill command map, for usage receipts. */
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,
@@ -282,10 +296,13 @@ export type PreparedCliRunContext = {
   /** Host-held, policy-selected skill_library tool for the paired-node "workshop" slot. */
   nodeSkillWorkshop?: import("../tools/common.js").AnyAgentTool;
   openClawHistoryPrompt?: string;
+  historyImages?: ImageContent[];
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
+  /** Only the copied opening's requester images, not the native checkpoint handoff. */
+  freshForkImageContext?: string;
   forkImages?: RunCliAgentParams["images"];
-  freshImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
+  forkImageSources?: ReadonlyMap<ImageContent, CliForkImageSource>;
   forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];
   /** The account this turn runs under and whether saved history may enter its prompt. */

@@ -1260,6 +1260,7 @@
   },
   "configContracts": {
     "compatibilityMigrationPaths": ["plugins.entries.voice-call.config"],
+    "dangerousFlags": [{ "path": "skipSignatureVerification", "equals": true }],
     "secretInputs": {
       "paths": [
         { "path": "twilio.authToken", "expected": "string" },

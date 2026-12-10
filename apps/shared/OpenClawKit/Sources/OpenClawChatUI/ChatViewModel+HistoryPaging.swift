@@ -54,20 +54,47 @@ extension OpenClawChatViewModel {
     }
 
     private func loadOlderHistoryPage(cursor: String, session: SessionSnapshot) async -> OlderHistoryPage {
+        let cursorGeneration = self.historyCursorGeneration
         do {
             let payload = try await self.transport.requestHistory(sessionKey: session.key, cursor: cursor)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            if payload.windowReset == true {
+                guard cursorGeneration == self.historyCursorGeneration else { return .stopped }
+                self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+                let request = self.beginHistoryRequest(for: session)
+                let refresh = await self.refreshHistoryAfterRun(historyRequest: request)
+                if !refresh.applied, !Task.isCancelled, self.canApplyHistory(request),
+                   self.ownsOlderHistoryBoundary(cursor, session: session)
+                {
+                    self.olderHistoryLoadFailed = true
+                }
+                return .stopped
+            }
             let next = payload.hasMore == false ? nil : payload.olderCursor
             if next == cursor {
                 // Retrying the same boundary cannot make progress (web `chat-pane-history.ts:499-501`).
                 chatUILogger.error("older history returned the same boundary")
                 self.historyOlderCursor = nil
+                self.olderHistorySourceCounts = nil
                 return .stopped
             }
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
+            // Recheck overlap after each suspension; a refresh can load the same rows.
+            var unique = self.unloadedOlderHistory(older)
+            // While the reader's finger or fling holds the page back, only the cheap ownership check
+            // runs each tick. Overlap is rechecked once, when the scroll stops.
+            var waited = false
+            while !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+                waited = true
+                try await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session)
+                else { return .stopped }
+            }
+            if waited { unique = self.unloadedOlderHistory(older) }
             self.historyOlderCursor = next
-            let prepended = self.prependOlderHistory(older)
+            let prepended = self.prependOlderHistory(unique)
+            if next == nil { self.olderHistorySourceCounts = nil }
             await self.confirmOutboxCommandsNow(
                 in: older,
                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
@@ -86,11 +113,26 @@ extension OpenClawChatViewModel {
 
     /// Prepends rows not already loaded, matched by `__openclaw.id`, else `__openclaw.seq`
     /// (web `lib/chat/history-message-identity.ts:57-127`).
-    private func prependOlderHistory(_ older: [OpenClawChatMessage]) -> Bool {
-        let loaded = Set(self.messages.compactMap(Self.historySourceIdentity(for:)))
-        let unique = older.filter { message in
-            Self.historySourceIdentity(for: message).map { !loaded.contains($0) } ?? true
+    private func unloadedOlderHistory(_ older: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        guard !older.isEmpty else { return [] }
+        if self.olderHistorySourceCounts == nil {
+            var counts: [String: Int] = [:]
+            counts.reserveCapacity(self.messages.count)
+            for message in self.messages {
+                if let source = Self.historySourceIdentity(for: message) {
+                    counts[source, default: 0] += 1
+                }
+            }
+            self.olderHistorySourceCounts = counts
         }
+        var seen = Set<String>()
+        return older.filter { message in
+            guard let source = Self.historySourceIdentity(for: message) else { return true }
+            return self.olderHistorySourceCounts?[source] == nil && seen.insert(source).inserted
+        }
+    }
+
+    private func prependOlderHistory(_ unique: [OpenClawChatMessage]) -> Bool {
         guard !unique.isEmpty else { return false }
         // A local send has no transcript ID until its canonical page arrives. Move that same
         // bubble into transcript order; equal text from another send is not a match.
@@ -99,7 +141,24 @@ extension OpenClawChatViewModel {
         let prependedIDs = Set(canonical.map(\.id))
         self.olderHistoryMessageIDs.formUnion(prependedIDs)
         self.olderHistoryWillPrepend?()
-        self.replaceMessages(canonical + self.messages.filter { !prependedIDs.contains($0.id) })
+        // Keep exclusive ownership of the index across the write, which normally invalidates it.
+        // Narration reconciliation can change display UUIDs, but never source identities.
+        var counts: [String: Int]?
+        swap(&counts, &self.olderHistorySourceCounts)
+        let remaining = self.messages.filter { message in
+            guard prependedIDs.contains(message.id) else { return true }
+            if let source = Self.historySourceIdentity(for: message), let count = counts?[source] {
+                counts?[source] = count == 1 ? nil : count - 1
+            }
+            return false
+        }
+        for message in canonical {
+            if let source = Self.historySourceIdentity(for: message) {
+                counts?[source, default: 0] += 1
+            }
+        }
+        self.replaceMessages(canonical + remaining)
+        self.olderHistorySourceCounts = counts
         return true
     }
 
@@ -162,5 +221,6 @@ extension OpenClawChatViewModel {
         self.isLoadingOlderHistory = false
         self.olderHistoryLoadFailed = false
         self.olderHistoryMessageIDs = []
+        self.olderHistorySourceCounts = nil
     }
 }

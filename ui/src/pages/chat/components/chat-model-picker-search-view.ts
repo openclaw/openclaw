@@ -213,6 +213,9 @@ export function createChatModelSearchView(
       }
     },
     onPickerKeydown: handleModelPickerKeydown,
+    focusOnRowMount(key: string) {
+      state.focusRow = key;
+    },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {
@@ -310,6 +313,12 @@ export function updateModelSearch(input: HTMLInputElement): void {
   if (state) {
     state.setQuery(input.value);
     state.view?.highlight(undefined);
+    onSettled(() => {
+      const key = state.view?.highlighted();
+      if (key) {
+        state.view?.reveal(key);
+      }
+    });
   }
 }
 

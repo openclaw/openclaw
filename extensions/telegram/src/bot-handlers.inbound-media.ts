@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
@@ -353,6 +354,7 @@ export function createTelegramInboundMedia({
       const captionParts = entry.messages
         .map(({ msg }) => msg)
         .filter((msg) => getTelegramTextParts(msg).text.trim());
+      let preparedCommandSource: ChannelCommandSource | undefined;
       if (captionParts.length > 1) {
         const botUsername = primary.ctx.me?.username;
         const commandCaptionIndex = captionParts.findIndex((msg) =>
@@ -367,10 +369,12 @@ export function createTelegramInboundMedia({
             captionParts.unshift(commandCaption);
           }
         }
-        const { text: caption, entities: captionEntities } = joinTelegramTextParts(
-          captionParts,
-          "\n",
-        );
+        const {
+          text: caption,
+          entities: captionEntities,
+          commandSource,
+        } = joinTelegramTextParts(captionParts, "\n");
+        preparedCommandSource = commandSource;
         const combinedMessage = {
           ...primary.msg,
           text: undefined,
@@ -456,6 +460,7 @@ export function createTelegramInboundMedia({
         storeAllowFrom: entry.storeAllowFrom,
         options: {
           threadSpec: entry.threadSpec,
+          preparedCommandSource,
           ...(finalIngressMessageId != null
             ? { messageIdOverride: String(finalIngressMessageId) }
             : {}),

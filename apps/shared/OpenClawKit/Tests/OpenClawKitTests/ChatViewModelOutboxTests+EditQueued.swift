@@ -172,6 +172,38 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
+    @Test @MainActor func `video replay checks exact receipt before sending`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let video = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        let command = queuedCommand(
+            id: "clip",
+            text: "original caption",
+            attachments: [video],
+            lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        try #require(await store.enqueueCommand(command))
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        let history = Data(#"""
+        {"sessionKey":"agent:main:main","messages":[],
+         "inputReceipts":[{"runId":"clip","state":"pending","cancelled":true}]}
+        """#.utf8)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.historyForRequestedInput = (command.id, history)
+        }
+        let messageID = try outboxMessageID(model, text: command.text)
+        await transport.goOnline()
+        try await waitForOutboxState { !model.messages.contains { $0.id == messageID } }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.historyForRequestedInput == nil)
+        #expect(await transport.state.sentAttachmentFileNames.isEmpty)
+        #expect(await transport.state.sentIdempotencyKeys.isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+    }
+
     @Test @MainActor func `discard receipt retires interrupted video before replay`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

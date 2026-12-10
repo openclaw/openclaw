@@ -27,7 +27,6 @@ import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { fingerprintMessage } from "../../src/agents/embedded-agent-runner/prompt-cache-history.js";
-import { applyRuntimeContextCarrierRetention } from "../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   createToolResultPromptProjectionState,
   recordToolResultPromptProjection,
@@ -229,11 +228,10 @@ function hydrate(session: ReturnType<typeof createSession>) {
             // Replay the admitted bytes without advancing the session's pruning state.
             projectionState: createToolResultPromptProjectionState(session.projections),
           }).messages,
-          { sessionVersion: 4, appendOnlyRuntimeContext: true, includeTimestamp: false },
+          { sessionVersion: 4, includeTimestamp: false },
         )
       : messages,
   );
-  applyRuntimeContextCarrierRetention(session.messages, true);
 }
 async function observe(session: ReturnType<typeof createSession>, refresh = true) {
   const cpu = process.cpuUsage();

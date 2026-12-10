@@ -26,7 +26,7 @@ export type CronCreatorAuthorityRunScope = {
   readonly managementEntitlement?: CronManagementEntitlement;
   /** Verified requester bound at admission; job ownership is independent of the chat. */
   readonly personalProfileId?: string;
-  /** This personal surface only reads or updates existing jobs. */
+  /** Existing jobs are limited to personal reads and edits, independent of caller-scoped creation. */
   readonly personalEditsOnly?: true;
   /** Caller-scoped creation, never a grant of host or MCP authority. */
   readonly callerScopedCreation?: true;

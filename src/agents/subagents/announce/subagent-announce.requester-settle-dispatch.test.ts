@@ -9,7 +9,9 @@ import { SessionWorkStartChangedError } from "../../../config/sessions/work-star
 import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-turn-start-request.types.js";
 import { registerChatAbortController } from "../../../gateway/chat-abort.js";
 import { waitForGatewayDispatch } from "../../../gateway/server-in-process-dispatch.js";
+import { resolveSessionRuntimeCwd } from "../../../gateway/server-methods/agent-session-reset.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
+import { consumeSubagentCompletionToolHandoff } from "../../../gateway/subagent-completion-tool-handoff.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-authority-error.js";
 import {
@@ -24,9 +26,14 @@ import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import { createCodingToolsGatewayCaller } from "../../agent-tools.caller.js";
+import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { prepareEmbeddedAttemptTimeout } from "../../embedded-agent-runner/run/attempt-timeout-prepare.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
+import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
+import { resolveHarnessWorkspace } from "../../workspace-sandbox.js";
 import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { consumeSubagentPauseNotice } from "../registry/subagent-delivery-state.js";
@@ -102,6 +109,107 @@ describe("requester settle dispatch deadline", () => {
   useRequesterSettleDispatchFixture();
 
   beforeEach(() => setRuntimeConfigSnapshot({}));
+
+  it.each(["host", "sandbox"] as const)("resumes a yielded %s requester in its cwd", (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const context = createContext();
+      const source = await retainedOperatorFixture("settle-cwd-owner", context);
+      const { child, params } = dispatchFixture();
+      const assigned = state.path("assigned");
+      const projectionRoot = state.path("private-projection");
+      const projected = state.path("private-projection", "project");
+      const sandbox =
+        kind === "sandbox"
+          ? createSandboxTestContext({
+              overrides: {
+                workspaceSource: "managed-worktree",
+                workspaceDir: projectionRoot,
+                agentWorkspaceDir: projectionRoot,
+                workspaceCwd: projected,
+              },
+            })
+          : undefined;
+      const workspaceDir = sandbox ? assigned : state.workspaceDir;
+      const prepared = sandbox && {
+        sandbox,
+        resolvedWorkspace: assigned,
+        effectiveWorkspace: projected,
+        effectiveCwd: projected,
+        sessionPermissionRoot: projectionRoot,
+      };
+      const options = {
+        agentId: "main",
+        sessionKey: REQUESTER_KEY,
+        sandbox,
+        ...resolveHarnessWorkspace(workspaceDir, { cwd: assigned }, prepared, sandbox),
+        config: {},
+      };
+      const bind = createCodingToolsGatewayCaller({
+        options,
+        agentId: "main",
+        sessionKey: REQUESTER_KEY,
+        capabilityProfile: resolveConversationCapabilityProfile(options),
+      });
+      const capture = bind({
+        ...createStubTool("sessions_spawn"),
+        execute: async () => {
+          const custody = await captureOperatorToolGatewayContinuationContext(undefined, {
+            retainRequester: true,
+          });
+          if (!custody) {
+            throw new Error("Missing completion custody");
+          }
+          subagentRuns.bindCompletionAuthority(child, custody);
+          return { content: [], details: {} };
+        },
+      });
+      subagentRuns.set(child.runId, child);
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          { ...source, isWebchatConnect: () => false },
+          () => capture.execute("spawn-in-assigned-directory", {}),
+        );
+        useDirectDelivery();
+        let resumedCwd: string | undefined;
+        startTurn.mockImplementation(async (turn) => {
+          const request = turn.preflight.request;
+          expect(request.cwd).toBeUndefined();
+          const handoff = consumeSubagentCompletionToolHandoff({
+            handoffId: turn.principal?.internal?.delegatedToolPolicyHandoffId,
+            sourceTool: request.inputProvenance?.sourceTool,
+            sourceSessionKey: request.inputProvenance?.sourceSessionKey,
+            targetSessionKey: request.sessionKey,
+            targetSessionId: "requester-session",
+            idempotencyKey: request.idempotencyKey,
+            provider: "synthetic",
+            model: "fixture",
+          });
+          resumedCwd = handoff?.settleBatch?.requesterCwd;
+          acceptTurn(turn);
+          finishTurn(turn.io, "Completion received.");
+        });
+        await expect(
+          withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+        ).resolves.toBe(true);
+        expect(startTurn).toHaveBeenCalledOnce();
+        const cwd = resolveSessionRuntimeCwd({
+          requestedCwd: resumedCwd,
+          sessionEntry: {
+            sessionId: "requester-session",
+            updatedAt: 1,
+            spawnedCwd: sandbox && assigned,
+          },
+        });
+        expect(resolveHarnessWorkspace(workspaceDir, { cwd }, prepared, sandbox).cwd).toBe(
+          sandbox ? projected : assigned,
+        );
+      } finally {
+        subagentRuns.releaseCompletionAuthority(child);
+        subagentRuns.delete(child.runId);
+        source.source.release();
+      }
+    }),
+  );
 
   it.each([false, true])(
     "delivers overlapping completions under their own invocations (frozen=%s)",

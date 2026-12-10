@@ -23,7 +23,6 @@ describe("zalouser group policy helpers", () => {
       buildZalouserGroupCandidates({
         groupId: "123",
         groupName: "Team Alpha",
-        includeGroupIdAlias: true,
         allowNameMatching: true,
       }),
     );

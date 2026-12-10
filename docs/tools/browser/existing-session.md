@@ -144,12 +144,11 @@ Notes:
 
 ### Custom Chrome MCP launch
 
-OpenClaw includes an exact-pinned Chrome DevTools MCP 1.10.1 dependency with a
-temporary document-identity patch and starts its CLI directly with the runtime
-running OpenClaw, Node or Bun.
+OpenClaw includes a pinned, patched Chrome DevTools MCP server and launches it
+with the runtime running OpenClaw, Node or Bun.
 The npm package carries the patched dependency; source checkouts obtain it through
 `pnpm install`. This keeps the server used at runtime aligned with OpenClaw's
-browser contract tests. The patch is tracked in
+browser contract tests. The document-identity patch is tracked in
 [the upstream repair](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788).
 
 Override the server per profile for a custom executable or version. Custom servers
@@ -186,6 +185,11 @@ to use host-local attachment.
 
 When an endpoint is selected, `userDataDir` is ignored: Chrome MCP attaches to the
 running browser behind that endpoint rather than opening a profile directory.
+
+Explicit CDP endpoints, including localhost, stream file contents. Automatic local
+attachment keeps path uploads. The Gateway or node host needs temporary space for
+the selected files, and the existing upload timeout applies. Custom MCP servers
+must support streamed uploads; otherwise, use the bundled server.
 
 <Accordion title="Existing-session feature limitations">
 

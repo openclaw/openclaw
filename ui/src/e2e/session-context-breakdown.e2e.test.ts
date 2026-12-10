@@ -388,6 +388,94 @@ suite.define(() => {
     });
   });
 
+  it("opens Messages & other into the steps that grew the context", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
+      const call = (id: string, name: string, args: Record<string, string>) => ({
+        type: "toolCall",
+        id,
+        name,
+        arguments: args,
+      });
+      const step = (promptTokens: number, content: unknown) => ({
+        role: "assistant",
+        content,
+        usage: {
+          input: promptTokens,
+          output: 0,
+          contextUsage: { state: "available", promptTokens, totalTokens: promptTokens },
+        },
+      });
+      const result = (toolCallId: string, toolName: string) => ({
+        role: "toolResult",
+        toolCallId,
+        toolName,
+        content: [{ type: "text", text: "Loaded." }],
+      });
+      await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "sessions.usage"],
+        sessionKey,
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "context-instance",
+            kind: "direct",
+            label: "Support ticket review",
+            model: "demo-model",
+            modelProvider: "example",
+            contextTokens: 100000,
+            totalTokens: 50000,
+            totalTokensFresh: true,
+          },
+        ],
+        agentModel: "example/demo-model",
+        models: [
+          { id: "demo-model", provider: "example", name: "Demo model", contextWindow: 100000 },
+        ],
+        historyMessages: [
+          { role: "user", content: "Check the release status." },
+          step(9000, [call("status", "exec", { command: "git status" })]),
+          result("status", "exec"),
+          step(9500, "The tree is clean."),
+          { role: "user", content: "Draft replies to the three most upset customers." },
+          step(12000, [call("tickets", "read", { path: "exports/tickets-q3.csv" })]),
+          result("tickets", "read"),
+          step(30400, [
+            call("refunds", "web_fetch", { url: "https://help.example.com/refunds" }),
+            call("delays", "web_fetch", { url: "https://help.example.com/shipping-delays" }),
+          ]),
+          result("refunds", "web_fetch"),
+          result("delays", "web_fetch"),
+          step(39200, "Here are the drafts. I have not sent anything."),
+        ],
+        methodResponses: {
+          "sessions.usage": {
+            sessions: [{ key: sessionKey, sessionId: "context-instance", contextWeight: report }],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.locator(".context-ring").filter({ visible: true }).click();
+      await page.getByRole("button", { name: "View context", exact: true }).click();
+      const context = page.locator("openclaw-chat-context-panel .chat-context-panel");
+      await context.locator('[data-context-category="messages"]').click();
+      const steps = context.locator('[data-context-section="messages"]');
+      await steps.getByText("Since your last message", { exact: true }).waitFor();
+      expect(await steps.locator(".chat-context__entry").allInnerTexts()).toEqual([
+        "Read tickets-q3.csv\n18.4k",
+        "Fetched https://help.example.com/refunds and 1 more\n8.8k",
+        "Ran git status\n500",
+      ]);
+      await steps.getByText("Earlier in this chat", { exact: true }).waitFor();
+      await page
+        .locator(".chat-activity-group__summary", { hasText: "Read files, fetched pages" })
+        .click();
+      await page
+        .locator(".chat-tool-row", { hasText: "tickets-q3.csv" })
+        .click({ position: { x: 6, y: 10 } });
+      await page.getByText("Added ~18.4k to the context", { exact: false }).waitFor();
+    });
+  });
+
   it.each([
     { width: 1440, height: 1000, mode: "dark" as const },
     { width: 390, height: 844, mode: "light" as const },

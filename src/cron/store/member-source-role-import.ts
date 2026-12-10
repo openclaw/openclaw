@@ -7,7 +7,6 @@ import {
   decodeGatewayOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
 } from "../../gateway/operator-run-recovery-source.codec.js";
-import { resolveMissingOperatorScope } from "../../shared/operator-scope-compat.js";
 import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../stream-sandbox-target.js";
 import type { CronStoredJob } from "../types.js";
@@ -39,29 +38,24 @@ export function importLegacyCronMemberSources(
   }
   const stream = normalizeGatewayOperatorRecoverySnapshot(job.streamOperatorSource);
   if (stream && isDeepStrictEqual(stream, job.streamOperatorSource)) {
-    const snapshot = importLegacyMemberSnapshot(job.streamOperatorSource!, input);
-    if (snapshot !== job.streamOperatorSource) {
+    const snapshot = importLegacyMemberSnapshot(stream, input);
+    if (snapshot !== stream) {
       next = { ...next, streamOperatorSource: snapshot };
     }
   }
   const target = parseCronStreamSandboxTarget(job.streamSandbox);
-  const operator = target?.operator;
-  const principal = operator?.openclawIdPrincipal;
   if (
     target &&
     isDeepStrictEqual(target, job.streamSandbox) &&
-    operator?.profileId === input.profileId &&
-    operator.assignedRole === null &&
-    principal?.kind === "member" &&
-    principal.accountId === input.accountId &&
-    principal.role === input.role &&
-    resolveMissingOperatorScope(operator.scopes, input.policy.scopes) === null
+    target.operatorSource.kind === "gateway"
   ) {
-    // Targets capture the member's assignment, scopes and grant, not a role-policy snapshot.
-    next = {
-      ...next,
-      streamSandbox: { ...target, operator: { ...operator, assignedRole: input.role } },
-    };
+    const snapshot = importLegacyMemberSnapshot(target.operatorSource.snapshot, input);
+    if (snapshot !== target.operatorSource.snapshot) {
+      next = {
+        ...next,
+        streamSandbox: { ...target, operatorSource: { kind: "gateway", snapshot } },
+      };
+    }
   }
   if (
     next.streamSandbox !== job.streamSandbox &&

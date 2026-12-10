@@ -19,7 +19,9 @@ import { awaitAgentHarnessAgentEndHook } from "../../harness/lifecycle-hook-help
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { captureGatewayForkRequester } from "../../tools/gateway-caller-context.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedAttemptExecutionState } from "./types.js";
@@ -180,6 +182,53 @@ function finalizationInput(preparedState: ReturnType<typeof prepared>) {
 describe("embedded attempt phase lifecycle state", () => {
   beforeEach(() => {
     hoisted.runAgentEndSideEffects.mockReset();
+  });
+
+  it("forks from the user entry committed after tool preparation, not a later internal turn", async () => {
+    const { target } = await seedSession("fork-parent");
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Read my screenshot", idempotencyKey: "fork-parent:user" },
+      target: { ...target, sessionEntry: undefined },
+    });
+    const admission = prepareSystemAgentRunAdmission({}, "fork-parent", "main", "test");
+    try {
+      const attempt = {
+        ...target,
+        agentHarnessId: "openclaw",
+        admittedRunContext: await admission.admit("embedded"),
+        userTurnTranscriptRecorder: recorder,
+      };
+      const requester = () => captureGatewayForkRequester(target.sessionKey, target.agentId);
+      await withPreparedEmbeddedGatewayTools(attempt, async () => {
+        expect(requester()).toBeUndefined();
+        const saved = await recorder.persistApproved();
+        expect(saved?.messageId).toBeTruthy();
+        expect(requester()?.userEntryId).toBe(saved?.messageId);
+      });
+      const fallback = {
+        ...attempt,
+        suppressNextUserMessagePersistence: true,
+        fallbackActive: true,
+      };
+      await withPreparedEmbeddedGatewayTools(fallback, async () =>
+        expect(requester()).toBeUndefined(),
+      );
+      recorder.markSentToProvider?.();
+      await withPreparedEmbeddedGatewayTools(fallback, async () => {
+        expect(requester()?.userEntryId).toBe(recorder.getAdmissionReceipt()?.entryId);
+      });
+      for (const internal of [
+        { suppressNextUserMessagePersistence: true },
+        { skipPreparedUserTurnMessage: true },
+        { trigger: "memory" as const },
+      ]) {
+        await withPreparedEmbeddedGatewayTools({ ...attempt, ...internal }, async () => {
+          expect(requester()).toBeUndefined();
+        });
+      }
+    } finally {
+      admission.close();
+    }
   });
 
   it.each(["afterTurn", "ingestBatch", "ingest", "candidate"] as const)(
@@ -852,5 +901,44 @@ describe("embedded attempt phase lifecycle state", () => {
       await Promise.allSettled([heldWriter, afterTurn]);
       await lifecycle.dispose();
     }
+  });
+
+  it("defers agent_end when completion hooks are deferred for supersession recovery", async () => {
+    const { dir, target } = await seedSession(
+      "defer-agent-end",
+      undefined,
+      "openclaw-agent.sqlite",
+    );
+    const sessionManager = SessionManager.open(target, dir);
+    sessionManager.appendMessage({ role: "user", content: "continue work", timestamp: 1 });
+    await completeEmbeddedAttemptAfterTurn(
+      {
+        ...finalizationInput(prepared(sessionManager, false)),
+        attempt: {
+          runId: "defer-agent-end",
+          contextTokenBudget: 180_000,
+          sessionId: target.sessionId,
+          sessionKey: target.sessionKey,
+          sessionTarget: target,
+          sessionFile: target.sessionKey,
+        },
+        agentDir: dir,
+        setup: { effectiveWorkspace: dir, sessionAgentId: target.agentId },
+        sessionLock: {
+          withOwnedTranscriptWrite: <T>(operation: () => Promise<T> | T) => operation(),
+        },
+        state: { terminal: { kind: "ok" } },
+      } as never,
+      settled(target.sessionId, {
+        currentAttemptAssistant: makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        }),
+      }) as never,
+      { ...prompt(), deferCompletionHooks: true },
+    );
+
+    expect(hoisted.runAgentEndSideEffects).not.toHaveBeenCalled();
   });
 });

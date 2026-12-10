@@ -359,6 +359,23 @@ describe("scenario-flow-runner", () => {
     },
   );
 
+  it("rejects reversed image colors even after a correct preview", async () => {
+    const finalText = "blue, red";
+    await expect(
+      runLoadedScenarioFlow("image-understanding-attachment", {
+        api: {
+          imageUnderstandingValidPngBase64: "unused",
+          normalizeLowercaseStringOrEmpty,
+          readSessionTranscriptSummary: () => ({ finalText }),
+        },
+        onWaitForOutboundMessage: ({ state }) => {
+          addQaFlowTestOutbound(state, "dm:qa-operator", "red, blue");
+          addQaFlowTestOutbound(state, "dm:qa-operator", finalText);
+        },
+      }),
+    ).rejects.toThrow("expected red on top and blue on the bottom, got: blue, red");
+  });
+
   it("runs the canonical reaction lifecycle with target-bound actions", async () => {
     const state = createQaBusState();
     const actionTargets: unknown[] = [];

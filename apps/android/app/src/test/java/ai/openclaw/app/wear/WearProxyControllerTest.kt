@@ -52,6 +52,20 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun historyIdentifiesOnlyInactiveFailedRuns() =
+    runTest {
+      for ((status, active) in listOf("failed" to true, "failed" to false, "timeout" to true, "timeout" to false)) {
+        val controller =
+          controller { _, _ ->
+            json.parseToJsonElement("""{"sessionInfo":{"status":"$status","hasActiveRun":$active,"lastRunId":"failed-run"}}""")
+          }
+        val response = controller.handle(request(WearRpcMethod.ChatHistory, buildJsonObject { put("sessionKey", "main") }))
+        val history = checkNotNull(response.result).jsonObject
+        assertEquals("$status (active=$active)", if (active) null else "failed-run", history["failedRunId"]?.jsonPrimitive?.content)
+      }
+    }
+
+  @Test
   fun statusDoesNotTouchGateway() =
     runTest {
       var gatewayCalls = 0
@@ -87,7 +101,7 @@ class WearProxyControllerTest {
               it != WearProxyCapability.ModelControls &&
               it != WearProxyCapability.ModelCatalogSearch &&
               it != WearProxyCapability.SessionSelectionLookup &&
-              it != WearProxyCapability.ScopedSessionSelectionLookup
+              it != WearProxyCapability.ScopedSessionSelectionLookup && it != WearProxyCapability.NotificationSessionSelectionLookup
           }.map(WearProxyCapability::wireValue),
         result.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content },
       )
@@ -128,13 +142,13 @@ class WearProxyControllerTest {
               it != WearProxyCapability.ModelCatalogSearch &&
               it != WearProxyCapability.SessionScopedModelCatalog &&
               it != WearProxyCapability.SessionSelectionLookup &&
-              it != WearProxyCapability.ScopedSessionSelectionLookup
+              it != WearProxyCapability.ScopedSessionSelectionLookup && it != WearProxyCapability.NotificationSessionSelectionLookup
           }.map(WearProxyCapability::wireValue),
         limitedCapabilities,
       )
       assertEquals(
         WearProxyCapability.entries
-          .filter { it != WearProxyCapability.SessionSelectionLookup && it != WearProxyCapability.ScopedSessionSelectionLookup }
+          .filter { it != WearProxyCapability.SessionSelectionLookup && it != WearProxyCapability.ScopedSessionSelectionLookup && it != WearProxyCapability.NotificationSessionSelectionLookup }
           .map(WearProxyCapability::wireValue),
         adminCapabilities,
       )
@@ -948,6 +962,75 @@ class WearProxyControllerTest {
     }
 
   @Test
+  fun notificationLookupConfirmsOnlyItsExactChatWithoutChangingTheActiveRoster() =
+    runTest {
+      val key = "agent:work:notification"
+      var resolvedKey = key
+      val controller =
+        WearProxyController(
+          requestGateway = { method, params, route ->
+            if (method == "sessions.resolve") {
+              assertEquals("gateway-a", route)
+              assertEquals("work", params.getValue("agentId").jsonPrimitive.content)
+              assertEquals(key, params.getValue("key").jsonPrimitive.content)
+              buildJsonObject {
+                put("ok", true)
+                put("key", resolvedKey)
+              }
+            } else {
+              assertEquals("main", params.getValue("agentId").jsonPrimitive.content)
+              json.parseToJsonElement("""{"sessions":[{"key":"agent:main:recent"}]}""")
+            }
+          },
+          isGatewayConnected = { true },
+          gatewayStatusText = { "Connected" },
+          gatewayRoute = "gateway-a",
+          activeAgentId = { "main" },
+        )
+
+      suspend fun lookup(route: String) =
+        checkNotNull(
+          controller
+            .handle(
+              request(
+                WearRpcMethod.SessionsList,
+                buildJsonObject {
+                  put("selectedSessionKey", key)
+                  put("gatewayRoute", route)
+                  put("notification", true)
+                },
+              ),
+            ).result,
+        ).jsonObject
+
+      val result = lookup("gateway-a")
+      assertTrue(
+        result
+          .getValue("selectedSessionValid")
+          .jsonPrimitive.content
+          .toBoolean(),
+      )
+      assertEquals("work", result.getValue("selectedSessionAgentId").jsonPrimitive.content)
+      assertEquals("main", result.getValue("activeAgentId").jsonPrimitive.content)
+      assertEquals(
+        listOf("agent:main:recent"),
+        result.getValue("sessions").jsonArray.map {
+          it.jsonObject
+            .getValue("key")
+            .jsonPrimitive.content
+        },
+      )
+      assertFalse("selectedSessionValid" in lookup("gateway-b"))
+      resolvedKey = "agent:work:unrelated"
+      assertFalse(
+        lookup("gateway-a")
+          .getValue("selectedSessionValid")
+          .jsonPrimitive.content
+          .toBoolean(),
+      )
+    }
+
+  @Test
   fun sessionsListValidatesSelectedSessionOutsideBoundedPage() =
     runTest {
       val requestedMethods = mutableListOf<String>()
@@ -1018,7 +1101,7 @@ class WearProxyControllerTest {
           assertEquals("chat.history", method)
           requestedParams = params
           json.parseToJsonElement(
-            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}"},"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
+            """{"sessionKey":"main","messages":[{"id":"m1","role":"assistant","idempotencyKey":"wear-history-run","content":[{"type":"text","text":"hello 😀"},{"type":"image","base64":"private"}],"timestamp":9}],"sessionInfo":{"model":"${"m".repeat(201)}","lastRunId":"wear-history-run","status":"done","hasActiveRun":false},"defaults":{"token":"hidden"},"offset":40,"nextOffset":60,"totalMessages":80,"hasMore":true}""",
           )
         }
 
@@ -1043,6 +1126,7 @@ class WearProxyControllerTest {
       )
       val result = checkNotNull(response.result).jsonObject
       assertFalse("defaults" in result)
+      assertEquals("wear-history-run", result.getValue("completedRunId").jsonPrimitive.content)
       assertFalse("selectedModelRef" in result)
       assertEquals(
         40,

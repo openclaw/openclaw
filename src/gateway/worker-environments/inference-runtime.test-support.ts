@@ -29,9 +29,8 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
-import type { WorkerConnectionIdentity } from "./connection-identity.js";
+import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
-import type { WorkerInferenceExecutionParams } from "./inference-runtime.js";
 import { executeWorkerInference } from "./inference.js";
 import * as workerTurnOwners from "./placement-turn-claim-events.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
@@ -44,7 +43,7 @@ type Deps = {
   resolveProviderStream: typeof providerStreamRuntime.registerProviderStreamForModel;
   resolveStream: typeof streamResolutionRuntime.resolveEmbeddedAgentStream;
 };
-export type Execution = WorkerInferenceExecutionParams;
+export type Execution = Parameters<WorkerInferenceExecutor>[0];
 const prepareRealModel = simpleCompletionRuntime.prepareSimpleCompletionModel;
 const registerRealProvider = providerStreamRuntime.registerProviderStreamForModel;
 
@@ -58,7 +57,7 @@ export const MODEL = "gpt-5.4";
 const ALIAS = "fast";
 const BASE_URL = "https://chatgpt.com/backend-api";
 
-export const PROFILE = ["gateway", "profile"].join("-");
+const PROFILE = ["gateway", "profile"].join("-");
 export const AUTH_MARKER = ["gateway", "profile", "value"].join("-");
 export const SESSION_ID = "session-runtime-test";
 export const SESSION_KEY = "agent:runtime-agent:main";
