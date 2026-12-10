@@ -24,6 +24,10 @@ import {
 import { codexCatalogHomeId } from "./session-catalog-home-id.js";
 
 const LIST = "codex.cli.sessions.list";
+const authorizedContext = {
+  sendNodeEvent: async () => undefined,
+  prepareExecAuthorization: () => () => {},
+};
 
 type RunCommandBuffered =
   (typeof import("openclaw/plugin-sdk/process-runtime"))["runCommandBuffered"];
@@ -95,7 +99,14 @@ function nodeCommand(
   name = "codex.cli.session.resume",
   source: Parameters<typeof createCodexCliSessionNodeHostCommands>[0] = resolveCatalogSource,
 ) {
-  return createCodexCliSessionNodeHostCommands(source).find((entry) => entry.command === name)!;
+  const command = createCodexCliSessionNodeHostCommands(source).find(
+    (entry) => entry.command === name,
+  )!;
+  return {
+    ...command,
+    handle: (...[params, io, context]: Parameters<typeof command.handle>) =>
+      command.handle(params, io, { ...authorizedContext, ...context }),
+  };
 }
 
 async function writeHistory(records: Array<{ session_id: string; ts: number; text: string }>) {
@@ -325,6 +336,8 @@ it("keeps authorized resume execution available while native discovery is disabl
       cwd: tempDir,
       timeoutMs: 12_345,
     }),
+    undefined,
+    authorizedContext,
   );
 
   expect(JSON.parse(raw ?? "{}")).toEqual({
@@ -334,12 +347,13 @@ it("keeps authorized resume execution available while native discovery is disabl
   });
   const [argv, options] = runCommand.mock.calls[0] ?? [];
   const execIndex = argv?.indexOf("exec") ?? -1;
-  expect(argv?.slice(execIndex, execIndex + 7)).toEqual([
+  expect(argv?.slice(execIndex)).toEqual([
     "exec",
     "resume",
     "--skip-git-repo-check",
     "--output-last-message",
     expect.any(String),
+    "--",
     "session-123",
     "-",
   ]);
@@ -351,6 +365,16 @@ it("keeps authorized resume execution available while native discovery is disabl
     timeoutMs: 12_345,
   });
 });
+
+it.each(["--dangerously-bypass-approvals-and-sandbox", "--last", "-c", "-"])(
+  "passes option-shaped session name %s as a literal Codex positional",
+  async (sessionId) => {
+    const result = await nodeCommand().handle(resumeRequest(sessionId));
+    expect(JSON.parse(result ?? "{}")).toMatchObject({ ok: true, sessionId });
+    expect(runCommand.mock.calls[0]?.[0].slice(-3)).toEqual(["--", sessionId, "-"]);
+    expect(runCommand.mock.calls[0]?.[1]).toMatchObject({ input: "continue" });
+  },
+);
 
 it.each([
   { scenario: "hydrated cwd", text: "Cafe\u0301 latest ask", ts: 1778678322 },
@@ -485,6 +509,7 @@ it("preserves the node-owned catalog home and rejects an unavailable source", as
     await expect(resumeNode(request)).resolves.toMatchObject({
       text: "final answer",
     });
+    expect(invoke.mock.calls[0]?.[0].sessionKey).toBe(request.sessionKey);
     expect(await fs.readFile(path.join(source.codexHome, "resumed"), "utf8")).toBe("yes");
     await expect(fs.stat(path.join(tempDir, "resumed"))).rejects.toMatchObject({
       code: "ENOENT",

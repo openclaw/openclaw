@@ -559,10 +559,13 @@ export function seedLegacyOperatorGatewayState() {
     assert.equal(agents?.ownership, "explicit", "expected an explicit baseline roster");
     assert.equal(agents.defaults?.systemAgent, undefined, "baseline has a cron fallback owner");
     seeded.defaultCronOwner = null;
+    seeded.defaultCronJob = readLegacyOperatorDefaultCronJob(seeded.jobs[0].id);
     const listing = cli(["cron", "list", "--all", "--json"], "legacy-operator-baseline-cron", {
       json: true,
     });
-    assertLegacyOperatorCronOwners(listing, seeded);
+    assertLegacyOperatorCronOwners(listing, seeded, {
+      defaultCronJob: seeded.defaultCronJob,
+    });
   }
   writeJson(artifact("legacy-operator-baseline.json"), seeded);
   console.log(
@@ -720,7 +723,14 @@ export function assertLegacyOperatorGatewayState(stage) {
     json: true,
   });
   const baseline = readJson(artifact("legacy-operator-baseline.json"));
-  assertLegacyOperatorCronOwners(listing, baseline);
+  const observation =
+    baseline.defaultCronOwner === null
+      ? {
+          config: readJson(requiredEnv("OPENCLAW_CONFIG_PATH")),
+          defaultCronJob: readLegacyOperatorDefaultCronJob(baseline.jobs[0].id),
+        }
+      : {};
+  assertLegacyOperatorCronOwners(listing, baseline, observation);
   console.log("Legacy operator cron owners preserved for both fixture jobs.");
   if (stage !== "baseline") {
     assertLegacyOperatorCronHistory(stage, baseline);
@@ -895,22 +905,45 @@ function assertLegacyOperatorCronTranscript(stage, index, entry, marker) {
   return { sessionId: entry.sessionId, sessionKey: entry.sessionKey, recent, earlier };
 }
 
-export function assertLegacyOperatorCronOwners(listing, baseline) {
+function readLegacyOperatorDefaultCronJob(jobId) {
+  let row;
+  readDatabase(path.join(requiredEnv("OPENCLAW_STATE_DIR"), "state/openclaw.sqlite"), (db) => {
+    row = db
+      .prepare(
+        "SELECT agent_id, job_json, grant_definition_revision FROM cron_jobs WHERE job_id = ?",
+      )
+      .get(jobId);
+  });
+  assert(row, "legacy operator default-owner cron row missing");
+  return { ...row };
+}
+
+export function assertLegacyOperatorCronOwners(listing, baseline, { config, defaultCronJob } = {}) {
+  if (baseline.defaultCronOwner === null) {
+    assert(baseline.defaultCronJob, "baseline default-owner cron row missing");
+    assert.equal(defaultCronJob?.agent_id, null, "legacy operator stored cron owner changed");
+    assert.deepEqual(
+      defaultCronJob,
+      baseline.defaultCronJob,
+      "legacy operator stored cron definition or revision changed",
+    );
+  }
   const seededJobs = listing.jobs?.filter((job) => JOBS.some(({ name }) => job.name === name));
   assert.equal(seededJobs?.length, 2, "legacy operator cron job count changed");
   for (const expected of JOBS) {
     const before = baseline.jobs?.find((job) => job.name === expected.name);
     const after = seededJobs.find((job) => job.id === before?.id && job.name === expected.name);
     assert(after, `legacy operator cron job missing: ${expected.name}`);
-    const remainsUnresolved = expected.agentId === "main" && baseline.defaultCronOwner === null;
+    const wasUnresolved = expected.agentId === "main" && baseline.defaultCronOwner === null;
     assert.equal(
       after.effectiveAgentId,
-      remainsUnresolved ? null : expected.agentId,
+      wasUnresolved ? (config?.agents?.defaults?.systemAgent?.agentId ?? null) : expected.agentId,
       `legacy operator cron owner unresolved or changed: ${expected.name}`,
     );
+    // Doctor may seed a system agent without changing this job's stored owner.
     // Doctor may pin an ownerless legacy-roster job to its historical owner
     // (docs/gateway/doctor/state-and-sessions.md); authored owners never move.
-    if (before.agentId != null || remainsUnresolved) {
+    if (before.agentId != null || wasUnresolved) {
       assert.equal(
         after.agentId ?? null,
         before.agentId ?? null,

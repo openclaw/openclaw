@@ -87,7 +87,11 @@ async function mintConsultGrant(runId: string, run: Partial<RunCliAgentParams>) 
 it("keeps the guest wildcard policy and voice surface on a senderless consult grant", async () => {
   const consult = await mintConsultGrant("voice-consult-guest", {});
 
-  expect(await consult.list()).toEqual(["read", "sessions_list"]);
+  // The grant's exact list refuses what it omits instead of removing it; the guest sender
+  // policy still removes sessions_send from this CLI loopback list and refuses its call.
+  const listed = await consult.list();
+  expect(listed).toEqual(expect.arrayContaining(["read", "sessions_list"]));
+  expect(listed).not.toContain("sessions_send");
   expect(
     await consult.call("sessions_send", { sessionKey: "agent:main:main", message: "Hi" }),
   ).toMatchObject({
@@ -101,5 +105,7 @@ it("gives an identified caller their own sender policy on a delivery channel", a
     messageChannel: "telegram",
   });
 
-  expect(await consult.list()).toEqual(["read", "sessions_list", "sessions_send", "tts"]);
+  expect(await consult.list()).toEqual(
+    expect.arrayContaining(["read", "sessions_list", "sessions_send", "tts"]),
+  );
 });

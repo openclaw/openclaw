@@ -451,6 +451,7 @@ export default definePluginEntry({
               const triggerLookupTimeoutMs =
                 hookDeadline.remainingMs() - TRIGGER_LOOKUP_SETTLE_RESERVE_MS;
               if (triggerLookupTimeoutMs > 0) {
+                const triggerDeadline = AbortSignal.timeout(triggerLookupTimeoutMs);
                 laneOne = await resolveTriggerRecall({
                   cfg: liveConfig,
                   agentId: effectiveAgentId,
@@ -458,13 +459,20 @@ export default definePluginEntry({
                   query: searchQuery,
                   message: currentUserMessage,
                   activeProjectKeys: ctx.activeProjectKeys,
-                  signal: AbortSignal.timeout(triggerLookupTimeoutMs),
+                  signal: triggerDeadline,
                   runId: ctx.runId,
                   requestKey,
                   authorityFingerprint: toolAuthority.fingerprint,
                   debug: (message) => api.logger.debug?.(message),
                 }).catch((error: unknown) => {
                   rethrowIncognitoSessionError(error);
+                  if (
+                    invocationConfig.logging &&
+                    triggerDeadline.aborted &&
+                    error === triggerDeadline.reason
+                  ) {
+                    api.logger.info?.("active-memory: trigger lookup timed out");
+                  }
                   api.logger.debug?.(
                     `active-memory: lane-1 trigger recall failed: ${toSingleLineErrorMessage(error)}`,
                   );

@@ -180,6 +180,35 @@ describe("maybeRepairGatewayServiceConfig", () => {
     expect(prompter.confirmRuntimeRepair).not.toHaveBeenCalled();
     expect(mocks.install).not.toHaveBeenCalled();
   });
+  it("does not offer to rewrite a legacy unit for controllers its user manager lacks", async () => {
+    await withTempDir("doctor-legacy-unit-", async (root) => {
+      await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
+      const command = createGatewayCommand(path.join(root, "dist/index.js"));
+      mocks.readCommand.mockResolvedValue(command);
+      mocks.readRuntime.mockResolvedValue({ status: "running" });
+      mocks.buildGatewayInstallPlan.mockResolvedValue(command);
+      mocks.auditGatewayServiceConfig.mockResolvedValue({
+        ...createRecommendedServiceAudit("systemd-exec-delegation", "User manager lacks io", {
+          repair: "host",
+        }),
+        definitionDrift: [
+          {
+            kind: "outdated",
+            key: "Service.Delegate",
+            current: null,
+            expected: "yes",
+            message: "Missing Delegate=yes",
+          },
+        ],
+      });
+      const prompter = makeDoctorPrompts();
+      await runRepair(undefined, {}, prompter);
+      expectNoteContaining("User manager lacks io", "Gateway service config");
+      expect(prompter.confirmRuntimeRepair).not.toHaveBeenCalled();
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+  });
+
   it("reports pending runtime pin migration without rewriting the service", async () => {
     const command = createGatewayCommand("/opt/openclaw/dist/index.js");
     mocks.readCommand.mockResolvedValue(command);

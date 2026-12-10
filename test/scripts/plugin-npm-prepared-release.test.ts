@@ -632,6 +632,7 @@ it("consumes the original qualified package in another run without a source inst
   ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
+      cacheDir: childPublication?.cacheDir ?? consumeParams.cacheDir,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
       sourceRoot: root,
       packages: [consumeParams.package],

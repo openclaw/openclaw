@@ -2,9 +2,11 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
+import type { MentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -179,14 +181,24 @@ async function startMentionGateway(params: {
   };
 }
 
-it("delivers a committed human mention once through authenticated chat.send", async ({
-  signal,
-}) => {
-  await using cleanup = new AsyncDisposableStack();
-  const seedCommitted = createDeferred();
+function test(
+  name: string,
+  body: (fixture: { cleanup: AsyncDisposableStack; signal: AbortSignal }) => Promise<void>,
+) {
+  it(name, (context) => {
+    const cleanup = new AsyncDisposableStack();
+    return runQaGatewayTestFixture(
+      context,
+      ({ signal }) => body({ cleanup, signal }),
+      () => cleanup.disposeAsync(),
+    );
+  });
+}
+
+test("delivers a committed human mention once through authenticated chat.send", async (fixture) => {
+  const { cleanup, signal } = fixture;
   const releaseProvider = createDeferred();
-  const committed = createDeferred<unknown>();
-  const fixture = await startMentionGateway({
+  const { alice, bob, bobClient, sender, target, inboxChanged } = await startMentionGateway({
     label: "committed-mention",
     cleanup,
     handleProvider: async (_body, reply) => {
@@ -194,26 +206,13 @@ it("delivers a committed human mention once through authenticated chat.send", as
       reply("Acknowledged.");
     },
   });
-  const { alice, bob, bobClient, sender, target, inboxChanged } = fixture;
-  fixture.onSenderEvent((event) => {
-    const payload = asOptionalRecord(event.payload);
-    const message = asOptionalRecord(payload?.message);
-    if (event.event === "session.message") {
-      if (message?.idempotencyKey === "mention-seed:user") {
-        seedCommitted.resolve();
-      } else if (message?.idempotencyKey === "mention-original:user") {
-        committed.resolve(payload?.messageSeq);
-      }
-    }
-  });
-  await sender.request("sessions.messages.subscribe", { key: target });
   cleanup.defer(() => releaseProvider.resolve());
-  await sender.request("chat.send", {
+  const seed = await sender.request<{ messageSeq?: number }>("chat.send", {
     sessionKey: target,
     message: "Start this conversation.",
     idempotencyKey: "mention-seed",
   });
-  await withinTest(seedCommitted.promise, signal);
+  expect(seed.messageSeq).toBeGreaterThan(0);
   const lookup = await sender.request<{ users: { profileId: string }[] }>("users.mentionable", {
     sessionKey: target,
     query: "Bob",
@@ -229,37 +228,42 @@ it("delivers a committed human mention once through authenticated chat.send", as
   };
   const accepted = await sender.request<{ runId: string }>("chat.send", request);
   releaseProvider.resolve();
-  // An early ACK is not a transcript commit; wait for the original message's identity.
-  expect(await withinTest(committed.promise, signal)).toBeGreaterThan(0);
   await withinTest(inboxChanged.promise, signal);
-  const inbox = await bobClient.request<{ items: unknown[] }>("mentions.list", {});
+  const inbox = await bobClient.request<MentionsListResult>("mentions.list", {});
   expect(inbox.items).toHaveLength(1);
   expect(inbox.items[0]).toMatchObject({
     sessionKey: target,
     senderProfileId: alice.id,
     excerpt: request.message,
+    messageId: expect.stringMatching(/\S/),
   });
+  const sessionTitle = "Renamed after mention";
+  await sender.request("sessions.patch", { key: target, label: sessionTitle });
   const replay = await sender.request<{ runId: string }>("chat.send", request);
   expect(replay.runId).toBe(accepted.runId);
-  expect((await bobClient.request<{ items: unknown[] }>("mentions.list", {})).items).toEqual(
-    inbox.items,
-  );
+  expect((await bobClient.request<MentionsListResult>("mentions.list", {})).items).toEqual([
+    { ...inbox.items[0], sessionTitle },
+  ]);
   expect(await sender.request("agent.wait", { runId: "mention-seed" }, { signal })).toMatchObject({
     status: "ok",
   });
-  const history = await sender.request<{ messages: Array<{ role: string; content: unknown }> }>(
-    "chat.history",
-    { sessionKey: target },
-  );
-  expect(
-    history.messages
-      .filter((m) => m.role === "user")
-      .map((m) => extractTextFromChatContent(m.content)),
-  ).toEqual(["Start this conversation.", request.message]);
+  const history = await sender.request<{
+    messages: Array<{ role: string; content: unknown; __openclaw?: { seq?: number } }>;
+  }>("chat.history", { sessionKey: target });
+  const users = history.messages.filter((message) => message.role === "user");
+  expect(users.map((m) => extractTextFromChatContent(m.content))).toEqual([
+    "Start this conversation.",
+    request.message,
+  ]);
+  // An inline message event can be replaced by a history invalidation. Check the saved rows.
+  expect(users).toMatchObject([
+    { idempotencyKey: "mention-seed:user", __openclaw: { seq: seed.messageSeq } },
+    { idempotencyKey: "mention-original:user", __openclaw: { id: inbox.items[0]?.messageId } },
+  ]);
+  expect(users[1]?.["__openclaw"]?.seq).toBeGreaterThan(0);
 });
 
-it("records a message addressed to people without an agent turn", async ({ signal }) => {
-  await using cleanup = new AsyncDisposableStack();
+test("records a message addressed to people without an agent turn", async ({ cleanup, signal }) => {
   const agentTurns: string[] = [];
   const firstTurnStarted = createDeferred();
   const releaseFirstTurn = createDeferred();

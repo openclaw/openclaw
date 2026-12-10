@@ -58,6 +58,7 @@ export type ManagedRun = {
 };
 
 export type ManagedRunStdin = {
+  readonly terminalName?: string;
   write: (data: string | Buffer, cb?: (err?: Error | null) => void) => void;
   end: () => void;
   destroy?: () => void;

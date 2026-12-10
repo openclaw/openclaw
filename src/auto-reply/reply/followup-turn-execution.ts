@@ -28,11 +28,11 @@ import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloa
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
 import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
@@ -296,7 +296,6 @@ export async function executeFollowupTurn(params: {
             (forceToolResultProgress || verboseToolResult || lifecycleToolResult);
           callback = callbackAllowed ? sourceOpts?.onToolResult : undefined;
         } else if (
-          turn.queued.run.sourceReplyDeliveryMode === "message_tool_only" &&
           !transientToolResultProgress &&
           !verboseToolResult &&
           !requiresDurableToolResult
@@ -432,7 +431,6 @@ export async function executeFollowupTurn(params: {
       }
       const execute = () =>
         executeAgentTurn({
-          recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
           implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
@@ -476,7 +474,7 @@ export async function executeFollowupTurn(params: {
       // Only the original fresh ingress can recreate authority for this new run.
       // Maintenance copies and synthetic turns must not reuse the source factory.
       const run = turn.queued.run;
-      const capability =
+      const channelOwner =
         run.senderIsOwner &&
         isFreshChannelCronAuthorityTurn({
           messageProvider: run.messageProvider,
@@ -491,6 +489,14 @@ export async function executeFollowupTurn(params: {
               getCommandOwnerAuthority(run)?.isCurrent,
             )
           : undefined;
+      const capability =
+        channelOwner ??
+        (!roomEvent &&
+        !run.scheduledAutomation &&
+        !run.inputProvenance &&
+        !run.suppressNextUserMessagePersistence
+          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
+          : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
       execution = capability

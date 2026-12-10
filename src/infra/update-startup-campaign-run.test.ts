@@ -10,6 +10,7 @@ import {
 import * as sentinelStore from "./restart-sentinel.js";
 import { UpdateCampaignController } from "./update-campaign.js";
 import { createUpdateRun, finishUpdateRun, listUpdateRuns } from "./update-run-ledger.js";
+import { settleTrialHistory } from "./update-run-trial.js";
 import {
   runAutoUpdateCommand,
   runCampaignUpdate,
@@ -127,8 +128,6 @@ describe("automatic release campaigns", () => {
         : undefined;
     prepare.mockResolvedValueOnce({
       status: "pending",
-      target: { version: "2.0.0-beta.1" },
-      releaseRoot: "/tmp/release",
     });
     const { runId } = createUpdateRun({ trigger: "campaign" });
 
@@ -256,6 +255,47 @@ describe("automatic release campaigns", () => {
     expect(runAuto).toHaveBeenCalledTimes(
       resume === "new candidate" || resume === "manual update" ? 3 : 2,
     );
+  });
+
+  it("pauses a version whose trial the launcher rolled back twice at its deadline", async () => {
+    const log = { info: vi.fn() };
+    const runAuto = vi.fn<AutoUpdateRunner>(async ({ runId }) => {
+      // The launcher measures each attempt; only its process facts differ between rollbacks.
+      const attempt = runAuto.mock.calls.length;
+      await settleTrialHistory({
+        v: 2,
+        runId,
+        phase: "rolled-back",
+        target: "releases/new/openclaw",
+        previous: "releases/old/openclaw",
+        version: "2.0.0-beta.1",
+        attempts: 1,
+        createdAt: Date.now(),
+        outcome: {
+          status: "rolled-back",
+          reason: `new build did not become ready in 20 min; attempt 1, last startup phase: gateway.sessions (PID ${attempt}, ${attempt}200000 ms, signal SIGTERM)`,
+          at: Date.now(),
+        },
+      });
+      return { status: "handoff" };
+    });
+    const attempt = async (version = "2.0.0-beta.1") => {
+      const campaign = createApplyingCampaign(version);
+      try {
+        await runBetaCampaign({ version, log, campaign, runAuto });
+      } finally {
+        campaign.clear();
+      }
+      return runAuto.mock.calls.length;
+    };
+    await expect(attempt()).resolves.toBe(1);
+    await expect(attempt()).resolves.toBe(2);
+    await expect(attempt()).resolves.toBe(2);
+    expect(log.info).toHaveBeenCalledWith(
+      expect.stringContaining("Automatic updates paused after repeated activation failure"),
+      expect.objectContaining({ version: "2.0.0-beta.1" }),
+    );
+    await expect(attempt("2.0.0-beta.2")).resolves.toBe(3);
   });
 
   it.each([

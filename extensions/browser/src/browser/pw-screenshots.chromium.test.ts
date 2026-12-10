@@ -390,9 +390,6 @@ it("keeps device DPR, screen, scroll, and touch across viewport, element, labels
               fullPage: mode === "fullpage",
             });
       const element = mode === "element" || mode === "ref";
-      if (element || mode === "fullpage") {
-        expect(result).not.toHaveProperty("viewport");
-      }
       await expectImage(
         page,
         result.buffer,
@@ -473,15 +470,7 @@ it.for([
             path?: string;
             imagePath?: string;
             annotations: AnnotationItem[];
-            viewport?: { width: number; height: number };
           };
-          if (mode !== "snapshot") {
-            expect(result.viewport).toEqual(
-              mode === "viewport" && pageScale === 1
-                ? { width: before.width, height: before.height }
-                : undefined,
-            );
-          }
           const imagePath = result.path ?? result.imagePath!;
           try {
             const buffer = await fs.readFile(imagePath);
@@ -509,49 +498,8 @@ it.for([
             }
           }
         }
-        if (device === "iPhone 13" && pageScale === 1) {
-          // Scale one alone cannot map a mobile capture to its wider layout viewport.
-          const bounds = await page.evaluate(() => {
-            document
-              .querySelector('meta[name="viewport"]')!
-              .setAttribute("content", "width=980,initial-scale=1");
-            return [
-              document.documentElement.clientWidth,
-              visualViewport!.width,
-              visualViewport!.scale,
-            ];
-          });
-          expect(bounds).toEqual([980, 390, 1]);
-          const wide = await routes("/screenshot");
-          expect(wide.body).not.toHaveProperty("viewport");
-          await fs.rm((wide.body as { path: string }).path);
-        }
       },
       nativeDpr,
       showScrollbars,
     ),
 );
-
-it("keeps closed select-menu metadata alongside viewport coordinates", async () => {
-  await withBrowser(async (target, launcherPage) => {
-    await getPageForTargetId({ ...target, cdpPolicy: {} });
-    const viewport = await launcherPage.evaluate(() => ({
-      width: innerWidth,
-      height: innerHeight,
-    }));
-    const response = await snapshotRoutes(target)("/screenshot", {
-      selectMenuId: "closed-fixture-menu",
-    });
-    const result = response.body as {
-      path: string;
-      viewport: typeof viewport;
-      closedSelectMenuId?: string;
-    };
-    try {
-      expect(result).toMatchObject({ viewport, closedSelectMenuId: "closed-fixture-menu" });
-      expect(await getImageMetadata(await fs.readFile(result.path))).not.toBeNull();
-    } finally {
-      await fs.rm(result.path);
-    }
-  });
-}, 30_000);

@@ -343,4 +343,31 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       },
     });
   });
+
+  it("records a configured MCP tool the server no longer offers as the run's error", async () => {
+    agentReply(
+      {
+        terminalToolFailure: {
+          source: "tool",
+          toolName: "dispatch_action",
+          code: "UNKNOWN_TOOL_ID",
+          configuredToolName: "granola__list_meetings",
+        },
+      },
+      [{ text: "⚠️ Granola List Meetings failed", isError: true, toolName: "dispatch_action" }],
+    );
+    const cause =
+      "MCP tool granola__list_meetings is in this automation's toolsAllow, but its MCP server no longer offers it or the server's toolFilter.include hides it. Replace the name in both lists with the server's current tool name.";
+
+    const { finished, history, lastError } = await runCase("renamed mcp tool");
+
+    // The scheduler's failure alert and repair request read this error.
+    expect(lastError).toBe(cause);
+    expectOutcomes([finished, history], {
+      status: "error",
+      error: cause,
+      summary: cause,
+      diagnostics: { summary: cause, ...diagnostic("tool", "error", cause, "dispatch_action") },
+    });
+  });
 });

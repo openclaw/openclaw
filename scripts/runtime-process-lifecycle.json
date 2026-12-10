@@ -15,6 +15,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "containerEnvFileResource": {
+    "stagedEnvironment": {
+      "owner": "src/infra/container-env-file-staging.ts",
+      "start": "lazy",
+      "retire": "Release the staged environment and its directory descriptors when the container command settles. The shared native spawn broker owns process retirement.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -145,6 +153,14 @@
       "start": "lazy",
       "retire": "Close the pool when the last capture client releases its artifacts and roots. Runtime shutdown drains the remaining clients.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "pluginMetadataReaders": {
+    "nativeMetadata": {
+      "owner": "src/plugins/plugin-metadata-snapshot-required.ts",
+      "start": "lazy",
+      "retire": "Load the canonical metadata module on the first required read. Retain its native module graph for the host isolate lifetime; no child process is started.",
+      "memory": { "scope": "process-rss", "expectedMiB": 576 }
     }
   },
   "pluginModelCatalogRead": {

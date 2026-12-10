@@ -58,6 +58,10 @@ export function buildCallbackMetadata(
     ...(original.metadata?.requesterSessionKey
       ? { requesterSessionKey: original.metadata.requesterSessionKey }
       : {}),
+    // A callback continues the placer's call, so its turns keep the placer's required sandbox.
+    ...(original.metadata?.sessionCreation
+      ? { sessionCreation: original.metadata.sessionCreation }
+      : {}),
     initialMessage:
       config.callbacks.greeting ||
       "Hello, I can take a message for the owner. They will follow up.",

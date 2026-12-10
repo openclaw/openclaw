@@ -327,31 +327,30 @@ final class BrowserControlSetting {
     private(set) var enabled = true
     /// Bumped by every click; reads publish only when no newer click arrived meanwhile.
     @ObservationIgnored private var intent = 0
-    /// The Gateway selected when the newest click was made; that choice is never written to another.
+    /// The Gateway with a pending choice; nil once the save settles.
     @ObservationIgnored private var intentSelection: ConfigStore.Selection?
-    @ObservationIgnored private var isSaving = false
 
     func toggle() {
         self.enabled.toggle()
         self.intent += 1
+        let needsSave = self.intentSelection == nil
         self.intentSelection = .current()
         // The running save picks up this click after its current write settles. Claim the
         // save before the task starts: AppKit can deliver queued clicks in one turn.
-        guard !self.isSaving else { return }
-        self.isSaving = true
+        guard needsSave else { return }
         Task { await self.save() }
     }
 
     func load() async {
         let intent = self.intent
+        let pendingSelection = self.intentSelection
         let config = await ConfigStore.load()
-        guard config.isCurrent, intent == self.intent else { return }
+        guard config.isCurrent, intent == self.intent, config.selection != pendingSelection else { return }
         let browser = config.root["browser"] as? [String: Any]
         self.enabled = browser?["enabled"] as? Bool ?? true
     }
 
     private func save() async {
-        defer { self.isSaving = false }
         while true {
             var config = await ConfigStore.load()
             let intent = self.intent
@@ -361,22 +360,24 @@ final class BrowserControlSetting {
                 if self.intentSelection == .current() { continue }
                 // The newest click was made on a Gateway that is no longer selected; this one
                 // shows its own value instead of receiving that choice.
-                await self.load()
-            } else {
-                var browser = config.root["browser"] as? [String: Any] ?? [:]
-                browser["enabled"] = self.enabled
-                config.root["browser"] = browser
-                do {
-                    try await ConfigStore.save(config)
-                } catch {
-                    // Show the saved value only when this was the newest choice; a newer click
-                    // is written by the next pass from a fresh read instead.
-                    if intent == self.intent { await self.load() }
-                }
+                break
             }
-            // A click during this pass is written by the next one.
-            if intent == self.intent { return }
+            var browser = config.root["browser"] as? [String: Any] ?? [:]
+            browser["enabled"] = self.enabled
+            config.root["browser"] = browser
+            do {
+                try await ConfigStore.save(config)
+            } catch {
+                if intent == self.intent { break }
+                continue
+            }
+            if intent == self.intent {
+                self.intentSelection = nil
+                return
+            }
         }
+        self.intentSelection = nil
+        await self.load()
     }
 }
 

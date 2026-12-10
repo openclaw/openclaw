@@ -435,7 +435,9 @@ describe("AppSidebar hidden catalog discovery", () => {
     const requests = request.mock.calls.length;
     await vi.advanceTimersByTimeAsync(4_999);
     expect(request).toHaveBeenCalledTimes(requests);
-    expect(catalogError(sidebar)).not.toBeNull();
+    expect(catalogError(sidebar)?.closest("button")?.getAttribute("aria-label")).toContain(
+      "[PAGINATION_FAILED] OpenClaw couldn’t continue loading sessions because the source repeated its position in the list.",
+    );
     expectCatalogEmpty(sidebar);
     revealed = true;
     await refresh(sidebar);

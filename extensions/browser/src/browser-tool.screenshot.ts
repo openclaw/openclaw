@@ -157,25 +157,26 @@ export async function executeScreenshotAction({
   const imageResult = await imageResultFromFile({
     label: "browser:screenshot",
     path: screenshotPath,
-    // Keep the denominator relative to the delivered image, not the saved file:
-    // imageResultFromFile and provider preparation may downsize the pixels again.
-    extraText: `${extraText}\n${
-      result.viewport
-        ? `[Viewport: ${result.viewport.width}x${result.viewport.height} CSS pixels. For clickCoords, convert from the displayed image: x * ${result.viewport.width} / imageWidth, y * ${result.viewport.height} / imageHeight. Use the displayed image dimensions, not the saved file dimensions.]`
-        : "[No viewport coordinate mapping is available for this capture. Do not use image pixels directly with clickCoords; use snapshot refs.]"
-    }`,
+    extraText,
     details: screenshotDetails,
     imageSanitization,
   });
   const image = imageResult.content.find((block) => block.type === "image");
-  if (result.viewport && image?.type === "image") {
-    const dimensions = await getImageMetadata(Buffer.from(image.data, "base64"));
-    if (dimensions) {
-      imageResult.content.unshift({
-        type: "text",
-        text: `[Image returned: ${dimensions.width}x${dimensions.height} pixels.]`,
-      });
-    }
+  const shown =
+    result.viewport && image?.type === "image"
+      ? await getImageMetadata(Buffer.from(image.data, "base64"))
+      : null;
+  if (
+    result.viewport &&
+    shown &&
+    (shown.width !== result.viewport.width || shown.height !== result.viewport.height)
+  ) {
+    const { width, height } = result.viewport;
+    const factor = (css: number, px: number) => Number((css / px).toFixed(4));
+    imageResult.content.push({
+      type: "text",
+      text: `[This image shows the ${width}x${height} viewport at ${shown.width}x${shown.height}. clickCoords takes viewport coordinates: multiply image x by ${factor(width, shown.width)} and image y by ${factor(height, shown.height)}.]`,
+    });
   }
   return imageResult;
 }

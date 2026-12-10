@@ -78,7 +78,7 @@ export function createPersistentModelCatalogAccess(
   { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
-  currentAuth: PreparedModelCatalogAuth,
+  initialAuth: PreparedModelCatalogAuth,
 ): PreparedModelRuntimeCatalogAccess {
   const accountCatalog = createPreparedAccountCatalogAccess(
     params.isCurrent,
@@ -107,12 +107,14 @@ export function createPersistentModelCatalogAccess(
   const publishInventory = createCatalogInventoryPublisher(params.inventoryOwner);
   const {
     retainedInventory,
+    retainedOAuthRefreshProviders,
     providerSources,
     unretainedProviders,
     inventoryKey,
     nativeSource,
     pluginFingerprint,
   } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
+  const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
     { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },
@@ -187,6 +189,7 @@ export function createPersistentModelCatalogAccess(
   ) => {
     assertCurrent();
     const previous = published;
+    const wasAuthoritative = (previous.catalog ?? staticCatalog).authoritative !== false;
     let next: Publication = { ...candidate, catalog: previous.catalog };
     if (candidate.inventory) {
       const providers =
@@ -228,7 +231,13 @@ export function createPersistentModelCatalogAccess(
       catalog: retainPreparedModelCatalogPublication(next.catalog, previous.catalog),
     };
     publishInventory(published.inventory);
-    return { previous, current: published, staticCatalog };
+    const authoritative = (published.catalog ?? staticCatalog).authoritative !== false;
+    return {
+      previous,
+      current: published,
+      staticCatalog,
+      readinessChanged: wasAuthoritative !== authoritative,
+    };
   };
   const acquireProviderCatalog = async (
     requestedProviderIds: readonly string[] | undefined,
@@ -513,10 +522,7 @@ export function createPersistentModelCatalogAccess(
       return published.catalog ?? staticCatalog;
     })
       .catch((error: unknown) => {
-        attempt.failed(error, failedProviders ?? providerIds, "native");
-        if (published.catalog) {
-          attempt.withRefreshStatus(published.catalog);
-        }
+        attempt.failed(error, failedProviders ?? providerIds, "native", published.catalog);
         throw error;
       })
       .finally(() => {
@@ -629,7 +635,11 @@ export function createPersistentModelCatalogAccess(
       return acquireCatalog(options, trigger);
     }
     if (trigger === "request") {
-      attempt.setPending(fullRefresh || providers.length ? providers : undefined);
+      // A replacement owns the scoped replay across both the provider and native phases.
+      attempt.setPending(
+        fullRefresh || providers.length ? providers : undefined,
+        requireNativeProviderOwnership ? "replay" : "provider",
+      );
     }
     // Each failed demand advances backoff once; worker recovery and rejection share it.
     let providerFailureRecorded = false;
@@ -681,6 +691,9 @@ export function createPersistentModelCatalogAccess(
       return catalog;
     }).finally(() => {
       pending = undefined;
+      if (requireNativeProviderOwnership) {
+        attempt.setPending(undefined, "replay");
+      }
       retryFailedDiscovery();
     });
     pending = { ...demand, promise };

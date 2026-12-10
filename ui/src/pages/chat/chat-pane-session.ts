@@ -20,7 +20,6 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey, scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { SessionUnreadPatchGuard } from "../../lib/sessions/unread.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { getAcceptedChatHistorySession } from "./chat-history-state.ts";
 import { ChatPaneCatalog } from "./chat-pane-catalog.ts";
@@ -470,7 +469,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       session: selectedChatSessionRow(scope.state),
     });
     if (!access.allowed) {
-      scope.state.setRecoverableChatError(access.reason, EXPECTED_CHAT_REFUSAL);
+      scope.state.setRecoverableChatError(access.reason);
       return;
     }
     const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? resolveChatAgentId(scope.state);

@@ -161,16 +161,13 @@ export function createAcpAgentHarness(params: {
       stateDir: params.api.runtime.state.resolveStateDir(),
       logger: params.api.logger,
     });
-  // Lists the native account's models; an unsigned agent throws its auth-required error.
-  const inspectModels = async (
+  const modelInspectionOptions = (
     agentCommand: string[],
     signal: AbortSignal,
     workspaceDir?: string,
   ) => {
     const config = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig, workspaceDir });
-    // Lazy: keeps the ACP runtime out of Gateway startup until a catalog or sign-in needs it.
-    const { inspectAgentModels } = await import("acpx/runtime");
-    return await inspectAgentModels({
+    return {
       agentCommand,
       cwd: workspaceDir ?? config.cwd,
       signal,
@@ -180,7 +177,7 @@ export function createAcpAgentHarness(params: {
         config.timeoutSeconds === undefined
           ? undefined
           : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
-    });
+    };
   };
   const resource = (agentId: string, sessionId: string) =>
     `agent:${agentId}:harness:${id}:${sessionId}`;
@@ -216,6 +213,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+        return { supported: false, reason: `${params.label} does not own the ${provider} route` };
+      }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
       }
@@ -227,7 +227,7 @@ export function createAcpAgentHarness(params: {
         modelProvider?.endpointOverrides === "present" ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
-        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds.includes(id))
+        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
       ) {
         return {
           supported: false,
@@ -246,20 +246,16 @@ export function createAcpAgentHarness(params: {
         return { entries: [] };
       }
       try {
-        const models = await inspectModels(
-          inspection.launch.argv,
-          generation.signal,
-          input.workspaceDir,
+        const { inspectNativeModelCatalog } = await import("./harness-catalog.js");
+        const entries = await inspectNativeModelCatalog(
+          params.agent,
+          modelInspectionOptions(inspection.launch.argv, generation.signal, input.workspaceDir),
+          (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
         );
         generation.signal.throwIfAborted();
         // A settings change takes effect on the next catalog request.
         return {
-          entries: (models?.availableModels ?? []).map((model) => ({
-            provider: id,
-            id: model.modelId,
-            name: model.name,
-            nativeRuntime: id,
-          })),
+          entries,
           outcomes: [{ provider: id, status: "ready" as const }],
         };
       } catch (error) {
@@ -290,7 +286,8 @@ export function createAcpAgentHarness(params: {
       const signal = AbortSignal.any([generation.signal, ctx.signal]);
       const signedIn = async () => {
         try {
-          await inspectModels(cli.argv, signal);
+          const { inspectAgentModels } = await import("acpx/runtime");
+          await inspectAgentModels(modelInspectionOptions(cli.argv, signal));
           return true;
         } catch (error) {
           signal.throwIfAborted();

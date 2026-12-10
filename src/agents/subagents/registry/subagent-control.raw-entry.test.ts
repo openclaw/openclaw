@@ -189,7 +189,7 @@ async function rawChild(agentId: string) {
 }
 
 it("cancelling a watched main/global child preserves the newer foreign row and other work", async () => {
-  const { cfg, children } = await prepareWatchedRawChildren();
+  const { cfg, children } = await prepareRawChildren();
   expect(() => resolveSessionAgentId({ config: cfg, sessionKey: "global" })).toThrow(
     AgentSelectionRequiredError,
   );
@@ -261,7 +261,7 @@ it("cancelling a watched main/global child preserves the newer foreign row and o
   }
 });
 
-async function prepareWatchedRawChildren() {
+async function prepareRawChildren() {
   const cfg = rawConfig();
   setRuntimeConfigSnapshot(cfg);
   let sequence = 0;
@@ -288,10 +288,9 @@ async function prepareWatchedRawChildren() {
       sessionKey: "global",
       message: `Continue ${agentId}`,
       mode,
-      watch: true,
       timeoutSeconds: 0,
     });
-  expectAccepted(await send("main", "main-turn"), { watched: false });
+  expectAccepted(await send("main", "main-turn"));
   expectAccepted(await send("research", "research-turn"));
   return { cfg, children, send };
 }
@@ -319,7 +318,7 @@ it.each([
         : new Promise<never>(() => {}))) as never;
     });
     fixture.capture.mockImplementation(captureSubagentCompletionReply);
-    const { children } = await prepareWatchedRawChildren();
+    const { children } = await prepareRawChildren();
     for (const [agentId, { storePath }] of children) {
       await appendTranscriptMessage(transcriptScope(storePath, agentId), {
         message: {
@@ -364,40 +363,8 @@ it.each([
   },
 );
 
-it("numbers watched raw children independently and keeps their completion owner", async () => {
-  const { children, send } = await prepareWatchedRawChildren();
-  const { storePath, parentKey } = children.get("main")!;
-  const scope = sessionScope(storePath);
-  const entry = loadSessionEntry(scope)!;
-  const otherParentKey = "agent:main:dashboard:other";
-  await writeSession("main", otherParentKey, "main-other-parent");
-  // Retained completion custody survives a valid spawn-link change, not a missing ancestor.
-  await replaceSessionEntry(scope, {
-    ...entry,
-    spawnedBy: otherParentKey,
-    parentSessionKey: otherParentKey,
-    parentSessionId: "main-other-parent",
-    label: "Release notes draft",
-  });
-  expectAccepted(await send("main", "main-next-turn"));
-  expect(getSubagentRunByRunId("main-3")).toMatchObject({
-    childAgentId: "main",
-    label: "Release notes draft",
-    generation: 2,
-    requesterAgentId: "main",
-    requesterSessionKey: parentKey,
-    requesterTurnRunId: "main-next-turn",
-    completionRequesterSessionId: "main-parent",
-  });
-  expect(getSubagentRunByRunId("research-2")).toMatchObject({
-    generation: 1,
-    requesterTurnRunId: "research-turn",
-    execution: { status: "running" },
-  });
-});
-
-it("steers its watched raw child while another agent has a newer row", async () => {
-  const { cfg, children, send } = await prepareWatchedRawChildren();
+it("steers its raw child while another agent has a newer row", async () => {
+  const { cfg, children, send } = await prepareRawChildren();
   const caller = createSessionsSendTestCaller(children.get("main")!.parentKey);
   const { handle, queueMessage } = createDurableSessionsSendTestRun("main-1");
   const close = await setSessionsSendTestActiveRun(
@@ -451,7 +418,7 @@ it.each(
 )(
   "cancels queued followups $cancelledRunIds while preserving active work and FIFO survivors",
   async ({ cancelledRunIds }) => {
-    const { cfg, children, send } = await prepareWatchedRawChildren();
+    const { cfg, children, send } = await prepareRawChildren();
     const { storePath, parentKey } = children.get("main")!;
     const target = sessionTarget(storePath, "main-global");
     const entered = createDeferred();
@@ -536,7 +503,7 @@ it.each(
 );
 
 it("keeps a watched registration current while the other raw owner commits", async () => {
-  const { send } = await prepareWatchedRawChildren();
+  const { send } = await prepareRawChildren();
   const entered = createDeferred();
   const release = createDeferred();
   fixture.interceptWorkerCommand((command) => {

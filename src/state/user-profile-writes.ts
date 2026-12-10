@@ -289,6 +289,7 @@ function publishRoleChanges(
   publication: UserProfileMutationPublication,
   onCommitted?: (profileId: string) => void,
   onRoleChanged?: (change: UserProfileRoleChange) => void,
+  onRoleCommitted?: (change: UserProfileRoleChange) => void,
 ) {
   // Only native-committed before/after facts may invalidate policy or stop work.
   for (const id of publication.changes.profiles) {
@@ -297,8 +298,10 @@ function publishRoleChanges(
   const before = new Map(publication.before);
   for (const [id, row] of publication.after) {
     const previousRole = before.get(id)?.role ?? null;
-    if (previousRole !== (row?.role ?? null)) {
-      onRoleChanged?.({ profileId: id, previousRole, role: row?.role ?? null });
+    const change = { profileId: id, previousRole, role: row?.role ?? null };
+    onRoleCommitted?.(change);
+    if (previousRole !== change.role) {
+      onRoleChanged?.(change);
     }
   }
 }
@@ -308,8 +311,10 @@ export async function setCanonicalUserProfileRolesWithCoreState(
   replacement: PreparedCorePluginStateReplacement,
   roles: readonly OpenClawIdProfileRoleAssignment[],
   options: Pick<ProfileWriteOptions, "assertCurrent"> & {
-    onCommitted?: (profileId: string) => void;
-    onRoleChanged?: (change: UserProfileRoleChange) => void;
+    /** The native receipt also proves the exact supplied core-state replacement committed. */
+    onCommitted?: () => void;
+    /** Membership can enforce an unchanged assignment, so report every committed role. */
+    onRoleCommitted?: (change: UserProfileRoleChange) => void;
   } = {},
 ): Promise<void> {
   unwrap(
@@ -317,7 +322,10 @@ export async function setCanonicalUserProfileRolesWithCoreState(
       "userProfiles.setOpenClawIdRolesAndReplaceCoreState",
       { replacement: replacement.input, roles },
       options,
-      (publication) => publishRoleChanges(publication, options.onCommitted, options.onRoleChanged),
+      (publication) => {
+        publishRoleChanges(publication, undefined, undefined, options.onRoleCommitted);
+        options.onCommitted?.();
+      },
       replacement,
     ),
   );
@@ -443,6 +451,41 @@ export async function ensureCanonicalUserProfileForOpenClawIdIdentity(
   options: ProfileWriteOptions = {},
 ): Promise<UserProfile> {
   return unwrap(await write("userProfiles.ensureOpenClawId", input, options));
+}
+
+/** Creates or reuses the unlinked, role-holding profile an OCID invite is bound to. */
+export async function ensureCanonicalOpenClawIdInvitePlaceholder(
+  input: UserProfileWriteOperations["userProfiles.ensureOpenClawIdInvitePlaceholder"]["input"],
+  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+): Promise<UserProfile> {
+  const onCommitted = options.onCommitted;
+  return unwrap(
+    await write("userProfiles.ensureOpenClawIdInvitePlaceholder", input, options, (publication) => {
+      for (const id of publication.changes.profiles) {
+        onCommitted?.(id);
+      }
+    }),
+  );
+}
+
+/** Deletes the listed profiles that are still unlinked invite placeholders. */
+export async function deleteCanonicalOpenClawIdInvitePlaceholders(
+  input: UserProfileWriteOperations["userProfiles.deleteOpenClawIdInvitePlaceholders"]["input"],
+  options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
+): Promise<string[]> {
+  const onCommitted = options.onCommitted;
+  return unwrap(
+    await write(
+      "userProfiles.deleteOpenClawIdInvitePlaceholders",
+      input,
+      options,
+      (publication) => {
+        for (const id of publication.changes.profiles) {
+          onCommitted?.(id);
+        }
+      },
+    ),
+  );
 }
 
 /** Links an OCID account to an existing personal profile; refuses one bound elsewhere. */
