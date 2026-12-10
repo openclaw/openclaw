@@ -42,7 +42,7 @@ it.each([
     api: "anthropic-messages",
     auth: "api-key",
     proxy: false,
-    compacts: false,
+    compacts: true,
   },
   {
     kind: "runtime-context",
