@@ -456,7 +456,13 @@ export function DebugPage() {
                   onClick={() => void callDebugMethod()}
                 >
                   {t("common.call")}
-                  <span class="btn__spinner" aria-hidden="true" />
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={
+                      read("callPending") ? undefined : { visibility: "hidden", animation: "none" }
+                    }
+                  />
                 </button>
               </>
             }

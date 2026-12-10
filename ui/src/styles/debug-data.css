@@ -27,11 +27,6 @@ openclaw-debug-page .code-block {
   content: attr(data-refreshing-label);
 }
 
-.debug-call:not([aria-busy="true"]) > .btn__spinner {
-  visibility: hidden;
-  animation: none;
-}
-
 .debug-read-feedback {
   display: block;
   min-block-size: 2lh;
