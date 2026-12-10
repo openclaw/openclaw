@@ -253,6 +253,7 @@ export class SidebarSessionProjection {
       replacement ? host.sessionDataContext?.sessions.state.result?.sessions : null,
       host.sessionDataContext?.sessions.groupsStatus(),
       host.sessionDataContext?.sessions.state.error,
+      sessionsVisible ? context?.sessions.sidebarReadPreviewRevision?.() : undefined,
       host.sessionDataContext?.sessions.eventSubscriptionError,
       host.sessionDataContext?.sessions.state.groupSettings,
       rosterSnapshot && [

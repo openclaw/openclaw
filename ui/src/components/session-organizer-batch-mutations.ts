@@ -37,6 +37,7 @@ export type SessionActionRow = Pick<
   | "active"
   | "category"
   | "sharingRole"
+  | "markedUnreadAt"
 > & {
   gatewayHasActiveRun?: boolean;
   hasActiveRun?: boolean;
@@ -132,6 +133,7 @@ export async function patchSessionRows(
   options: {
     deferListRefresh?: boolean;
     sessionScope?: boolean;
+    previewSidebarRead?: true;
   } = {},
 ): Promise<SessionActionRow[] | null> {
   if (typeof patch.archived === "boolean" && rows.some((row) => !row.sessionId?.trim())) {
@@ -202,6 +204,9 @@ export async function patchSessionRows(
         key: row.key,
         agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
+        ...(options.previewSidebarRead
+          ? { expectedMarkedUnreadAt: row.markedUnreadAt ?? null }
+          : {}),
         ...(patch.archived === true ? row.archiveGuard : {}),
       })),
       patch,
@@ -220,7 +225,9 @@ export async function patchSessionRows(
       break;
     }
     try {
-      const result = await scope.sessions.patchMany(params.targets, params.patch);
+      const result = await (options.previewSidebarRead
+        ? scope.sessions.patchMany(params.targets, params.patch, { previewSidebarRead: true })
+        : scope.sessions.patchMany(params.targets, params.patch));
       if (!result || !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
         return null;
       }

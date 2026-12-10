@@ -279,7 +279,21 @@ export async function runBatchSessionAction(
 ): Promise<void> {
   switch (action.kind) {
     case "toggle-unread":
-      await patchSessionRows(deps, rows, { unread: !allUnread }, scope, { sessionScope: true });
+      await patchSessionRows(deps, rows, { unread: !allUnread }, scope, {
+        sessionScope: true,
+        previewSidebarRead:
+          allUnread &&
+          rows.length > 1 &&
+          rows.every(
+            (row) =>
+              row.unread &&
+              row.sessionId &&
+              !row.snapshot &&
+              !row.subagentSummary?.unreadHiddenRuns?.length,
+          )
+            ? true
+            : undefined,
+      });
       if (allUnread) {
         await acknowledgeUnreadHiddenRuns(deps, rows, scope);
       }

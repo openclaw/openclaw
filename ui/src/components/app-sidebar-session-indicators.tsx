@@ -101,9 +101,15 @@ export function renderSidebarSessionIndicators(
       password: gateway()?.connection.password,
     }),
   );
+  const indicatorSession = createMemo(() => {
+    const session = readSession();
+    return session.unread && host().sessionDataContext?.sessions.previewsSidebarRead?.(session)
+      ? { ...session, unread: false }
+      : session;
+  });
   const { running, leadingIndicator, renderedIdentities } = renderSessionLeadingState({
     get session() {
-      return readSession();
+      return indicatorSession();
     },
     get ownerActor() {
       return leadingOwner();
@@ -122,7 +128,7 @@ export function renderSidebarSessionIndicators(
     },
     runVisibility: sessionRunVisibility,
   });
-  const stateDescription = createMemo(() => describeSessionState(readSession()));
+  const stateDescription = createMemo(() => describeSessionState(indicatorSession()));
   const snoozed = createMemo(
     () =>
       !readSession().isChild &&

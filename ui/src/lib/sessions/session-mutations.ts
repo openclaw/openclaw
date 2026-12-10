@@ -31,6 +31,7 @@ import {
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
   pendingRowIdentity,
+  type PendingRowTarget,
 } from "./session-pending-rows.ts";
 import { requestSessionReset } from "./session-requests.ts";
 import { createSessionRowLocalPatch } from "./session-row-local-patch.ts";
@@ -41,6 +42,17 @@ import type {
   SessionResetOptions,
   SessionResetResult,
 } from "./session-types.ts";
+
+type SidebarReadMarker = Pick<GatewaySessionRow, "markedUnreadAt" | "lastActivityAt">;
+type SidebarReadPreview = PendingRowTarget &
+  SidebarReadMarker & { pending: number; accepted: boolean };
+
+function hasNewerUnread(marker: SidebarReadMarker, row: SidebarReadMarker): boolean {
+  return (
+    (row.markedUnreadAt ?? 0) > (marker.markedUnreadAt ?? 0) ||
+    (row.lastActivityAt ?? 0) > (marker.lastActivityAt ?? 0)
+  );
+}
 
 type SessionInvolvementWrite =
   typeof import("./session-involvement-write.runtime.ts").setSessionInvolvement;
@@ -71,6 +83,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const optimisticSnooze = createOptimisticRowField(host, "snoozedUntil");
   const involvement = createOptimisticRowField(host, "hiddenFromInvolvingMe");
   const optimisticUnread = createOptimisticRowField(host, "unread");
+  // A bulk ACK contains outcomes, not read-marker facts. Hide only the sidebar
+  // indicator until a canonical row supersedes the preview; do not decorate the roster.
+  const sidebarReadPreviews = new Map<string, SidebarReadPreview>();
+  let sidebarReadPreviewRevision = 0;
   const acknowledgeHiddenRuns = createHiddenRunReads(host, optimisticUnread);
   const optimisticArchive = createOptimisticArchivePatches(host);
   const settingsPatches = createOptimisticSettingsPatches(host);
@@ -373,15 +389,84 @@ export function createSessionMutations(host: SessionMutationsHost) {
   const patchMany = async (
     targets: SessionsPatchManyParams["targets"],
     patchParams: SessionsPatchManyParams["patch"],
+    options?: { previewSidebarRead: true },
   ): Promise<SessionsPatchManyResult | null> => {
     const scope = host.connection.capture();
     if (!scope) {
       return null;
     }
     const snapshot = host.snapshot();
-    return withSessionMutationOperations((runtime) =>
-      runtime.patchSessionBatch(host, scope, snapshot, targets, patchParams),
-    );
+    const execute = () =>
+      withSessionMutationOperations((runtime) =>
+        runtime.patchSessionBatch(host, scope, snapshot, targets, patchParams),
+      );
+    if (!options?.previewSidebarRead || patchParams.unread !== false) {
+      return execute();
+    }
+    const previews = targets.map((target) => {
+      const identity = resolvePendingConversation(snapshot, target.key, target.agentId);
+      const sessionId = target.expectedSessionId?.trim();
+      if (!identity || !sessionId) {
+        return null;
+      }
+      const row = host.findRow(
+        (candidate, agentId) =>
+          candidate.sessionId === sessionId &&
+          pendingRowIdentity(snapshot, candidate, agentId) === identity.identity,
+      );
+      if (row?.unread !== true || (row.markedUnreadAt ?? null) !== target.expectedMarkedUnreadAt) {
+        return null;
+      }
+      const previous = sidebarReadPreviews.get(identity.identity);
+      if (
+        previous?.sessionId === sessionId &&
+        previous.markedUnreadAt === row.markedUnreadAt &&
+        previous.lastActivityAt === row.lastActivityAt
+      ) {
+        previous.pending++;
+        return previous;
+      }
+      const preview = {
+        ...identity,
+        sessionId,
+        markedUnreadAt: row.markedUnreadAt,
+        lastActivityAt: row.lastActivityAt,
+        pending: 1,
+        accepted: false,
+      };
+      sidebarReadPreviews.set(identity.identity, preview);
+      return preview;
+    });
+    if (previews.some(Boolean)) {
+      sidebarReadPreviewRevision++;
+      host.notifyPendingChange();
+    }
+    let result: SessionsPatchManyResult | null = null;
+    try {
+      result = await execute();
+      return result;
+    } finally {
+      let changed = false;
+      previews.forEach((preview, index) => {
+        if (!preview || sidebarReadPreviews.get(preview.identity) !== preview) {
+          return;
+        }
+        preview.pending--;
+        if (!preview.accepted && result?.outcomes[index]?.ok === true) {
+          preview.accepted = true;
+          changed = true;
+        }
+        // A repeated click on the same held marker cannot undo an accepted read.
+        if (!preview.accepted && preview.pending === 0) {
+          sidebarReadPreviews.delete(preview.identity);
+          changed = true;
+        }
+      });
+      if (changed && host.connection.isCurrent(scope)) {
+        sidebarReadPreviewRevision++;
+        host.notifyPendingChange();
+      }
+    }
   };
 
   const reset = async (
@@ -473,6 +558,23 @@ export function createSessionMutations(host: SessionMutationsHost) {
     setInvolvement: (params: SessionsSetInvolvementParams, write: SessionInvolvementWrite) =>
       write(host, involvement, params),
     patchMany,
+    sidebarReadPreviewRevision: () => sidebarReadPreviewRevision,
+    previewsSidebarRead(
+      row: SidebarReadMarker & Pick<GatewaySessionRow, "key" | "agentId" | "sessionId">,
+      acceptedOnly = false,
+    ) {
+      if (sidebarReadPreviews.size === 0) {
+        return false;
+      }
+      const target = resolvePendingConversation(host.snapshot(), row.key, row.agentId);
+      const preview = target ? sidebarReadPreviews.get(target.identity) : undefined;
+      return Boolean(
+        preview &&
+        preview.sessionId === row.sessionId &&
+        (!acceptedOnly || preview.accepted) &&
+        !hasNewerUnread(preview, row),
+      );
+    },
     acknowledgeHiddenRuns,
     assignOwner,
     patchRowLocal,
@@ -484,7 +586,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       names: readonly string[],
       sourceAgentId?: string | null,
     ) {
-      if (!hasPendingRowPatches()) {
+      if (sidebarReadPreviews.size === 0 && !hasPendingRowPatches()) {
         return;
       }
       const snapshot = host.snapshot();
@@ -500,6 +602,15 @@ export function createSessionMutations(host: SessionMutationsHost) {
         row.updatedAt < current.updatedAt
       ) {
         return;
+      }
+      const preview = identity ? sidebarReadPreviews.get(identity) : undefined;
+      if (
+        preview &&
+        preview.sessionId === row.sessionId &&
+        (hasNewerUnread(preview, row) || (names.includes("unread") && row.unread === false))
+      ) {
+        sidebarReadPreviews.delete(preview.identity);
+        sidebarReadPreviewRevision++;
       }
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
@@ -543,6 +654,10 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     retireConnection(retainDeferredIntents = false) {
       modelOverrides.clear();
+      if (sidebarReadPreviews.size > 0) {
+        sidebarReadPreviews.clear();
+        sidebarReadPreviewRevision++;
+      }
       for (const owner of rowPatches) {
         if (
           !retainDeferredIntents ||

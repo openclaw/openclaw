@@ -402,7 +402,9 @@ function renderSidebarMenus(
         const deleteAllowed = createMemo(() => canDeleteSessionRows(rows(), mainKey()));
         const allUnread = createMemo(() =>
           rows().every(
-            (row) => row.unread || (row.subagentSummary?.unreadHiddenRuns?.length ?? 0) > 0,
+            (row) =>
+              (row.unread && !context()?.sessions.previewsSidebarRead?.(row, true)) ||
+              (row.subagentSummary?.unreadHiddenRuns?.length ?? 0) > 0,
           ),
         );
         const allArchived = createMemo(() => rows().every((row) => row.archived === true));
@@ -599,7 +601,7 @@ function renderSidebarMenus(
                   }
                   break;
                 default:
-                  void runSessionAction(view.sessionOrganizer, session(), action);
+                  void runSessionAction(view.sessionOrganizer, session(), action, allUnread());
               }
             }}
           />

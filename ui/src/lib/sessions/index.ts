@@ -673,6 +673,8 @@ export function createSessionCapability(
     ...operations,
     patch: mutations.patch,
     patchMany: mutations.patchMany,
+    previewsSidebarRead: mutations.previewsSidebarRead,
+    sidebarReadPreviewRevision: mutations.sidebarReadPreviewRevision,
     acknowledgeHiddenRuns: mutations.acknowledgeHiddenRuns,
     archiveVisibility: mutations.archiveVisibility,
     beginArchive: mutations.beginArchive,
