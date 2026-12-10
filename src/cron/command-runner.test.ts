@@ -112,7 +112,9 @@ it.runIf(process.platform === "linux").for([
 ] as const)("%s", async ([, mode, groupOnly], { signal }) => {
   if (groupOnly) {
     vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
   }
   const backup = mode === "backup";
   const detached = mode !== "same-group";
