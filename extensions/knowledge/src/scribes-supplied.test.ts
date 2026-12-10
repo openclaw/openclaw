@@ -22,6 +22,7 @@ const scribe = (work = WORK, extra: Record<string, unknown> = {}) => ({
   work,
   counts: "notes read and claims written",
   schedule: "0 * * * *",
+  tools: ["exec"],
   settings: [
     {
       id: "since",
@@ -58,6 +59,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
       scribe(),
       scribe(WORK, { id: "constructor", title: "Prototype" }),
       scribe(WORK, { id: "nulls", title: "No settings", settings: null }),
+      scribe(WORK, { id: "everything", title: "Every tool", tools: ["*"] }),
       scribe(WORK, { id: "late", title: "Late", schedule: "99 * * * *" }),
       scribe(WORK, { id: "padded", title: "Padded", schedule: "05 09 * * 1" }),
       scribe(WORK, {
@@ -83,6 +85,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
   const dialog = page.querySelector("dialog")!;
   expect(dialog.textContent).toContain("Every hour, on the hour");
   expect(dialog.textContent).toContain("daily-notes skill · ships with Notes A");
+  expect(dialog.textContent).toContain("Knowledge and Notes A tools, plus: exec");
   expect(dialog.querySelector("details")!.open).toBe(true);
   const since = dialog.querySelector("select")!;
   since.value = "all";
@@ -96,7 +99,7 @@ it("sets up a supplied scribe as an automation keyed by its plugin, and nothing 
     description: "Follows the daily-notes skill from Notes A.",
     schedule: { kind: "cron", expr: "0 * * * *" },
   });
-  expect(add.payload).not.toHaveProperty("toolsAllow");
+  expect(add.payload).toMatchObject({ toolsAllow: ["knowledge", "notes-a", "exec"] });
   const message = (add.payload as { message: string }).message;
   expect(message).toContain("- Notes: every note.");
   expect(message).toContain(WORK);

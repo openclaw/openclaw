@@ -106,6 +106,7 @@ export default {
       model: "Model",
       store: "Store",
       follows: "Follows",
+      tools: "Can use",
       source: "Source",
       ifFails: "If it fails",
     },
@@ -121,6 +122,8 @@ export default {
     defaultModel: "{agent}’s default",
     skill: "{skill} skill · ships with Knowledge",
     suppliedSkill: "{skill} skill · ships with {plugin}",
+    suppliedTools: "Knowledge and {plugin} tools, plus: {tools}",
+    suppliedToolsOnly: "Knowledge and {plugin} tools only",
     noAlert: "No alert",
     alertAfter: {
       one: "Alert after {count} failed run",

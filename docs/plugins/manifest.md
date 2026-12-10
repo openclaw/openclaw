@@ -388,7 +388,7 @@ use `knowledge.scribe`.
 ```json
 {
   "id": "gbrain-scribe",
-  "name": "Learn from GBrain",
+  "name": "GBrain",
   "configSchema": { "type": "object", "additionalProperties": false },
   "recipes": [
     {

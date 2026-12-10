@@ -13,6 +13,9 @@ const CRON =
 const MAX_SETTINGS = 4;
 const MAX_CHOICES = 6;
 const MAX_COMBINATIONS = 64;
+const MAX_TOOLS = 16;
+const TOOL = /^[a-z][a-z0-9_:.-]{0,63}$/;
+const isTool = (value: unknown): value is string => typeof value === "string" && TOOL.test(value);
 
 const name = (value: unknown) =>
   typeof value === "string" && SCRIBE_NAME.test(value) && !(value in Object.prototype)
@@ -88,6 +91,12 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
   const settingsList: unknown[] | undefined =
     value.settings === undefined ? [] : Array.isArray(value.settings) ? value.settings : undefined;
   const settings = settingsList?.flatMap((entry) => setting(entry) ?? []) ?? [];
+  const tools =
+    value.tools === undefined
+      ? []
+      : Array.isArray(value.tools) && value.tools.length <= MAX_TOOLS && value.tools.every(isTool)
+        ? value.tools
+        : undefined;
   if (
     !plugin ||
     !id ||
@@ -98,6 +107,7 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
     !counts ||
     !schedule ||
     !settingsList ||
+    !tools ||
     settings.length !== settingsList.length ||
     settings.length > MAX_SETTINGS ||
     new Set(settings.map((entry) => entry.id)).size !== settings.length ||
@@ -112,7 +122,15 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
     icon: "box",
     tone: "teal",
     modes: ["ongoing"],
-    supplied: { plugin, blurb, work, counts, schedule, settings },
+    supplied: {
+      plugin,
+      blurb,
+      work,
+      counts,
+      schedule,
+      settings,
+      tools: [...new Set(["knowledge", recipe.pluginId, ...tools])],
+    },
   };
 }
 

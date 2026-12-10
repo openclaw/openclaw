@@ -26,7 +26,21 @@ export function suppliedFields(
         }),
       ),
     );
-    nodes.push(from);
+    const extra = scribe.supplied.tools.slice(2);
+    const tools = el("div", undefined, "knowledge-field");
+    tools.append(
+      el("span", t("knowledge.scribes.facts.tools")),
+      el(
+        "span",
+        extra.length
+          ? t("knowledge.scribes.suppliedTools", {
+              plugin: scribe.supplied.plugin,
+              tools: extra.join(", "),
+            })
+          : t("knowledge.scribes.suppliedToolsOnly", { plugin: scribe.supplied.plugin }),
+      ),
+    );
+    nodes.push(from, tools);
   }
   if (schedule) {
     const often = el("div", undefined, "knowledge-field");

@@ -530,7 +530,7 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
 ```json
 {
   "id": "gbrain-scribe",
-  "name": "Learn from GBrain",
+  "name": "GBrain",
   "recipes": [
     {
       "kind": "knowledge.scribe",
@@ -543,6 +543,7 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
         "work": "Follow \"Learn from GBrain\" in the knowledge-gbrain-ingest skill, for the pages in the settings.",
         "counts": "pages read, imported and left pending",
         "schedule": "0 * * * *",
+        "tools": ["exec"],
         "settings": [
           {
             "id": "since",
@@ -586,12 +587,16 @@ code doesn't run for this, and the plugin name shown is the manifest `name`.
 - `settings` is optional. A scribe has at most 4 settings with 2 to 6 choices
   each, and at most 64 combinations. Choices in a setting need their own
   `value` and their own `words`.
+- `tools` is optional: up to 16 tool names, tool groups or plugin ids the
+  skill needs beyond Knowledge and the offering plugin, such as `exec`. `*` is
+  not allowed.
 - A scribe with a field Knowledge can't read, `null` included, is left out
   whole, and a recipe that is not version 1 is ignored.
-- Discovering a scribe grants nothing. **Set up** shows the plugin and the
-  full run instructions before **Start**, and a supplied scribe's automation
-  runs under the agent's own tool policy, without the all-tools cap a built-in
-  scribe's automation records.
+- Discovering a scribe grants nothing. **Set up** shows the plugin, the tools
+  the scribe can use and the full run instructions before **Start**. A supplied
+  scribe's automation is limited to Knowledge's tools, the offering plugin's
+  own tools and the recipe's `tools` list, and the agent's own tool policy
+  still applies. A built-in scribe's automation records the all-tools cap.
 
 The run message an automation saves is what later runs follow, so the
 automation is kept when the plugin changes or goes away, though its runs still

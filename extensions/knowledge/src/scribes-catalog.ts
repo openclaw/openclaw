@@ -40,6 +40,7 @@ export type SuppliedScribe = {
   counts: string;
   schedule: string;
   settings: readonly SuppliedSetting[];
+  tools: readonly string[];
 };
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
