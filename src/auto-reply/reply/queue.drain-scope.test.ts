@@ -143,7 +143,7 @@ it("carries visible quiet rows across speakers without replacing the queued repl
 it("retains successful history reads and matched edits when later reads fail", () => {
   const entry = { sender: "Alice", messageId: "delivery", body: "Thursday" };
   let body = entry.body;
-  let matchedBody: string | undefined;
+  let retainedPrefix = "";
   let readFailure: "missing" | "throw" | undefined;
   const context = buildInboundUserContext(
     { ChatType: "group", InboundHistory: [entry] },
@@ -167,7 +167,7 @@ it("retains successful history reads and matched edits when later reads fail", (
           if (edit.body === "throw edit") {
             throw new Error("edit failure");
           }
-          body = matchedBody ?? edit.body;
+          body = `${retainedPrefix}${edit.body}`;
           return body;
         }
         if (readFailure === "throw") {
@@ -205,7 +205,7 @@ it("retains successful history reads and matched edits when later reads fail", (
   expect(empty).not.toMatch(/Thursday|Friday/);
   readFailure = "missing";
   expect(row.renderLine()).toBe(empty);
-  matchedBody = "Unchanged batch item\nSaturday";
+  retainedPrefix = "Unchanged batch item\n";
   expect(applyEdit("delivery", "alice", "Saturday")).toBe(true);
   readFailure = "throw";
   expect(row.renderLine()).toContain("Unchanged batch item");
