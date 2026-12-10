@@ -7,6 +7,7 @@ import {
   readCapturedSessionActorEntry,
   type SessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import {
   attachSessionEntrySnapshots,
@@ -46,19 +47,23 @@ export function captureMemoryExactSessionReader(
     identity?.kind === "memory"
       ? { agentId, path: captured.path, databaseIdentity: identity.incarnation }
       : undefined;
-  const entries = (projection?: SessionEntryProjection) => {
+  const entries = (
+    projection?: SessionEntryProjection,
+    keySelection?: SessionEntryKeySelection,
+  ) => {
     if (owner) {
-      return owner.listSessionEntries(authority, projection);
+      return owner.listSessionEntries(authority, projection, keySelection);
     }
     return (
       binding?.actor.storage?.readCurrent(
-        { type: "session.entries.read", input: { projection } },
+        { type: "session.entries.read", input: { projection, keySelection } },
         authority,
       ) ?? []
     );
   };
   return {
     source,
+    memoryOwner: identity?.kind === "memory" ? identity : undefined,
     agentId,
     path: captured.path,
     read(sessionKey: string, projection?: SessionEntryProjection) {

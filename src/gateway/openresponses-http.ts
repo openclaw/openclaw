@@ -16,13 +16,14 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
   authorizeOpenAiCompatibleHttpSession,
-  getBearerToken,
   getHeader,
   isGatewayAgentRequestError,
   isGatewayRequestContextError,
@@ -72,7 +73,8 @@ function resolveResponseSessionAuthSubject(params: {
   if (params.requestAuth.authMethod === "trusted-proxy") {
     return `trusted-proxy:${params.requestAuth.user}`;
   }
-  const bearer = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  const bearer = selected.ok ? selected.token : undefined;
   if (bearer) {
     const projector = params.resolveGatewayContext?.()?.configRevisionProjector;
     if (!projector) {
@@ -217,7 +219,12 @@ export async function handleOpenResponsesHttpRequest(
               signal: abortController.signal,
             });
             const outcome = resolveFileExtractionOutcome(file);
-            const content = renderFileAttachmentOutcome(outcome);
+            const rendered = renderFileAttachmentOutcome(outcome);
+            // Bytes the caller sends are the caller's own input; a downloaded URL is web content.
+            const content =
+              rendered !== null && source.type === "url" && outcome.kind === "extracted"
+                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                : rendered;
             if (content !== null) {
               fileContexts.push(
                 renderFileContextBlock({

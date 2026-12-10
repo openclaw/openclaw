@@ -332,8 +332,14 @@ final class DashboardNativeBrowserHost {
     func navigationDidFail(_ navigation: WKNavigation?, for webView: WKWebView, error: Error) {
         guard let tab = self.tabs.first(where: { $0.browser.webView === webView }) else { return }
         let browser = tab.browser
-        browser.failNavigation(navigation)
         let nsError = error as NSError
+        // WebKit reports a standalone media document as a failed load when its player takes over.
+        // The document is still open, including through its original redirect URL.
+        if nsError.domain == "WebKitErrorDomain", nsError.code == 204 {
+            self.navigationDidFinish(navigation, for: webView)
+            return
+        }
+        browser.failNavigation(navigation)
         // Stop, replacement navigations, and response-policy handoffs (downloads,
         // external browser) cancel deliberately and keep the current page.
         if Self.isDeliberateInterruption(nsError) {

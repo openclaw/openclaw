@@ -10,6 +10,7 @@ import {
   resolveMemoryDreamingPluginConfig,
   resolveSessionTranscriptsDirForAgent,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -320,6 +321,20 @@ async function seedRemRecallSources(
 }
 
 describe("memory-core dreaming phases", () => {
+  it("identifies a signal ingestion failure in the log and the workspace's dreaming history", async () => {
+    const { sweep, logger } = createHarness(INLINE_CONFIG);
+    provenanceMock.mockRejectedValueOnce(new Error("worker task timed out"));
+
+    const result = await sweep();
+
+    const error = "worker task timed out (while ingesting signals)";
+    expect(result).toEqual({ narratives: [], failed: true });
+    expect(logger.error).toHaveBeenCalledWith(`memory-core: light dreaming failed: ${error}`);
+    expect(await readMemoryHostEvents({ workspaceDir })).toMatchObject([
+      { type: "memory.dream.completed", phase: "light", outcome: "failed", error },
+    ]);
+  });
+
   it("ranks a valid duplicate ahead of an invalid dreaming timestamp", async () => {
     const now = new Date("2026-04-15T12:00:00.000Z");
     const snippet = "Use bounded retries for provider requests.";
@@ -867,6 +882,33 @@ describe("memory-core dreaming phases", () => {
       }
     },
   );
+
+  it("keeps session-memory headers out of recall and REM themes", async () => {
+    const fact = "**Source**: The garden irrigation plan is in the workshop.";
+    for (const [index, field] of ["Source", "Reason", "Source", "Reason"].entries()) {
+      await write(
+        `memory/${DAY}-100${index}.md`,
+        [
+          `# Session: ${DAY} 10:0${index}:00 Australia/Adelaide`,
+          "",
+          "- **Session Key**: agent:main:main",
+          `- **Session ID**: example-${index}`,
+          field === "Source" ? "- **Source**: telegram" : "- **Reason**: reset",
+          "",
+          "## Conversation Summary",
+          "",
+          `- ${fact}`,
+        ].join("\n"),
+      );
+    }
+    await runLight(createDailyHarness().sweep);
+    const entries = await readRecalls();
+    const { reflections } = previewRemDreaming({ entries, limit: 5, minPatternStrength: 0.75 });
+    expect(reflections.join("\n")).not.toMatch(/adelaide/i);
+    expect(entries).toMatchObject([
+      { startLine: 9, endLine: 9, snippet: `Conversation Summary: ${fact}` },
+    ]);
+  });
 
   it("normalizes and deduplicates stored concept tags before REM reflections", () => {
     const noise = [

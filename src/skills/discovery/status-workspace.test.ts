@@ -76,7 +76,7 @@ describe("buildWorkspaceSkillStatus", () => {
         dir: path.join(workspaceDir, "skills", name),
         name,
         description: name,
-        body,
+        body: name === "broken" ? `${body}Fill in [the brief](./templates/brief.md).\n` : body,
       });
     }
     await fs.mkdir(path.join(workspaceDir, "skills", "complete", "scripts"));
@@ -85,12 +85,11 @@ describe("buildWorkspaceSkillStatus", () => {
     const entries = loadWorkspaceSkills(workspaceDir);
     const status = () => buildWorkspaceSkillStatus(workspaceDir, { entries });
     const report = status();
-    expect(requireReportedSkill(report, "broken")?.missingFiles).toBe(true);
     expect(requireReportedSkill(report, "complete")?.missingFiles).toBeUndefined();
     await fs.unlink(path.join(workspaceDir, "skills", "complete", "SKILL.md"));
-    expect(requireReportedSkill(status(), "broken")).toMatchObject({
-      missingFiles: true,
-      firstMissingFile: { target: "./scripts/render.py", line: 6 },
+    expect(requireReportedSkill(status(), "broken")?.missingFiles).toEqual({
+      count: 2,
+      first: { target: "./scripts/render.py", line: 6 },
     });
   });
 

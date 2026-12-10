@@ -25,6 +25,9 @@ export type CodeModeFailureContext = {
   bridgeDispatchStarted?: boolean;
   bridgeRequestId?: string;
   bridgeMethod?: string;
+  callableName?: string;
+  validationReason?: string;
+  schemaField?: string;
 };
 
 /** Record failure categories and correlation without message or tool content. */

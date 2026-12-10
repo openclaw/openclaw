@@ -492,6 +492,5 @@ export type CliHistoryIndex = {
   message: (id: number) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;
-  hasAmbiguousIds: (start: number, end: number) => boolean;
   close: () => void;
 };

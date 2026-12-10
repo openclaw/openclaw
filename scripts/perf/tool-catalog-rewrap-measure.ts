@@ -3,6 +3,7 @@
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/tool-catalog-rewrap-measure.ts
  *   [--baseline <saved tool-search-catalog.ts>] [--count] [--iterations 600]
  *   [--deployment-policy [--baseline-dir <saved src/agents directory>]]
+ *   [--execute] (measure repeated calls to a prepared catalog tool)
  * Use independent processes and alternate five A/A and five A/B pairs.
  */
 import assert from "node:assert/strict";
@@ -24,6 +25,7 @@ const { values } = parseArgs({
     baseline: { type: "string" },
     "baseline-dir": { type: "string" },
     "deployment-policy": { type: "boolean" },
+    execute: { type: "boolean" },
     count: { type: "boolean" },
     iterations: { type: "string", default: "600" },
   },
@@ -32,7 +34,7 @@ const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 const gc = globalThis.gc;
 assert(gc, "Run with --expose-gc");
-const calls = { hook: 0, caller: 0, abort: 0, header: 0 };
+const calls = { hook: 0, caller: 0, abort: 0, header: 0, availability: 0 };
 if (values.count || values.baseline || values["baseline-dir"]) {
   // Count constructor calls in a separate process from the timing and heap measurements.
   const agents = new URL("../../src/agents/", import.meta.url);
@@ -48,6 +50,10 @@ if (values.count || values.baseline || values["baseline-dir"]) {
     ],
     [new URL("agent-tools.abort.ts", agents).href, ["abort", "  const ownsCancellationOutcome ="]],
     [new URL("code-mode-mcp-api.ts", agents).href, ["header", "function renderMcpServerHeader("]],
+    [
+      new URL("agent-tool-availability.ts", agents).href,
+      ["availability", "  const executionSchema = executionSchemas.get(source);"],
+    ],
   ]);
   const baselineFiles = new Set([
     catalog,
@@ -92,6 +98,7 @@ const { buildBundleMcpToolsFromCatalog } =
   await import("../../src/agents/agent-bundle-mcp-materialize.js");
 const { projectBundleMcpServerCatalog } =
   await import("../../src/agents/agent-bundle-mcp-catalog-projection.js");
+const { bindAgentToolAvailability } = await import("../../src/agents/agent-tool-availability.js");
 const { wrapToolWithAbortSignal } = await import("../../src/agents/agent-tools.abort.js");
 const { wrapToolWithBeforeToolCallHook } =
   await import("../../src/agents/agent-tools.before-tool-call.wrapper.js");
@@ -107,6 +114,8 @@ const { createAgentHarnessToolSurfaceRuntimeCore } =
 const { createMcpJsonSchemaValidator } =
   await import("../../src/agents/mcp-json-schema-validator.js");
 const { summarizeServerCapabilities } = await import("../../src/agents/mcp-metadata.js");
+const { resolveToolSearchConfig } = await import("../../src/agents/tool-search.js");
+const { ToolSearchRuntime } = await import("../../src/agents/tool-search-runtime.js");
 const { wrapToolWithGatewayCallerIdentity } =
   await import("../../src/agents/tools/gateway-caller-context.js");
 
@@ -155,7 +164,7 @@ const { catalog: mcp } = projectBundleMcpServerCatalog({
   serverVersion: undefined,
   serverCapabilities: undefined,
   instructions: "Look up synthetic warehouse inventory by query.",
-  connection: { requestTimeoutMs: 5000, supportsParallelToolCalls: true },
+  connection: { transportType: "stdio", requestTimeoutMs: 5000, supportsParallelToolCalls: true },
 });
 let ownerWall = 0;
 let ownerCpu = 0;
@@ -180,13 +189,17 @@ function attempt(index: number, captureBytes = false) {
   const assemblyStart = process.cpuUsage();
   const native = finalizeAgentTools({
     tools: coreNames.map((name, i) => {
-      const tool = {
+      const tool: AnyAgentTool = {
         name,
         label: `Synthetic tool ${i}`,
         description: `Search synthetic records with capability ${i}`,
         parameters,
         execute,
       };
+      if (values.execute && i === 1) {
+        tool.prepareBeforeToolCallParams = (args) => args;
+        bindAgentToolAvailability(tool, { prepare() {}, executionSchema: () => parameters });
+      }
       if (values["deployment-policy"] && i >= 24) {
         setPluginToolMeta(tool, { pluginId: `fixture-plugin-${i}`, optional: false });
       }
@@ -255,7 +268,7 @@ function attempt(index: number, captureBytes = false) {
     toolBytes = createHash("sha256").update(JSON.stringify(request.tools)).digest("hex");
     assert.equal(toolBytes, "a7e04bf583809888964941c06f0c3957bdc7e655b79b9d981063018f24948686");
   }
-  return { close: surface.cleanup, tools, result };
+  return { close: surface.cleanup, tools, result, ref };
 }
 
 async function collect() {
@@ -267,14 +280,66 @@ async function collect() {
 }
 
 let coldHeaderRenders: number | undefined;
-if (values.count && values["deployment-policy"]) {
-  attempt(-1).close();
-  coldHeaderRenders = calls.header;
+if (!values.execute) {
+  if (values.count && values["deployment-policy"]) {
+    attempt(-1).close();
+    coldHeaderRenders = calls.header;
+  }
+  for (let i = 0; i < 100; i++) {
+    attempt(i).close();
+  }
 }
-for (let i = 0; i < 100; i++) {
-  attempt(i).close();
-}
-if (values.count) {
+if (values.execute) {
+  const run = attempt(0, true);
+  try {
+    const runtime = new ToolSearchRuntime(
+      { catalogRef: run.ref },
+      resolveToolSearchConfig(config),
+      {
+        prepareInput: true,
+        validateInput: true,
+      },
+    );
+    const invoke = () => runtime.callExactValue("openclaw:core:fixture_1", { query: "synthetic" });
+    for (let i = 0; i < 5_000; i++) {
+      assert.equal(await invoke(), "run-0");
+    }
+    const before = await collect();
+    const beforeCalls = { ...calls };
+    const start = performance.now();
+    const cpuStart = process.cpuUsage();
+    for (let i = 0; i < iterations; i++) {
+      assert.equal(await invoke(), "run-0");
+    }
+    const cpu = process.cpuUsage(cpuStart);
+    const wallUs = (performance.now() - start) * 1_000;
+    const after = getHeapStatistics();
+    console.log(
+      JSON.stringify({
+        iterations,
+        bytes,
+        toolBytes,
+        load: loadavg()[0],
+        executionCpuUs: (cpu.user + cpu.system) / iterations,
+        executionWallUs: wallUs / iterations,
+        allocatedBytes:
+          (Reflect.get(after, "total_allocated_bytes") -
+            Reflect.get(before, "total_allocated_bytes")) /
+          iterations,
+        ...(values.count
+          ? {
+              hookWrappers: calls.hook - beforeCalls.hook,
+              callerWrappers: calls.caller - beforeCalls.caller,
+              abortWrappers: calls.abort - beforeCalls.abort,
+              availabilityCopies: calls.availability - beforeCalls.availability,
+            }
+          : {}),
+      }),
+    );
+  } finally {
+    run.close();
+  }
+} else if (values.count) {
   const before = { ...calls };
   attempt(100, true).close();
   const perRun = {

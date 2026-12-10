@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OpenClawChatUI
 
@@ -154,6 +155,21 @@ struct ChatTranscriptRowTests {
             return
         }
         #expect(divider.metric == nil)
+    }
+
+    @Test
+    func `project move note draws as a divider after a cache round trip`() throws {
+        let wire = Data("""
+        {"role":"custom","customType":"openclaw.project-move","display":true,
+         "content":"Moved to the Billing project","details":{"projectName":"Billing"},"timestamp":1}
+        """.utf8)
+        let decoded = try JSONDecoder().decode(OpenClawChatMessage.self, from: wire)
+        let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(decoded))
+        guard case let .historyDivider(divider) = try #require(ChatTranscriptRow(cached)) else {
+            Issue.record("Expected the project move to draw as a divider")
+            return
+        }
+        #expect(divider.label == "Moved to the Billing project")
     }
 
     @Test(arguments: [

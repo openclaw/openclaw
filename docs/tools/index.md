@@ -163,6 +163,20 @@ as Discord guild and role fields, come from the owning channel plugin, so a turn
 carries them only when that channel is in scope and advertises an action that
 reads them.
 
+For `message` actions `read` and `channel-list`, pass `output: "file"` to save
+one complete structured JSON result instead of returning it inline. A successful
+capture returns `{ path, bytes }`; open that file to inspect messages, channel
+IDs and pagination, or pass it directly to an ingestion script. Follow pagination
+with another call: each file contains one action result, not an entire channel.
+The tool chooses a private session-owned path or stages the file in the agent's
+sandbox. Captures use the existing tool-output file lifecycle, not permanent
+archival storage. Treat captured channel content as untrusted source data.
+
+File output does not change channel permissions, account selection or token
+choice. Failed reads and dry runs do not return a capture, and a file-write
+failure fails the call. Without `output`, results stay inline. This option is
+for the agent's `message` tool; CLI `message read --json` remains unchanged.
+
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
@@ -214,7 +228,11 @@ automation `toolsAllow` lists.
 ## Large tool results
 
 Every tool result has a size limit before the model sees it. This applies to core
-tools, MCP tools, and plugin tools. The limit depends on the model's context
+tools, MCP tools, and plugin tools, and also to errors the tool never produced
+(invalid arguments, a blocked call), to text that a result hook adds or
+replaces (including `tool_result_persist` and `before_message_write`, which
+change the saved transcript), and to the result OpenClaw records for a call
+that got none. The limit depends on the model's context
 window: 16,000 characters below 100,000 tokens, 32,000 from 100,000 tokens, and
 64,000 from 200,000 tokens. It is never more than 30% of the window.
 
@@ -222,13 +240,16 @@ When a result is longer than the limit:
 
 - The model sees the beginning and the end of the result. A notice in the middle
   gives the number of characters left out.
-- The full result is saved to an owner-only file in the OS temp directory (in
-  the workspace for sandboxed sessions). The notice names the file as
-  `Full output: <path>`. The agent can read the file in parts with `read`
-  (`offset`, `limit`, and `cursor` within a long line).
-- The OS temp-directory cleanup removes the file, the same as `exec` and
-  `web_fetch` output files. A tool that already saved its own output file, such
-  as `exec` or `web_fetch`, keeps that file, and the notice names it.
+- The full result is saved to an owner-only file in a per-conversation folder of
+  the OS temp directory, `openclaw-tool-output-<uid>/<hash>/` (in the workspace for
+  sandboxed sessions). The notice names the file as `Full output: <path>`. The
+  agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
+  within a long line), also after a Gateway restart and with
+  `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
+- Deleting the conversation with its transcript removes the folder (`/reset` keeps it); the OS temp-directory cleanup
+  removes any file left behind. A tool that already saved its
+  own output file, such as `exec` or `web_fetch`, keeps that file in the same
+  folder, and the notice names it.
 
 If the file cannot be written, the model still sees the beginning and the end,
 with the character count but no file name.

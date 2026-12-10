@@ -204,7 +204,6 @@ export function readShellView(host: ShellViewHost) {
   // Automations without any automation shows only the rail beside its empty state.
   const pageSidebar = sidebarViewForPage(
     activeRoute,
-    activePluginKey,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
   );
   const navPageHidden =
@@ -290,6 +289,11 @@ export function readShellView(host: ShellViewHost) {
     },
     get navigationCollapsed() {
       return navCollapsed();
+    },
+    get sidebarAlongsidePage() {
+      return (
+        !nativeEmbed && !mobileNavLayout && !navCollapsed() && !onboarding && !settingsTakeover
+      );
     },
     get navigationCollapsedByChoice() {
       return navigationSnapshot.navCollapsed && !host.desktopNavigationExpanded;

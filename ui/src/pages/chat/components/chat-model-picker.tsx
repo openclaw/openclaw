@@ -20,6 +20,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import {
+  compactModelOptionName,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -172,6 +173,12 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       ? params.triggerBrandedLabel
       : undefined;
   };
+  // Beside the maker's mark the chip drops the family word; the accessible name keeps it.
+  const visibleTriggerLabel = () => {
+    const label = brandedLabel() ?? triggerLabel();
+    const model = triggerModel();
+    return label && model && showProviderIcon() ? compactModelOptionName(model, label) : label;
+  };
   return (
     <ChatModelSearchContext value={search}>
       <details
@@ -212,7 +219,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               ]}
             />
           </Show>
-          <span class="chat-controls__inline-select-label">{brandedLabel() ?? triggerLabel()}</span>
+          <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"

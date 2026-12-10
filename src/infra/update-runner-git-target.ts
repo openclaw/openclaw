@@ -331,7 +331,6 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
-    beforeCandidate: (revision: string) => Promise<void>;
   },
 ) {
   const tag =

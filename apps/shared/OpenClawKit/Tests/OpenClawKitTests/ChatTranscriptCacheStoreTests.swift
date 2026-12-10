@@ -704,37 +704,59 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
     }
 
-    @Test func `malformed cache partitions are discarded atomically`() async throws {
-        await store.storeSessions([
-            cacheSessionEntry(key: "global", updatedAt: 1, agentID: "agent-a"),
-        ], agentID: "agent-a")
-        await store.storeSessions([
-            cacheSessionEntry(key: "global", updatedAt: 2, agentID: "agent-b"),
-        ], agentID: "agent-b")
-        await store.storeTestTranscript(
-            sessionKey: "main",
-            messages: [cacheMessage(role: "assistant", text: "cached", timestamp: 1)])
+    @Test func `malformed transcript row preserves neighboring messages`() async throws {
+        await store.storeTestTranscript(sessionKey: "main", messages: [
+            cacheMessage(role: "assistant", text: "first", timestamp: 1),
+            cacheMessage(role: "user", text: "middle", timestamp: 2),
+            cacheMessage(role: "assistant", text: "last", timestamp: 3),
+        ])
         try await databases.cacheQueue.write { db in
-            try db.execute(
-                sql: """
-                UPDATE cached_agent_sessions SET payload_json = 'not-json'
-                WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a'
-                """)
-            try db.execute(
-                sql: "UPDATE cached_messages SET payload_json = 'not-json' WHERE gateway_id = 'gw-a'")
+            try db.execute(sql: """
+            UPDATE cached_messages SET payload_json = 'not-json'
+            WHERE gateway_id = 'gw-a' AND session_key = 'main' AND timestamp_ms = 2
+            """)
         }
 
-        #expect(await store.loadSessions(agentID: "agent-a").isEmpty)
-        #expect(await store.loadSessions(agentID: "agent-b").map(\.agentId) == ["agent-b"])
-        #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == ["first", "last"])
         #expect(try await databases.cacheQueue.read { db in
-            try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM cached_agent_sessions
-            WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a'
-            """)
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_messages WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func `malformed session row preserves neighboring sessions`(sidebar: Bool) async throws {
+        let rows = [
+            cacheSessionEntry(key: "agent:agent-a:first", updatedAt: 3),
+            cacheSessionEntry(key: "agent:agent-a:middle", updatedAt: 2),
+            cacheSessionEntry(key: "agent:agent-a:last", updatedAt: 1),
+        ]
+        let roster = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "profile", credentialBinding: "binding", pinKeys: [rows[0].key])
+        if sidebar {
+            await store.storeSidebarSessions(rows, agentID: "agent-a", roster: roster)
+        } else {
+            await store.storeSessions(rows, agentID: "agent-a")
+        }
+        await store.storeSessions([cacheSessionEntry(key: "global", updatedAt: 4)], agentID: "agent-b")
+        try await databases.cacheQueue.write { db in
+            try db.execute(sql: """
+            UPDATE cached_agent_sessions SET payload_json = 'not-json'
+            WHERE gateway_id = 'gw-a' AND agent_id = 'agent-a' AND session_key = 'agent:agent-a:middle'
+            """)
+        }
+
+        let expected = [rows[0].key, rows[2].key]
+        if sidebar {
+            let cached = await store.loadSidebarSessions(
+                agentID: "agent-a", credentialBinding: roster.credentialBinding, profileID: roster.profileID)
+            #expect(cached?.rows.map(\.key) == expected)
+            #expect(cached?.roster.pinKeys == roster.pinKeys)
+        } else {
+            #expect(await store.loadSessions(agentID: "agent-a").map(\.key) == expected)
+        }
+        #expect(await store.loadSessions(agentID: "agent-b").map(\.key) == ["global"])
         #expect(try await databases.cacheQueue.read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts WHERE gateway_id = 'gw-a'")
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_agent_sessions WHERE payload_json = 'not-json'")
         } == 0)
     }
 
@@ -1117,6 +1139,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-watch-message-legacy-receipts-v1",
             "client-state-outbox-queue-mode-v10",
             "client-state-composer-drafts-v11",
+            "client-state-outbox-reply-v12",
         ])
     }
 }
@@ -1209,6 +1232,40 @@ final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchec
             try ["composer_drafts", "composer_draft_attachments"].filter { try db.tableExists($0) }
         }
         #expect(draftTables == ["composer_drafts", "composer_draft_attachments"])
+    }
+
+    @Test func `v11 upgrade keeps queued quoted replies and composer drafts`() async throws {
+        let stateURL = directory.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
+        let legacy = try DatabaseQueue(path: stateURL.path)
+        var migrator = DatabaseMigrator()
+        OpenClawClientDatabases.registerClientStateMigrationsV1ThroughV5(&migrator)
+        OpenClawClientDatabases.registerClientStateMigrationsV6ThroughV8(&migrator)
+        OpenClawClientDatabases.registerWatchMessageJournalMigration(&migrator)
+        OpenClawClientDatabases.registerOutboxQueueModeMigration(&migrator)
+        OpenClawClientDatabases.registerComposerDraftsMigration(&migrator)
+        try migrator.migrate(legacy)
+        let quoted = "> **main:** 1. Seed\n\nI will start today."
+        try await legacy.write { db in
+            try db.execute(sql: """
+            INSERT INTO outbox_commands(
+                gateway_id, client_uuid, session_key, delivery_session_key, routing_contract,
+                agent_id, text, thinking, created_at, status, queue_mode
+            ) VALUES ('gw-a', 'v11-reply', 'main', 'agent:main:main', 'per-sender|main|main',
+                'main', ?, 'off', ?, 'queued', 'followup')
+            """, arguments: [quoted, Date().timeIntervalSince1970])
+            try db.execute(sql: """
+            INSERT INTO composer_drafts(gateway_id, draft_key, text, revision, updated_at)
+            VALUES ('gw-a', 'agent:main:main', 'half typed', 3, 1)
+            """)
+        }
+        try legacy.close()
+
+        let upgraded = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? upgraded.close() }
+        let store = upgraded.store(gatewayID: "gw-a")
+        let command = try #require(await store.loadCommands().first)
+        #expect(command.text == quoted && command.queueMode == .followup && command.replyToId == nil)
+        #expect(await store.loadComposerDraft(key: "agent:main:main")?.text == "half typed")
     }
 
     @Test func `legacy v1 cache is discarded`() async throws {

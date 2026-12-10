@@ -70,61 +70,17 @@ function snapshotDatabaseFiles(filename: string) {
 }
 
 describe("update run history reads", () => {
-  it("pages pending acknowledgements past delivered, skipped and unacknowledged history", async () => {
+  it("loads a stored completion notice step", async () => {
     const options = isolatedOptions();
-    vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const pending = Array.from({ length: 3 }, () =>
-      createUpdateRun({ trigger: "cli" }, options),
-    ).toSorted((left, right) => right.runId.localeCompare(left.runId));
-    for (const run of pending) {
-      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
-      if (run === pending[0]) {
-        recordUpdateRunStep(run.runId, { step: "notice:activating", status: "skipped" }, options);
-      }
-      finishUpdateRun(run.runId, { status: "failed", reason: "interrupted" }, options);
-    }
-    expect(getUpdateRun(pending[0]!.runId, options)?.steps).toContainEqual(
-      expect.objectContaining({ step: "notice:activating", status: "skipped" }),
+    const run = createUpdateRun({ trigger: "chat" }, options);
+    recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
+    finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    const stored = getUpdateRun(run.runId, options)!;
+    expect(stored.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:finished", status: "skipped" }),
     );
-    for (const noticeDelivered of [true, false]) {
-      const run = createUpdateRun({ trigger: "cli" }, options);
-      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
-      recordUpdateRunVerification(run.runId, { noticeDelivered }, options);
-      if (!noticeDelivered) {
-        recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
-      }
-      finishUpdateRun(run.runId, { status: "succeeded" }, options);
-    }
-    // Older writers did not distinguish final from intermediate non-delivery.
-    for (const intermediate of [false, true]) {
-      const legacy = createUpdateRun({ trigger: "cli" }, options);
-      recordUpdateRunStep(legacy.runId, { step: "notice:ack", status: "completed" }, options);
-      recordUpdateRunVerification(legacy.runId, { noticeDelivered: false }, options);
-      if (intermediate) {
-        recordUpdateRunStep(legacy.runId, { step: "notice:verifying", status: "skipped" }, options);
-      }
-      finishUpdateRun(legacy.runId, { status: "succeeded" }, options);
-    }
-    const unacknowledged = createUpdateRun({ trigger: "cli" }, options);
-    finishUpdateRun(unacknowledged.runId, { status: "succeeded" }, options);
-    const selection = { pendingNotice: true, completedStep: "notice:ack", limit: 2 };
-    expect(listUpdateRuns(selection, options).map((run) => run.runId)).toEqual(
-      pending.slice(0, 2).map((run) => run.runId),
-    );
-    expect(
-      (
-        await listUpdateRunsAsync(
-          {
-            ...selection,
-            before: { createdAtMs: 1_000, runId: pending[1]!.runId },
-          },
-          options,
-        )
-      ).map((run) => run.runId),
-    ).toEqual([pending[2]!.runId]);
-    expect(listUpdateRuns(selection, options).map((run) => run.runId)).toEqual(
-      pending.slice(0, 2).map((run) => run.runId),
-    );
+    expect(await getUpdateRunAsync(run.runId, options)).toEqual(stored);
+    expect(await listUpdateRunsAsync({}, options)).toEqual([stored]);
   });
 
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {

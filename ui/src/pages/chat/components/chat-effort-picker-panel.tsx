@@ -428,14 +428,19 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   const input = event.currentTarget;
                   const current = Math.round(Number(input.value));
                   const last = view().sliderStops.length - 1;
+                  const rtl = getComputedStyle(input).direction === "rtl";
                   const next =
                     event.key === "Home"
                       ? 0
                       : event.key === "End"
                         ? last
-                        : ["ArrowRight", "ArrowUp", "PageUp"].includes(event.key)
+                        : [rtl ? "ArrowLeft" : "ArrowRight", "ArrowUp", "PageUp"].includes(
+                              event.key,
+                            )
                           ? Math.min(last, current + 1)
-                          : ["ArrowLeft", "ArrowDown", "PageDown"].includes(event.key)
+                          : [rtl ? "ArrowRight" : "ArrowLeft", "ArrowDown", "PageDown"].includes(
+                                event.key,
+                              )
                             ? Math.max(0, current - 1)
                             : undefined;
                   if (next === undefined) {

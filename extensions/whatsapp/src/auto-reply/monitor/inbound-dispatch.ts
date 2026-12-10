@@ -1,11 +1,12 @@
 import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
   toLocationContext,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   readAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
   type ChannelInboundTurnPlan,
   toInboundMediaFactsWithMetadata,
   hasVisibleInboundReplyDispatch,
@@ -192,7 +193,7 @@ export async function prepareWhatsAppInboundContext(params: {
   replyThreading?: FinalizedMsgContext["ReplyThreading"];
   visibleReplyTo?: VisibleReplyTarget;
   suppressMessageReceivedHooks?: boolean;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const admission = params.msg.admission;
   const conversationId = admission.conversation.id;
@@ -324,7 +325,7 @@ export async function prepareWhatsAppInboundContext(params: {
       textForCommands: inbound.message.commandBody,
       raw: inbound,
     },
-    ctxPayload: (params.buildContext ?? buildChannelInboundEventContext)(inbound),
+    ctxPayload: params.buildContext(inbound),
   };
 }
 
@@ -426,7 +427,7 @@ export function createWhatsAppReplyPlan(params: {
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(params.cfg.channels?.whatsapp);
   let didSendReply = false;
   let reactionDeferred = false;
-  let agentRunOutcome: "completed" | "failed" | undefined;
+  let agentRunOutcome: AgentRunTerminalOutcome | undefined;
   let queuedDeliveryOutcome: typeof agentRunOutcome | "neutral";
   let reactionFinished = false;
   const finalizeStatusReaction = async (outcome: typeof queuedDeliveryOutcome) => {
@@ -445,7 +446,7 @@ export function createWhatsAppReplyPlan(params: {
     }
     await statusReactionController.restoreInitial();
   };
-  const onAgentRunTerminalOutcome = (outcome: "completed" | "failed") => {
+  const onAgentRunTerminalOutcome = (outcome: AgentRunTerminalOutcome) => {
     agentRunOutcome = outcome;
     if (outcome === "failed") {
       void finalizeStatusReaction(outcome);
@@ -791,11 +792,13 @@ export function createWhatsAppReplyPlan(params: {
           ? agentRunOutcome === "failed"
             ? "failed"
             : queuedDeliveryOutcome
-          : agentRunOutcome === "failed" ||
-              readAgentRunTerminalOutcome(dispatchResult) === "failed" ||
-              !didDeliverVisibleReply
+          : agentRunOutcome === "failed" || readAgentRunTerminalOutcome(dispatchResult) === "failed"
             ? "failed"
-            : "completed",
+            : readAgentRunTerminalOutcome(dispatchResult) === "aborted"
+              ? "neutral"
+              : didDeliverVisibleReply
+                ? "completed"
+                : "failed",
       );
       if (!didQueueVisibleReply && !didDeliverVisibleReply) {
         logVerbose("Skipping auto-reply: silent token or no text/media returned from resolver");

@@ -47,7 +47,7 @@ import type {
   HumanMentionMenu,
 } from "./chat-composer-mention-menu-state.ts";
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
-import type { SkillMenu } from "./chat-composer-skill-menu-state.ts";
+import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
@@ -218,7 +218,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   };
   footerContent?: JSX.Element;
   /** False while the pane is retained but hidden; plugin composer actions retire then. */
-  pluginActionsPresented?: boolean;
+  composerPresented?: boolean;
   composerRecovery?:
     | (Parameters<typeof PaneOutboxRecovery>[0] & {
         component: typeof PaneOutboxRecovery;
@@ -227,8 +227,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean;
+  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
+  getSkillCommands?: SkillMenuHost["getSkillCommands"];
   onSlashCommand?: (command: string) => void;
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
@@ -278,6 +279,7 @@ export type ChatComposerState = {
   goalPending: Signal<ChatGoalDraftMode | null>;
   composerComposing: boolean;
   editRevision: number;
+  pendingRecallRevision: number | null;
   mentionMenu: HumanMentionMenu;
   emojiMenu: ComposerEmojiMenu;
   mentionInput?: HumanMentionInput;

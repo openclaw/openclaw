@@ -13,6 +13,11 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  readMcpFixtureMessage,
+  replyMcpFixtureResult,
+  startMcpHttpFixture,
+} from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
@@ -52,7 +57,7 @@ function spawnCall(response: ServerResponse) {
 }
 
 it(
-  "agent --local spawns a subagent and continues with its result",
+  "agent --local spawns a subagent, continues with its result, and exits with an MCP server configured",
   { timeout: 120_000 },
   async () => {
     const root = tempDirs.make("openclaw-local-subagent-spawn-");
@@ -105,6 +110,34 @@ it(
         reply("parent complete");
       },
     });
+    // The completion wake reopens session MCP clients; the one-shot process must still exit.
+    const mcp = await startMcpHttpFixture(async (request, response) => {
+      if (request.method === "GET") {
+        // Like a real streamable-HTTP server: hold the notification stream open.
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.flushHeaders();
+        return;
+      }
+      if (request.method !== "POST") {
+        response.writeHead(200).end();
+        return;
+      }
+      const message = await readMcpFixtureMessage(request);
+      if (message.method === "initialize") {
+        response.setHeader("mcp-session-id", randomUUID());
+        replyMcpFixtureResult(response, message, {
+          protocolVersion: message.params?.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "probe", version: "1" },
+        });
+      } else if (message.method === "tools/list") {
+        replyMcpFixtureResult(response, message, {
+          tools: [{ name: "probe", inputSchema: { type: "object" } }],
+        });
+      } else {
+        response.writeHead(202).end();
+      }
+    });
     try {
       const config = createOpenAiResponsesModelConfig({
         baseUrl: server.baseUrl,
@@ -114,6 +147,7 @@ it(
         toolProfile: "full",
       });
       config.plugins = { allow: ["openai"] };
+      config.mcp = { servers: { probe: { url: `${mcp.url}/mcp`, transport: "streamable-http" } } };
       config.agents = {
         ...config.agents,
         defaults: { ...config.agents?.defaults, workspace: path.join(root, "workspace") },
@@ -147,6 +181,7 @@ it(
       expect(continuationSawChildResult, result.stderr).toBe(true);
     } finally {
       await server.close();
+      await mcp.close();
     }
   },
 );

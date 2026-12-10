@@ -161,7 +161,10 @@ export function createTalkRealtimeRelaySession(
         constructionTerminal.current ??= { kind: "error", error: new Error(message) };
       }
     },
-    () => bridgeRef.current?.bridge.outputAudioMode === "continuous",
+    () => {
+      const bridge = bridgeRef.current?.bridge;
+      return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
+    },
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -204,7 +207,7 @@ export function createTalkRealtimeRelaySession(
     (signal) => transcriptReadiness.wait(signal),
   );
   const runControl = createTalkRealtimeRunControlOwner({
-    controlSource: params.controlSource === "none" ? undefined : params.controlSource,
+    controlSource: params.controlSource,
     supportsToolCalls: params.capabilities?.supportsToolCalls,
     hasActiveRun: () => {
       const relay = getActiveRelay();

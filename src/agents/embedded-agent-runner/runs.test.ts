@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
@@ -56,7 +55,10 @@ import {
   getActiveNativeAttempt,
   getEmbeddedRunAttachment,
 } from "./run-state.js";
-import { createEmbeddedRunPermissionChanges } from "./run/permission-change.js";
+import {
+  createEmbeddedRunPermissionChanges,
+  withAuthorizedPermissionChange,
+} from "./run/permission-change.js";
 import {
   resolveActiveEmbeddedRunSessionIdBySessionFile as resolveRunByFile,
   abortAndDrainEmbeddedAgentRun,
@@ -65,8 +67,6 @@ import {
   type EmbeddedAgentQueueHandle,
   isEmbeddedAgentRunHandleActive,
   markActiveEmbeddedRunAbandoned,
-  markEmbeddedRunRecoveringTimeout,
-  restoreEmbeddedRunTimeoutAbandonment,
   prepareEmbeddedAgentRunCompletionClaim,
   resolveActiveEmbeddedRunOwner,
   resolveActiveEmbeddedRunOwnerByRunId,
@@ -132,6 +132,25 @@ afterEach(() => {
 });
 
 describe("embedded run ownership", () => {
+  it("retains explicit selection provenance through permission restart and clears it on tightening", async () => {
+    const changes = createEmbeddedRunPermissionChanges({});
+    const first = changes.forAttempt();
+    const pending = withAuthorizedPermissionChange(
+      first.owner,
+      "full",
+      () => first.request("full"),
+      "selected-session",
+    );
+    expect(changes.prepareRestart()).toBe(true);
+    const next = changes.forAttempt();
+    expect(next.fullAccessConsentSessionId).toBe("selected-session");
+    expect(next.applied()).toBe(true);
+    await expect(pending).resolves.toBe(true);
+    withAuthorizedPermissionChange(next.owner, "guarded", () => next.recordApplied("guarded"));
+    expect(next.fullAccessConsentSessionId).toBeUndefined();
+    changes.close();
+  });
+
   it.each([
     { sameOwner: true, successor: false },
     { sameOwner: false, successor: false },
@@ -180,6 +199,23 @@ describe("embedded run ownership", () => {
     activate();
     await expect(change.apply("full", vi.fn())).resolves.toBe(false);
     unused(applyPermissionMode);
+  });
+
+  it("saves permissions beside a turn that cannot apply them, queued or running", () => {
+    const target = captureSessionTarget({
+      storeScope: "/tmp/store",
+      sessionKey,
+      incarnation: sessionId,
+    });
+    const queued = createReplyOperation({ sessionId, sessionKey, resetTriggered: false, target });
+    expect(queued.phase).toBe("queued");
+    expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("idle");
+    queued.complete();
+    // A started run without live permission support finishes on its mode; the next turn reads the saved one.
+    const running = setActiveEmbeddedRun(sessionId, createRunHandle());
+    const runningTarget = getSessionControllerEntryForOperation(running).target;
+    assert(runningTarget, "expected a physical permission target");
+    expect(prepareEmbeddedRunPermissionChange(runningTarget).kind).toBe("idle");
   });
 
   it("skips failed compaction probes when aborting", () => {
@@ -317,116 +353,6 @@ describe("embedded run ownership", () => {
     expect(abortEmbeddedAgentRun(undefined, { mode: "compacting", reason: "restart" })).toBe(false);
     expect(operation.result).toMatchObject({ kind: "failed", code: "run_failed" });
     unused(abort);
-  });
-
-  it("fences timeout recovery across module instances", async () => {
-    const runsA = await importFreshModule<typeof import("./runs.js")>(
-      import.meta.url,
-      "./runs.js?scope=recovery-a",
-    );
-    const runsB = await importFreshModule<typeof import("./runs.js")>(
-      import.meta.url,
-      "./runs.js?scope=recovery-b",
-    );
-    const first = createRunHandle({ runId: "first" }),
-      replacement = createRunHandle({ runId: "second" });
-    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
-    const timeout = { sessionId, sessionKey, reason: "timeout" } as const;
-    try {
-      runsA.attachActiveEmbeddedRun(sessionId, first, sessionKey, undefined, undefined, operation);
-      expect(runsA.markActiveEmbeddedRunAbandoned({ ...timeout, handle: first })).toBe(true);
-      expect(runsA.markEmbeddedRunRecoveringTimeout({ sessionId, runId: "other" })).toBeUndefined();
-      const stale = runsA.markEmbeddedRunRecoveringTimeout({ sessionId, runId: "first" });
-      expect(stale).toBeDefined();
-      runsB.attachActiveEmbeddedRun(
-        sessionId,
-        replacement,
-        sessionKey,
-        undefined,
-        undefined,
-        operation,
-      );
-      expect(runsA.markActiveEmbeddedRunAbandoned({ ...timeout, handle: first })).toBe(false);
-      expect(runsB.markActiveEmbeddedRunAbandoned({ ...timeout, handle: replacement })).toBe(true);
-      const current = runsB.markEmbeddedRunRecoveringTimeout({ sessionId, runId: "second" });
-      expect(current).toBeDefined();
-      expect(runsA.restoreEmbeddedRunTimeoutAbandonment(stale!)).toBe(false);
-      expect(runsB.resolveEmbeddedRunAbandonment({ sessionId })).toBe("recovering_timeout");
-      expect(runsB.restoreEmbeddedRunTimeoutAbandonment(current!)).toBe(true);
-      expect(runsB.resolveEmbeddedRunAbandonment({ sessionId })).toBe("timeout");
-    } finally {
-      runsB.detachActiveEmbeddedRun(sessionId, replacement, sessionKey);
-      operation.complete();
-    }
-  });
-
-  it("keeps timeout recovery and successor cleanup with their physical owner", async () => {
-    const makeOwner = (store: string, id = sessionId) => {
-      const target = captureSessionTarget({ storeScope: store, sessionKey, incarnation: id });
-      const operation = createReplyOperation({
-        sessionId: id,
-        sessionKey,
-        target,
-        resetTriggered: false,
-      });
-      const handle = createRunHandle({ runId: `${store}:${id}` });
-      const file = `${store}/session.jsonl`;
-      setDetachedEmbeddedRun(id, handle, sessionKey, file, undefined, operation);
-      return { target, operation, handle, file };
-    };
-    const a = makeOwner("/tmp/timeout-owner-a");
-    const b = makeOwner("/tmp/timeout-owner-b");
-    const abandon = (owner: typeof a) =>
-      markActiveEmbeddedRunAbandoned({
-        sessionId: owner.operation.sessionId,
-        sessionKey,
-        sessionFile: owner.file,
-        handle: owner.handle,
-        reason: "timeout",
-      });
-    const observation = (owner: typeof a) =>
-      resolveEmbeddedRunAbandonment({
-        sessionId: owner.operation.sessionId,
-        sessionKey,
-        target: owner.target,
-      });
-    expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(false);
-    expect(abandon(a)).toBe(true);
-    expect(observation(a)).toBe("timeout");
-    expect(observation(b)).toBeUndefined();
-    expect(abandon(b)).toBe(true);
-    expect(resolveEmbeddedRunAbandonment({ sessionId })).toBeUndefined();
-    expect(
-      markEmbeddedRunRecoveringTimeout({
-        sessionId: "different-incarnation",
-        runId: a.handle.runId,
-        operation: a.operation,
-      }),
-    ).toBeUndefined();
-    expect(observation(a)).toBe("timeout");
-    const marker = markEmbeddedRunRecoveringTimeout({
-      sessionId,
-      runId: a.handle.runId,
-      operation: a.operation,
-    });
-    expect(marker).toBeDefined();
-    expect(observation(a)).toBe("recovering_timeout");
-    expect(observation(b)).toBe("timeout");
-    expect(markEmbeddedRunRecoveringTimeout({ sessionId })).toBeUndefined();
-    const retiredEntry = getSessionControllerEntryForOperation(a.operation);
-    clearActiveEmbeddedRun(sessionId, a.handle, sessionKey, a.file);
-    a.operation.complete();
-    await a.operation.ownerSettlement;
-    const successor = makeOwner("/tmp/timeout-owner-a", "successor");
-    expect(getSessionControllerEntryForOperation(successor.operation)).not.toBe(retiredEntry);
-    expect(observation(successor)).toBeUndefined();
-    expect(observation(b)).toBe("timeout");
-    expect(restoreEmbeddedRunTimeoutAbandonment(marker!)).toBe(false);
-    expect(abandon(a)).toBe(false);
-    const bMarker = markEmbeddedRunRecoveringTimeout({ sessionId, runId: b.handle.runId });
-    expect(bMarker).toBeDefined();
-    expect(restoreEmbeddedRunTimeoutAbandonment(bMarker!)).toBe(true);
-    expect(observation(b)).toBe("timeout");
   });
 
   it("tracks timeout abandonment by session id and key until a new run starts", () => {

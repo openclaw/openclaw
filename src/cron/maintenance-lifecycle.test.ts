@@ -3,11 +3,13 @@ import { setImmediate as flushImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import {
   assertAgentDatabaseAdmitted,
   createAgentDatabaseInspectionRefusal,
@@ -16,6 +18,7 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { emitOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -118,6 +121,7 @@ afterEach(async () => {
 it.each([false, true])(
   "does not load disabled keep-warm at startup or on transcript wakes, pressure=%s",
   async (lowMemory) => {
+    const clearPrepared = vi.spyOn(promptCacheKeepWarmState.held, "clear");
     setRuntimeConfigSnapshot({ agents: { defaults: { promptCacheKeepWarm: false } } });
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(lowMemory);
     start();
@@ -135,6 +139,7 @@ it.each([false, true])(
     expect(mocks.keepWarmLoaded).not.toHaveBeenCalled();
     expect(mocks.keepWarm).not.toHaveBeenCalled();
     expect(promptCacheKeepWarmState.candidates.size).toBe(0);
+    expect(clearPrepared).toHaveBeenCalled();
     expect(scheduler.nextWakeAtMs).toBe(lowMemory ? 245_000 : null);
 
     // Re-enable through the real config publisher, without another transcript change.
@@ -567,3 +572,44 @@ it("runs overdue history retention after sleep and leaves unrelated writes parke
   await clock.advanceTo(360_000);
   expect(mocks.history).toHaveBeenCalledTimes(2);
 });
+
+it("debounces agent database registry churn instead of waking retention immediately", async () => {
+  mocks.registry.mockResolvedValue({ nextSweepAtMs: null });
+  start();
+  await clock.advanceBy(5_000);
+  expect(mocks.registry).toHaveBeenCalledOnce();
+
+  emitOpenClawAgentDatabaseRegistryChange("detaching");
+  await clock.advanceBy(0);
+  expect(mocks.registry).toHaveBeenCalledOnce();
+  expect(scheduler.nextWakeAtMs).toBe(65_000);
+
+  await clock.advanceTo(65_000);
+  expect(mocks.registry).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["revoked target discovery", () => new SessionTargetDiscoveryRevokedError()],
+  [
+    "closing database admission",
+    () => new AgentDatabaseExecutionAdmissionClosedError("Agent database resources are closing"),
+  ],
+] as const)(
+  "defers retention cleanly on %s without failing cron maintenance",
+  async (_label, makeError) => {
+    mocks.registry
+      .mockRejectedValueOnce(makeError())
+      .mockResolvedValueOnce({ nextSweepAtMs: null, pruned: 0, skippedStores: 0 });
+    start();
+    await clock.advanceBy(5_000);
+
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      "Session registry maintenance deferred",
+      expect.objectContaining({ reason: "agent-database-closing", retryAtMs: 65_000 }),
+    );
+    expect(scheduler.nextWakeAtMs).toBe(65_000);
+
+    await clock.advanceTo(65_000);
+    expect(mocks.registry).toHaveBeenCalledTimes(2);
+  },
+);

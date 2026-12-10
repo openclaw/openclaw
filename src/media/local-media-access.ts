@@ -3,7 +3,7 @@ import type { FileReadResult } from "node:fs/promises";
 import path from "node:path";
 import { assertNoWindowsNetworkPath, readFileHandleBounded } from "@openclaw/fs-safe/advanced";
 import { resolveInboundPathRoot } from "@openclaw/media-core/inbound-path-policy";
-import { FsSafeError, openLocalFileSafely } from "../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, root as openRoot } from "../infra/fs-safe.js";
 import {
   canonicalizeContainmentRoot,
   canonicalizeForContainment,
@@ -50,6 +50,8 @@ export { getDefaultMediaLocalRoots as getDefaultLocalRootsCore };
 type LocalMediaBoundaryOptions = {
   inboundRoots?: readonly string[];
   resolveRoots?: () => Promise<readonly string[]>;
+  /** Additional source namespace fence; never grants access outside the policy roots. */
+  sourceRoot?: string;
 };
 
 // Roots, inbound anchors, and requested media paths share one canonical spelling owner
@@ -258,7 +260,13 @@ export async function openLocalMediaFile(
     options.excludedRoots?.length ? resolveLocalMediaRoots(options.excludedRoots) : [],
   ] as const);
   readScope?.assertCurrent();
-  const opened = await openLocalFileSafely({ filePath: mediaPath }).catch((error: unknown) => {
+  const opened = await (
+    options.sourceRoot
+      ? openRoot(options.sourceRoot, {
+          symlinks: "follow-parents-within-root",
+        }).then((root) => root.open(path.relative(root.rootDir, path.resolve(mediaPath))))
+      : openLocalFileSafely({ filePath: mediaPath })
+  ).catch((error: unknown) => {
     if (boundary.danglingLink && error instanceof FsSafeError && error.code === "not-found") {
       throw brokenLinkError(mediaPath, boundary.danglingLink, error);
     }

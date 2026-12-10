@@ -14,6 +14,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
+import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -64,6 +65,9 @@ export async function executeNodeHostCommand(
 ): Promise<AgentToolResult<ExecToolDetails>> {
   const target = await resolveNodeExecutionTarget(params);
   params.signal?.throwIfAborted();
+  await rejectUnsafeExecControlShellCommand(params.command, {
+    platform: target.platform,
+  });
   const { hostSecurity, hostAsk, askFallback } = params.bypassHostApprovalFloors
     ? { hostSecurity: params.security, hostAsk: params.ask, askFallback: "deny" as const }
     : await execHostShared.resolveExecHostApprovalContext({
@@ -114,7 +118,7 @@ export async function executeNodeHostCommand(
     nodeSecurity === undefined ? hostSecurity : minSecurity(hostSecurity, nodeSecurity);
   const effectiveAsk = nodeAsk === undefined ? hostAsk : maxAsk(hostAsk, nodeAsk);
   if (effectiveSecurity === "deny") {
-    throw new Error("exec denied: host=node security=deny");
+    throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }
   const requiresAsk =
     requiresExecApproval({
@@ -129,7 +133,7 @@ export async function executeNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && allowlistSatisfied))
   ) {
-    throw new Error("exec denied: host=node allowlist miss (ask=off)");
+    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }
   if (requiresAsk && params.nonInteractiveApproval) {
     const text = `Exec denied (approval_required): ${params.command}`;
@@ -377,7 +381,7 @@ export async function executeNodeHostCommand(
         const inlineDecision = approvalRoute.state;
         const currentFallback = inlineDecision.timeoutContext;
         if (inlineDecision.deniedReason || !inlineDecision.approvedByAsk) {
-          throw new Error(
+          throw execHostShared.execDeniedError(
             execHostShared.buildHeadlessExecApprovalDeniedMessage({
               trigger: params.trigger,
               host: "node",
@@ -411,7 +415,9 @@ export async function executeNodeHostCommand(
         }
         if (outcome.state.deniedReason || !outcome.state.approvedByAsk) {
           const reason = outcome.state.deniedReason ?? "approval-required";
-          throw new Error(`exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`);
+          throw execHostShared.execDeniedError(
+            `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+          );
         }
         inlineApprovedByAsk = true;
         inlineApprovalId = approvalId;
@@ -555,7 +561,10 @@ export async function executeNodeHostCommand(
               : `Exec finished (node=${target.nodeId} id=${approvalId}, ${exitLabel})`;
             await execHostShared.sendExecApprovalFollowupResult(
               followupTarget,
-              withNodePathPrependWarning(summary, warnNodePath),
+              withNodePathPrependWarning(
+                [summary, invocation.ptyWarning].filter(Boolean).join("\n\n"),
+                warnNodePath,
+              ),
             );
           } catch {
             if (params.signal?.aborted || nodeInvocationCompleted) {

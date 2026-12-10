@@ -164,8 +164,11 @@ for (const gate of ["approval", "restart"] as const) {
         const child = await withinTest(accepted.promise, signal);
         await withinTest(childStarted.promise, signal);
         await wait(rootRunId);
+        // A resumed child takes over its record under the resumed run's id.
         const childRun = () =>
-          listSubagentRunsForRequester(parent.key).find((run) => run.runId === child.runId);
+          listSubagentRunsForRequester(parent.key).find(
+            (run) => run.childSessionKey === child.childSessionKey,
+          );
         const childScope = { agentId: "main", sessionKey: child.childSessionKey };
         const entry = await readSessionEntryReadOnlyInWorker(childScope);
         expect(entry).toMatchObject({
@@ -240,8 +243,22 @@ for (const gate of ["approval", "restart"] as const) {
           recovered = createDeferred();
           await fixture.restart();
           await withinTest(recovered.promise, signal);
-          await vi.waitFor(() => expect(childRun()?.execution.status).toBe("terminal"), {
-            timeout: 10_000,
+          // The resumed child keeps the participant's authority, so its exec still asks the owner.
+          let pending: { id: string; request: { command?: string } }[] = [];
+          await vi.waitFor(
+            async () => {
+              pending = await rpc("sender", "exec.approval.list", {});
+              expect(pending).toHaveLength(1);
+            },
+            { timeout: 30_000 },
+          );
+          expect(pending[0]?.request.command).toBe(`printf ${proof}`);
+          await rpc("sender", "exec.approval.resolve", {
+            id: pending[0]!.id,
+            decision: "allow-once",
+          });
+          await vi.waitFor(() => expect(childRun()?.delivery?.status).toBe("delivered"), {
+            timeout: 30_000,
           });
           const restored = childRun()!;
           const receipt = await withinTest(resumed.promise, signal);
@@ -254,15 +271,18 @@ for (const gate of ["approval", "restart"] as const) {
             after: providerRequests.length,
             calls,
           });
+          // The running child resumes under the original participant and finishes its task once.
           expect(restored.requiresCompletionAuthority).toBe(true);
+          expect(restored.runId).not.toBe(child.runId);
           expect(restored.execution).toMatchObject({
             status: "terminal",
-            outcome: { status: "error" },
+            outcome: { status: "ok" },
           });
+          expect(outputs).toEqual([expect.stringMatching(new RegExp(`(?:^|\\n)${proof}$`))]);
           expect(
             (await readSessionEntryReadOnlyInWorker(childScope))?.resumeAfterRestart,
           ).toBeUndefined();
-          expect(calls.filter((call) => call.role === "child" && call.restarted)).toEqual([]);
+          expect(calls.filter((call) => call.role === "child" && call.restarted)).toHaveLength(2);
           expect(outcome).toMatchObject({ status: "completed", executionStarted: true });
           expect(calls.some((call) => call.role === "root" && call.restarted)).toBe(true);
         }

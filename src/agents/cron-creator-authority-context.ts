@@ -46,6 +46,7 @@ export function createCronCreatorAuthorityCapability(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -56,6 +57,7 @@ export function createCronCreatorAuthorityCapability(
         isCurrent,
         channelRequester,
         callerScopedCreation,
+        personal,
       )
     : undefined;
 }
@@ -67,12 +69,31 @@ const activeCronCreatorAuthorityResolver = new AsyncContext<CronCreatorAuthority
   Symbol("cronCreatorAuthorityResolver"),
 );
 
+function getCronManagementScope(runId: string | undefined) {
+  const scope = activeCronCreatorAuthority.getStore();
+  return scope && (scope.managementEntitlement || scope.personalProfileId) && scope.runId === runId
+    ? scope
+    : undefined;
+}
+
+/** A task tool may use the personal grant already issued to this run, not the session label. */
+export function readPersonalCronGrant(runId: string | undefined) {
+  const scope = getCronManagementScope(runId);
+  return scope?.active && !scope.signal.aborted && scope.personalProfileId
+    ? {
+        profileId: scope.personalProfileId,
+        editsOnly: scope.personalEditsOnly,
+        callerScopedCreation: scope.callerScopedCreation,
+      }
+    : undefined;
+}
+
 /** Retain only the live Cron scope; late CLI admission still supplies caller authority. */
 export function bindCronManagementToolConstruction(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  if (!scope?.managementEntitlement || scope.runId !== runId?.trim()) {
+  const scope = getCronManagementScope(runId?.trim());
+  if (!scope) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -87,14 +108,9 @@ export function bindCronManagementToolConstruction(
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
-  if (
-    !scope?.managementEntitlement ||
-    scope.runId !== runId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== runId
-  ) {
+  if (!scope || !authority || authority.operationalRunInstance.runId !== runId) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -120,18 +136,19 @@ export function captureActiveCronManagementAuthority(params: {
   | {
       sessionId: string;
       lifecycleGeneration: string;
-      managementEntitlement: CronManagementEntitlement;
+      managementEntitlement?: CronManagementEntitlement;
+      personalProfileId?: string;
       isActive: () => boolean;
     }
   | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(params.runId);
   const caller = getGatewayToolCallerIdentity();
   const authority = caller?.approvalAuthority;
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
   if (
-    !scope?.managementEntitlement ||
-    scope.runId !== params.runId ||
+    !scope ||
+    scope.personalEditsOnly ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
@@ -162,6 +179,7 @@ export function captureActiveCronManagementAuthority(params: {
         sessionId,
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
+        personalProfileId: scope.personalProfileId,
         isActive,
       }
     : undefined;
@@ -187,11 +205,16 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
     return undefined;
   }
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
+  const allowsMethod = (method: string) =>
+    !managementOnly ||
+    CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method) ||
+    (Boolean(scope.personalProfileId) && (method === "cron.plan" || method === "cron.add"));
   return {
     managementOnly,
+    allowsMethod,
     mint: (method: string, signal?: AbortSignal) => {
       if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
-        if (managementOnly) {
+        if (!allowsMethod(method)) {
           throw new Error(
             "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
           );
@@ -337,7 +360,10 @@ export function bindActiveCronCreatorAuthorityResolver(
     resolver?.runId !== normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
-    (authority.managementEntitlement && authority.callerOrigin.kind === "unknown")
+    authority.personalEditsOnly ||
+    ((authority.managementEntitlement ||
+      (authority.personalProfileId && !authority.callerScopedCreation)) &&
+      authority.callerOrigin.kind === "unknown")
   ) {
     return undefined;
   }

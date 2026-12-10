@@ -26,8 +26,7 @@ import {
   getRpcSourceIdentity,
   isRpcSourceRegistered,
 } from "../../../sessions/session-controller.rpc-sources.js";
-import { readOpenClawAgentDatabaseIdentity } from "../../../state/openclaw-agent-db-identity.js";
-import { withOpenClawAgentDatabaseRuntime } from "../../../state/openclaw-agent-db.js";
+import { prepareOpenClawAgentDatabaseIdentity } from "../../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../../../state/openclaw-agent-write-admission.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -69,6 +68,7 @@ import { formatForLog } from "../../ws-log.js";
 import { prepareTalkAgentConsultTranscript } from "../agent-consult-transcript.js";
 import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
 import {
+  assertTalkClientVoiceConsultSupported,
   closeTalkClientGatewayControlSession,
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
@@ -192,19 +192,8 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           if (preparedRequester.opaqueCommitGuard) {
             requester.assertCurrent();
           }
-          const physicalSource = await withOpenClawAgentDatabaseRuntime(
+          const identity = await prepareOpenClawAgentDatabaseIdentity(
             voiceOptions,
-            (database) => {
-              const identity = readOpenClawAgentDatabaseIdentity(database);
-              if (typeof identity.identity !== "string") {
-                throw new Error("Voice metadata requires its admitted persistent database");
-              }
-              return createClientVoiceSessionSource(voiceOptions, {
-                key: `file:${identity.identity}`,
-                canonicalPath: identity.canonicalPath,
-                birthtime: identity.birthtime,
-              });
-            },
             assertPreparationCurrent,
             request.signal,
             (change) =>
@@ -213,6 +202,14 @@ export const talkClientHandlers: GatewayRequestHandlers = {
                 change,
               ),
           );
+          if (!identity) {
+            throw new Error("Voice metadata requires its admitted persistent database");
+          }
+          const physicalSource = createClientVoiceSessionSource(voiceOptions, {
+            key: `file:${identity.physicalIdentity}`,
+            canonicalPath: identity.nativeLocation,
+            birthtime: identity.birthtime,
+          });
           if (preparedRequester.opaqueCommitGuard) {
             requester.assertCurrent();
           }
@@ -297,7 +294,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             { agentId, sessionKey: params.sessionKey, voiceSessionId },
             physicalSource,
           );
-          if (origin === "relay" && (!relaySessionId || !connId)) {
+          if (origin === "client") {
+            assertTalkClientVoiceConsultSupported(voiceSessionId);
+          } else if (!relaySessionId || !connId) {
             throw new Error(
               "relay-owned voice sessions require relaySessionId and connection ownership",
             );

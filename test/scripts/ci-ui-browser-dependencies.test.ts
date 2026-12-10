@@ -51,6 +51,7 @@ it("installs WebKit once when its suites fit together and splits a WebKit-only s
     `import { UiE2eSequencer } from ${source("test/vitest/vitest.ui-e2e.sequencer.ts")};
 import { loadPatternListFromEnv } from ${source("test/vitest/vitest.pattern-file.ts")};
 export default { test: {
+  fsModuleCache: false,
   include: loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE") ?? ["ui/src/**/*.e2e.test.ts"],
   maxWorkers: 2, sequence: { sequencer: UiE2eSequencer },
 } };\n`,

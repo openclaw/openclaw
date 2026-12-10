@@ -1,7 +1,7 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import { readSessionSqliteMigrationWarnings } from "../../commands/doctor-session-sqlite-warnings.js";
+import { readSessionSqliteMigrationStatus } from "../../commands/doctor-session-sqlite-warnings.js";
 import { collectNodeRuntimeFindings } from "../../commands/node-runtime-diagnostics.js";
 import {
   formatUpdateAvailableHint,
@@ -29,6 +29,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
+  channelToNpmTag,
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
 } from "../../infra/update-channels.js";
@@ -51,6 +52,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
+import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -169,8 +171,8 @@ async function inspectUpdateStatus(
           ),
           inspect(
             "migration warnings",
-            () => readSessionSqliteMigrationWarnings(),
-            [],
+            () => readSessionSqliteMigrationStatus(),
+            undefined,
             (message) => {
               migrationWarningErrors[1] = message;
             },
@@ -195,7 +197,7 @@ async function inspectUpdateStatus(
             ),
             Promise.resolve(undefined),
           ]),
-          warnings: Promise.resolve([[], []] as const),
+          warnings: Promise.resolve([[], undefined] as const),
         };
       }),
     undefined,
@@ -366,9 +368,9 @@ async function inspectUpdateStatus(
       };
     }
   }
-  const [pendingMigrations, sessionWarnings] = databaseInspection
+  const [pendingMigrations, sessionMigration] = databaseInspection
     ? await databaseInspection.warnings
-    : [[], []];
+    : [[], undefined];
   const migrationWarnings = [
     ...pendingMigrations.map((pending) =>
       formatDeferredPluginMigration(
@@ -376,8 +378,9 @@ async function inspectUpdateStatus(
         updateInProgress ? { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } : process.env,
       ),
     ),
-    ...sessionWarnings,
+    ...(sessionMigration?.warnings ?? []),
   ].map(safeMessage);
+  const historicalMigrationNotices = (sessionMigration?.historicalNotices ?? []).map(safeMessage);
   const migrationWarningsError = migrationWarningErrors.filter(Boolean).join("\n");
   const { releaseStatus, packageActivation, packageActivationError, packageReleases, releaseRows } =
     await inspectUpdateReleaseStatus({
@@ -409,6 +412,7 @@ async function inspectUpdateStatus(
       ...(serviceDefinition ? { serviceDefinition } : {}),
       ...(lastGatewayInstallationReplacement ? { lastGatewayInstallationReplacement } : {}),
       ...(migrationWarnings.length > 0 ? { migrationWarnings } : {}),
+      ...(historicalMigrationNotices.length > 0 ? { historicalMigrationNotices } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
       ...(packageActivation ? { packageActivation } : {}),
@@ -420,6 +424,13 @@ async function inspectUpdateStatus(
     });
     return;
   }
+
+  const packageRoot = update.root ?? root;
+  const packageNotWritable =
+    packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
+  const automaticUpdateHint = packageNotWritable
+    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+    : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
@@ -551,10 +562,17 @@ async function inspectUpdateStatus(
   for (const warning of migrationWarnings) {
     printWarning(`Warning: ${warning}`);
   }
+  for (const notice of historicalMigrationNotices) {
+    defaultRuntime.log(theme.muted(`Past session import: ${notice}`));
+  }
   if (migrationWarningsError) {
     printWarning(`Pending migration status unavailable: ${migrationWarningsError}`);
   }
-  if (migrationWarnings.length > 0 || migrationWarningsError) {
+  if (
+    migrationWarnings.length > 0 ||
+    historicalMigrationNotices.length > 0 ||
+    migrationWarningsError
+  ) {
     defaultRuntime.log("");
   }
   for (const error of inspectionErrors) {
@@ -646,9 +664,10 @@ async function inspectUpdateStatus(
   }
 
   const updateHint =
-    activeRun || progressUnavailable || releaseStatus?.notice
+    automaticUpdateHint ??
+    (activeRun || progressUnavailable || releaseStatus?.notice
       ? null
-      : formatUpdateAvailableHint(update);
+      : formatUpdateAvailableHint(update));
   if (updateHint) {
     printWarning(updateHint);
   }

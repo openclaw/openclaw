@@ -10,6 +10,7 @@ import type {
   PluginDoctorStateMigration,
   PluginDoctorStateMigrationEntry,
 } from "../plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -23,10 +24,18 @@ import { doctorDatabasePort } from "./doctor-database-port.js";
 
 const controls = vi.hoisted(() => ({ entries: [] as PluginDoctorStateMigrationEntry[] }));
 
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorStateMigrationEntries: () => controls.entries,
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? controls.entries
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 afterEach(() => {
   controls.entries = [];

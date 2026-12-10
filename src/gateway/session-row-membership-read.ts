@@ -21,10 +21,12 @@ import {
 } from "../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionMembershipProjection } from "./session-membership-projection.js";
 import { withReadySessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { readSessionRowEntry as readStoredSessionRowEntry } from "./session-row-projection-materialize.js";
 import * as records from "./session-row-projection-record.js";
+import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 
 /** Inodes can be reused after deletion; aliases share only the same file generation. */
 function findStoreGeneration(
@@ -92,21 +94,23 @@ export function createSessionRowFactsReadiness(
       return change;
     },
     needsPreparation: () => categories.size > 0,
+    /** Prepare the categories pending at this call; later ones wait for the next caller. */
     async prepare(this: void) {
-      const queries: records.Lookup[] = [];
-      for (const id of categories) {
-        const row = rows.get(id)!;
-        queries.push({ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath });
-        if (queries.length === MAX_SESSION_ROW_FACTS_KEYS) {
-          break;
+      const pending = [...categories];
+      for (let start = 0; start < pending.length; start += MAX_SESSION_ROW_FACTS_KEYS) {
+        const queries = pending.slice(start, start + MAX_SESSION_ROW_FACTS_KEYS).flatMap((id) => {
+          const row = categories.has(id) ? rows.get(id) : undefined;
+          return row
+            ? [{ agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath }]
+            : [];
+        });
+        if (queries.length > 0) {
+          await withReadySessionRows(
+            owner(),
+            () => queries,
+            () => undefined,
+          );
         }
-      }
-      if (queries.length > 0) {
-        await withReadySessionRows(
-          owner(),
-          () => queries,
-          () => undefined,
-        );
       }
     },
     clear() {
@@ -130,25 +134,23 @@ export function createSessionRowMembershipReadAccess(params: {
   prepareRowFacts: () => Promise<void>;
 }) {
   const { membership } = params;
-  const needsMembershipFactsPreparation = () =>
-    params.isActive() && (params.topologyDirty() || membership.needsPreparation);
+  const hasMembership = (storePath: string, key: string, identity: string) =>
+    readSessionMemberProfile(identity, membership.membership(storePath, key)).present;
   const needsMembershipPreparation = () =>
-    needsMembershipFactsPreparation() || (params.isActive() && params.needsRowFactsPreparation());
+    params.isActive() &&
+    (params.topologyDirty() || membership.needsPreparation || params.needsRowFactsPreparation());
+  /** Await the current topology and membership reads once; later changes reach the next read. */
   async function prepareMembershipFacts() {
-    do {
-      if (params.isActive() && params.topologyDirty()) {
-        await params.runInOwner(params.topology);
-      }
-      if (!params.isActive()) {
-        return;
-      }
-      if (params.topologyDirty()) {
-        continue;
-      }
+    if (params.isActive() && params.topologyDirty()) {
+      await params.runInOwner(params.topology);
+    }
+    if (params.isActive() && !params.topologyDirty()) {
       await params.runInOwner(() => membership.prepare());
-    } while (needsMembershipFactsPreparation());
+    }
   }
-  const sharingTarget = (query: records.Lookup) => {
+  const sharingTarget = (
+    query: records.Lookup,
+  ): (SessionSharingTarget & { generation: records.Row["generation"] }) | null => {
     if (!params.isActive() || params.topologyDirty() || isIncognitoSessionKey(query.key)) {
       return null;
     }
@@ -163,6 +165,7 @@ export function createSessionRowMembershipReadAccess(params: {
           storeKey: row.key,
           storeKeys: [row.key],
           storePath: row.storeTarget.storePath,
+          hasMembership,
         }
       : null;
   };
@@ -201,17 +204,15 @@ export function createSessionRowMembershipReadAccess(params: {
     },
     prepareMembershipFacts,
     async prepareMembership() {
-      do {
-        await prepareMembershipFacts();
-        if (!params.isActive()) {
-          return;
-        }
+      await prepareMembershipFacts();
+      if (params.isActive()) {
         await params.runInOwner(params.prepareRowFacts);
-      } while (needsMembershipPreparation());
+      }
     },
     needsMembershipPreparation,
     sessionGroupTargets() {
-      if (!params.isActive() || params.topologyDirty() || membership.needsPreparation) {
+      // Serve published membership; invalidations during this request reach the next one.
+      if (!params.isActive() || params.topologyDirty()) {
         throw new Error("Session group membership changed; prepare current facts before reading");
       }
       return membership.groupTargets();
@@ -237,9 +238,11 @@ export function createSessionRowMembershipReadAccess(params: {
       }
       return { status: "ready" as const, target };
     },
-    memberAccess: membership.access,
-    hasMembership: (storePath: string, key: string, identity: string) =>
-      membership.membership(storePath, key)?.includes(identity) ?? false,
+    memberAccess: (storePath: string, key: string, identity: string) =>
+      readSessionMemberProfile(identity, membership.membership(storePath, key), (id) =>
+        membership.access(storePath, key, id),
+      ).access,
+    hasMembership,
     needsExactMembershipPreparation(
       this: void,
       queries: (config: OpenClawConfig) => readonly records.Lookup[],

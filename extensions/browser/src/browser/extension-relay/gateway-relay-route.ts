@@ -2,9 +2,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
+import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
   WebSocketServer,
@@ -23,6 +23,7 @@ import {
   getBrowserRelayAuthV2Authority,
   invalidateBrowserRelayAuthV2Authority,
   parseExtensionRelayResource,
+  type BrowserRelayAuthV2Authority,
 } from "./auth-v2.js";
 import { handlePreAuthWebSocketUpgrade } from "./preauth-websocket-guard.js";
 import { readExtensionRelayToken } from "./relay-auth.js";
@@ -98,6 +99,7 @@ async function resolveGatewayRelay(resource: string) {
 async function prepareGatewayIngress(
   access: Awaited<ReturnType<typeof resolveGatewayRelay>>,
   ws: WebSocket,
+  authority: BrowserRelayAuthV2Authority,
   assertAuthenticated: () => void,
 ): Promise<() => void> {
   assertAuthenticated();
@@ -106,7 +108,7 @@ async function prepareGatewayIngress(
   const attach =
     relay.ownership === "borrowed"
       ? await relay.client.prepareIngress(ws)
-      : () => attachExtensionWebSocket(relay.bridge, ws);
+      : () => attachExtensionWebSocket(relay.bridge, ws, authority);
   return () => {
     assertAuthenticated();
     access.assertCurrent();
@@ -133,12 +135,9 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  // Gateway resolves trusted-proxy attribution before plugin dispatch. The raw
-  // peer is only a fallback for direct harnesses outside that request scope.
-  const source =
-    getPluginRuntimeGatewayRequestScope()?.client?.clientIp ??
-    req.socket?.remoteAddress ??
-    "unknown";
+  // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
+  // outside the Gateway fall back to the raw peer.
+  const source = resolveRequestClientIp(req) ?? "unknown";
   const token = readExtensionRelayToken();
   if (!token) {
     invalidateBrowserRelayAuthV2Authority();
@@ -177,6 +176,7 @@ export async function handleGatewayExtensionUpgrade(
               return await prepareGatewayIngress(
                 await resolveGatewayRelay(resource),
                 ws,
+                authority,
                 assertAuthenticated,
               );
             },
@@ -226,7 +226,7 @@ export async function handleGatewayExtensionUpgrade(
     if (!trackAuthenticatedRelaySocket(authority, ws)) {
       return;
     }
-    void prepareGatewayIngress(resolved, ws, assertAuthenticated)
+    void prepareGatewayIngress(resolved, ws, authority, assertAuthenticated)
       .then((attach) => {
         if (ws.readyState === 1) {
           attach();

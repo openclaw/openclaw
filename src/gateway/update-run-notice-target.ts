@@ -176,7 +176,6 @@ export async function resolveUpdateRunNoticeTarget(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
-  capturedDestinationOnly?: boolean;
   threadId?: string;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
@@ -208,10 +207,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
       "direct";
     context = mergeDeliveryContext(context, deliveryContextFromSession(entry));
   }
-  const origin =
-    params.capturedDestinationOnly && hasDeliveryTargetFields(params.explicitDeliveryContext)
-      ? params.explicitDeliveryContext
-      : mergeDeliveryContext(params.explicitDeliveryContext, context);
+  const origin = mergeDeliveryContext(params.explicitDeliveryContext, context);
   if (
     isInternalMessageChannel(origin?.channel) ||
     (!origin?.channel && session?.entry?.delivery?.kind !== "external")
@@ -220,19 +216,9 @@ export async function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
-  // Completed acknowledgement receipts no longer contain routing. A session's
-  // present destination cannot prove where that older acknowledgement went.
-  if (params.capturedDestinationOnly && !hasDeliveryTargetFields(params.explicitDeliveryContext)) {
-    return { kind: "none", reason: "the acknowledged update destination was not recorded" };
-  }
-  if (params.capturedDestinationOnly && !params.explicitDeliveryContext?.accountId) {
-    return { kind: "none", reason: "the acknowledged channel account was not recorded" };
-  }
   // Keep the portable thread before a plugin maps it to transport-specific fields.
   const capturedThread = stringifyRouteThreadId(
-    params.capturedDestinationOnly
-      ? origin?.threadId
-      : (params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId),
+    params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId,
   );
   const deliveryContext = { ...origin, threadId: capturedThread };
   const route = await resolveGatewayLifecycleNoticeRoute({
@@ -245,14 +231,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
     route
       ? {
           kind: "route",
-          route: {
-            ...route,
-            chatType: params.capturedDestinationOnly
-              ? (getChannelPlugin(route.channel)?.messaging?.inferTargetChatType?.({
-                  to: route.to,
-                }) ?? "direct")
-              : chatType,
-          },
+          route: { ...route, chatType },
           deliveryContext: { ...deliveryContext, channel: route.channel, to: route.to },
         }
       : { kind: "none", reason: "no delivery target" },

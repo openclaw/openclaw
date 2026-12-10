@@ -86,7 +86,6 @@ type ApprovePairingGatewayContext = {
   scopes?: OperatorScope[];
 };
 
-const FALLBACK_NOTICE = "Direct scope access failed; using local fallback.";
 const OPERATOR_ROLE = "operator";
 const OPERATOR_SCOPE_PREFIX = "operator.";
 
@@ -132,7 +131,7 @@ async function listPairingWithFallback(
     };
     assertLocalFallbackMatchesGatewayRequest(fallback.details, list);
     if (opts.json !== true) {
-      defaultRuntime.log(theme.warn(FALLBACK_NOTICE));
+      defaultRuntime.log(theme.warn(fallback.notice));
     }
     return list;
   }
@@ -243,7 +242,7 @@ async function approvePairingWithFallback(
               ),
             );
           }
-          defaultRuntime.log(theme.warn(FALLBACK_NOTICE));
+          defaultRuntime.log(theme.warn(fallback.notice));
         }
         return {
           requestId: approvedRequestId,

@@ -14,6 +14,10 @@ import {
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME } from "../../talk/agent-run-control-shared.js";
+import {
+  resolveRealtimeVoiceProviderBrain,
+  type InternalRealtimeVoiceProviderCapabilities,
+} from "../../talk/provider-internal.js";
 import { listRealtimeVoiceProviders } from "../../talk/provider-registry.js";
 import {
   getVoiceProviderConfig,
@@ -378,6 +382,21 @@ function pickRealtimeVoiceLaunchOptions(
   return options;
 }
 
+/** Select control from the effective model, never from the client's requested brain. */
+export function resolveTalkRealtimeControl(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  surface: "browser-session" | "gateway-relay",
+) {
+  const brain = resolveRealtimeVoiceProviderBrain(capabilities, surface);
+  const controlSource =
+    brain === "none"
+      ? "none"
+      : capabilities?.handlesAgentConsult === true
+        ? "delegation"
+        : "transcript";
+  return { brain, controlSource } as const;
+}
+
 export function resolveTalkClientLaunchError({
   mode,
   brain,
@@ -399,10 +418,10 @@ export function resolveTalkClientLaunchError({
       message: `talk.client.create only supports mode="realtime"; use talk.catalog for ${mode} provider discovery`,
     };
   }
-  if (brain !== "agent-consult") {
+  if (brain !== "agent-consult" && brain !== "none") {
     return {
       code: ErrorCodes.INVALID_REQUEST,
-      message: `talk.client.create only supports brain="agent-consult"`,
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     };
   }
   if (wantsGatewayControl && wantsCameraFrames) {

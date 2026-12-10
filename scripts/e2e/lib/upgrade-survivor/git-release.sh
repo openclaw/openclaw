@@ -656,7 +656,16 @@ run_git_release_baseline() {
     phase git-baseline-hop-observe git_release_request baseline-hop pass
   fi
   phase git-find-candidate git_release_find_candidate
-  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" != first-hop ]; then
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" = first-hop ]; then
+    local git_release_root="$git_release_driver_root" refusal=0
+    git -C "$git_release_root" switch --no-track -c local-review
+    git_release_cli config set update.channel stable
+    git_release_cli update --channel dev --sha "$CANDIDATE_SPEC" --no-restart --yes \
+      >"$ARTIFACT_ROOT/pinned-refusal.log" 2>&1 || refusal=$?
+    [ "$refusal" -eq 1 ]
+    grep -F -- 'tracks an upstream branch' "$ARTIFACT_ROOT/pinned-refusal.log"
+    [ "$(git_release_cli config get update.channel)" = stable ]
+  else
     git_release_candidate_steps
   fi
 }

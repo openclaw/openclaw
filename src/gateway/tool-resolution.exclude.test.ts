@@ -194,6 +194,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       "mobile_ui",
       "openclaw",
       "intent",
+      "session_project",
       "sessions",
     ];
     expect([args.pluginToolDenylist, args.inheritedToolDenylist]).toEqual([denied, denied]);
@@ -344,6 +345,88 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     const presentation = createExec.mock.calls[0]?.[1];
     expect(presentation?.description).toContain("node-only");
     expect(presentation?.parameters).toHaveProperty("properties.host.enum", ["node"]);
+  });
+
+  it.each([
+    ["anthropic", "deny"],
+    ["anthropic/selected-model", "deny"],
+    ["anthropic/another-model", "full"],
+    ["another-provider", "full"],
+  ] as const)("applies the %s model ceiling to node exec", async (selector, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { mode: "full" },
+          byProvider: { [selector]: { exec: { mode: "deny" } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ host: "node", security, ask: "off" });
+  });
+
+  it("caps full overrides with both global and runtime-policy-agent ceilings", async () => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { byProvider: { anthropic: { exec: { mode: "auto" } } } },
+        agents: {
+          entries: {
+            main: { tools: { byProvider: { anthropic: { exec: { mode: "full" } } } } },
+            worker: { tools: { byProvider: { anthropic: { exec: { mode: "deny" } } } } },
+          },
+        },
+      },
+      runtimePolicySessionKey: "agent:worker:direct:test",
+      runtimePolicyAgentId: "worker",
+      execSession: { permissionMode: "full" },
+      execOverrides: { mode: "full" },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({
+      host: "node",
+      agentId: "worker",
+      mode: "deny",
+      security: "deny",
+      ask: "off",
+    });
+  });
+
+  it.each([
+    ["full", "ask", "ask", "allowlist", "on-miss"],
+    ["full", "auto", "auto", "allowlist", "on-miss"],
+    ["full", "allowlist", "allowlist", "allowlist", "off"],
+    ["full", "full", "full", "full", "off"],
+    ["ask", "auto", "ask", "allowlist", "on-miss"],
+    ["auto", "ask", "ask", "allowlist", "on-miss"],
+    ["allowlist", "auto", "allowlist", "allowlist", "off"],
+  ] as const)("preserves node exec %s under %s", async (base, ceiling, mode, security, ask) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: { exec: { mode: base }, byProvider: { anthropic: { exec: { mode: ceiling } } } },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode, security, ask });
+  });
+
+  it.each([
+    ["always", "auto", "allowlist"],
+    ["on-miss", "full", "full"],
+  ] as const)("retains exact node exec ask=%s under %s", async (ask, ceiling, security) => {
+    await resolveNodeExecTools({
+      cfg: {
+        tools: {
+          exec: { security: "full", ask },
+          byProvider: { anthropic: { exec: { mode: ceiling } } },
+        },
+      },
+      modelProvider: "anthropic",
+      modelId: "selected-model",
+    });
+    expect(createExec.mock.calls[0]?.[0]).toMatchObject({ mode: undefined, security, ask });
   });
 
   it.each<ToolOverrides>([

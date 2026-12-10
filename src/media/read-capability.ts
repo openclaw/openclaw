@@ -91,6 +91,8 @@ type AgentScopedOutboundMediaAccessParams = {
   /** Workspace-bounded transport reader; sender policy remains owned by this resolver. */
   workspaceMediaAccess?: OutboundMediaAccess;
   mediaReadFile?: OutboundMediaReadFile;
+  /** Native reads must also stay in this source's admitted workspace. */
+  sourceRoot?: string;
 } & OutboundHostMediaPolicyContext;
 
 /** Resolves roots and optional host read capability for outbound media in an agent context. */
@@ -207,6 +209,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(resolvedPath, localRoots, {
         maxBytes: options?.maxBytes ?? Number.MAX_SAFE_INTEGER,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   }
@@ -230,6 +233,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(filePath, localRoots, {
         maxBytes,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   };
@@ -275,6 +279,7 @@ function resolveAgentScopedMediaAccess(
     return await openLocalMediaFile(filePath, localRoots, {
       ...options,
       excludedRoots: registeredRoots,
+      sourceRoot: params.sourceRoot,
     });
   };
   return { ...mediaAccess, openFile };

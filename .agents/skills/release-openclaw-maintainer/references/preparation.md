@@ -11,6 +11,12 @@ record its CI state. Use a clean worktree and the canonical
 it. A handoff adopts the recorded cut instead of choosing another. Never absorb
 unrelated dirty files.
 
+When a new line diverges from the previous stable, check the fixes that users already have.
+Carry missing patches, or explain each omission in the contribution record as
+`Not carried from vYYYY.M.PATCH <#PR or full commit SHA>: reason`. Changes that
+cannot be verified by origin or content are listed separately for review, not counted
+as missing. At promotion use the publication observation of npm `latest`, not local tags.
+
 The release branch is the active queue. Moving main is a workflow/provenance
 source, not an invitation to add fixes. Follow
 [backports and new fixes](../SKILL.md#backports-and-new-fixes): apply existing
@@ -100,12 +106,14 @@ affected evidence. Validate that exact source and its publication bytes.
 
 Use `$openclaw-changelog-update` for source-history inventory, human credit,
 editorial grouping, renderer limits, and verification. Generate the complete
-history manifest and notes once, during preparation; editorial work may overlap
-Code validation. Notes are then frozen through validation recovery: a backport
-that creates a replacement Code SHA does not refresh them, and neither does a
-tooling retry. After the final Code SHA is green, refresh them at most once, as
-a notes-only descendant that credits every admitted backport (see
-[qualify publication bytes](regular-release.md#qualify-publication-bytes)).
+history manifest and notes during preparation. Before dispatching publish-purpose
+qualification for a replacement Code SHA, review the changes since the audit
+and refresh any stale contribution record and affected notes. Include the
+reviewed backports or record why they are not noted. Do not wait for the
+replacement SHA to go green: qualification checks coverage before dispatch.
+A tooling-only retry with unchanged candidate source does not require a refresh.
+Editorial-only changes after Code qualification can still use the
+[notes-only path](regular-release.md#qualify-publication-bytes).
 Beta notes use the exact
 `## YYYY.M.PATCH-beta.N` section in `CHANGELOG/YYYY.M.PATCH-beta.N.md` and
 matching `CHANGELOG/records/YYYY.M.PATCH-beta.N.md`. Capture npm's current

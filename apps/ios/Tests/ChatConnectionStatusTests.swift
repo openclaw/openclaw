@@ -54,15 +54,47 @@ struct ChatConnectionStatusTests {
     }
 
     @Test
-    func `sign-in, pairing and certificate problems show in the strip, other problems keep the banner`() {
-        let token = self.problem(.gatewayAuthTokenMismatch)
+    func `every Gateway problem shows in the strip, with its own recovery when the strip has one`() {
+        let token = self.problem(.gatewayAuthTokenMissing)
         let pairing = self.problem(.pairingRequired)
         let certificate = self.problem(.tlsPinMismatch, owner: .network)
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: token)) == .signIn(token))
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: pairing)) == .pairing(pairing))
         #expect(ChatConnectionStatus.resolve(self.input(.error, problem: certificate)) == .certificate(certificate))
-        #expect(ChatConnectionStatus.resolve(self.input(.error, problem: self.problem(.protocolMismatch))) == nil)
+        for kind in [GatewayConnectionProblem.Kind.protocolMismatch, .gatewayAuthTokenMismatch, .unknown] {
+            let problem = self.problem(kind)
+            #expect(ChatConnectionStatus.resolve(self.input(.error, problem: problem)) == .problem(problem))
+        }
         #expect(ChatConnectionStatus.resolve(self.input(.error)) == nil)
+    }
+
+    @MainActor
+    private final class DetailsCount {
+        var value = 0
+    }
+
+    @Test
+    @MainActor
+    func `a problem without its own recovery names its title and opens its details`() async {
+        let detailsShown = DetailsCount()
+        let recovery = GatewayProblemRecovery(perform: { _ in }, showDetails: { detailsShown.value += 1 })
+        let rejected = GatewayConnectionProblem(
+            kind: .unknown,
+            owner: .unknown,
+            title: "Gateway rejected the connection",
+            message: "operator role policies require a verified user identity",
+            retryable: false,
+            pauseReconnect: true)
+        let status = ChatConnectionStatus.problem(rejected)
+            .strip(waitBeforeShowing: .zero, recovery: recovery) {}
+        #expect(status.text == "Gateway rejected the connection")
+        #expect(status.compactText == "Connection problem")
+        #expect(status.systemImage == "exclamationmark.triangle")
+        #expect(status.action?.title == "Details")
+        #expect(ChatConnectionStatus.symbol(for: self.problem(.gatewayAuthTokenMismatch)) == "key")
+        #expect(ChatConnectionStatus.symbol(for: self.problem(.deviceSignatureExpired)) == "lock.shield")
+        await status.action?.perform()
+        #expect(detailsShown.value == 1)
     }
 
     @Test
@@ -72,7 +104,8 @@ struct ChatConnectionStatusTests {
         // The chat itself is connected, so its strip is empty: the banner keeps the problem.
         #expect(!ChatConnectionStatus.carries(pairing, chatState: .connected))
         #expect(ChatConnectionStatus.carries(self.unreachableProblem, chatState: .connecting))
-        #expect(!ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .error))
+        #expect(ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .error))
+        #expect(!ChatConnectionStatus.carries(self.problem(.protocolMismatch), chatState: .connected))
     }
 
     @Test
@@ -93,7 +126,7 @@ struct ChatConnectionStatusTests {
     @MainActor
     func `no button while the app is still trying on its own, Try again once it stops`() {
         func action(_ status: ChatConnectionStatus) -> String? {
-            status.strip(host: "Studio", waitBeforeShowing: .zero, recovery: nil) {}.action?.title
+            status.strip(waitBeforeShowing: .zero, recovery: nil) {}.action?.title
         }
         #expect(action(.reconnecting) == nil)
         #expect(action(.unreachable) == nil)
@@ -104,26 +137,28 @@ struct ChatConnectionStatusTests {
     @MainActor
     func `connection status labels omit periods and keep progress ellipses`() {
         func text(_ status: ChatConnectionStatus, first: Bool = false) -> String {
-            status.strip(host: "Studio", waitBeforeShowing: .zero, isFirstConnect: first, recovery: nil) {}.text
+            status.strip(waitBeforeShowing: .zero, isFirstConnect: first, recovery: nil) {}.text
         }
-        #expect(text(.reconnecting, first: true) == "Connecting to Studio…")
-        #expect(text(.reconnecting) == "Reconnecting to Studio…")
-        #expect(text(.notConnected) == "Not connected to Studio")
-        #expect(text(.unreachable) == "Can’t reach Studio")
-        #expect(text(.signIn(self.problem(.gatewayAuthTokenMismatch))) == "Sign in to Studio again")
+        #expect(text(.reconnecting, first: true) == "Connecting…")
+        #expect(text(.reconnecting) == "Reconnecting…")
+        #expect(text(.notConnected) == "Not connected to OpenClaw")
+        #expect(text(.unreachable) == "Can’t reach OpenClaw")
+        #expect(text(.signIn(self.problem(.gatewayAuthTokenMismatch))) == "Sign-in needed")
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
-        #expect(text(.pairing(self.problem(.pairingRequired))) == "Approve this \(device) on Studio")
-        #expect(text(.certificate(self.problem(.tlsPinMismatch, owner: .network))) == "Verify Studio again")
-        #expect(text(.certificate(self.problem(.tlsCertificateUntrusted, owner: .network))) == "Can’t verify Studio")
+        #expect(text(.pairing(self.problem(.pairingRequired))) == "Approve this \(device)")
+        #expect(text(.certificate(self.problem(.tlsPinMismatch, owner: .network))) == "Certificate changed")
+        #expect(text(.certificate(self.problem(.tlsCertificateUntrusted, owner: .network))) ==
+            "Certificate not trusted")
     }
 
     @Test
     @MainActor
     func `the strip names the banner's recovery short and never offers to reset onboarding`() {
-        let recovery = GatewayProblemRecovery { _ in }
+        let recovery = GatewayProblemRecovery(perform: { _ in }, showDetails: {})
         let retry = OpenClawChatStatus.Action(title: "Try again") {}
         #expect(recovery.action(for: self.problem(.gatewayAuthTokenMismatch), retry: retry) == nil)
-        #expect(recovery.action(for: self.problem(.pairingRequired), retry: retry)?.title == "Settings")
+        #expect(recovery.action(for: self.problem(.gatewayAuthTokenMissing), retry: retry)?.title == "Settings")
+        #expect(recovery.action(for: self.problem(.pairingRequired), retry: retry)?.title == "Show steps")
         #expect(recovery.action(for: self.unreachableProblem, retry: retry)?.title == "Try again")
     }
 
@@ -134,14 +169,18 @@ struct ChatConnectionStatusTests {
 
     @Test(arguments: [false, true])
     @MainActor
-    func `background time does not spend the connection strip's wait`(previouslyConnected: Bool) {
+    func reconnection(previouslyConnected: Bool) {
         var now = ContinuousClock.now
         let strip = OpenClawChatStatusStrip(now: { now }, voiceOverRunning: { false })
         let model = NodeAppModel()
         let controller = GatewayConnectionController(appModel: model, startDiscovery: false)
-        func content(_ phase: ScenePhase, _ state: GatewayDisplayState) -> some View {
+        func content(
+            _ phase: ScenePhase,
+            _ state: GatewayDisplayState,
+            problem: GatewayConnectionProblem? = nil) -> some View
+        {
             Color.clear
-                .modifier(ChatConnectionStrip(strip: strip, input: self.input(state)))
+                .modifier(ChatConnectionStrip(strip: strip, input: self.input(state, problem: problem)))
                 .environment(model)
                 .environment(controller)
                 .environment(\.scenePhase, phase)
@@ -152,15 +191,19 @@ struct ChatConnectionStatusTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
-        func show(_ phase: ScenePhase, _ state: GatewayDisplayState) {
-            host.rootView = content(phase, state)
+        func show(
+            _ phase: ScenePhase,
+            _ state: GatewayDisplayState,
+            problem: GatewayConnectionProblem? = nil)
+        {
+            host.rootView = content(phase, state, problem: problem)
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
         }
         show(.background, .connecting)
         now += .seconds(10)
         show(.inactive, .connecting)
-        let wait: Duration = previouslyConnected ? .seconds(1) : .seconds(3)
+        let wait: Duration = .seconds(3)
         #expect(strip.current == nil)
         now += .milliseconds(100)
         // Auto-connect briefly reports disconnected while restoring its route. These are
@@ -182,6 +225,27 @@ struct ChatConnectionStatusTests {
         #expect(strip.entries[ChatConnectionStatus.stripID]?.postedAt == firstPost)
         show(.active, .connected)
         #expect(strip.current == nil)
+
+        show(.active, .connecting)
+        now += .seconds(2)
+        #expect(strip.current == nil)
+        show(.active, .connected)
+        now += .seconds(2)
+        #expect(strip.current == nil)
+
+        let kinds: [GatewayConnectionProblem.Kind] = [
+            .gatewayAuthTokenMismatch,
+            .pairingRequired,
+            .tlsPinMismatch,
+            .unknown,
+        ]
+        for kind in kinds {
+            show(.active, .connecting)
+            show(.active, .error, problem: self.problem(kind))
+            #expect(strip.current?.priority == OpenClawChatStatusPriority.unreachable)
+            show(.active, .connected)
+            #expect(strip.current == nil)
+        }
     }
 
     @Test

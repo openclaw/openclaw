@@ -1,4 +1,5 @@
 #if os(iOS)
+import AuthenticationServices
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -335,12 +336,16 @@ private struct ChatModelSignInStepSection: View {
     let providerName: String
     let onNeedsRoom: () -> Void
     @FocusState private var fieldFocused: Bool
+    @State private var loopback: ChatModelSignInLoopback?
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         @Bindable var model = self.model
+        let redirect = ChatModelSignInModel.loopbackRedirect(of: self.step, authChoice: self.model.attempt?.id)
         let answers = wizardStepExecutor(self.step) != "gateway" && self.step.id != WizardStep.starting.id
         Section {
-            if let message = self.step.message?.trimmedNonEmpty {
+            if redirect == nil, let message = self.step.message?.trimmedNonEmpty {
                 Text(verbatim: message)
                     .font(OpenClawChatTypography.settingsBody)
                     .textSelection(.enabled)
@@ -359,15 +364,28 @@ private struct ChatModelSignInStepSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("model-auth-device-code")
             }
-            if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
-               url.scheme == "https" || url.scheme == "http", url.host != nil
+            if let redirect {
+                Button {
+                    Task { await self.signIn(redirect) }
+                } label: {
+                    self.openSignInPageLabel
+                }
+                .disabled(self.loopback != nil)
+                .accessibilityIdentifier("model-auth-external-url")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ChatModelAccountsCopy.pasteFallback)
+                        .font(OpenClawChatTypography.settingsFootnote)
+                        .foregroundStyle(.secondary)
+                    Link(destination: redirect.url) {
+                        Text(ChatModelAccountsCopy.openInBrowser).font(OpenClawChatTypography.settingsFootnote)
+                    }
+                    .accessibilityIdentifier("model-auth-browser-fallback")
+                }
+            } else if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
+                      url.scheme == "https" || url.scheme == "http", url.host != nil
             {
                 Link(destination: url) {
-                    HStack {
-                        Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
-                        Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
-                    }
+                    self.openSignInPageLabel
                 }
                 .accessibilityIdentifier("model-auth-external-url")
             }
@@ -404,6 +422,42 @@ private struct ChatModelSignInStepSection: View {
         }
         .onChange(of: self.fieldFocused) { _, focused in
             if focused { self.onNeedsRoom() }
+        }
+        .onChange(of: self.step.id) { self.loopback?.stop() }
+        .onDisappear { self.loopback?.stop() }
+    }
+
+    private var openSignInPageLabel: some View {
+        HStack {
+            Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
+        }
+    }
+
+    private func signIn(_ redirect: ChatModelSignInLoopback.Redirect) async {
+        let stepID = self.step.id
+        guard let loopback = try? ChatModelSignInLoopback(redirect) else {
+            self.openURL(redirect.url)
+            return
+        }
+        self.loopback = loopback
+        defer { self.loopback = nil }
+        do {
+            try await loopback.start()
+        } catch {
+            // Another app holds the port: the page opens as a plain link and its address is pasted.
+            self.openURL(redirect.url)
+            return
+        }
+        // Closing the sign-in sheet throws; the step stays, ready to open the page again or take a paste.
+        _ = try? await self.webAuthenticationSession.authenticate(
+            using: redirect.url,
+            callback: .customScheme(ChatModelSignInLoopback.callbackScheme),
+            additionalHeaderFields: [:])
+        loopback.stop()
+        if let answer = loopback.redirect {
+            await self.model.answerRedirect(answer, stepID: stepID)
         }
     }
 
@@ -607,6 +661,14 @@ enum ChatModelAccountsCopy {
 
     static var openSignInPage: String {
         String(localized: "Open sign-in page")
+    }
+
+    static var openInBrowser: String {
+        String(localized: "Open in browser")
+    }
+
+    static var pasteFallback: String {
+        String(localized: "If sign-in doesn’t finish, paste the address from your browser.")
     }
 
     static var continueTitle: String {

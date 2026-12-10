@@ -64,6 +64,7 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     const send = (inputs: BrowserOperatorInput[]) =>
       sendOperatorInputViaPlaywright({
         cdpUrl,
+        cdpPolicy: {},
         targetId,
         // Allow this loopback fixture while keeping every other private host blocked.
         ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },

@@ -341,7 +341,6 @@ export function createPlacementRecoveryActions(
         await failure.teardownEnvironment({
           placement,
           environmentId: exactEnvironment?.environmentId ?? null,
-          ownerEpoch: exactEnvironment?.ownerEpoch ?? null,
           primaryError: new Error("Cloud worker provisioning canceled by Gateway restart"),
         });
         continue;
@@ -372,7 +371,6 @@ export function createPlacementRecoveryActions(
       await failure.teardownEnvironment({
         placement,
         environmentId: placement.environmentId,
-        ownerEpoch: placement.activeOwnerEpoch,
         primaryError: error,
       });
     }
@@ -415,7 +413,6 @@ export function createPlacementRecoveryActions(
             await failure.teardownEnvironment({
               placement,
               environmentId: environment?.environmentId ?? null,
-              ownerEpoch: environment?.ownerEpoch ?? null,
               primaryError: new Error("Cloud worker provisioning canceled by Gateway restart"),
             });
             return;

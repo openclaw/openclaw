@@ -10,6 +10,7 @@ import {
   hashRuntimeConfigValue,
   selectLiveRuntimeConfig,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
@@ -58,6 +59,7 @@ function stableDelegationSessionId(sessionKey: string | undefined, agentId: stri
 type DelegateToolOptions = Pick<
   OpenClawToolsOptions,
   | "sandboxed"
+  | "sessionId"
   | "runSessionKey"
   | "agentSessionKey"
   | "agentChannel"
@@ -104,17 +106,12 @@ export async function createOpenClawDelegateToolsForRunAsync(
     execDefaultsParams(options),
     preparation,
     async (defaults, prepareCurrentRead) => {
-      let readCurrent: () => ResolvedExecDefaults;
-      try {
-        readCurrent = await prepareCurrentRead();
-      } catch {
-        // Optional automatic authority must not disable exact human approval.
-        readCurrent = () => {
-          throw new Error("Current execution authority is unavailable; approval is required");
-        };
-      }
       preparation.assertCurrent();
-      return createOpenClawDelegateToolsForRun(options, defaults, readCurrent);
+      // Every fresh proposal is an approval admission. A prepared policy belongs to the
+      // operation that captured it; do not reuse the outer model turn's host floor here.
+      return createOpenClawDelegateToolsForRun(options, defaults, async () =>
+        (await prepareCurrentRead())(),
+      );
     },
   );
 }
@@ -123,7 +120,7 @@ export async function createOpenClawDelegateToolsForRunAsync(
 export function createOpenClawDelegateToolsForRun(
   options: DelegateToolOptions,
   preparedExecDefaults?: ResolvedExecDefaults,
-  readExecDefaults?: () => ResolvedExecDefaults,
+  readExecDefaults?: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
 ): AnyAgentTool[] {
   if (options.sandboxed || options.sessionAgentId === SYSTEM_AGENT_ID) {
     return [];
@@ -131,12 +128,25 @@ export function createOpenClawDelegateToolsForRun(
   const sessionKey = options.runSessionKey ?? options.agentSessionKey;
   const defaultSessionId = stableDelegationSessionId(sessionKey, options.sessionAgentId);
   const execPolicy = preparedExecDefaults ?? resolveExecDefaultsLegacy(execDefaultsParams(options));
+  // A mode can come from defaults or remembered runtime consent. Only an
+  // explicit selection receipt for this incarnation supplies advance consent.
+  const sessionFullAccessConsent =
+    resolveSessionFullAccessConsent({
+      sessionId: options.sessionId,
+      permissionMode: options.sessionPermissionPolicy?.mode,
+      fullAccessConsentSessionId: options.sessionPermissionPolicy?.fullAccessConsentSessionId,
+    }) !== undefined &&
+    execPolicy.security === "full" &&
+    execPolicy.ask === "off";
+
   const readConfig =
     options.readDelegationConfig ??
     (options.config ? createRuntimeConfigReader(options.config) : () => selectLiveRuntimeConfig());
   // Containment is compared with admission, not a newer live config.
   const capturedConfig = options.config ?? readConfig();
-  const assertAutoApproveChangesCurrent = () => {
+  const assertAutoApproveChanges = (
+    readPolicy: () => ResolvedExecDefaults | Promise<ResolvedExecDefaults>,
+  ) => {
     options.abortSignal?.throwIfAborted();
     options.assertInvocationCurrent?.();
     const config = readConfig();
@@ -177,6 +187,11 @@ export function createOpenClawDelegateToolsForRun(
         `Automatic OpenClaw changes are unavailable. ${restriction} Setting tools.openclaw.autoApproveChanges to true cannot override containment or inherited limits. Request exact approval for an otherwise permitted change. After an operator changes the source restrictions, start a new run. See https://docs.openclaw.ai/gateway/permission-modes#delegated-setup-and-repair.`,
       );
     }
+    // Explicit admin-authorized Full Access is an independent delegation grant.
+    // Per-turn tightening still retires that grant; exec settings alone are not one.
+    if (sessionFullAccessConsent) {
+      return;
+    }
     const setting =
       agent?.tools?.openclaw?.autoApproveChanges ?? config?.tools?.openclaw?.autoApproveChanges;
     if (setting === false) {
@@ -187,26 +202,35 @@ export function createOpenClawDelegateToolsForRun(
     if (setting === true) {
       return;
     }
-    // Explicit admin-authorized Full Access is an independent delegation grant.
-    // Per-turn tightening still retires that grant; exec settings alone are not one.
+    // Keep the existing ordinary delegation grant for stored Full access modes;
+    // defaults and legacy rows do not acquire the new explicit-consent bypass.
     if (permissionMode === "full" && execPolicy.security === "full" && execPolicy.ask === "off") {
       return;
     }
-    // Exec retains this admitted turn's configured surface and model ceilings.
-    // Recheck its live host floors without retiring a write on its own config publication.
-    if (
-      !hasUnrestrictedGatewayExecution({
-        execAuthority: options.delegationExecAuthority?.(),
-        execPolicy: readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
-        workspaceOnly: options.fsPolicy?.workspaceOnly,
-        sandboxed: options.sandboxed,
-      })
-    ) {
-      throw new DelegatedChangeApprovalRequiredError(
-        "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
-      );
-    }
+    // The caller chooses the captured turn posture or the new proposal's admission policy.
+    const assertUnrestricted = (currentExecPolicy: ResolvedExecDefaults) => {
+      if (
+        !hasUnrestrictedGatewayExecution({
+          execAuthority: options.delegationExecAuthority?.(),
+          execPolicy: currentExecPolicy,
+          workspaceOnly: options.fsPolicy?.workspaceOnly,
+          sandboxed: options.sandboxed,
+        })
+      ) {
+        throw new DelegatedChangeApprovalRequiredError(
+          "Automatic OpenClaw changes require current unrestricted Gateway execution or an explicit delegation grant. This Default run's effective authority is restricted or has not been established. Allow once authorizes this change only. For automatic delegated changes, choose OpenClaw Full Access or set tools.openclaw.autoApproveChanges (or this agent's override) to true through operator settings.",
+        );
+      }
+    };
+    const current = readPolicy();
+    return current instanceof Promise
+      ? current.then(assertUnrestricted)
+      : assertUnrestricted(current);
   };
+  const assertAutoApproveChangesCurrent = () =>
+    assertAutoApproveChanges(
+      () => readExecDefaults?.() ?? resolveExecDefaultsLegacy(execDefaultsParams(options)),
+    );
   const turnSourceTo =
     options.currentMessagingTarget ?? options.currentChannelId ?? options.agentTo;
   const turnSourceThreadId = options.currentThreadTs ?? options.agentThreadId;
@@ -234,7 +258,9 @@ export function createOpenClawDelegateToolsForRun(
       const connectMcpServer = readToolStringParam(params, "connectMcpServer");
       let fullPermission = false;
       try {
-        assertAutoApproveChangesCurrent();
+        // The approval owner admits each fresh persistent proposal. This initial
+        // posture only carries the requesting turn's captured ceiling.
+        await assertAutoApproveChanges(() => execPolicy);
         fullPermission = true;
       } catch {
         // Missing automatic authority leaves the exact human-approval path available.
@@ -246,6 +272,7 @@ export function createOpenClawDelegateToolsForRun(
             agentId: options.sessionAgentId,
             sessionKey,
             fullPermission,
+            sessionFullAccessConsent,
             assertAutoApproveChangesCurrent,
             approvalSignals: signal ? [signal] : [],
           }
