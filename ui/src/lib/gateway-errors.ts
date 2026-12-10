@@ -1,5 +1,6 @@
 import {
   ErrorCodes,
+  GatewayErrorDetailCodes,
   GatewayProtocolRequestError,
   GatewayProtocolRequestTimeoutError,
   readMissingScopeError,
@@ -31,6 +32,14 @@ export function isWizardNotFoundError(err: unknown): boolean {
 
 export function isSetupAdmissionBusyError(err: unknown): boolean {
   return hasGatewayErrorDetail(err, ErrorCodes.UNAVAILABLE, SETUP_ADMISSION_BUSY_ERROR_CODE);
+}
+
+export function isArchivedSessionLabelInUseError(error: unknown): boolean {
+  return hasGatewayErrorDetail(
+    error,
+    ErrorCodes.INVALID_REQUEST,
+    GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE,
+  );
 }
 
 /** A typed permission rejection is terminal until connection authority changes. */

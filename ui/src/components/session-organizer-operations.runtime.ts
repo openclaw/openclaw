@@ -4,6 +4,7 @@ import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
@@ -367,7 +368,7 @@ export async function renameSession(
           const message = formatUiError(error);
           const duplicateName = /^label already in use:/iu.test(message);
           failure = duplicateName ? t("sessionsView.sessionNameInUse") : message;
-          return duplicateName;
+          return duplicateName || isArchivedSessionLabelInUseError(error);
         },
       });
       return result === "completed"

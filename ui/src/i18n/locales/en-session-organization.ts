@@ -200,6 +200,7 @@ const enSessionOrganization = {
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
     sessionNameInUse: "A session already uses this name. Enter a different name.",
+    archivedSessionNameInUse: en.sessionsView.archivedSessionNameInUse,
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,
