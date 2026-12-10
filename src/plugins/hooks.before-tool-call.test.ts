@@ -462,4 +462,46 @@ describe("hook security", () => {
     ).resolves.toEqual({ content: "second", cancel: true });
     expect(skipped).not.toHaveBeenCalled();
   });
+
+  it("keeps deterministic priority ordering even when a registration carries a non-finite priority", async () => {
+    const runOrderFor = async (priorities: Array<{ id: string; priority: number }>) => {
+      const order: string[] = [];
+      const runner = createHookRunner(
+        createMockPluginRegistry(
+          priorities.map(({ id, priority }) => ({
+            pluginId: id,
+            hookName: "before_tool_call" as const,
+            priority,
+            handler: () => {
+              order.push(id);
+              return undefined;
+            },
+          })),
+        ),
+      );
+      await runner.runBeforeToolCall({ toolName: "exec", params: {} }, { toolName: "exec" });
+      return order;
+    };
+
+    const orderA = await runOrderFor([
+      { id: "guard", priority: -1000 },
+      { id: "nan", priority: Number.NaN },
+      { id: "high", priority: 5 },
+    ]);
+    const orderB = await runOrderFor([
+      { id: "high", priority: 5 },
+      { id: "nan", priority: Number.NaN },
+      { id: "guard", priority: -1000 },
+    ]);
+    const orderInf = await runOrderFor([
+      { id: "guard", priority: -1000 },
+      { id: "pos-inf", priority: Number.POSITIVE_INFINITY },
+      { id: "neg-inf", priority: Number.NEGATIVE_INFINITY },
+      { id: "high", priority: 5 },
+    ]);
+
+    expect(orderA).toEqual(["high", "nan", "guard"]);
+    expect(orderB).toEqual(["high", "nan", "guard"]);
+    expect(orderInf).toEqual(["high", "pos-inf", "neg-inf", "guard"]);
+  });
 });

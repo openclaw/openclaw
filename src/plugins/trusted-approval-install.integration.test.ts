@@ -164,10 +164,10 @@ async function exerciseProbe(params: {
   setEmbeddedPluginApprovalBroker(broker);
   const readTrace = () => readToolTestEvents<{ stage: string; value: string }>(trace);
   let settled = false;
-  const expectPending = (stages: string[]) => {
+  const expectPending = (stages: Array<{ stage: string; value: string }>) => {
     expect(settled).toBe(false);
     expect(fs.existsSync(output)).toBe(false);
-    expect(readTrace()).toEqual(stages.map((stage) => ({ stage, value: "original" })));
+    expect(readTrace()).toEqual(stages);
   };
   const pending = wrapped
     .execute(params.label, { value: "original" })
@@ -182,14 +182,18 @@ async function exerciseProbe(params: {
   try {
     const first = await firstRequestEvent.promise;
     expect(first.request.title).toBe("Original write");
-    expectPending(["trusted"]);
+    expectPending([{ stage: "trusted", value: "original" }]);
     onRequest = secondRequestEvent.resolve;
     expect(broker.resolve(first.id, "allow-once")).toBe(true);
     if (params.secondDecision) {
       const second = await secondRequestEvent.promise;
       expect(second.id).not.toBe(first.id);
       expect(second.request.title).toBe("Replacement write");
-      expectPending(["trusted", "ordinary"]);
+      expectPending([
+        { stage: "trusted", value: "original" },
+        { stage: "ordinary", value: "original" },
+        { stage: "trusted", value: "replacement" },
+      ]);
       expect(broker.resolve(second.id, params.secondDecision)).toBe(true);
     }
     const outcome = await pending;
@@ -198,6 +202,7 @@ async function exerciseProbe(params: {
     const value = params.mode === "unchanged" ? "original" : "replacement";
     expect(readTrace()).toEqual([
       ...["trusted", "ordinary"].map((stage) => ({ stage, value: "original" })),
+      ...(params.secondDecision ? [{ stage: "trusted", value: "replacement" }] : []),
       ...(shouldWrite ? [{ stage: "effect", value }] : []),
     ]);
     expect(outcome.kind).toBe(shouldWrite || params.mode === "veto" ? "returned" : "threw");

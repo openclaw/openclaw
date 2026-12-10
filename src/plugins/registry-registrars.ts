@@ -587,6 +587,17 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     if (opts?.matcher && hookName !== "before_tool_call" && hookName !== "after_tool_call") {
       reportRegistrationWarning(record, `typed hook "${hookName}" ignores tool matcher`);
     }
+    let priority: number | undefined;
+    if (opts?.priority !== undefined) {
+      if (typeof opts.priority === "number" && Number.isFinite(opts.priority)) {
+        priority = opts.priority;
+      } else {
+        reportRegistrationWarning(
+          record,
+          `typed hook "${hookName}" ignores non-finite priority (${String(opts.priority)})`,
+        );
+      }
+    }
     record.hookCount += 1;
     registry.typedHooks.push({
       pluginId: record.id,
@@ -594,7 +605,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       hookName,
       handler,
       ...(matcher ? { matcher } : {}),
-      priority: opts?.priority,
+      ...(priority !== undefined ? { priority } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
