@@ -6,6 +6,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Write-Output ('HARNESS-ENTRY ' + [DateTime]::UtcNow.ToString('o') + ' powershell=' + $PSVersionTable.PSVersion)
+foreach ($requiredCommand in @('Get-FileHash','Compress-Archive')) {
+    $resolvedCommand = Get-Command $requiredCommand -ErrorAction Stop
+    Write-Output ("HARNESS-COMMAND " + $requiredCommand + " module=" + $resolvedCommand.ModuleName)
+}
 . (Join-Path $PSScriptRoot 'windows-proof-environment.ps1')
 $pathSnapshot = Read-NativeProofPath
 $fixtureWatch = [Diagnostics.Stopwatch]::StartNew()
@@ -233,6 +237,7 @@ try {
         $scheduler = New-Object -ComObject Schedule.Service
         $scheduler.Connect()
         $folder = $scheduler.GetFolder('\')
+        $originalTaskXml = [string]$task.Xml
         $definition = $task.Definition
         $extra = $definition.Actions.Create(0)
         $extra.Path = $env:ComSpec
@@ -255,6 +260,27 @@ try {
         Assert 'repair.inspectionRefused' ($repairCode -eq 1 -and $repairOutput -match 'Gateway service inspection is unavailable; automatic service restart was skipped' -and $repairOutput -match 'Doctor could not enter maintenance') 'Forced Doctor reached the inspection refusal, not CLI argument rejection'
         Assert 'repair.taskUnchanged' (([string](NativeTask).Xml) -ceq $beforeXml) 'Failed strict inspection cannot authorize native rewrite even with force'
         Assert 'repair.launcherUnchanged' ((Hash $launcher) -ceq $beforeHash) 'Diagnostic authored fallback cannot authorize launcher rewrite'
+
+        $null = $folder.RegisterTask($taskName,$originalTaskXml,4,$definition.Principal.UserId,$null,2)
+        $task = NativeTask
+        if ($task.Definition.Actions.Count -ne 1) { throw 'Single-action native fixture was not restored' }
+        [IO.File]::AppendAllText($launcher,"
+echo diagnostic-private-canary
+",$utf8)
+        $malformedHash = Hash $launcher
+        $malformedXml = [string]$task.Xml
+        Capture 'malformed-before'
+        $malformedCode = Invoke-ProofCli 'doctor-malformed-diagnostic' $oldPackage @('doctor','--non-interactive') 360
+        $malformedOutput = [IO.File]::ReadAllText((Join-Path $root 'doctor-malformed-diagnostic.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-malformed-diagnostic.stderr.txt'))
+        Assert 'malformed.diagnostic' ($malformedOutput -match 'Launcher line [0-9]+: multiple commands') 'Ordinary Doctor retains the safe physical-line diagnostic'
+        Assert 'malformed.privateContentHidden' ($malformedOutput -notmatch 'diagnostic-private-canary') 'Raw launcher content is not disclosed by diagnostic fallback'
+        Assert 'malformed.taskUnchanged' (([string](NativeTask).Xml) -ceq $malformedXml) 'Malformed launcher diagnostic preserves task XML'
+        Assert 'malformed.launcherUnchanged' ((Hash $launcher) -ceq $malformedHash) 'Malformed launcher diagnostic preserves authored bytes'
+        $malformedRepair = Invoke-ProofCli 'doctor-malformed-repair' $newPackage @('doctor','--fix','--force','--non-interactive') 360
+        $malformedRepairOutput = [IO.File]::ReadAllText((Join-Path $root 'doctor-malformed-repair.stdout.txt')) + [IO.File]::ReadAllText((Join-Path $root 'doctor-malformed-repair.stderr.txt'))
+        Assert 'malformed.repairRefused' ($malformedRepair -eq 1 -and $malformedRepairOutput -match 'Gateway service inspection is unavailable; automatic service restart was skipped' -and $malformedRepairOutput -match 'Doctor could not enter maintenance') 'Forced repair reaches and retains the strict inspection refusal'
+        Assert 'malformed.repairTaskUnchanged' (([string](NativeTask).Xml) -ceq $malformedXml) 'Forced repair does not replace a task with an uninspectable launcher'
+        Assert 'malformed.repairLauncherUnchanged' ((Hash $launcher) -ceq $malformedHash) 'Forced repair does not replace the uninspectable launcher'
     } else {
     Step "PRODUCT-CASE-BEGIN expectedBuild=$expectedBuild"
     $doctorCode = Invoke-ProofCli 'doctor' $newPackage @('doctor','--fix','--non-interactive') 360 -observe
