@@ -12,7 +12,12 @@ import {
   isRateLimitErrorMessage,
   isTooManyConcurrentRequestsErrorMessage,
 } from "./message-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type {
+  FailoverClassification,
+  FailoverReason,
+  FailoverSignal,
+  ProviderFailoverReason,
+} from "./signal.js";
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;
 const REDACTION_DESTROYED_BODY_RE =
@@ -182,10 +187,15 @@ export function classifyFailoverReasonFrom402Text(
 export function toReasonClassification(reason: FailoverReason): FailoverClassification {
   return { kind: "reason", reason };
 }
-export function toPluginClassification(reason: FailoverReason): FailoverClassification {
+export function toPluginClassification(
+  classification: ProviderFailoverReason,
+): FailoverClassification {
+  const reason = typeof classification === "string" ? classification : classification.reason;
   return reason === "context_overflow"
     ? { kind: "context_overflow" }
-    : toReasonClassification(reason);
+    : typeof classification === "string"
+      ? toReasonClassification(reason)
+      : { kind: "reason", reason, retryDelaysMs: classification.retryDelaysMs };
 }
 export function failoverReasonFromClassification(
   classification: FailoverClassification | null,
