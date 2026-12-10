@@ -3,7 +3,7 @@ import {
   type OpenClawPluginServiceContextV2,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveMcpEventsConfig } from "./src/config.js";
+import { resolveMcpEventSourceOptions, resolveMcpEventsConfig } from "./src/config.js";
 import { createCallbackHandler } from "./src/http.js";
 import { CALLBACK_PREFIX, MCP_EVENTS_PROFILE } from "./src/protocol.js";
 import { McpEventsService } from "./src/service.js";
@@ -19,7 +19,6 @@ const McpEventsParameters = {
   additionalProperties: false,
 };
 
-/** The automations tool takes these keys; the catalog alone does not say so. */
 function addEventSchedules(result: unknown, serverName: string): void {
   const events = record(result)?.events;
   for (const event of Array.isArray(events) ? events : []) {
@@ -156,6 +155,9 @@ export default definePluginEntry({
     api.registerService({
       id: "mcp-events",
       apiVersion: 2,
+      assertEventSourceOptions(options) {
+        resolveMcpEventSourceOptions(options, "authored");
+      },
       reload: { configPrefixes: ["plugins.entries.mcp-events", "mcp"] },
       async start(context: OpenClawPluginServiceContextV2) {
         const config = resolveMcpEventsConfig(

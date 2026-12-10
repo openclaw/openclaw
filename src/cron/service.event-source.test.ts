@@ -88,6 +88,7 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
       storePath,
       defaultAgentId: "main",
       log: logger,
+      resolveEventSourceValidator: (source) => (source === "mcp-events" ? () => {} : undefined),
       runIsolatedAgentJob,
       ...overrides,
     }),
@@ -160,6 +161,48 @@ describe("event automation durable admission", () => {
       await cron.waitForIdle();
     }
   });
+  it("keeps existing event jobs editable while their plugin is unavailable", async () => {
+    const validate = vi.fn();
+    const resolveEventSourceValidator = vi.fn<
+      NonNullable<CronServiceDeps["resolveEventSourceValidator"]>
+    >(() => validate);
+    const f = await fixture({ resolveEventSourceValidator });
+    expect(validate).toHaveBeenCalledOnce();
+    resolveEventSourceValidator.mockReturnValue(undefined);
+    resolveEventSourceValidator.mockClear();
+    await f.cron.update(f.job.id, { name: "Renamed", enabled: false, schedule: f.job.schedule });
+    expect(resolveEventSourceValidator).not.toHaveBeenCalled();
+    expect(await f.cron.readEventSources("mcp-events")).toMatchObject([
+      { jobId: f.job.id, enabled: false },
+    ]);
+    await expect(
+      f.cron.update(f.job.id, {
+        schedule: {
+          kind: "event",
+          source: "mcp-events",
+          options: { server: "other", name: "changed" },
+        },
+      }),
+    ).rejects.toThrow('Unknown event source "mcp-events"');
+    expect(f.cron.getJob(f.job.id)?.schedule).toEqual(f.job.schedule);
+  });
+
+  it("commits the event options that were validated on both writes", async () => {
+    const validate = vi.fn();
+    const f = await fixture({ resolveEventSourceValidator: () => validate });
+    const schedule = { kind: "event" as const, source: "mcp-events", options: { name: "first" } };
+    validate.mockImplementation(() => {
+      schedule.options.name = "changed during validation";
+    });
+    const added = await f.cron.add({ ...f.input, schedule });
+    expect(added.schedule).toMatchObject({ options: { name: "first" } });
+    schedule.options.name = "second";
+    await f.cron.update(added.id, { schedule });
+    expect(
+      (await loadCronStore(f.storePath)).jobs.find((job) => job.id === added.id)?.schedule,
+    ).toMatchObject({ options: { name: "second" } });
+  });
+
   it("atomically transfers ingress to one receipt, preserving instructions and creator policy while busy", async () => {
     const started = createDeferredCore();
     const finish = createDeferredCore();

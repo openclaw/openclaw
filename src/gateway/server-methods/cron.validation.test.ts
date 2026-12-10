@@ -16,10 +16,15 @@ import {
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { updateCronJobFromAgentTool } from "../../agents/tools/cron-tool-write.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { createDefaultDeps } from "../../cli/deps.js";
 import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
 } from "../../commands/doctor/cron/legacy-repair.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   bindCronJobAdmittedRun,
@@ -42,10 +47,12 @@ import {
   areDiagnosticsEnabledForProcess,
   setDiagnosticsEnabledForProcess,
 } from "../../infra/diagnostic-events.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createTestPluginApi } from "../../plugin-sdk/plugin-test-api.js";
+import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
@@ -55,6 +62,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { buildGatewayCronService } from "../server-cron.js";
 import * as cronCallerScope from "./cron-caller-scope.js";
 import { registerCronCreatorSessionTests } from "./cron-creator-session.test-support.js";
 import { registerCronRunWaitTests } from "./cron-run-wait.test-support.js";
@@ -209,18 +217,39 @@ describe("cron method validation", () => {
       "rejects malformed %s schedules on add and update",
       async (source) => {
         const registry = createTestRegistry();
-        registry.plugins.push(createPluginRecord({ id: "mcp-events", services: ["mcp-events"] }));
-        setActivePluginRegistry(registry);
+        const record = createPluginRecord({ id: "mcp-events", origin: "bundled" });
+        registry.plugins.push(record);
+        const entry = await loadBundledPluginFacade<{
+          default: { register(api: ReturnType<typeof createTestPluginApi>): void };
+        }>({
+          pluginId: record.id,
+          artifactBasename: "index.js",
+        });
+        entry.default.register(
+          createTestPluginApi({
+            id: record.id,
+            registerService(service) {
+              registry.services.push({
+                pluginId: record.id,
+                origin: record.origin,
+                source: record.source,
+                id: service.id,
+                service,
+              });
+            },
+          }),
+        );
         const { storePath } = await makeStorePath();
         const scheduler = createTestGatewayScheduler();
-        const cron = new CronService({
+        const cfg: OpenClawConfig = { cron: { enabled: false } };
+        setRuntimeConfigSnapshot(cfg);
+        const { cron } = buildGatewayCronService({
           scheduler,
           storePath,
-          cronEnabled: false,
-          defaultAgentId: "main",
-          log: cronLogger,
-          enqueueSystemEvent: vi.fn(),
-          runIsolatedAgentJob: vi.fn(),
+          cfg,
+          deps: createDefaultDeps(),
+          broadcast: () => {},
+          resolvePluginRegistry: () => registry,
         });
         const context = createDirectChatContext({
           cron,
@@ -253,7 +282,7 @@ describe("cron method validation", () => {
           const initial = readRows();
           expect(initial).toHaveLength(1);
           const row = expectDefined(initial[0], "persisted valid event job");
-          const schedule = { kind: "event", source, options };
+          const schedule = { kind: "event" as const, source, options };
           const rejectedAdd = await call("cron.add", agentTurnCronParams({ schedule }));
           expect.soft(rejectedAdd.mock.lastCall?.[0], "cron.add response").toBe(false);
           expect.soft(rejectedAdd.mock.lastCall?.[2]?.code).toBe("INVALID_REQUEST");
@@ -262,9 +291,16 @@ describe("cron method validation", () => {
           expect.soft(updated.mock.lastCall?.[0], "cron.update response").toBe(false);
           expect.soft(updated.mock.lastCall?.[2]?.code).toBe("INVALID_REQUEST");
           expect.soft(readRows(), "rows after cron.update").toEqual(initial);
+          await expect(cron.update(row.job_id, { schedule })).rejects.toThrow(
+            source === "kitchen"
+              ? 'Unknown event source "kitchen"'
+              : "unexpected keys: event, kind",
+          );
+          expect(readRows()).toEqual(initial);
         } finally {
           cron.stop();
           await scheduler.stop();
+          clearRuntimeConfigSnapshot();
         }
       },
     );
@@ -475,57 +511,6 @@ describe("cron method validation", () => {
 
   afterEach(() => {
     resetPluginRuntimeStateForTest();
-  });
-
-  describe("event sources", () => {
-    const kitchen = { server: "kitchen", name: "diner.customer", arguments: {} };
-    const eventSchedule = (source: string, options: Record<string, unknown>) => ({
-      kind: "event",
-      source,
-      options,
-    });
-
-    beforeEach(() => {
-      const registry = createTestRegistry();
-      registry.plugins.push(createPluginRecord({ id: "mcp-events", services: ["mcp-events"] }));
-      setActivePluginRegistry(registry);
-    });
-
-    it.each([
-      [
-        "a server name as source",
-        eventSchedule("kitchen", kitchen),
-        "not a loaded event-source plugin",
-      ],
-      [
-        "options the source cannot read",
-        eventSchedule("mcp-events", { event: "diner.customer", kind: "arrived" }),
-        "unexpected keys: event, kind",
-      ],
-      [
-        "options without an event name",
-        eventSchedule("mcp-events", { server: "kitchen" }),
-        "mcp-events options are {server, name, arguments}",
-      ],
-    ])("refuses %s before saving", async (_label, schedule, message) => {
-      const added = await invokeCronAdd(agentTurnCronParams({ schedule }));
-      expectResponseError(added.respond, { code: "INVALID_REQUEST", messageIncludes: message });
-      expect(added.context.cron.add).not.toHaveBeenCalled();
-      const updated = await invokeCronUpdate(
-        { id: "cron-1", patch: { schedule } },
-        createCronJob({ schedule: eventSchedule("mcp-events", kitchen) as CronJob["schedule"] }),
-      );
-      expectResponseError(updated.respond, { code: "INVALID_REQUEST", messageIncludes: message });
-      expect(updated.context.cron.update).not.toHaveBeenCalled();
-    });
-
-    it("saves the schedule mcp_events returns", async () => {
-      const { context, respond } = await invokeCronAdd(
-        agentTurnCronParams({ schedule: eventSchedule("mcp-events", kitchen) }),
-      );
-      expectCronSuccess(respond);
-      expect(requireCronAddPayload(context).schedule).toEqual(eventSchedule("mcp-events", kitchen));
-    });
   });
 
   it.each(["add-current", "update", "wake"] as const)(

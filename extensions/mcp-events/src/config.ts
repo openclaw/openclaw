@@ -47,8 +47,16 @@ export async function preflightCallbackOrigin(origin: string, signal: AbortSigna
   await resolvePinnedHostnameWithPolicy(url.hostname, { signal });
 }
 
-export function resolveMcpEventSourceOptions(options: Record<string, unknown>) {
-  const { server: serverName, name, arguments: input = {} } = options;
+export function resolveMcpEventSourceOptions(
+  options: Record<string, unknown>,
+  mode: "saved" | "authored" = "saved",
+) {
+  const { server: serverName, name, arguments: input = {}, ...extra } = options;
+  if (mode === "authored" && Object.keys(extra).length > 0) {
+    throw new Error(
+      `Expected {server, name, arguments}; unexpected keys: ${Object.keys(extra).join(", ")}`,
+    );
+  }
   const args = record(input);
   if (
     typeof serverName !== "string" ||

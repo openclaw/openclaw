@@ -34,6 +34,7 @@ import type {
 } from "../plugins/hook-gateway.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
+import { resolvePluginCronEventSourceValidator } from "../plugins/service-cron.js";
 import {
   getGatewaySuspendAdmissionPhase,
   runWithGatewayIndependentRootWorkAdmission,
@@ -339,6 +340,8 @@ export function buildGatewayCronService(params: {
     cronEnabled,
     cronConfig: params.cfg.cron,
     hostExecutionDisabled,
+    resolveEventSourceValidator: (source) =>
+      resolvePluginCronEventSourceValidator(params.resolvePluginRegistry?.(), source),
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
     admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),

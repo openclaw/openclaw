@@ -132,6 +132,9 @@ export type CronServiceDeps = {
    * schedules retire at their next occurrence.
    */
   resolvePluginCommandScheduleHosts?: () => PluginCommandScheduleHost[];
+  resolveEventSourceValidator?: (
+    source: string,
+  ) => ((options: Record<string, unknown>) => void) | undefined;
   /** List enabled, configured channel ids without exposing channel machinery to cron core. */
   listConfiguredChannels?: () => readonly string[] | Promise<readonly string[]>;
   /**

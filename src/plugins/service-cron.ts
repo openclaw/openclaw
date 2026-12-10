@@ -2,9 +2,11 @@ import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
 import type { PluginHookGatewayCronService } from "./hook-gateway.types.js";
 import type { OpenClawPluginServiceContext } from "./plugin-registration.types.js";
+import type { PluginRegistry } from "./registry-types.js";
 
 type PluginServiceCron = NonNullable<
   ReturnType<NonNullable<OpenClawPluginServiceContext["getCron"]>>
@@ -19,6 +21,30 @@ export type PluginServiceCronHost = Pick<
   | "runEvent"
   | "getJob"
 >;
+
+export function resolvePluginCronEventSourceValidator(
+  registry: PluginRegistry | undefined,
+  source: string,
+) {
+  if (!registry?.plugins.some((plugin) => plugin.id === source && plugin.status === "loaded")) {
+    return undefined;
+  }
+  const services = registry.services.filter((registration) => registration.pluginId === source);
+  if (services.length === 0) {
+    return undefined;
+  }
+  return (options: Record<string, unknown>) => {
+    try {
+      for (const { service } of services) {
+        service.assertEventSourceOptions?.(structuredClone(options));
+      }
+    } catch (error) {
+      throw new TypeError(`Invalid ${source} event options: ${formatErrorMessage(error)}`, {
+        cause: error,
+      });
+    }
+  };
+}
 
 export function createPluginServiceCronGetter(params: {
   getCron: () => PluginServiceCronHost | null | undefined;

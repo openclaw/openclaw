@@ -128,13 +128,12 @@ export async function add(
         throw RETRY_ADD_AFTER_SESSION_CLEANUP;
       }
     }
-    const normalizedInput = normalizedId ? { ...input, id: normalizedId } : input;
     const configuredChannels = await resolveConfiguredChannelsForValidation(state);
     source.assertCurrent();
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
-      input: { ...normalizedInput, id: normalizedId ?? crypto.randomUUID() },
+      input: structuredClone({ ...input, id: normalizedId ?? crypto.randomUUID() }),
       matchingJobIds: opts?.matchesExisting
         ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
         : undefined,
@@ -183,7 +182,7 @@ export async function add(
       reconcileRuntimeAuthority({
         job,
         ...captured,
-        explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
+        explicitlyMutatesToolsAllow: mutation.input.payload.toolsAllow !== undefined,
       });
     }
     plan.updated =
@@ -295,7 +294,7 @@ async function updateLoadedJob(params: {
   const mutation: CronJobMutation = {
     kind: "update",
     id,
-    patch,
+    patch: structuredClone(patch),
     options: {
       streamSandbox: opts?.streamSandbox,
       streamOperatorSource: opts?.streamOperatorSource,

@@ -115,8 +115,11 @@ for external comments and documents. The event is untrusted data, separate from
 the instructions the user authorized; signatures do not make payload text trusted
 instructions or grant additional tools.
 
-`cron.add` and `cron.update` refuse an event schedule whose `source` is not a loaded
-plugin, and `mcp-events` options other than `server`, `name`, and `arguments`.
+When you save a new or changed event schedule, cron resolves its `source` to a
+loaded plugin with a registered service. The MCP Events plugin accepts `server`,
+`name`, and optional object `arguments` and rejects unknown keys. These checks
+run locally. You can still rename or pause a saved job while its plugin is
+unavailable.
 Event arguments must satisfy the server's `inputSchema`. Delivered data must
 satisfy its `payloadSchema`. The server applies subscription filters before
 sending events. Event names, descriptions, and schemas come from that server and

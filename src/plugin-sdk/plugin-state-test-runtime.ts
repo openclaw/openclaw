@@ -16,9 +16,9 @@ import type { PluginStateKeyedStore } from "../plugin-state/plugin-state-store.t
 export { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 export { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 
-/** Real host capability for testing transfer of a durable plugin ingress claim into cron. */
 export async function createPluginEventCronForTests(params: {
   pluginId: string;
+  assertEventSourceOptions: (options: Record<string, unknown>) => void;
   storePath: string;
   runIsolatedAgentJob: import("../cron/service/state.js").CronServiceDeps["runIsolatedAgentJob"];
 }) {
@@ -27,6 +27,8 @@ export async function createPluginEventCronForTests(params: {
   const { createPluginRuntimeCapabilityLease } = await import("../plugins/capability-lease.js");
   const { createPluginServiceCronGetter } = await import("../plugins/service-cron.js");
   const deps = cronTestDeps({
+    resolveEventSourceValidator: (source) =>
+      source === params.pluginId ? params.assertEventSourceOptions : undefined,
     storePath: params.storePath,
     defaultAgentId: "main",
     runIsolatedAgentJob: params.runIsolatedAgentJob,

@@ -656,6 +656,13 @@ Pass an explicit `agentId` or configure `agents.defaults.systemAgent.agentId`;
 optional background services can handle this code to defer creation until an
 owner is available. Match the code rather than the human-readable message.
 
+A service can declare `assertEventSourceOptions(options)` on its registration.
+This synchronous hook checks a new or changed event schedule before cron saves
+it. Throw an error explaining which options to fix. Each service that declares
+the hook for the owning plugin receives a copy of the options. Services without
+the hook accept the generic options object. Keep validation local so a remote
+server outage still allows users to author a valid schedule.
+
 Current service handles also expose `enqueueRun(id, mode)` for service-owned
 work. It uses the normal cron admission queue with the service's live authority,
 independently of a completed agent tool caller. Use `"if-enabled"` to request an

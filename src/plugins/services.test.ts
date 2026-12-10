@@ -36,6 +36,7 @@ import { registerPluginHttpRoute, withPluginHttpRouteRegistry } from "./http-reg
 import { PluginInstance } from "./plugin-instance.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
+import { resolvePluginCronEventSourceValidator } from "./service-cron.js";
 import { listPluginServiceHealthFailures } from "./service-health.js";
 import { PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS } from "./services.js";
 import {
@@ -56,6 +57,18 @@ const handles = new Set<PluginServicesHandle>();
 afterEach(async () => {
   await Promise.all([...handles].map((handle) => handle.stop()));
   handles.clear();
+});
+
+it("resolves event options by owning plugin and accepts services without a validator", () => {
+  const registry = createRegistry([{ id: "reader", start: vi.fn() }], "events");
+  const plugin = createPluginRecord({ id: "events" });
+  registry.plugins.push(plugin);
+  expect(resolvePluginCronEventSourceValidator(registry, "reader")).toBeUndefined();
+  const validate = resolvePluginCronEventSourceValidator(registry, "events");
+  expect(validate).toBeTypeOf("function");
+  expect(() => validate?.({ custom: true })).not.toThrow();
+  plugin.status = "disabled";
+  expect(resolvePluginCronEventSourceValidator(registry, "events")).toBeUndefined();
 });
 
 function start(

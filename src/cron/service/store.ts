@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 /** Loads, normalizes, quarantines, and persists cron service store state. */
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -406,6 +407,19 @@ export async function prepareCronJobMutation(
     },
     prepareDelivery,
   );
+  const { job } = plan;
+  if (job?.schedule.kind === "event") {
+    const previous = plan.previous.jobs.find((entry) => entry.id === job.id);
+    if (!isDeepStrictEqual(previous?.schedule, job.schedule)) {
+      const validate = state.deps.resolveEventSourceValidator?.(job.schedule.source);
+      if (!validate) {
+        throw new TypeError(
+          `Unknown event source "${job.schedule.source}". Use the plugin ID that supplies the event schedule.`,
+        );
+      }
+      validate(job.schedule.options);
+    }
+  }
   // Operators may pause an existing blocked job without changing what it runs.
   const disablesOnly =
     mutation.kind === "update" &&

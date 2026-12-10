@@ -362,6 +362,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     }));
     const host = await state.createPluginEventCronForTests({
       pluginId: "mcp-events",
+      assertEventSourceOptions: (options) => resolveMcpEventSourceOptions(options, "authored"),
       storePath: join(directory, "cron", "jobs.json"),
       runIsolatedAgentJob,
     });
@@ -838,6 +839,21 @@ it("gives each catalog event the automation schedule this plugin reads", async (
     name: "diner.customer",
     arguments: {},
   });
+});
+
+it("validates authored MCP options locally and keeps previously readable saved options", () => {
+  const options = { server: "offline", name: "changed" };
+  expect(resolveMcpEventSourceOptions(options, "authored").arguments).toEqual({});
+  const legacy = { ...options, unused: true };
+  expect(() => resolveMcpEventSourceOptions(legacy, "authored")).toThrow("unexpected keys: unused");
+  expect(resolveMcpEventSourceOptions(legacy)).toEqual(resolveMcpEventSourceOptions(options));
+  for (const invalid of [
+    { server: "offline" },
+    { ...options, arguments: [] },
+    { ...options, name: "x".repeat(257) },
+  ]) {
+    expect(() => resolveMcpEventSourceOptions(invalid, "authored")).toThrow();
+  }
 });
 
 it.each([
