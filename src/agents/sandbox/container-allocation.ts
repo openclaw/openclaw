@@ -54,6 +54,7 @@ function formatUlimitValue(
 export function buildSandboxCreateArgs(params: {
   name: string;
   backend?: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   scopeKey: string;
   labels?: Record<string, string>;
@@ -64,6 +65,7 @@ export function buildSandboxCreateArgs(params: {
   validateSandboxSecurity({
     ...params.cfg,
     backend: params.backend,
+    dangerous_network_mode: params.dangerous_network_mode,
     allowedSourceRoots: params.bindSourceRoots,
     allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
     allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
@@ -178,6 +180,7 @@ function appendCustomBinds(args: string[], binds: readonly string[] | undefined)
 export async function allocateSandboxContainer(params: {
   engine: SandboxContainerEngine;
   name: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   dockerTmpfsSource: SandboxConfig["dockerTmpfsSource"];
   workspaceDir: string;
@@ -213,6 +216,7 @@ export async function allocateSandboxContainer(params: {
   const { argv: args, env } = buildSandboxCreateArgs({
     name,
     backend: engine.id,
+    dangerous_network_mode: params.dangerous_network_mode,
     cfg: createCfg,
     scopeKey,
     configHash: params.configHash,

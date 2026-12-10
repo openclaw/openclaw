@@ -91,7 +91,6 @@ it.each([{ binds: ["/g:/g:ro"] }, { binds: undefined }])(
 );
 
 it.each([
-  "ns:/proc/1/ns/net",
   "slirp4netns:allow_host_loopback=true",
   "pasta:--map-host-loopback=10.0.2.2",
   "pasta:-T,8080",
@@ -101,17 +100,29 @@ it.each([
   expect(validateSandbox({ backend: "podman" }, { docker }).ok).toBe(false);
   expect(validateSandbox({ docker }, { backend: "podman" }).ok).toBe(false);
   expect(validateSandbox({ backend: "docker", docker }).ok).toBe(true);
+  expect(validateSandbox({ backend: "podman", docker, dangerous_network_mode: true }).ok).toBe(
+    true,
+  );
+  expect(validateSandbox({ docker }, { backend: "podman", dangerous_network_mode: true }).ok).toBe(
+    true,
+  );
 });
 
-it.each(["bridge", "none", "my-custom-network", "slirp4netns", "pasta"])(
-  "preserves safe Podman network %s",
-  (network) => {
-    expect(validateSandbox({ backend: "podman", docker: { network } }).ok).toBe(true);
-  },
-);
+it.each([
+  "bridge",
+  "none",
+  "my-custom-network",
+  "slirp4netns",
+  "pasta",
+  "ns:/proc/1/ns/net",
+  "pasta:--map-gw",
+  "pasta:-U,53",
+])("preserves safe Podman network %s", (network) => {
+  expect(validateSandbox({ backend: "podman", docker: { network } }).ok).toBe(true);
+});
 
 it("honors agent network overrides and shared scope when checking Podman networks", () => {
-  const docker = { network: "ns:/proc/1/ns/net" };
+  const docker = { network: "slirp4netns:allow_host_loopback=true" };
   expect(validateSandbox({ docker }, { backend: "podman", docker: { network: "none" } }).ok).toBe(
     true,
   );
@@ -120,4 +131,26 @@ it("honors agent network overrides and shared scope when checking Podman network
       .ok,
   ).toBe(false);
   expect(validateSandbox({ backend: "podman" }, { backend: "docker", docker }).ok).toBe(true);
+  expect(
+    validateSandbox(
+      { docker, dangerous_network_mode: true },
+      { backend: "podman", dangerous_network_mode: false },
+    ).ok,
+  ).toBe(false);
+  expect(
+    validateSandbox(
+      { scope: "shared", docker, dangerous_network_mode: true },
+      { backend: "podman", dangerous_network_mode: false },
+    ).ok,
+  ).toBe(true);
+  expect(
+    resolveSandbox({ dangerous_network_mode: true }, { dangerous_network_mode: false })
+      .dangerous_network_mode,
+  ).toBe(false);
+  expect(
+    resolveSandbox(
+      { scope: "shared", dangerous_network_mode: true },
+      { dangerous_network_mode: false },
+    ).dangerous_network_mode,
+  ).toBe(true);
 });

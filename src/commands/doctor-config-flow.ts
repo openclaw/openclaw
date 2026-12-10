@@ -206,6 +206,11 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       explicitSetPaths.push(["agents", "ownership"]);
     }
   }
+  const { offerSandboxNetworkRepair } = await import("./doctor-sandbox-network.js");
+  applyConfigMutation(
+    await offerSandboxNetworkRepair({ config: state.candidate, prompter: params.prompter }),
+    `Run "${doctorFixCommand}" interactively to choose whether to allow Podman host access.`,
+  );
   if (snapshot.valid && state.candidate.models?.providers) {
     const { offerOllamaCloudOutputCapRepair } = await import("./doctor-ollama-output-caps.js");
     applyConfigMutation(

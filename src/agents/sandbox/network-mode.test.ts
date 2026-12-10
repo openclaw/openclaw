@@ -2,12 +2,9 @@ import { describe, expect, it } from "vitest";
 import { getBlockedNetworkModeReason, isDangerousNetworkMode } from "./network-mode.js";
 
 const podmanHostNetworks = [
-  "ns:/proc/1/ns/net",
-  "ns:/run/netns/example",
   "slirp4netns:allow_host_loopback=true",
   "slirp4netns:mtu=1500,allow_host_loopback=true",
   "slirp4netns:allow_host_loopback=true,allow_host_loopback=false",
-  "pasta:--map-gw",
   "pasta:--map-host-loopback,10.0.2.2",
   "pasta:--map-host-loopback=fd00::2",
   "pasta:--map-h=10.0.2.2",
@@ -16,9 +13,6 @@ const podmanHostNetworks = [
   "pasta:-qT8080",
   "pasta:--tcp-ns=8080",
   "pasta:--tcp-n,8080",
-  "pasta:-U,53",
-  "pasta:-U53",
-  "pasta:--udp-n=auto",
 ];
 
 describe("Podman network mode policy", () => {
@@ -32,6 +26,9 @@ describe("Podman network mode policy", () => {
       }),
     ).not.toBeNull();
     expect(isDangerousNetworkMode(network, "podman")).toBe(true);
+    expect(
+      getBlockedNetworkModeReason({ network, backend: "podman", allowDangerousNetworkMode: true }),
+    ).toBeNull();
     expect(getBlockedNetworkModeReason({ network, backend: "docker" })).toBeNull();
     expect(isDangerousNetworkMode(network, "docker")).toBe(false);
   });
@@ -45,6 +42,12 @@ describe("Podman network mode policy", () => {
     "slirp4netns:allow_host_loopback=false",
     "slirp4netns:mtu=1500,enable_ipv6=false",
     "pasta",
+    "ns:/proc/1/ns/net",
+    "ns:/run/netns/example",
+    "pasta:--map-gw",
+    "pasta:-U,53",
+    "pasta:-U53",
+    "pasta:--udp-n=auto",
     "pasta:--mtu,1500",
     "pasta:--no-map-gw",
     "pasta:--map-host-loopback,none",
@@ -68,11 +71,16 @@ describe("Podman network mode policy", () => {
         network: " HOST ",
         backend,
         allowContainerNamespaceJoin: true,
+        allowDangerousNetworkMode: true,
       }),
     ).toBe("host");
-    expect(getBlockedNetworkModeReason({ network: "container:peer", backend })).toBe(
-      "container_namespace_join",
-    );
+    expect(
+      getBlockedNetworkModeReason({
+        network: "container:peer",
+        backend,
+        allowDangerousNetworkMode: true,
+      }),
+    ).toBe("container_namespace_join");
     expect(
       getBlockedNetworkModeReason({
         network: "container:peer",

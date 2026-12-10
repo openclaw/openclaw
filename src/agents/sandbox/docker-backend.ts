@@ -432,6 +432,7 @@ async function createContainerSandboxBackend(
             assertAllocationCurrent();
             return await allocateSandboxContainer({
               ...allocation,
+              dangerous_network_mode: params.cfg.dangerous_network_mode,
               cfg: { ...allocation.cfg, image: resolvedImageId },
               engine: boundEngine,
               name: input.name,

@@ -49,6 +49,7 @@ import {
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import { validateNetworkMode } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -157,6 +158,13 @@ async function ensureSandboxContainerLifecycle<T>(
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.runtime_info");
   const configuredEngine = params.engine;
+  if (configuredEngine.id === "podman") {
+    validateNetworkMode(params.cfg.docker.network, {
+      backend: configuredEngine.id,
+      allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
+      allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+    });
+  }
   const podmanRuntimeInfo =
     configuredEngine.id === "podman" ? await resolvePodmanSandboxRuntimeInfo() : undefined;
   if (podmanRuntimeInfo) {
@@ -271,6 +279,18 @@ async function ensureSandboxContainerLifecycle<T>(
   let hashMismatch = false;
   const registryEntry = existingRegistryEntry;
   if (state.exists) {
+    if (engine.id === "podman" && params.cfg.dangerous_network_mode !== true) {
+      const inspectedNetwork = await execContainer(engine, [
+        "inspect",
+        "-f",
+        "{{.HostConfig.NetworkMode}}",
+        state.id,
+      ]);
+      validateNetworkMode(inspectedNetwork.stdout.trim(), {
+        backend: engine.id,
+        allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
+      });
+    }
     if (registryEntry?.runtimeState === "pending") {
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
@@ -389,6 +409,7 @@ async function ensureSandboxContainerLifecycle<T>(
         engine,
         name: containerName,
         cfg: params.cfg.docker,
+        dangerous_network_mode: params.cfg.dangerous_network_mode,
         dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         workspaceDir: params.workspaceDir,
         workspaceAccess: params.cfg.workspaceAccess,

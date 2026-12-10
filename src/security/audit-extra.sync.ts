@@ -675,7 +675,7 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
           ? `${source}.network is "host" which bypasses container network isolation entirely.`
           : normalizedNetwork?.startsWith("container:")
             ? `${source}.network is ${modeLabel} which joins another container namespace and can bypass sandbox network isolation.`
-            : `${source}.network resolves to ${modeLabel} on Podman, which can join a host network namespace or expose host-loopback services.`;
+            : `${source}.network resolves to ${modeLabel} on Podman, which can reach services on the host.`;
       findings.push({
         checkId: "sandbox.dangerous_network_mode",
         severity: "critical",
@@ -685,7 +685,7 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
           `Set ${source}.network to "bridge", "none", or a custom bridge network name.` +
           (normalizedNetwork === "host" || normalizedNetwork?.startsWith("container:")
             ? ` Use ${source}.dangerouslyAllowContainerNamespaceJoin=true only as a break-glass override when you fully trust this runtime.`
-            : " Remove Podman namespace joins and host-access options; the container-namespace override does not permit them."),
+            : ` To allow it, set ${source.replace(/\.docker$/, "")}.dangerous_network_mode=true.`),
       });
     }
 

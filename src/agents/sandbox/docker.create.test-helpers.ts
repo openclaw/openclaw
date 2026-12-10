@@ -21,6 +21,7 @@ function freshSpawnState() {
     calls: [] as SpawnCall[],
     containerExists: true,
     inspectRunning: true,
+    networkMode: "none",
     readOnlyRoot: true,
     inspectError: "",
     createError: "",
@@ -108,6 +109,9 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
   }
   if (args[0] === "inspect") {
     const format = args[2];
+    if (format === "{{.HostConfig.NetworkMode}}") {
+      return result(0, spawnState.networkMode);
+    }
     if (args[1] === "-f" && format === "{{.State.Running}}") {
       if (spawnState.inspectError) {
         return result(125, "", spawnState.inspectError);

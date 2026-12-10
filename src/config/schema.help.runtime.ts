@@ -216,6 +216,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     'Per-agent override for the sandbox browser Docker network. Use a bridge network; "none" is unsupported because browser control requires published CDP ports.',
   "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "DANGEROUS break-glass override that allows sandbox Docker network mode container:<id>. This joins another container namespace and weakens sandbox isolation.",
+  "agents.defaults.sandbox.dangerous_network_mode":
+    "Allow explicit Podman host-loopback mappings and container-to-host TCP forwarding. These modes expose services on the host and remain visible in security audit.",
+  "agents.entries.*.sandbox.dangerous_network_mode":
+    "Per-agent permission for Podman host-loopback mappings and container-to-host TCP forwarding. Shared sandboxes use the default setting.",
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Per-agent DANGEROUS override for container namespace joins in sandbox Docker network mode.",
   "agents.defaults.sandbox.docker.gpus":

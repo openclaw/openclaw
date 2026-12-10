@@ -86,14 +86,17 @@ describe("security audit sandbox docker config", () => {
 });
 
 it.each([
-  "ns:/proc/1/ns/net",
   "slirp4netns:allow_host_loopback=true",
   "pasta:--map-host-loopback=10.0.2.2",
   "pasta:-T,8080",
 ])("reports Podman host access through %s, including inherited settings", (network) => {
   const docker = { network, dangerouslyAllowContainerNamespaceJoin: true };
   for (const cfg of [
-    { agents: { defaults: { sandbox: { backend: "podman", docker } } } },
+    {
+      agents: {
+        defaults: { sandbox: { backend: "podman", docker, dangerous_network_mode: true } },
+      },
+    },
     {
       agents: {
         defaults: { sandbox: { backend: "podman" } },
@@ -122,7 +125,7 @@ it.each([
 });
 
 it("audits effective Podman networks without flagging safe or Docker overrides", () => {
-  const unsafe = { network: "ns:/proc/1/ns/net" };
+  const unsafe = { network: "slirp4netns:allow_host_loopback=true" };
   const safe = { network: "none" };
   for (const cfg of [
     {

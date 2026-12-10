@@ -17,7 +17,7 @@ import {
   normalizeSandboxHostPath,
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
-import { getBlockedNetworkModeReason } from "./network-mode.js";
+import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "./network-mode.js";
 
 // Targeted denylist: host paths that should never be exposed inside sandbox containers.
 const BLOCKED_HOST_PATHS = [
@@ -67,6 +67,7 @@ type ValidateBindMountsOptions = {
 type ValidateNetworkModeOptions = {
   backend?: string;
   allowContainerNamespaceJoin?: boolean;
+  allowDangerousNetworkMode?: boolean;
 };
 
 type BlockedBindReason =
@@ -319,6 +320,7 @@ export function validateNetworkMode(
     network,
     backend: options?.backend,
     allowContainerNamespaceJoin: options?.allowContainerNamespaceJoin,
+    allowDangerousNetworkMode: options?.allowDangerousNetworkMode,
   });
   if (blockedReason === "host") {
     throw new Error(
@@ -328,12 +330,8 @@ export function validateNetworkMode(
     );
   }
 
-  if (blockedReason === "podman_namespace_join" || blockedReason === "podman_host_loopback") {
-    throw new Error(
-      `Sandbox security: network mode "${network}" is blocked. ` +
-        "Podman namespace joins and host-loopback mappings bypass sandbox network isolation. " +
-        'Use "bridge", "none", or a custom network without host-access options instead.',
-    );
+  if (blockedReason === "podman_host_loopback") {
+    throw new Error(formatPodmanNetworkBlockedMessage(network));
   }
 
   if (blockedReason === "container_namespace_join") {
@@ -373,12 +371,14 @@ export function validateSandboxSecurity(
     seccompProfile?: string;
     apparmorProfile?: string;
     dangerouslyAllowContainerNamespaceJoin?: boolean;
+    dangerous_network_mode?: boolean;
   } & ValidateBindMountsOptions,
 ): void {
   validateBindMounts(cfg.binds, cfg);
   validateNetworkMode(cfg.network, {
     backend: cfg.backend,
     allowContainerNamespaceJoin: cfg.dangerouslyAllowContainerNamespaceJoin === true,
+    allowDangerousNetworkMode: cfg.dangerous_network_mode === true,
   });
   validateSeccompProfile(cfg.seccompProfile);
   validateApparmorProfile(cfg.apparmorProfile);

@@ -91,7 +91,6 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   });
 
   it.each([
-    "ns:/proc/1/ns/net",
     "slirp4netns:allow_host_loopback=true",
     "pasta:--map-host-loopback=10.0.2.2",
     "pasta:-T,8080",
@@ -100,8 +99,18 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg.docker.network = network;
     cfg.docker.dangerouslyAllowContainerNamespaceJoin = true;
     prepareCreation(true);
-    await expect(ensure(podmanParams())).rejects.toThrow("Sandbox security: network mode");
+    await expect(ensure(podmanParams())).rejects.toThrow("sandbox.dangerous_network_mode=true");
     expect(calls("create")).toHaveLength(0);
+    cfg.dangerous_network_mode = true;
+    const call = await createPodman();
+    expect(call.args).toContain(network);
+  });
+
+  it("refuses to reuse a Podman container that still has host access", async () => {
+    cfg.backend = "podman";
+    spawnState.networkMode = "slirp4netns:allow_host_loopback=true";
+    await expect(ensure(podmanParams())).rejects.toThrow(spawnState.networkMode);
+    expectNoMutation();
   });
 
   it("serializes provisioning and inspects each admitted container once", async () => {

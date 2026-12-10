@@ -1,7 +1,10 @@
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
-import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
+import {
+  formatPodmanNetworkBlockedMessage,
+  getBlockedNetworkModeReason,
+} from "../agents/sandbox/network-mode.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
@@ -74,18 +77,25 @@ export const AgentsSchema = z
         path: ["entries", id, "sandbox"],
       })),
     ];
+    const reportedNetworks = new Set<string>();
     for (const { sandbox, path } of sandboxEntries) {
       const backend = sandbox?.backend?.trim() || defaults?.backend?.trim() || "docker";
       const shared = (sandbox?.scope ?? defaults?.scope) === "shared";
       const network = (shared ? undefined : sandbox?.docker?.network) ?? defaults?.docker?.network;
-      const reason = getBlockedNetworkModeReason({ network, backend });
-      if (reason === "podman_namespace_join" || reason === "podman_host_loopback") {
+      const allowDangerousNetworkMode =
+        (shared ? undefined : sandbox?.dangerous_network_mode) ?? defaults?.dangerous_network_mode;
+      const reason = getBlockedNetworkModeReason({ network, backend, allowDangerousNetworkMode });
+      const networkPath =
+        !shared && sandbox?.docker?.network !== undefined
+          ? [...path, "docker", "network"]
+          : ["defaults", "sandbox", "docker", "network"];
+      const reportKey = networkPath.join(".");
+      if (reason === "podman_host_loopback" && !reportedNetworks.has(reportKey)) {
+        reportedNetworks.add(reportKey);
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: [...path, "docker", "network"],
-          message:
-            `Sandbox security: Podman network mode "${network}" is blocked. ` +
-            'Use "bridge", "none", or a custom network without host-access options instead.',
+          path: networkPath,
+          message: formatPodmanNetworkBlockedMessage(network),
         });
       }
     }
