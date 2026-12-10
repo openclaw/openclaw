@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -195,12 +196,12 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     expect(read(customType)).toEqual([first, compressed]);
     expect(() => read(other)).toThrow();
 
-    const legacy = prepareTranscriptPayload(
-      database.db,
-      JSON.stringify({ ...compressed, customType: undefined }),
-    );
-    assert(legacy.navigation_json);
-    update({ ...payload, navigation_json: legacy.navigation_json, seq: 2 });
+    const legacyPayload = prepareTranscriptPayload(database.db, JSON.stringify(compressed));
+    assert(legacyPayload.navigation_json);
+    const legacy: unknown = JSON.parse(legacyPayload.navigation_json);
+    assert(isRecord(legacy) && isRecord(legacy.navigation));
+    delete legacy.navigation.customType;
+    update({ ...legacyPayload, navigation_json: JSON.stringify(legacy), seq: 2 });
     expect(read(customType)).toEqual([first, compressed]);
   }));
 
