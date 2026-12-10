@@ -34,7 +34,6 @@ export function startWebSocketKeepalive(
   let awaitingPong: PingAttempt | undefined;
   let pingSequence = 0;
   let smoothedRttMs: number | undefined;
-  let absoluteWriteTimer: ReturnType<typeof setTimeout> | undefined;
   let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
@@ -46,8 +45,6 @@ export function startWebSocketKeepalive(
   let writeTimeoutActive = false;
   const previousTimeout = transport?.timeout ?? 0;
   const clearWriteTimeout = () => {
-    clearTimeout(absoluteWriteTimer);
-    absoluteWriteTimer = undefined;
     if (writeTimeoutActive) {
       writeTimeoutActive = false;
       transport?.off("timeout", reportMissedPong);
@@ -122,11 +119,10 @@ export function startWebSocketKeepalive(
     // Their existing control connection and stream owner still govern revocation.
     if (awaitingPong && onMissedPong) {
       // A queued write is governed by transport inactivity, which accounts for
-      // partial write progress, or an absolute deadline for Control UI peers.
-      // Inbound traffic does not satisfy the outstanding ping.
+      // partial write progress and incoming traffic.
+      // A flushed ping needs a pong regardless of unrelated incoming traffic.
       if (
         writeTimeoutActive ||
-        absoluteWriteTimer !== undefined ||
         controlUiPongTimer !== undefined ||
         (pongDeadline !== undefined && performance.now() < pongDeadline)
       ) {
@@ -139,15 +135,10 @@ export function startWebSocketKeepalive(
     if (options?.controlUiOperator && onMissedPong) {
       attempt.payload = Buffer.alloc(4);
       attempt.payload.writeUInt32BE(++pingSequence >>> 0);
-      absoluteWriteTimer = setTimeout(() => {
-        if (awaitingPong === attempt && socket.readyState === 1) {
-          reportMissedPong();
-        }
-      }, PING_WRITE_TIMEOUT_MS);
     }
     awaitingPong = attempt;
     pongDeadline = undefined;
-    if (onMissedPong && transport && !options?.controlUiOperator) {
+    if (onMissedPong && transport) {
       writeTimeoutActive = true;
       transport.on("timeout", reportMissedPong);
       transport.setTimeout(PING_WRITE_TIMEOUT_MS);

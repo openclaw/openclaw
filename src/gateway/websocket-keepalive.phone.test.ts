@@ -74,3 +74,51 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+it("lets a queued browser ping flush after 30 seconds of progressing writes", () => {
+  vi.useFakeTimers();
+  let flush: (() => void) | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    bufferedAmount: 1024,
+    ping: vi.fn((_data?: Buffer, _mask?: undefined, callback?: (error?: Error) => void) => {
+      flush = callback;
+    }),
+    terminate: vi.fn(),
+  });
+  const transport = Object.assign(new EventEmitter(), {
+    timeout: 0,
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+    setTimeout(ms: number) {
+      clearTimeout(this.timer);
+      this.timeout = ms;
+      this.timer = ms ? setTimeout(() => this.emit("timeout"), ms) : undefined;
+      return this;
+    },
+  });
+  const missed = vi.fn();
+  const stop = startWebSocketKeepalive(socket, missed, transport, { controlUiOperator: true });
+  try {
+    vi.advanceTimersByTime(25_000);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(15_000);
+    // A partial write refreshes the transport's inactivity deadline.
+    transport.setTimeout(transport.timeout);
+    vi.advanceTimersByTime(10_000);
+    expect(missed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(5_000);
+    expect(flush).toBeDefined();
+    flush?.();
+    expect(transport.timeout).toBe(0);
+    vi.advanceTimersByTime(79_999);
+    expect(missed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(missed).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pingWriteState: "completed" }),
+    );
+  } finally {
+    stop();
+    transport.setTimeout(0);
+    vi.useRealTimers();
+  }
+});
