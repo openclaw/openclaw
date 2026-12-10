@@ -125,6 +125,27 @@ describe("prepareAntigravityToolsTurn", () => {
     expect(openToolLoopback).not.toHaveBeenCalled();
   });
 
+  it("probes the agy that ACP launches from the turn's directory", async () => {
+    const { agy, openToolLoopback } = setup();
+    const resourceKey = `agent:main:harness:acp-antigravity:cwd-${path.basename(path.dirname(agy))}`;
+    const toolsTurn = await prepareAntigravityToolsTurn({
+      hostCapabilities: { openToolLoopback } as never,
+      enabled: true,
+      includeShell: false,
+      resourceKey,
+      command: ["./agy", "acp"],
+      cwd: path.dirname(agy),
+      assertActive: () => {},
+    });
+    expect(toolsTurn.mcpServers).toHaveLength(1);
+    forgetAntigravityToolsSession(resourceKey);
+  });
+
+  it("refuses a .cmd shim, which can't run without a shell", async () => {
+    const { turn } = setup("1.6.0", "agy.cmd");
+    await expect(turn()).rejects.toThrow("agy.exe on Windows");
+  });
+
   it("refuses a wrapper launch, whose version can't vouch for agy", async () => {
     // `pnpm --version` prints a bare version of its own.
     const { openToolLoopback, turn } = setup("10.2.0", "pnpm");
@@ -187,17 +208,19 @@ describe("prepareAntigravityToolsTurn", () => {
     expect(off.reconnect).toBe(true);
     expect(off.mcpServers).toEqual([]);
     expect(openToolLoopback).toHaveBeenCalledTimes(1);
-    await off.close();
+    await off.close(true);
     expect((await turn(false)).reconnect).toBe(false);
   });
 
   it("still restarts after an interrupted bridge-off turn", async () => {
     const { turn } = setup();
     await turn();
-    await (await turn(false)).close(false);
+    const interrupted = await turn(false);
+    await interrupted.drain();
+    await interrupted.close(false);
     const retry = await turn(false);
     expect(retry.reconnect).toBe(true);
-    await retry.close();
+    await retry.close(true);
     expect((await turn(false)).reconnect).toBe(false);
   });
 });

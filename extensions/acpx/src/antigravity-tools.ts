@@ -40,22 +40,27 @@ export function forgetAntigravityToolsSession(resourceKey: string): boolean {
 async function assertAgySupportsHttpTools(
   binary: string,
   env: NodeJS.ProcessEnv,
+  cwd: string | undefined,
   signal?: AbortSignal,
 ) {
-  if (supportedBinaries.has(binary)) {
+  // A bare name or relative path resolves against the launch directory, as ACP's launch does.
+  const key = `${cwd ?? ""}\0${binary}`;
+  if (supportedBinaries.has(key)) {
     return;
   }
-  // Only agy itself can vouch for its version: a wrapper (pnpm, node) prints its own.
-  if (path.basename(binary).replace(/\.(exe|cmd)$/i, "") !== "agy") {
+  // Only agy itself can vouch for its version: a wrapper (pnpm, node, a .cmd shim) prints its own
+  // or can't run without a shell.
+  if (!/^agy(\.exe)?$/i.test(path.basename(binary))) {
     throw new Error(
       `OpenClaw tools in Antigravity need a direct agy launch (agy 1.5.26 or newer), not \`${binary}\`. ` +
-        "Point the Antigravity command at agy, or turn off the acpx nativeToolsMcpBridge setting.",
+        "Point the Antigravity command at the agy executable (agy.exe on Windows), or turn off the acpx nativeToolsMcpBridge setting.",
     );
   }
   // Under the agent environment policy, as for the sign-in command.
   const { stdout } = await promisify(execFile)(binary, ["--version"], {
     timeout: 10_000,
     env,
+    cwd,
     signal,
   }).catch(() => {
     signal?.throwIfAborted();
@@ -71,7 +76,7 @@ async function assertAgySupportsHttpTools(
         "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
     );
   }
-  supportedBinaries.add(binary);
+  supportedBinaries.add(key);
 }
 
 /** Records the servers this turn gives agy; true when its running agy has others. */
@@ -92,8 +97,11 @@ export type AntigravityToolsTurn = {
   /** The running session saw another tool catalog (or none): restart it before this turn. */
   reconnect: boolean;
   toolNames: readonly string[];
-  /** After an unclean end (abort, timeout, failure) the next turn restarts agy on a new bearer. */
-  close: (clean?: boolean) => Promise<AntigravityToolsFacts | undefined>;
+  /** Ends the turn's tool calls and returns their delivery facts; the record stays open. */
+  drain: () => Promise<AntigravityToolsFacts | undefined>;
+  /** Records what agy's process now holds, once per turn; unclean (abort, timeout, failure) means
+   * the next turn restarts agy on a new bearer. */
+  close: (clean: boolean) => Promise<AntigravityToolsFacts | undefined>;
 };
 
 /** Serve this turn's OpenClaw tools to Antigravity through the host's MCP loopback. */
@@ -105,6 +113,8 @@ export async function prepareAntigravityToolsTurn(params: {
   env?: { allow?: readonly string[]; block?: readonly string[] };
   resourceKey: string;
   command: string[];
+  /** Where ACP launches agy, so the probe resolves the same executable. */
+  cwd?: string;
   assertActive: () => void;
   signal?: AbortSignal;
   logger?: Logger;
@@ -118,6 +128,7 @@ export async function prepareAntigravityToolsTurn(params: {
     await assertAgySupportsHttpTools(
       params.command[0] ?? "",
       signInEnvironment(params.env ?? {}),
+      params.cwd,
       params.signal,
     );
     params.assertActive();
@@ -147,7 +158,8 @@ export async function prepareAntigravityToolsTurn(params: {
       mcpServers: [],
       reconnect: sessions.has(resourceKey),
       toolNames: [],
-      close: async (clean = true) => {
+      drain: async () => undefined,
+      close: async (clean) => {
         if (clean) {
           forgetAntigravityToolsSession(resourceKey);
         } else if (sessions.has(resourceKey)) {
@@ -163,7 +175,8 @@ export async function prepareAntigravityToolsTurn(params: {
       mcpServers: [],
       reconnect: install(resourceKey, NO_TOOLS),
       toolNames: [],
-      close: async (clean = true) => {
+      drain: async () => undefined,
+      close: async (clean) => {
         if (!clean) {
           markUnknown(resourceKey);
         }
@@ -188,7 +201,9 @@ export async function prepareAntigravityToolsTurn(params: {
     ],
     reconnect,
     toolNames: loopback.toolNames,
-    close: async (clean = true) => {
+    // Core's close is memoized: the drain and the final close share one revoke.
+    drain: async () => await loopback.close(),
+    close: async (clean) => {
       if (!clean) {
         markUnknown(resourceKey);
       }

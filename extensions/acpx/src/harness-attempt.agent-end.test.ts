@@ -51,13 +51,14 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
-const toolsMock = vi.hoisted(() => ({ close: vi.fn() }));
+const toolsMock = vi.hoisted(() => ({ close: vi.fn(), drain: vi.fn() }));
 vi.mock("./antigravity-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./antigravity-tools.js")>()),
   prepareAntigravityToolsTurn: async () => ({
     reconnect: false,
     mcpServers: [],
     toolNames: ["message"],
+    drain: toolsMock.drain,
     close: toolsMock.close,
   }),
 }));
@@ -69,6 +70,7 @@ beforeEach(async () => {
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
+  toolsMock.drain.mockReset();
   sessionMock.openModelContext.mockReset();
   sessionMock.openModelContext.mockImplementation(async () => ({
     getBranch: () => [],
@@ -214,7 +216,7 @@ async function runToolsTurn(input = makeInput(), runtime = makeRuntime()) {
 }
 
 it("still explains a failed tool when the only send was a progress post", async () => {
-  toolsMock.close.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
+  toolsMock.drain.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -234,7 +236,7 @@ it("still explains a failed tool when the only send was a progress post", async 
 });
 
 it("still explains a failed tool when a progress post is followed by silence", async () => {
-  toolsMock.close.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
+  toolsMock.drain.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
   streamMock.consume.mockImplementation(
     async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
       await params.onOutputEvent({
@@ -269,11 +271,13 @@ it("commits nothing when a Stop lands during the final status lookup", async () 
   const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
   expect(result.terminal.kind).toBe("aborted");
   expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  // The drain records nothing: only the final close does, once, as unclean.
+  expect(toolsMock.close.mock.calls).toEqual([[false]]);
 });
 
 it("commits nothing when a Stop lands while the tools drain", async () => {
   const controller = new AbortController();
-  toolsMock.close.mockReset().mockImplementation(async () => {
+  toolsMock.drain.mockReset().mockImplementation(async () => {
     controller.abort();
     return undefined;
   });

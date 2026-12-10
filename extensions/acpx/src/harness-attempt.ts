@@ -184,6 +184,7 @@ export async function runAcpHarnessAttempt(params: {
         hostCapabilities: input.hostCapabilities,
         resourceKey,
         command: params.command,
+        cwd: input.cwd ?? input.workspaceDir,
         assertActive,
         signal,
         logger: params.logger,
@@ -583,7 +584,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
-    toolFacts = await toolsTurn?.close();
+    toolFacts = await toolsTurn?.drain();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
@@ -626,8 +627,7 @@ export async function runAcpHarnessAttempt(params: {
       updateMode: "inline",
       message: { ...assistant, idempotencyKey: assistantItemId },
       preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
+        source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
       },
     });
     if (written.kind !== "result") {
