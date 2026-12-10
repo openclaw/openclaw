@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +58,30 @@ class WearReplySpeakerTest {
       assertTrue(speaker.failed.value)
       assertNull(shadowOf(engine).lastSpokenText)
       assertFalse(speaker.isSpeaking.value)
+    } finally {
+      speaker.shutdownAndJoin()
+    }
+  }
+
+  @Test
+  fun speechInterruptedByAnotherAppReleasesItsFocusRequest() {
+    val context = RuntimeEnvironment.getApplication()
+    val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val speaker = WearReplySpeaker(context)
+    try {
+      speaker.awaitWork()
+      val engine = speaker.talkTestField("engine") as TextToSpeech
+      shadowOf(engine).onInitListener.onInit(TextToSpeech.SUCCESS)
+      speaker.speak("Interrupted reply")
+      speaker.awaitWork()
+      val request = shadowOf(manager).lastAudioFocusRequest
+
+      request.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+      speaker.awaitWork()
+
+      assertFalse(speaker.isSpeaking.value)
+      // Otherwise the system returns focus to the silent watch app and paused media never resumes.
+      assertSame(request.audioFocusRequest, shadowOf(manager).lastAbandonedAudioFocusRequest)
     } finally {
       speaker.shutdownAndJoin()
     }
