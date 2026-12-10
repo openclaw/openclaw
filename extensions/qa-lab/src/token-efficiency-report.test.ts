@@ -820,6 +820,31 @@ it("keeps explicitly selected missing transcripts incomplete while rendering cel
     });
   }
   await seedRuntimeParityTranscript({ ...missing, messages: [{ role: "user", content: [] }] });
+  const wireFile = path.join(c.dir, "wire.jsonl");
+  const ledger = await fs.readFile(wireFile);
+  for (const invalid of [
+    "private-invalid-json",
+    JSON.stringify({ kind: "request", secret: "private-invalid-schema" }),
+    null,
+  ]) {
+    await fs.rm(wireFile);
+    if (invalid === null) {
+      await fs.mkdir(wireFile);
+    } else {
+      await fs.writeFile(wireFile, invalid);
+    }
+    const retained = await capture(["agent:qa:healthy"]);
+    expect(retained.usage).toEqual(healthy.usage);
+    expect(retained.finalText).toBe(healthy.finalText);
+    expect(retained.cacheDiagnostics?.continuity).toMatchObject({ evidenceComplete: false });
+    const report = buildTokenEfficiencyReport({
+      summary: makeSummary([makeRuntimeParity("ledger", retained, retained)]),
+    });
+    expect(report.pass).toBe(false);
+    expect(renderTokenEfficiencyMarkdownReport(report)).not.toMatch(/private-invalid|wire.jsonl/);
+    await fs.rm(wireFile, { recursive: true });
+    await fs.writeFile(wireFile, ledger);
+  }
   const readable = await capture(["agent:qa:healthy", missing.sessionKey]);
   expect(readable.usage).toEqual(healthy.usage);
   expect(readable.cacheDiagnostics?.continuity).toEqual(healthy.cacheDiagnostics?.continuity);

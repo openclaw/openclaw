@@ -4,6 +4,7 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import type { Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   buildQaCacheContinuity,
@@ -18,6 +19,7 @@ import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { isToolChoiceCacheNeutral } from "../utils/prompt-cache-stability.js";
 import { modelRequestBodyState } from "./model-request-body.js";
 import {
   createAzureOpenAIResponsesTransportStreamFn,
@@ -105,6 +107,7 @@ async function invoke(
   context: Context,
   options: SimpleStreamOptions & Pick<OpenAIResponsesOptions, "replayResponsesItemIds"> = {},
   model = fixtures.createModel<"openai-responses" | "azure-openai-responses">(),
+  encode?: (payload: unknown) => unknown,
 ) {
   const prepared = {
     apiKey: "observer-secret",
@@ -118,7 +121,15 @@ async function invoke(
       enabled: true,
       hasFinalPolicy: true,
       encode: async (payload: unknown, finalize?: (payload: unknown) => unknown) => ({
-        body: zstdCompressSync(JSON.stringify(finalize ? finalize(payload) : payload)),
+        body: zstdCompressSync(
+          JSON.stringify(
+            encode
+              ? encode(finalize ? finalize(payload) : payload)
+              : finalize
+                ? finalize(payload)
+                : payload,
+          ),
+        ),
         stream: true,
       }),
     });
@@ -130,241 +141,266 @@ async function invoke(
   return (await run(model, context, prepared)).result();
 }
 
-it.each(["rejected", "incomplete", "partial-error", "unknown", "reasoning-rewrite"] as const)(
-  "scores compressed SDK replay at the production boundary (%s)",
-  async (mode) => {
-    const fullReplay = mode === "incomplete" || mode === "partial-error";
-    const reasoning = {
-      type: "reasoning",
-      id: "rs_accepted",
-      summary: [],
-      encrypted_content: "accepted-ciphertext-A",
-    };
-    const changedReasoning = mode === "reasoning-rewrite";
-    const call = {
-      type: "function_call",
-      id: "fc_original",
-      call_id: fullReplay ? "call" : "functions.gateway:0",
-      name: "gateway",
-      arguments: "{}",
-      status: "completed",
-    };
-    const partial = {
-      ...call,
-      id: "fc_partial",
-      call_id: "partial",
-      arguments: "{",
-      status: "incomplete",
-    };
-    const terminal = {
-      type: fullReplay ? "response.incomplete" : "response.completed",
-      response: {
-        id: "r1",
-        status: fullReplay ? "incomplete" : "completed",
-        output: [
-          ...(changedReasoning ? [reasoning] : []),
-          { type: "web_search_call", id: "search", status: "completed" },
-          call,
-          ...(fullReplay ? [partial] : []),
-        ],
-        ...(fullReplay ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
-        usage,
-      },
-    };
-    const c = await capture((n) => {
-      if (
-        (mode === "rejected" && [2, 5].includes(n)) ||
-        ((mode === "unknown" || changedReasoning) && n === 2)
-      ) {
-        return Response.json(
-          {
-            error: {
-              code: mode === "unknown" ? "server_error" : "previous_response_not_found",
-              message: "synthetic rejection",
-              type: "invalid_request_error",
-            },
+it.each([
+  "rejected",
+  "incomplete",
+  "partial-error",
+  "unknown",
+  "reasoning-rewrite",
+  "wire-rewrite",
+] as const)("scores compressed SDK replay at the production boundary (%s)", async (mode) => {
+  const fullReplay = mode === "incomplete" || mode === "partial-error";
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_accepted",
+    summary: [],
+    encrypted_content: "accepted-ciphertext-A",
+  };
+  const changedReasoning = mode === "reasoning-rewrite";
+  const call = {
+    type: "function_call",
+    id: "fc_original",
+    call_id: fullReplay ? "call" : "functions.gateway:0",
+    name: "gateway",
+    arguments: "{}",
+    status: "completed",
+  };
+  const partial = {
+    ...call,
+    id: "fc_partial",
+    call_id: "partial",
+    arguments: "{",
+    status: "incomplete",
+  };
+  const terminal = {
+    type: fullReplay ? "response.incomplete" : "response.completed",
+    response: {
+      id: "r1",
+      status: fullReplay ? "incomplete" : "completed",
+      output: [
+        ...(changedReasoning ? [reasoning] : []),
+        { type: "web_search_call", id: "search", status: "completed" },
+        call,
+        ...(fullReplay ? [partial] : []),
+      ],
+      ...(fullReplay ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+      usage,
+    },
+  };
+  let encodedRequests = 0;
+  const c = await capture((n) => {
+    if (
+      (mode === "rejected" && [2, 5].includes(n)) ||
+      ((mode === "unknown" || changedReasoning || mode === "wire-rewrite") && n === 2)
+    ) {
+      return Response.json(
+        {
+          error: {
+            code: mode === "unknown" ? "server_error" : "previous_response_not_found",
+            message: "synthetic rejection",
+            type: "invalid_request_error",
           },
-          { status: mode === "unknown" ? 500 : 400 },
-        );
-      }
-      return fixtures.sseResponse(
-        n === 1
-          ? [
-              ...(changedReasoning
-                ? [{ type: "response.output_item.done", output_index: 0, item: reasoning }]
-                : []),
-              {
-                type: "response.output_item.done",
-                output_index: changedReasoning ? 2 : 1,
-                item: call,
-              },
-              ...(mode === "partial-error"
-                ? [
-                    {
-                      type: "response.output_item.added",
-                      output_index: 2,
-                      item: { ...partial, arguments: "", status: "in_progress" },
-                    },
-                  ]
-                : []),
-              terminal,
-            ]
-          : [
-              fixtures.completedResponse("r" + n, [fixtures.outputMessage("answer", "msg_" + n)], {
-                usage,
-              }),
-            ],
-      );
-    });
-    let rewrite = false;
-    const onPayload = vi.fn((payload: unknown) => {
-      if (!isRecord(payload)) {
-        throw new Error("Missing payload");
-      }
-      return {
-        ...payload,
-        store: !fullReplay,
-        input: Array.isArray(payload.input)
-          ? payload.input.map((item) =>
-              isRecord(item) && item.type === "function_call_output"
-                ? { ...item, output: rewrite ? "rewritten" : "prepared result" }
-                : item,
-            )
-          : payload.input,
-      };
-    });
-    const model = fullReplay
-      ? fixtures.createModel()
-      : fixtures.createModel({
-          provider: "omniroute",
-          baseUrl: "https://gateway.example/v1",
-          compat: { supportsResponsesContinuation: true },
-        });
-    const options = { onPayload, headers: { "content-encoding": "zstd" } };
-    const context: Context = {
-      systemPrompt: "stable private instructions",
-      messages: [fixtures.userMessage("first")],
-    };
-    const untouched = structuredClone(context);
-    const first = await invoke(context, options, model);
-    expect(context).toEqual(untouched);
-    expect(first.usage).toMatchObject({ input: 10, output: 5, cacheRead: 90, totalTokens: 105 });
-    expect(events.find((e) => e.kind === "request")?.body).toBe(JSON.stringify(c.sent[0]));
-    if (fullReplay) {
-      expect(c.sent[0]?.instructions).toBe(context.systemPrompt);
-    } else {
-      expect(c.sent[0]).not.toHaveProperty("instructions");
-      expect(c.sent[0]?.input).toContainEqual(
-        fixtures.inputMessage("stable private instructions", "developer"),
+        },
+        { status: mode === "unknown" ? 500 : 400 },
       );
     }
-    expect(events.find((e) => e.kind === "response")?.body).toBe(JSON.stringify(terminal));
-    const projection = JSON.parse(String(events.find((e) => e.kind === "replay")?.body));
-    expect(JSON.stringify(events)).not.toContain("observer-secret");
-    if (mode === "partial-error") {
-      expect(first.stopReason).toBe("error");
-      expect(projection).toEqual([]);
-      expect(c.sent).toHaveLength(1);
-      expect(onPayload).toHaveBeenCalledTimes(1);
-      return;
-    }
-    const tool = first.content.find((block) => block.type === "toolCall");
-    if (!tool) {
-      throw new Error("Missing tool call");
-    }
-    const replay = {
-      ...tool,
-      id: fullReplay ? tool.id : normalizeOpenAIResponsesFunctionCallId(tool.id),
-    };
-    if (!fullReplay) {
-      expect(replay.id).not.toBe(tool.id);
-    }
-    const content = changedReasoning
-      ? first.content
-          .filter((block) => block.type === "thinking")
-          .map((block) =>
-            Object.assign({}, block, {
-              thinkingSignature: JSON.stringify({
-                ...JSON.parse(block.thinkingSignature ?? "null"),
-                encrypted_content: "changed-ciphertext-B",
-              }),
+    return fixtures.sseResponse(
+      n === 1
+        ? [
+            ...(changedReasoning
+              ? [{ type: "response.output_item.done", output_index: 0, item: reasoning }]
+              : []),
+            {
+              type: "response.output_item.done",
+              output_index: changedReasoning ? 2 : 1,
+              item: call,
+            },
+            ...(mode === "partial-error"
+              ? [
+                  {
+                    type: "response.output_item.added",
+                    output_index: 2,
+                    item: { ...partial, arguments: "", status: "in_progress" },
+                  },
+                ]
+              : []),
+            terminal,
+          ]
+        : [
+            fixtures.completedResponse("r" + n, [fixtures.outputMessage("answer", "msg_" + n)], {
+              usage,
             }),
-          )
-      : [];
-    if (changedReasoning) {
-      expect(content).toHaveLength(1);
-    }
-    context.messages.push(
-      { ...first, content: [...content, replay] },
-      makeTextToolResult(replay.id, "gateway", "done", false, 2),
+          ],
     );
-    const second = await invoke(context, options, model);
-    if (mode === "unknown") {
-      expect(second.stopReason).toBe("error");
-      expect(c.sent).toHaveLength(2);
-      expect(c.sent[1]).toHaveProperty("previous_response_id", "r1");
-      expect(events.filter((e) => e.kind === "rejected")).toEqual([]);
-      expect(events.filter((e) => e.kind === "response")).toHaveLength(1);
-      expect(score(await c.read(), 1).evidenceComplete).toBe(false);
-    } else if (changedReasoning) {
-      expect(second.stopReason).toBe("stop");
-      expect(c.sent[1]).toHaveProperty("previous_response_id", "r1");
+  });
+  let rewrite = false;
+  const onPayload = vi.fn((payload: unknown) => {
+    if (!isRecord(payload)) {
+      throw new Error("Missing payload");
+    }
+    return {
+      ...payload,
+      store: !fullReplay,
+      input: Array.isArray(payload.input)
+        ? payload.input.map((item) =>
+            isRecord(item) && item.type === "function_call_output"
+              ? { ...item, output: rewrite ? "rewritten" : "prepared result" }
+              : item,
+          )
+        : payload.input,
+    };
+  });
+  const model = fullReplay
+    ? fixtures.createModel()
+    : fixtures.createModel({
+        provider: "omniroute",
+        baseUrl: "https://gateway.example/v1",
+        compat: { supportsResponsesContinuation: true },
+      });
+  const options = { onPayload, headers: { "content-encoding": "zstd" } };
+  const context: Context = {
+    systemPrompt: "stable private instructions",
+    messages: [fixtures.userMessage("first")],
+  };
+  const encode =
+    mode === "wire-rewrite"
+      ? (payload: unknown) => {
+          if (!isRecord(payload) || !Array.isArray(payload.input)) {
+            throw new Error("Missing input");
+          }
+          encodedRequests++;
+          return {
+            ...payload,
+            input: payload.input.map((item) =>
+              isRecord(item) && item.role === "user" && encodedRequests === 1
+                ? { ...item, content: [{ type: "input_text", text: "actually accepted user" }] }
+                : item,
+            ),
+          };
+        }
+      : undefined;
+  const untouched = structuredClone(context);
+  const first = await invoke(context, options, model, encode);
+  expect(context).toEqual(untouched);
+  expect(first.usage).toMatchObject({ input: 10, output: 5, cacheRead: 90, totalTokens: 105 });
+  expect(events.find((e) => e.kind === "request")?.body).toBe(JSON.stringify(c.sent[0]));
+  if (fullReplay) {
+    expect(c.sent[0]?.instructions).toBe(context.systemPrompt);
+  } else {
+    expect(c.sent[0]).not.toHaveProperty("instructions");
+    expect(c.sent[0]?.input).toContainEqual(
+      fixtures.inputMessage("stable private instructions", "developer"),
+    );
+  }
+  expect(events.find((e) => e.kind === "response")?.body).toBe(JSON.stringify(terminal));
+  const projection = JSON.parse(String(events.find((e) => e.kind === "replay")?.body));
+  expect(JSON.stringify(events)).not.toContain("observer-secret");
+  if (mode === "partial-error") {
+    expect(first.stopReason).toBe("error");
+    expect(projection).toEqual([]);
+    expect(c.sent).toHaveLength(1);
+    expect(onPayload).toHaveBeenCalledTimes(1);
+    return;
+  }
+  const tool = first.content.find((block) => block.type === "toolCall");
+  if (!tool) {
+    throw new Error("Missing tool call");
+  }
+  const replay = {
+    ...tool,
+    id: fullReplay ? tool.id : normalizeOpenAIResponsesFunctionCallId(tool.id),
+  };
+  if (!fullReplay) {
+    expect(replay.id).not.toBe(tool.id);
+  }
+  const content = changedReasoning
+    ? first.content
+        .filter((block) => block.type === "thinking")
+        .map((block) =>
+          Object.assign({}, block, {
+            thinkingSignature: JSON.stringify({
+              ...JSON.parse(block.thinkingSignature ?? "null"),
+              encrypted_content: "changed-ciphertext-B",
+            }),
+          }),
+        )
+    : [];
+  if (changedReasoning) {
+    expect(content).toHaveLength(1);
+  }
+  context.messages.push(
+    { ...first, content: [...content, replay] },
+    makeTextToolResult(replay.id, "gateway", "done", false, 2),
+  );
+  const second = await invoke(context, options, model, encode);
+  if (mode === "unknown") {
+    expect(second.stopReason).toBe("error");
+    expect(c.sent).toHaveLength(2);
+    expect(c.sent[1]).toHaveProperty("previous_response_id", "r1");
+    expect(events.filter((e) => e.kind === "rejected")).toEqual([]);
+    expect(events.filter((e) => e.kind === "response")).toHaveLength(1);
+    expect(score(await c.read(), 1).evidenceComplete).toBe(false);
+  } else if (changedReasoning || mode === "wire-rewrite") {
+    expect(second.stopReason).toBe("stop");
+    expect(c.sent[1]).toHaveProperty("previous_response_id", "r1");
+    if (changedReasoning) {
       expect(JSON.stringify(c.sent[1]?.input)).not.toContain("changed-ciphertext-B");
       expect(JSON.stringify(c.sent[2]?.input)).toContain("changed-ciphertext-B");
-      expect(score(await c.read(), 2)).toMatchObject({
-        evidenceComplete: true,
-        failures: ["Previous provider history was rewritten."],
-      });
-    } else if (mode === "incomplete") {
-      expect(projection).toEqual([
-        { type: "function_call", call_id: "call", name: "gateway", arguments: "{}" },
-      ]);
-      expect(c.sent[1]).not.toHaveProperty("previous_response_id");
-      const captured = await c.read();
-      expect(score(captured, 2)).toEqual({ ...completeEvidence, comparisons: 1 });
-      const native = captured.map((e) =>
-        e.kind === "request" ? Object.assign({}, e, { runtime: "codex" as const }) : e,
-      );
-      expect(score(native, 2, "codex").failures).toEqual([
-        "Previous provider history was rewritten.",
-      ]);
     } else {
-      expect(c.sent[1]).toMatchObject({
-        previous_response_id: "r1",
-        input: [{ type: "function_call_output", call_id: call.call_id, output: "prepared result" }],
-      });
-      let result = second;
-      for (let turn = 3; turn <= 6; turn++) {
-        context.messages.push(result, fixtures.userMessage("turn " + turn, turn));
-        rewrite = turn === 6;
-        result = await invoke(context, options, model);
-        if (!rewrite) {
-          expect(score(await c.read(), turn)).toEqual({
-            ...completeEvidence,
-            comparisons: turn - 1,
-          });
-        }
-      }
-      expect(c.sent).toHaveLength(8);
-      for (const rejected of [1, 4]) {
-        expect(c.sent[rejected]).toHaveProperty("previous_response_id");
-        expect(c.sent[rejected + 1]).not.toHaveProperty("previous_response_id");
-      }
-      const input = c.sent.at(-1)?.input;
-      expect(
-        Array.isArray(input) &&
-          input.some(
-            (item) =>
-              isRecord(item) && item.type === "function_call_output" && item.output === "rewritten",
-          ),
-      ).toBe(true);
-      expect(score(await c.read(), 6).failures).toEqual([
-        "Previous provider history was rewritten.",
-      ]);
+      expect(JSON.stringify(c.sent[0]?.input)).toContain("actually accepted user");
+      expect(JSON.stringify(c.sent[2]?.input)).not.toContain("actually accepted user");
     }
-    expect(onPayload).toHaveBeenCalledTimes(c.sent.length);
-  },
-);
+    expect(score(await c.read(), 2)).toMatchObject({
+      evidenceComplete: true,
+      failures: ["Previous provider history was rewritten."],
+    });
+  } else if (mode === "incomplete") {
+    expect(projection).toEqual([
+      { type: "function_call", call_id: "call", name: "gateway", arguments: "{}" },
+    ]);
+    expect(c.sent[1]).not.toHaveProperty("previous_response_id");
+    const captured = await c.read();
+    expect(score(captured, 2)).toEqual({ ...completeEvidence, comparisons: 1 });
+    const native = captured.map((e) =>
+      e.kind === "request" ? Object.assign({}, e, { runtime: "codex" as const }) : e,
+    );
+    expect(score(native, 2, "codex").failures).toEqual([
+      "Previous provider history was rewritten.",
+    ]);
+  } else {
+    expect(c.sent[1]).toMatchObject({
+      previous_response_id: "r1",
+      input: [{ type: "function_call_output", call_id: call.call_id, output: "prepared result" }],
+    });
+    let result = second;
+    for (let turn = 3; turn <= 6; turn++) {
+      context.messages.push(result, fixtures.userMessage("turn " + turn, turn));
+      rewrite = turn === 6;
+      result = await invoke(context, options, model, encode);
+      if (!rewrite) {
+        expect(score(await c.read(), turn)).toEqual({
+          ...completeEvidence,
+          comparisons: turn - 1,
+        });
+      }
+    }
+    expect(c.sent).toHaveLength(8);
+    for (const rejected of [1, 4]) {
+      expect(c.sent[rejected]).toHaveProperty("previous_response_id");
+      expect(c.sent[rejected + 1]).not.toHaveProperty("previous_response_id");
+    }
+    const input = c.sent.at(-1)?.input;
+    expect(
+      Array.isArray(input) &&
+        input.some(
+          (item) =>
+            isRecord(item) && item.type === "function_call_output" && item.output === "rewritten",
+        ),
+    ).toBe(true);
+    expect(score(await c.read(), 6).failures).toEqual(["Previous provider history was rewritten."]);
+  }
+  expect(onPayload).toHaveBeenCalledTimes(c.sent.length);
+});
 
 it("settles unary Responses without counting omitted hosted output as reusable history", async () => {
   const body = {
@@ -392,7 +428,7 @@ it("settles unary Responses without counting omitted hosted output as reusable h
   });
 });
 
-it.each(["tier", "query"] as const)(
+it.each(["tier", "query", "tool-choice"] as const)(
   "qualifies real SDK retry, replay and requested-route evidence (%s)",
   async (kind) => {
     const errors = [
@@ -430,6 +466,12 @@ it.each(["tier", "query"] as const)(
       kind === "tier"
         ? fixtures.createPriorTurnContext(model, { sessionId: "session" }, true)
         : { messages: [fixtures.userMessage("retained")] };
+    if (kind === "tool-choice") {
+      expect(isToolChoiceCacheNeutral(model.api)).toBe(true);
+      context.tools = [
+        { name: "lookup", description: "Look up a value", parameters: Type.Object({}) },
+      ];
+    }
     if (kind === "tier") {
       context.messages.push(
         fixtures.createAssistant(model, [
@@ -447,17 +489,18 @@ it.each(["tier", "query"] as const)(
       }
       const result = await invoke(
         context,
-        kind === "tier"
+        kind !== "query"
           ? {
-              replayResponsesItemIds: true,
+              ...(kind === "tier" ? { replayResponsesItemIds: true } : {}),
               onPayload: (payload: unknown) => {
                 if (!isRecord(payload)) {
                   throw new Error("Missing payload");
                 }
                 return {
                   ...payload,
-                  store: true,
-                  service_tier: turn ? "default" : "ultrafast",
+                  ...(kind === "tier"
+                    ? { store: true, service_tier: turn ? "default" : "ultrafast" }
+                    : { tool_choice: turn ? "none" : "auto" }),
                 };
               },
             }
@@ -488,6 +531,11 @@ it.each(["tier", "query"] as const)(
         "service_tier",
         "service_tier",
       ]);
+    }
+    if (kind === "tool-choice") {
+      expect(c.sent.map((request) => request.tool_choice)).toEqual(["auto", "none"]);
+      expect(c.sent[0]?.tools).toHaveLength(1);
+      expect(c.sent[1]?.tools).toEqual(c.sent[0]?.tools);
     }
     if (kind === "query") {
       expect(c.urls.map((url) => new URL(url).searchParams.get("api-version"))).toEqual([

@@ -8,6 +8,7 @@ import {
   type ModelRequestHeaders,
   type StreamFn,
 } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -79,6 +80,7 @@ import {
   observeResponsesStream,
 } from "./openai-responses-stream-observer-internal.js";
 import { RESPONSES_BOOKKEEPING_TIMEOUT_MS } from "./openai-responses-stream-slots-internal.js";
+import { normalizeOpenAIResponsesFunctionCallId } from "./openai-responses-tool-call-id-shape.js";
 import {
   combineWebSocketTimeoutSignal,
   resolveNativeOpenAIResponsesWebSocketMode,
@@ -178,7 +180,7 @@ function observeResponsesRejection(
 
 function observeResponsesReplay(
   id: string,
-  project: () => { input?: unknown[]; output: unknown[] },
+  project: () => { input?: unknown[]; output: unknown[]; normalizedOutput?: unknown[] },
 ): void {
   if (!responsesObservationChannel.hasSubscribers) {
     return;
@@ -191,6 +193,7 @@ function observeResponsesReplay(
         id,
         body: JSON.stringify(projection.output),
         input: JSON.stringify(projection.input),
+        normalizedBody: JSON.stringify(projection.normalizedOutput),
       }),
     );
   } catch {
@@ -234,6 +237,8 @@ function createResponsesTransportExecutor(config: {
       const requestLifecycle = responsesRequestLifecycle.get(options);
       let observationId: string | undefined;
       let observationInput: unknown[] | undefined;
+      let observationSentInput: unknown[] | undefined;
+      let observationBody: string | undefined;
       try {
         const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
         const websocketMode = resolveNativeOpenAIResponsesWebSocketMode(
@@ -306,6 +311,9 @@ function createResponsesTransportExecutor(config: {
                     ? zstdDecompressSync(bytes)
                     : bytes,
                 );
+              observationBody = serialized;
+              observationInput = undefined;
+              observationSentInput = undefined;
               observationId =
                 serialized === undefined
                   ? undefined
@@ -486,18 +494,6 @@ function createResponsesTransportExecutor(config: {
             buildFullHistoryRequest: () => {
               if (observationId) {
                 observeResponsesRejection(observationId);
-                const canonicalInput = continuationClaim?.fullRequest.input;
-                if (
-                  initialRequest.previous_response_id &&
-                  initialRequest.previous_response_id ===
-                    continuationClaim?.request.previous_response_id &&
-                  Array.isArray(canonicalInput)
-                ) {
-                  observeResponsesReplay(observationId, () => ({
-                    input: canonicalInput,
-                    output: [],
-                  }));
-                }
               }
               return buildRequest();
             },
@@ -523,7 +519,13 @@ function createResponsesTransportExecutor(config: {
                 attempt.request.previous_response_id &&
                 Array.isArray(continuationBaseline.input)
               ) {
-                observationInput = continuationBaseline.input;
+                const sent = attempt.request.input;
+                if (Array.isArray(sent)) {
+                  observationSentInput = sent;
+                  observationInput = sent.length
+                    ? continuationBaseline.input.slice(-sent.length)
+                    : [];
+                }
               }
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
@@ -755,13 +757,45 @@ function createResponsesTransportExecutor(config: {
       } finally {
         if (observationId && output.responseId) {
           observeResponsesReplay(observationId, () => {
-            const replay = {
-              input: projectResponsesAssistantOutput(context, output, (projected) =>
-                buildOpenAIResponsesParams(model, projected, responsesOptions),
-              ),
+            const sent = JSON.parse(observationBody ?? "null");
+            if (!isRecord(sent) || (sent.input !== undefined && !Array.isArray(sent.input))) {
+              throw new Error("Missing accepted input");
+            }
+            const input = (sent.input ?? []).map((item: unknown, index: number) => {
+              const wire = observationSentInput?.[index];
+              const local = observationInput?.[index];
+              return isRecord(item) &&
+                item.type === "function_call_output" &&
+                isRecord(wire) &&
+                wire.call_id === item.call_id &&
+                isRecord(local) &&
+                local.type === item.type
+                ? Object.assign(item, { call_id: local.call_id })
+                : item;
+            });
+            const project = (message: typeof output) => {
+              const replay = {
+                input: projectResponsesAssistantOutput(context, message, (projected) =>
+                  buildOpenAIResponsesParams(model, projected, responsesOptions),
+                ),
+              };
+              applyOpenAIResponsesPayloadPolicy(replay, resolveOpenAIResponsesPayloadPolicy(model));
+              return replay.input;
             };
-            applyOpenAIResponsesPayloadPolicy(replay, resolveOpenAIResponsesPayloadPolicy(model));
-            return { input: observationInput, output: replay.input };
+            return {
+              input,
+              output: project(output),
+              normalizedOutput: project({
+                ...output,
+                content: output.content.map((block) =>
+                  block.type === "toolCall"
+                    ? Object.assign({}, block, {
+                        id: normalizeOpenAIResponsesFunctionCallId(block.id),
+                      })
+                    : block,
+                ),
+              }),
+            };
           });
         }
         itemRecovery.finish();

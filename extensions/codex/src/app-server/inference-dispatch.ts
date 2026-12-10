@@ -390,8 +390,7 @@ export function createCodexInferenceDispatch(params: {
       ]);
       return {
         bytes: rewritten,
-        observationGeneration:
-          prepared?.signal && metadata?.requestKind === "turn" ? metadata.generation : undefined,
+        observationGeneration: prepared?.signal ? metadata?.generation : undefined,
         observationContextExcluded: prepared !== undefined && prepared.signal === undefined,
         assertCurrent: assertPrepared,
         signal: requestSignal,

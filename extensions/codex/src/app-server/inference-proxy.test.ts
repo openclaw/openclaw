@@ -911,6 +911,7 @@ const nativeEvidenceCases = [
   "query",
   "ws-warmup",
   "ws-error",
+  "prewarm-scope",
 ] as const;
 it.each(nativeEvidenceCases)(
   "captures final native evidence without changing transport settlement: %s",
@@ -924,11 +925,16 @@ it.each(nativeEvidenceCases)(
     };
     observer.subscribe(receive);
     cleanups.push(() => observer.unsubscribe(receive));
-    const { proxy, body, registration } = await fixture();
+    const { proxy, body, registration, controller } = await fixture();
     if (
-      ["streamed-history", "excluded-error", "late-rejection", "ws-warmup", "ws-error"].includes(
-        kind,
-      )
+      [
+        "streamed-history",
+        "excluded-error",
+        "late-rejection",
+        "ws-warmup",
+        "ws-error",
+        "prewarm-scope",
+      ].includes(kind)
     ) {
       const dirs = createTempDirHarness();
       const dir = await dirs.makeTempDir("native-stream-history-");
@@ -951,7 +957,7 @@ it.each(nativeEvidenceCases)(
             cacheWrite: 0,
           },
         });
-      if (kind === "ws-warmup" || kind === "ws-error") {
+      if (kind === "ws-warmup" || kind === "ws-error" || kind === "prewarm-scope") {
         const turn = {
           ...body,
           model: "fixture-model",
@@ -972,18 +978,23 @@ it.each(nativeEvidenceCases)(
         await upstreamFixture((payload, index) => {
           if (isJsonObject(payload) && payload.generate === false) {
             return JSON.stringify(
-              kind === "ws-warmup"
-                ? { type: "response.completed", response: { id: "warm", output: [] } }
-                : {
-                    type: "error",
-                    status: index === 1 ? 401 : 429,
-                    error: { message: "private-provider-error" },
-                  },
+              kind === "prewarm-scope"
+                ? isJsonObject(payload.client_metadata) &&
+                  payload.client_metadata.thread_id === "other"
+                  ? { type: "error", status: 429, error: { message: "private-unrelated-error" } }
+                  : { type: "response.created", response: { id: "warm" } }
+                : kind !== "ws-error"
+                  ? { type: "response.completed", response: { id: "warm" } }
+                  : {
+                      type: "error",
+                      status: index === 1 ? 401 : 429,
+                      error: { message: "private-provider-error" },
+                    },
             );
           }
           const terminal = JSON.parse(nativeTerminal);
           terminal.response.id = "paid-" + index;
-          if (kind === "ws-warmup" && index === 3) {
+          if (kind === "ws-warmup" && index === 4) {
             delete terminal.response.usage;
           }
           return JSON.stringify(terminal);
@@ -993,7 +1004,7 @@ it.each(nativeEvidenceCases)(
         const send = async (payload: object) => {
           const reply = once(socket, "message");
           socket.send(JSON.stringify({ type: "response.create", ...payload }));
-          if (JSON.parse(String((await reply)[0])).type === "error") {
+          if (["error", "response.created"].includes(JSON.parse(String((await reply)[0])).type)) {
             const closed = once(socket, "close");
             socket.close();
             await closed;
@@ -1002,14 +1013,45 @@ it.each(nativeEvidenceCases)(
           }
         };
         observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
+        if (kind === "prewarm-scope") {
+          const other = await proxy.context.register({
+            threadId: "other",
+            text: "synthetic persona",
+            signal: controller.signal,
+            assertCurrent: () => {},
+          });
+          observer.publish({ kind: "binding", id: other.generation, sessionId: "other-session" });
+          await send({
+            ...warmup,
+            client_metadata: {
+              thread_id: "other",
+              "x-codex-turn-metadata": JSON.stringify({
+                thread_id: "other",
+                request_kind: "prewarm",
+                [CODEX_INFERENCE_GENERATION_KEY]: other.generation,
+              }),
+            },
+          });
+          await send(turn);
+          await send(turn);
+          expect
+            .soft(await proof(2))
+            .toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+          await send(warmup);
+          expect.soft(await proof(2)).toMatchObject({ evidenceComplete: false });
+          expect(await fs.readFile(file, "utf8")).not.toContain("private-unrelated-error");
+          return;
+        }
         await send(warmup);
         await send(
           kind === "ws-warmup" ? { ...turn, input: [], previous_response_id: "warm" } : turn,
         );
         if (kind === "ws-warmup") {
-          expect(await proof(1)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+          expect(await proof(1)).toEqual({ comparisons: 0, evidenceComplete: true, failures: [] });
           await send({ ...turn, input: [], previous_response_id: "paid-2" });
-          expect(await proof(1)).toMatchObject({ evidenceComplete: false });
+          expect(await proof(2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+          await send({ ...turn, input: [], previous_response_id: "paid-3" });
+          expect(await proof(2)).toMatchObject({ evidenceComplete: false });
         } else {
           await send(turn);
           expect(await proof(2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
@@ -1033,8 +1075,9 @@ it.each(nativeEvidenceCases)(
               id: item.id,
               summary: item.summary,
               encrypted_content: item.encrypted_content,
+              content: null,
             }
-          : item;
+          : { ...item, content: null };
       let calls = 0;
       transport.fetch.mockImplementation(async (args) => {
         args.beforeRequest();

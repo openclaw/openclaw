@@ -53,9 +53,10 @@ export const qaCacheObservationSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("replay"),
     id: hash,
-    objectOrderOnly: z.literal(true).optional(),
+    nativeReplay: z.literal(true).optional(),
     replayOutput: z.array(hash),
     replayInput: z.array(hash).optional(),
+    replayAliases: z.record(hash, hash).optional(),
     reasoningInput: z.array(hash).optional(),
     reasoningOutput: z.array(hash).optional(),
   }),
@@ -115,10 +116,17 @@ function nativeItemHash(value) {
   return cacheEvidenceHash(orderedNativeItem(value));
 }
 
-function reasoningHashes(items) {
-  return items.filter((item) => asOptionalRecord(item)?.type === "reasoning")
-    .map((item) => cacheEvidenceHash({ encrypted_content: item.encrypted_content }));
+function nativeOutputHash(value) {
+  const item = asOptionalRecord(value);
+  if (item?.type !== "reasoning") return nativeItemHash(value);
+  if (item.content == null) return nativeItemHash({ ...item, content: null });
+  if (Array.isArray(item.content) && !item.content.some((part) => asOptionalRecord(part)?.type === "reasoning_text")) {
+    const { content, ...replay } = item;
+    return nativeItemHash(replay);
+  }
+  return nativeItemHash(item);
 }
+
 
 function count(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -160,7 +168,8 @@ export function startQaCacheObserver(file) {
     }
     if (event?.type && !["response.completed", "response.incomplete", "response.failed"].includes(event.type)) return;
     const body = asOptionalRecord(event?.response) ?? event;
-    const outputItems = attempt?.output ?? body?.output;
+    const outputItems = attempt?.output ?? body?.output ??
+      (event?.type === "response.completed" && attempt?.warmup && !attempt.outputObserved && body?.output === undefined ? [] : undefined);
     if (!body || typeof body.id !== "string" || !Array.isArray(outputItems)) {
       throw new Error("missing terminal response");
     }
@@ -213,7 +222,7 @@ export function startQaCacheObserver(file) {
         : {}),
     });
     if (attempt?.nativeInput) {
-      record({ kind: "replay", id, objectOrderOnly: true, replayInput: attempt.nativeInput, replayOutput: outputItems.map(nativeItemHash) });
+      record({ kind: "replay", id, nativeReplay: true, replayInput: attempt.nativeInput, replayOutput: outputItems.map(nativeOutputHash) });
     }
   };
   const receive = (value) => {
@@ -239,7 +248,7 @@ export function startQaCacheObserver(file) {
           throw new Error("missing request input");
         }
         const input = Array.isArray(body.input) ? body.input : [];
-        attempts.set(id, { continued: typeof body.previous_response_id === "string", outputObserved: false, nativeInput: event.runtime === "codex" ? input.map(nativeItemHash) : undefined });
+        attempts.set(id, { warmup: body.generate === false, continued: typeof body.previous_response_id === "string", outputObserved: false, nativeInput: event.runtime === "codex" ? input.map(nativeItemHash) : undefined });
         record({
           kind: "request",
           id,
@@ -257,7 +266,6 @@ export function startQaCacheObserver(file) {
             ]),
           ),
           input: input.map(cacheEvidenceHash),
-          ...(event.runtime === "openclaw" ? { reasoningInput: reasoningHashes(input) } : {}),
           compaction: compactionHashes(input),
           ...(typeof body.previous_response_id === "string"
             ? { previousResponseId: cacheEvidenceHash(body.previous_response_id) }
@@ -272,7 +280,10 @@ export function startQaCacheObserver(file) {
         }
         const input = typeof event.input === "string" ? JSON.parse(event.input) : undefined;
         if (input !== undefined && !Array.isArray(input)) throw new Error("missing replay input");
-        record({ kind: "replay", id, replayOutput: output.map(cacheEvidenceHash), reasoningOutput: reasoningHashes(output), ...(input ? { replayInput: input.map(cacheEvidenceHash), reasoningInput: reasoningHashes(input) } : {}) });
+        const normalized = typeof event.normalizedBody === "string" ? JSON.parse(event.normalizedBody) : output;
+        if (!Array.isArray(normalized) || normalized.length !== output.length) throw new Error("Invalid replay aliases");
+        const replayAliases = Object.fromEntries(output.map((item, index) => [cacheEvidenceHash(item), cacheEvidenceHash(normalized[index])]).filter(([before, after]) => before !== after));
+        record({ kind: "replay", id, replayAliases, replayOutput: output.map(cacheEvidenceHash), ...(input ? { replayInput: input.map(cacheEvidenceHash) } : {}) });
       } else if (
         event.kind === "rejected" &&
         (event.status === 401 || event.reason === "previous_response_id" || event.reason === "service_tier" || event.reason === "reasoning-stripped" || event.reason === "items-reanchored")
@@ -357,7 +368,7 @@ export function buildQaCacheContinuity(params: {
     outputCompaction: string[];
     replayInput: string[];
     replayOutput: string[];
-    retryInput?: string[];
+    aliases: Map<string, string>;
     tracked: boolean;
     warmRead: number | null;
     checkpoints: Set<string>;
@@ -444,24 +455,6 @@ export function buildQaCacheContinuity(params: {
         }
         seen.add(entry.id);
         if (rejected.has(entry.id)) {
-          const previous = entry.previousResponseId && responses.get(entry.previousResponseId);
-          const replay = projections.get(entry.id);
-          if (entry.runtime === "openclaw" && previous && replay?.replayInput) {
-            const accepted = previous.request.reasoningInput;
-            const output = projections.get(previous.request.id)?.reasoningOutput;
-            const current = replay.reasoningInput;
-            if (!accepted || !output || !current) {
-              throw new Error("Missing accepted reasoning evidence.");
-            }
-            if ([...accepted, ...output].every((value, index) => current[index] === value)) {
-              previous.retryInput = replay.replayInput.slice(
-                0,
-                previous.replayInput.length + previous.replayOutput.length,
-              );
-            } else {
-              continuityFailure ??= "Previous provider history was rewritten.";
-            }
-          }
           continue;
         }
         const sessionId = sessionFor(entry);
@@ -482,13 +475,9 @@ export function buildQaCacheContinuity(params: {
           pending.set(entry.id, null);
           continue;
         }
-        const acceptedReasoning = previous ? previous.request.reasoningInput : undefined;
-        const acceptedOutput = previous
-          ? projections.get(previous.request.id)?.reasoningOutput
-          : undefined;
         const projection = projections.get(entry.id);
         const nativeInput =
-          entry.runtime === "codex" && projection?.objectOrderOnly
+          entry.runtime === "codex" && projection?.nativeReplay
             ? projection.replayInput
             : undefined;
         const comparedEntry = nativeInput
@@ -505,10 +494,6 @@ export function buildQaCacheContinuity(params: {
               ...comparedEntry,
               model: entry.model ?? previous.request.model,
               input: [...previous.request.input, ...previous.output, ...comparedEntry.input],
-              reasoningInput:
-                acceptedReasoning && acceptedOutput && entry.reasoningInput
-                  ? [...acceptedReasoning, ...acceptedOutput, ...entry.reasoningInput]
-                  : undefined,
               compaction: [
                 ...previous.request.compaction,
                 ...previous.outputCompaction,
@@ -555,14 +540,17 @@ export function buildQaCacheContinuity(params: {
         if (sameLineage) {
           const comparedRequest =
             referencedWarmup && prior !== referencedWarmup ? referencedWarmup.request : request;
-          const retryInput = !comparedRequest.previousResponseId && prior.retryInput;
-          const histories = retryInput ? [retryInput] : [[...prior.request.input, ...prior.output]];
-          if (!retryInput && !comparedRequest.previousResponseId && entry.runtime === "openclaw") {
+          const histories = [[...prior.request.input, ...prior.output]];
+          if (!comparedRequest.previousResponseId && entry.runtime === "openclaw") {
             histories.push([...prior.replayInput, ...prior.replayOutput]);
           }
           const matches = (history: string[]) =>
             history.length <= comparedRequest.input.length &&
-            history.every((item, index) => comparedRequest.input[index] === item);
+            history.every(
+              (item, index) =>
+                comparedRequest.input[index] === item ||
+                comparedRequest.input[index] === prior.aliases.get(item),
+            );
           const checkpoint = !comparedRequest.previousResponseId
             ? prior.request.compaction.at(-1)
             : undefined;
@@ -571,7 +559,7 @@ export function buildQaCacheContinuity(params: {
             const boundary = checkpoint === undefined ? -1 : history.indexOf(checkpoint);
             if (matches(history) || (boundary >= 0 && matches(history.slice(boundary)))) {
               matched = true;
-              if (history.length > 0) {
+              if (history.length > 0 && !prior.request.warmup) {
                 proof.comparisons++;
                 break;
               }
@@ -580,14 +568,6 @@ export function buildQaCacheContinuity(params: {
           if (!matched) {
             continuityFailure ??= "Previous provider history was rewritten.";
           }
-        }
-        if (
-          tracked &&
-          referencedWarmup &&
-          !sameLineage &&
-          referencedWarmup.request.input.length + referencedWarmup.output.length > 0
-        ) {
-          proof.comparisons++;
         }
         for (const item of request.compaction) {
           checkpoints.add(item);
@@ -602,13 +582,14 @@ export function buildQaCacheContinuity(params: {
             entry.runtime === "codex"
               ? request.input
               : previous
-                ? (projectedInput ?? [
+                ? [
                     ...previous.replayInput,
                     ...previous.replayOutput,
-                    ...entry.input,
-                  ])
-                : entry.input,
+                    ...(projectedInput ?? entry.input),
+                  ]
+                : (projectedInput ?? entry.input),
           replayOutput: [],
+          aliases: new Map(previous ? previous.aliases : []),
           tracked,
           warmRead:
             referencedWarmup && referencedWarmup.warmRead !== null
@@ -633,7 +614,7 @@ export function buildQaCacheContinuity(params: {
       }
       const projection = projections.get(entry.id);
       attempt.output =
-        attempt.request.runtime === "codex" && projection?.objectOrderOnly
+        attempt.request.runtime === "codex" && projection?.nativeReplay
           ? projection.replayOutput
           : entry.output;
       attempt.outputCompaction = (entry.compaction ?? []).map(
@@ -643,6 +624,9 @@ export function buildQaCacheContinuity(params: {
         attempt.request.runtime === "openclaw"
           ? (projections.get(entry.id)?.replayOutput ?? entry.output)
           : attempt.output;
+      for (const [before, after] of Object.entries(projection?.replayAliases ?? {})) {
+        attempt.aliases.set(before, after);
+      }
       const usage = entry.usage;
       if (attempt.request.warmup && entry.status !== "completed") {
         continue;
@@ -680,7 +664,7 @@ export function buildQaCacheContinuity(params: {
         );
       }
     }
-    if (!hasRequests || [...pending.values()].some((attempt) => attempt?.tracked)) {
+    if (!hasRequests || [...pending.keys()].some((id) => required.has(id))) {
       throw new Error("Missing provider request or terminal receipt for selected sessions.");
     }
     for (const key of [
@@ -717,24 +701,24 @@ export async function captureQaCacheContinuity(params: {
   if (!params.evidencePath) {
     return undefined;
   }
-  let text: string;
   try {
-    text = await fs.readFile(params.evidencePath, "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return undefined;
-    }
-    throw error;
+    const text = await fs.readFile(params.evidencePath, "utf8");
+    return buildQaCacheContinuity({
+      observations: text
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => qaCacheObservationSchema.parse(JSON.parse(line))),
+      sessionHashes: params.sessionIds.map(cacheEvidenceHash),
+      runtime: params.runtime,
+      expectedUsage: params.expectedUsage,
+    });
+  } catch {
+    return {
+      comparisons: 0,
+      evidenceComplete: false,
+      failures: ["Provider cache evidence is missing, unreadable, or invalid."],
+    };
   }
-  return buildQaCacheContinuity({
-    observations: text
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => qaCacheObservationSchema.parse(JSON.parse(line))),
-    sessionHashes: params.sessionIds.map(cacheEvidenceHash),
-    runtime: params.runtime,
-    expectedUsage: params.expectedUsage,
-  });
 }
 
 export type RuntimeParityCacheMiss = {
