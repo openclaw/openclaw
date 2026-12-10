@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
+import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
 import { isToolResultError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createSessionVisibilityChecker } from "openclaw/plugin-sdk/session-visibility";
@@ -521,6 +522,31 @@ describe("workboard tools", () => {
         expect((await service.read("sessions")).board.sessions.scope).toEqual(
           unavailable ? { includeSessionKeys: [own.key] } : scope,
         );
+
+        // Replacing the caller-visible scope must retain saved references it cannot read.
+        const returnedScope = (read.board as { sessions: WorkboardSessionsBoardSpec }).sessions
+          .scope;
+        await runTool(tools, "sessions_board_update", {
+          scope: { ...returnedScope, maxAgeHours: 1 },
+        });
+        expect((await store.getSessionsBoard("sessions")).sessions.scope).toEqual({
+          ...scope,
+          maxAgeHours: 1,
+        });
+        // Readable references can still be removed, including an explicit empty selection.
+        await runTool(tools, "sessions_board_update", {
+          scope: {
+            ...returnedScope,
+            maxAgeHours: 2,
+            includeSessionKeys: [],
+            hiddenSessionKeys: [],
+          },
+        });
+        expect((await store.getSessionsBoard("sessions")).sessions.scope).toEqual({
+          maxAgeHours: 2,
+          includeSessionKeys: allowed ? [] : [target.key],
+          ...(!allowed ? { hiddenSessionKeys: [target.key] } : {}),
+        });
       } finally {
         unregister();
       }

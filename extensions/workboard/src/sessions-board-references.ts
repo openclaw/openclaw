@@ -9,15 +9,18 @@ export type SessionReferenceGateway = Pick<
   "withSessionFacts"
 >;
 type Board = { sessions?: WorkboardSessionsBoardSpec };
+type SelectedSessionFacts = Parameters<
+  Parameters<SessionReferenceGateway["withSessionFacts"]>[1]
+>[0]["sessions"][number];
 export type SessionReferenceReader = (row: WorkboardSessionFacts) => boolean | Promise<boolean>;
 
 export async function filterReadableSessionFacts(
-  sessions: readonly WorkboardSessionFacts[],
-  canRead: SessionReferenceReader,
-): Promise<WorkboardSessionFacts[]> {
-  const readable: WorkboardSessionFacts[] = [];
+  sessions: readonly SelectedSessionFacts[],
+  canRead?: SessionReferenceReader,
+): Promise<SelectedSessionFacts[]> {
+  const readable: SelectedSessionFacts[] = [];
   for (const row of sessions) {
-    if (await canRead(row)) {
+    if (!row.unavailable && (!canRead || (await canRead(row)))) {
       readable.push(row);
     }
   }
@@ -52,8 +55,7 @@ async function readableSessionReferences(
         includeUnknown: true,
       },
       async ({ sessions }) => {
-        const available = sessions.filter((row) => !row.unavailable);
-        const readable = canRead ? await filterReadableSessionFacts(available, canRead) : available;
+        const readable = await filterReadableSessionFacts(sessions, canRead);
         return new Set(readable.map(({ key }) => key));
       },
     );

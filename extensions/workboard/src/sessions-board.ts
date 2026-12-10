@@ -545,7 +545,8 @@ function createOwner(
               sessionKeys: requested,
               confirmAbsence: true,
             });
-            for (const { key } of sessions) {
+            const readable = await filterReadableSessionFacts(sessions, caller?.canRead);
+            for (const { key } of readable) {
               verified.add(key);
             }
             for (const key of confirmedAbsentSessionKeys ?? []) {
