@@ -1,5 +1,6 @@
 // Browser-first guided onboarding handoff: open or print the dashboard, then
 // wait for the Control UI client to prove it connected to the Gateway.
+import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
@@ -92,6 +93,7 @@ export async function resolveOnboardingDashboardTarget(
   dashboardUrl: string,
   config: OpenClawConfig,
   agentId?: string,
+  sessionKey?: string,
 ): Promise<{ url: URL; setupOnly: boolean }> {
   const url = new URL(dashboardUrl);
   const [{ resolveConfiguredSetupModelForAgent }, { resolveSystemAgentOnboardingTarget }] =
@@ -104,6 +106,17 @@ export async function resolveOnboardingDashboardTarget(
   if (setupOnly) {
     url.pathname = `${url.pathname.replace(/\/$/, "")}/custodian`;
     url.searchParams.set("onboarding", "1");
+  } else if (sessionKey) {
+    const path = buildControlUiSessionPath({
+      namespace: "chat",
+      sessionKey,
+      basePath: url.pathname,
+      exactKey: true,
+    });
+    if (path) {
+      url.pathname = path;
+      url.searchParams.set("__openclawComposerFocus", "1");
+    }
   } else if (agentId) {
     url.searchParams.set("session", `agent:${agentId}:main`);
   }
@@ -116,6 +129,7 @@ export async function runBrowserHatchHandoff(params: {
   prompter: WizardPrompter;
   suppressTokenOutput?: boolean;
   agentId?: string;
+  sessionKey?: string;
 }): Promise<boolean> {
   const env = process.env;
   if (params.suppressTokenOutput === true || params.config.gateway?.controlUi?.enabled === false) {
@@ -198,6 +212,7 @@ export async function runBrowserHatchHandoff(params: {
       browserHandoff.browserUrl,
       params.config,
       params.agentId,
+      params.sessionKey,
     );
     browserUrl = url.toString();
   } catch {

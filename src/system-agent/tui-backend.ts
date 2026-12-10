@@ -423,7 +423,8 @@ export async function runSystemAgentTui(
     const initialMessage = nextInput;
     const engine = createChatEngine(boundOpts);
     let welcome: string;
-    if (welcomeVariant === "onboarding") {
+    const onboarding = welcomeVariant === "onboarding";
+    if (onboarding) {
       // The terminal renders prose only; the typed card question is web-only.
       welcome = (
         await buildOnboardingWelcome({
@@ -473,6 +474,7 @@ export async function runSystemAgentTui(
     const result = await executeSystemAgentOperation(handoff, runtime, {
       approved: true,
       deps: boundOpts.deps,
+      onboarding,
     });
     nextInput = result.nextInput;
     if (!nextInput?.trim() && !result.returnToShell) {

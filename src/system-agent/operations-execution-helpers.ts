@@ -197,6 +197,7 @@ export function getRegularAgentSetupNotice(
 
 export type ExecuteOptions = {
   approved?: boolean;
+  onboarding?: boolean;
   /** Host-owned origin for team members; never supplied by model tool arguments. */
   requesterAgentId?: string;
   operatorApprovalOnly?: boolean;

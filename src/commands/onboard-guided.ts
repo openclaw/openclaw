@@ -131,6 +131,7 @@ async function runGuidedOnboardingFlow(
       : await promptFirstOnboardingAgent(hasAuthoredRoster, opts.agentName, prompter, quickstart, {
           team: opts.team,
           offerTeam: opts.nonInteractive !== true,
+          skipUi: opts.skipUi,
         });
 
   // Reset removes config but keeps SQLite. Only the original, pre-acknowledgement
@@ -464,6 +465,7 @@ async function runGuidedOnboardingFlow(
     localSetup?.status !== "pending" && Boolean(detection?.setupComplete || existingConfig.gateway);
   // Something other than this terminal keeps the Gateway alive after onboarding exits.
   let gatewayRunsWithoutTerminal = false;
+  let gatewayReady = false;
   const { resolveSetupWorkspaceSelection } = await import("../wizard/setup.workspace.js");
   const workspaceSelection = await resolveSetupWorkspaceSelection({
     baseConfig: existingConfig,
@@ -494,7 +496,7 @@ async function runGuidedOnboardingFlow(
         t("wizard.setup.workspaceConflictTitle"),
       );
     }
-    if (firstAgent) {
+    if (!hasAuthoredRoster) {
       const { ensureOnboardingAgent } = await import("./onboard-agent.js");
       const created = await ensureOnboardingAgent({
         config: persistedConfig,
@@ -577,6 +579,7 @@ async function runGuidedOnboardingFlow(
         failureTitle = t("wizard.guided.gatewaySetupFailed");
         throw new Error(gateway.error);
       }
+      gatewayReady = gateway.status === "ready" || gateway.reason === "external";
       gatewayRunsWithoutTerminal =
         gateway.status === "skipped" ? gateway.reason === "external" : keepGatewayRunning;
       // Accepted one-shot setup exception: record completion after Gateway startup.
@@ -601,6 +604,9 @@ async function runGuidedOnboardingFlow(
           `Onboarding did not complete: ${error instanceof Error ? error.message : String(error)} Run \`openclaw agents list\` to inspect the roster, then retry with the same --workspace after resolving the error.`,
           { cause: error },
         );
+      }
+      if (opts.skipUi) {
+        throw error;
       }
       await prompter.note(
         t("wizard.guided.applyFailedFallback", {
@@ -689,10 +695,12 @@ async function runGuidedOnboardingFlow(
           existingConfig.agents?.defaults?.workspace?.trim() || onboardHelpers.DEFAULT_WORKSPACE,
         )
       : appliedWorkspace;
+  const firstRunChat = !alreadyConfigured && !setupOnly && !teamCoordinatorId;
   if (quickstart && !gatewayRunsWithoutTerminal) {
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",
+      firstRunChat,
       ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
     };
   }
@@ -700,11 +708,16 @@ async function runGuidedOnboardingFlow(
     await prompter.outro(t("wizard.guided.complete"));
     return null;
   }
+  const sessionKey =
+    firstRunChat && gatewayReady
+      ? await (await import("./onboard-welcome.js")).requestOnboardingWelcome(persistedConfig)
+      : null;
   if (opts.tui !== true) {
     const { runBrowserHatchHandoff } = await import("./onboard-browser-handoff.js");
     const handoff = await runBrowserHatchHandoff({
       config: persistedConfig,
       prompter,
+      ...(sessionKey ? { sessionKey } : {}),
       ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),
     });
@@ -725,6 +738,7 @@ async function runGuidedOnboardingFlow(
     workspace: hatchWorkspace,
     next: "hatch",
     local: alreadyConfigured,
+    ...(sessionKey ? { sessionKey } : {}),
     ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
   };
 }

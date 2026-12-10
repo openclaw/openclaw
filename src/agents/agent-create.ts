@@ -290,14 +290,16 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
 
   const template = params.role ? await loadAgentRole(params.role) : undefined;
   const safeName = sanitizeAgentIdentityLine(rawName);
+  const name = isBootstrapMain && !params.entry?.name && !params.name ? undefined : safeName;
   const model = normalizeOptionalString(params.model);
-  const identity = (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
+  const identity =
+    (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
     params.entry?.identity ??
     createAgentIdentityConfig({
-      name: safeName,
+      name,
       emoji: params.emoji,
       avatar: params.avatar,
-    }) ?? { name: safeName };
+    });
   const requestedWorkspace = params.entry?.workspace ?? params.workspace;
   const explicitWorkspace = requestedWorkspace?.trim()
     ? resolveUserPath(requestedWorkspace.trim())
@@ -488,7 +490,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             : (params.stagedConfig?.config ?? currentConfig);
           let nextConfig = applyAgentConfig(creationBase, {
             agentId,
-            name: safeName,
+            name,
             workspace: workspaceDir,
             agentDir,
             model,
@@ -512,7 +514,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
                 : {}),
               ...params.entry,
               id: agentId,
-              name: safeName,
+              name,
               workspace: workspaceDir,
               agentDir,
               identity,
@@ -575,15 +577,16 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             purpose: params.purpose,
             ...(template
               ? {
-                  templates: params.entry?.identity
-                    ? {
-                        ...template.files,
-                        [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
-                          template.files[DEFAULT_IDENTITY_FILENAME],
-                          identity,
-                        ),
-                      }
-                    : template.files,
+                  templates:
+                    params.entry?.identity && identity
+                      ? {
+                          ...template.files,
+                          [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
+                            template.files[DEFAULT_IDENTITY_FILENAME],
+                            identity,
+                          ),
+                        }
+                      : template.files,
                 }
               : {}),
             skipOptionalBootstrapFiles: template
@@ -612,6 +615,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           // A creation-time name is config, not proof that the fresh workspace hatched.
           // Keep IDENTITY.md templated until BOOTSTRAP completes its first-turn ceremony.
           if (
+            identity &&
             !template &&
             !workspace.bootstrapPending &&
             !skipBootstrap &&

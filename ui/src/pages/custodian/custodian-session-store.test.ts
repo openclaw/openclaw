@@ -677,7 +677,7 @@ it.each([false, true])("allows only configured models or setup utilities (%s)", 
   expect(store).toMatchObject({ setupRequired: false, canSend: true });
   expect(request.mock.calls[0]?.[1]).toMatchObject({ welcomeVariant: "onboarding" });
   expect(context.agents.state.agentsList?.agents[0]?.model?.primary).toBeUndefined();
-  store.exitSetup();
+  await store.exitSetup();
   expect(context.navigate).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
 });
 
@@ -685,7 +685,10 @@ it.each(["chat", "channels", "model-setup"] as const)("leaves for %s", async (de
   const reply = deferred<unknown>();
   const request = vi.fn((..._args: RequestArgs) => reply.promise);
   if (destination === "chat") {
-    request.mockReturnValueOnce(reply.promise).mockReturnValue(new Promise(() => {}));
+    request
+      .mockReturnValueOnce(reply.promise)
+      .mockResolvedValueOnce({ sessionKey: null })
+      .mockReturnValue(new Promise(() => {}));
   }
   const variant = destination === "model-setup" ? "caretaker" : "onboarding";
   const { context, store } = setupStore(request, variant);
@@ -693,13 +696,13 @@ it.each(["chat", "channels", "model-setup"] as const)("leaves for %s", async (de
   if (destination === "channels") {
     store.openChannelsFromOnboarding();
   } else {
-    store.exitSetup(destination);
+    await store.exitSetup(destination);
   }
   expect(request.mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
   expect(store.sending).toBe(false);
   if (destination === "chat") {
     store.connect(context, "caretaker");
-    await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+    await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
   }
   reply.resolve({
     sessionId: "late-session",
@@ -710,7 +713,10 @@ it.each(["chat", "channels", "model-setup"] as const)("leaves for %s", async (de
   });
   await Promise.resolve();
   expect(context.navigate).toHaveBeenCalledTimes(1);
-  expect(context.navigate).toHaveBeenCalledWith(destination);
+  expect(context.navigate).toHaveBeenCalledWith(
+    destination,
+    ...(destination === "chat" ? [undefined] : []),
+  );
   expect(context.agents.refreshList).not.toHaveBeenCalled();
   if (destination === "chat") {
     expect(store.messages).toEqual([]);

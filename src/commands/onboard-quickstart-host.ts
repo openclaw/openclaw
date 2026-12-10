@@ -13,12 +13,14 @@ import {
 } from "./onboard-browser-handoff.js";
 import { startOnboardingGatewayProcess } from "./onboard-gateway-process.js";
 import { resolveLocalControlUiProbeLinks, waitForGatewayReachable } from "./onboard-helpers.js";
+import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 /** Start the foreground Gateway with fresh plugin facts after onboarding installs. */
 export async function runQuickstartForegroundGateway(params: {
   runtime: RuntimeEnv;
   suppressTokenOutput?: boolean;
   agentId?: string;
+  firstRunChat?: boolean;
 }): Promise<void> {
   return await withPluginCache(createPluginCache(), async () => {
     const { runtime } = params;
@@ -56,12 +58,17 @@ export async function runQuickstartForegroundGateway(params: {
       if (!reachable) {
         return;
       }
+      let sessionKey: string | null = null;
       if (reachable.ok) {
+        if (params.firstRunChat) {
+          sessionKey = await requestOnboardingWelcome(config);
+        }
         // Browser failure must not end the process that now owns the Gateway.
         const handoff = await Promise.race([
           stopped,
           runBrowserHatchHandoff({
             config,
+            ...(sessionKey ? { sessionKey } : {}),
             prompter: createQuickstartNotePrompter(runtime),
             suppressTokenOutput: params.suppressTokenOutput,
             ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -84,6 +91,7 @@ export async function runQuickstartForegroundGateway(params: {
         links.httpUrl,
         config,
         params.agentId,
+        sessionKey ?? undefined,
       );
       runtime.log(t("wizard.guided.quickstartDashboard", { url: dashboardUrl.toString() }));
       runtime.log(t("wizard.guided.quickstartForeground"));

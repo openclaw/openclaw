@@ -98,9 +98,9 @@ instead of writing `auth-profiles.json` or modifying SQLite directly.
 
 - `--classic`: opens the full step-by-step wizard. It cannot be combined with
   `--non-interactive`; omit `--classic` for automated setup.
-- `--agent-name <name>`: names the first agent when no roster exists. Interactive
-  onboarding asks **What should we call your first agent?** and suggests `main`;
-  non-interactive onboarding keeps `main` unless this flag is provided. The id
+- `--agent-name <name>`: names the first agent when no roster exists. Without this flag,
+  interactive setup creates the single agent with ID `main` and no display name.
+  The first chat introduces it as Molty. Non-interactive onboarding keeps `main`. The id
   `main` is not reserved: if you later recreate it beside a named agent, run
   `openclaw doctor --fix` first when creation reports legacy-session or
   shared-auth ownership still attached to the old `main` installation.
@@ -127,8 +127,8 @@ instead of writing `auth-profiles.json` or modifying SQLite directly.
 ## Guided flow
 
 Plain `openclaw onboard` starts the guided flow. It shows the security notice,
-asks for the first agent's name when no roster exists, then asks one discovery
-question up front: **full access** (recommended — setup looks for
+offers one agent or a small team when no roster exists, and lets you choose
+how it discovers AI access: **full access** (recommended — setup looks for
 AI apps, keys, and local runtimes automatically) or **ask first** (setup asks
 once before looking around, or lets you configure manually). The
 choice persists as `wizard.accessMode`. With discovery allowed, onboarding
@@ -152,7 +152,7 @@ then appear in a second menu. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a
 failed candidate does not replace the configured model or save the attempted
-credential. In local onboarding, **Skip for now** prepares the named agent's
+credential. In local onboarding, **Skip for now** prepares the agent's
 workspace and local Gateway configuration, then exits without starting the Gateway
 or AI chat. Rerun `openclaw onboard` when you are ready to connect AI; interrupted
 baseline setup resumes under its existing onboarding owner.
@@ -198,8 +198,10 @@ On headless Linux, WSL without an opener, or over SSH without a display, it prin
 copy-pasteable dashboard URL, including an SSH port-forward command for a
 loopback Gateway, and waits up to five minutes. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
-same terminal hatch as before. Pass `--tui` to skip the browser handoff and
-force that terminal hatch.
+terminal. Pass `--tui` to go straight there. On a fresh single-agent setup,
+whichever client opens shows **Welcome to OpenClaw**, a saved conversation with
+an assistant greeting already in it. The greeting uses the name you supplied,
+or Molty with the lobster avatar by default. It does not use a model request.
 If applying setup fails after inference succeeds, the status identifies workspace,
 Gateway, or general setup failure rather than an AI check failure. The detailed
 error keeps its recovery guidance, and onboarding falls back to the conversational OpenClaw

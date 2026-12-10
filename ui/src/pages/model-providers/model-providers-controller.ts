@@ -258,6 +258,7 @@ export function createModelProviders(
       return {
         context,
         connectionEpoch: gateway.epoch,
+        firstRun: inputs.routeData?.firstRun === true,
         agentId: state.selectedAgentId,
         authStatus: state.data?.authStatus ?? null,
       };
@@ -558,6 +559,7 @@ export function createModelProviders(
 
   const configActions = createModelProviderConfigActions({
     context,
+    isFirstRun: () => inputs.routeData?.firstRun === true,
     gateway,
     state,
     mutations,
