@@ -199,11 +199,16 @@ placeholder. Otherwise the direct result is returned. For the first three
 cases it carries a `warning` that the page appears to need JavaScript, which is
 a cue to use the [browser tool](/tools/browser) instead.
 
-Pages with real content, and short pages that load no scripts, never reach the
-provider. Neither do requests that carry
-[custom request headers](#custom-request-headers): a provider cannot send them,
-so its copy of the page may not be the one you asked for. A genuinely short page that loads scripts costs one provider request
+This retry does not run for pages with real content, or for short pages that
+load no scripts and show no empty mount point or placeholder. It also does not
+run for requests that carry [custom request headers](#custom-request-headers):
+a provider cannot send them, so its copy of the page may not be the one you
+asked for. A genuinely short page that loads scripts costs one provider request
 per cache window.
+
+These limits apply only to this retry. When Readability extracts no text at
+all, the existing fallback below still calls the provider, including for
+requests with custom headers.
 
 ## Firecrawl fallback
 
