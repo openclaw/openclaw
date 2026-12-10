@@ -32,6 +32,39 @@ function dangerousFlags(findings: ReturnType<typeof collectGatewayConfigFindings
 }
 
 describe("security audit gateway exposure findings", () => {
+  it("recognizes generated token auth beyond loopback", () => {
+    const findings = audit({ gateway: { bind: "lan", auth: { mode: "token" } } });
+    expect(findings.map((finding) => finding.checkId)).not.toContain("gateway.bind_no_auth");
+    expect(findings).toContainEqual(
+      expect.objectContaining({ checkId: "gateway.auth.token_missing", severity: "info" }),
+    );
+  });
+
+  it.each([
+    { name: "saved token", cfg: { gateway: { auth } }, env: {} },
+    { name: "environment token", cfg: {}, env: { OPENCLAW_GATEWAY_TOKEN: auth.token } },
+    {
+      name: "token SecretRef",
+      cfg: {
+        gateway: {
+          auth: {
+            mode: "token",
+            token: { source: "env", provider: "default", id: "GATEWAY_TOKEN" },
+          },
+        },
+      },
+      env: {},
+    },
+    { name: "explicit none", cfg: { gateway: { auth: { mode: "none" } } }, env: {} },
+  ] satisfies Array<{ name: string; cfg: OpenClawConfig; env: NodeJS.ProcessEnv }>)(
+    "does not report runtime token rotation for $name",
+    ({ cfg, env }) => {
+      expect(
+        collectGatewayConfigFindings(cfg, cfg, env).map((finding) => finding.checkId),
+      ).not.toContain("gateway.auth.token_missing");
+    },
+  );
+
   it("warns when the MCP Apps bridge is enabled", () => {
     const cfg: OpenClawConfig = { mcp: { apps: { enabled: true } } };
     expect(audit(cfg)).toContainEqual(

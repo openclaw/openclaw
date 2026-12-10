@@ -83,19 +83,6 @@ function findHooksTokenGatewayAuthReuse(params: {
   return undefined;
 }
 
-function hasResolvedGatewayHttpAuth(auth: ResolvedGatewayAuth): boolean {
-  if (auth.mode === "token") {
-    return Boolean(normalizeOptionalString(auth.token));
-  }
-  if (auth.mode === "password") {
-    return Boolean(normalizeOptionalString(auth.password));
-  }
-  if (auth.mode === "trusted-proxy") {
-    return true;
-  }
-  return false;
-}
-
 function hasConfiguredDockerConfig(
   docker: Record<string, unknown> | undefined | null,
 ): docker is Record<string, unknown> {
@@ -510,7 +497,11 @@ export function collectGatewayHttpNoAuthFindings(
     tailscaleMode,
     env,
   });
-  if (hasResolvedGatewayHttpAuth(auth)) {
+  if (
+    auth.mode === "token" ||
+    auth.mode === "trusted-proxy" ||
+    (auth.mode === "password" && normalizeOptionalString(auth.password))
+  ) {
     return findings;
   }
 
@@ -530,7 +521,7 @@ export function collectGatewayHttpNoAuthFindings(
     severity: remoteExposure ? "critical" : "warn",
     title: "Gateway HTTP APIs are reachable without auth",
     detail:
-      `gateway.auth.mode="none" leaves ${enabledEndpoints.join(", ")} callable without a shared secret. ` +
+      `gateway.auth.mode="${auth.mode}" leaves ${enabledEndpoints.join(", ")} callable without a shared secret. ` +
       "Treat this as trusted-local only and avoid exposing the gateway beyond loopback.",
     remediation:
       "Set gateway.auth.mode to token/password (recommended). If you intentionally keep mode=none, keep gateway.bind=loopback and disable optional HTTP endpoints/plugins.",

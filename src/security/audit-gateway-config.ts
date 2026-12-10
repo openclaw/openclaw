@@ -84,7 +84,7 @@ export function collectGatewayConfigFindings(
         : explicitAuthMode === "none" || explicitAuthMode === "trusted-proxy"
           ? false
           : tokenConfigured || passwordConfigured;
-  const hasGatewayAuth = hasSharedSecret || auth.mode === "trusted-proxy";
+  const hasGatewayAuth = hasSharedSecret || auth.mode === "token" || auth.mode === "trusted-proxy";
   const hasLoopbackAuth = hasGatewayAuth || (auth.allowTailscale && tailscaleMode === "serve");
   const allowRealIpFallback = cfg.gateway?.allowRealIpFallback === true;
   const mdnsMode = cfg.discovery?.mdns?.mode ?? "minimal";
@@ -112,6 +112,23 @@ export function collectGatewayConfigFindings(
       remediation:
         "Remove these entries from gateway.tools.allow (recommended). " +
         "If you keep them enabled, keep gateway.bind loopback-only (or tailnet-only), restrict network exposure, and treat the gateway token/password as full-admin.",
+    });
+  }
+  if (
+    auth.mode === "token" &&
+    !tokenConfigured &&
+    !isInvalidGatewaySecret(options.gatewayAuthOverride?.token ?? cfg.gateway?.auth?.token)
+  ) {
+    findings.push({
+      checkId: "gateway.auth.token_missing",
+      severity: "info",
+      title: "Gateway auth token is not persisted",
+      detail:
+        'gateway.auth.mode="token" has no configured token. ' +
+        "The Gateway generates and enforces a runtime token at startup; each restart generates a new token.",
+      remediation:
+        "Persist a stable token with `openclaw config set gateway.auth.mode token` and " +
+        "`openclaw config set gateway.auth.token <token>`.",
     });
   }
   if (bind !== "loopback" && !hasGatewayAuth) {

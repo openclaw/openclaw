@@ -74,6 +74,7 @@ Run `openclaw doctor --fix` to rotate a persisted reused `hooks.token`, then upd
 
 - Flags `gateway.allowRealIpFallback=true` (header-spoofing risk if proxies are misconfigured).
 - Flags `discovery.mdns.mode="full"` (metadata leakage via mDNS TXT records).
+- Reports `gateway.auth.token_missing` at info level when token auth has no configured token: the Gateway generates and enforces a runtime token, and each restart generates a new one. Persist a stable token with `openclaw config set gateway.auth.mode token` and `openclaw config set gateway.auth.token <token>`.
 - Warns when `gateway.auth.mode="none"` leaves Gateway HTTP APIs reachable without a shared secret (`/tools/invoke` plus any enabled `/v1/*` endpoint).
 
 ### Plugins/channels
