@@ -48,9 +48,6 @@ import type { EngineConnection } from "./sql-connection.js";
 
 type OverviewDatabase = UsageTablesDatabase & Pick<DB, "session_windows" | "session_nodes">;
 
-/** How long after an append a source behind its transcript reads as refreshing. */
-const RECENT_APPEND_MS = 5 * 60_000;
-
 /** Raw creator inputs: the created actor JSON and the external delivery channel and account. */
 export type UsageOverviewSqlCreator = {
   actor: string | null;
@@ -752,14 +749,14 @@ filt AS MATERIALIZED (
 ),
 -- Every source of this build's counting rules counts with its stored rows, whatever its
 -- refresh state: appends add to them in their transaction, and the refresh repairs a broken
--- chain from its tail. State 1: the transcript was rewritten since the rows were counted, or a
--- recently appended event is missing from them (a failed usage write), so they count and the
--- refresh recounts them. State 2: no such rows yet, nothing to count.
+-- chain from its tail. State 1: the transcript was rewritten since the rows were counted, or an
+-- event appended since the source's last scan is missing from them (a failed usage write), so
+-- they count and the refresh recounts them. State 2: no such rows yet, nothing to count.
 pop AS MATERIALIZED (
   SELECT a.row_id, w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
     CASE WHEN s.source_id IS NULL OR NOT ${countedRules("s")} THEN 2
       WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
-      WHEN w.transcript_updated_at >= ${Date.now() - RECENT_APPEND_MS} AND s.applied_seq <
+      WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
         (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
       ELSE 0 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at, NULL AS file_idx
