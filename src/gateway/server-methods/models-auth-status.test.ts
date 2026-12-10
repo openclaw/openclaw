@@ -182,11 +182,18 @@ function mockHealthProviders(providers: AuthHealthSummary["providers"], now = 0)
   });
 }
 
-async function useRealHealth() {
+async function useRealHealth(
+  overrides: Pick<
+    Parameters<BuildAuthHealthSummary>[0],
+    "runtimeCredentialsByProvider" | "warnAfterMs"
+  > = {},
+) {
   const actual = await vi.importActual<typeof import("../../agents/auth-health.js")>(
     "../../agents/auth-health.js",
   );
-  mocks.buildAuthHealthSummary.mockImplementation(actual.buildAuthHealthSummary);
+  mocks.buildAuthHealthSummary.mockImplementation((params) =>
+    actual.buildAuthHealthSummary({ ...params, ...overrides }),
+  );
 }
 
 function createLogoutOptions(params: Record<string, unknown> = {}): RespondOptions {
@@ -281,8 +288,8 @@ async function firstAuthStatusProvider() {
   return (await readAuthStatus()).providers[0];
 }
 
-async function readAuthStatus(params: Record<string, unknown> = {}) {
-  const opts = createOptions(params);
+async function readAuthStatus(params: Record<string, unknown> = {}, scopes?: string[]) {
+  const opts = createOptions(params, scopes);
   await handler(opts);
   const [ok, payload, error] = firstRespondCall(opts) ?? [];
   expect(ok, JSON.stringify(error)).toBe(true);
@@ -444,7 +451,7 @@ describe("models.authStatus", () => {
       },
       usageStats: { "openai:default": { lastUsed: 42 } },
     });
-    mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());
+    await useRealHealth();
 
     const admin = createOptions({ agentId: "main" });
     const reader = createOptions({ agentId: "main" }, ["operator.read"]);
@@ -783,27 +790,31 @@ describe("models.authStatus", () => {
     }
   });
 
-  it("invalidates cached health when a refresh grant enters its warning window and expires", async () => {
-    await useRealHealth();
+  it("invalidates cached health at the effective grant's warning and expiry deadlines", async () => {
     const now = 1_000_000;
-    const day = 86_400_000;
-    const grantExpiry = now + day + 1;
-    setPreparedProfiles({
-      "anthropic:default": {
-        type: "oauth",
-        provider: "anthropic",
-        access: "access",
-        refresh: "refresh",
-        expires: now + 3 * day,
-        refreshExpiresAt: grantExpiry,
-      },
+    const warnAfterMs = 4 * 3_600_000;
+    const grantExpiry = now + warnAfterMs + 1;
+    const stored = oauthCredential("anthropic", { expires: now + 3 * 86_400_000 });
+    setPreparedProfiles({ "anthropic:default": stored });
+    await useRealHealth({
+      warnAfterMs,
+      runtimeCredentialsByProvider: new Map([
+        ["anthropic", { ...stored, refreshExpiresAt: grantExpiry }],
+      ]),
     });
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(now);
       expect((await readAuthStatus()).providers[0]?.status).toBe("ok");
       vi.setSystemTime(now + 1);
-      expect((await readAuthStatus()).providers[0]?.status).toBe("expiring");
+      expect((await readAuthStatus()).providers[0]).toMatchObject({
+        status: "expiring",
+        expiry: { at: grantExpiry },
+        profiles: [{ refreshExpiresAt: grantExpiry, expiry: { at: grantExpiry } }],
+      });
+      const [readerProvider] = (await readAuthStatus({}, ["operator.read"])).providers;
+      expect(readerProvider!.expiry).toBeUndefined();
+      expect(readerProvider!.profiles[0]!.expiry).toBeUndefined();
       vi.setSystemTime(grantExpiry);
       expect((await readAuthStatus()).providers[0]?.status).toBe("expired");
     } finally {

@@ -47,11 +47,12 @@ export async function formatAuthProfileStatus(
   store: AuthProfileStore,
   cfg: OpenClawConfig,
   rich: boolean,
+  now: number,
 ): Promise<string> {
   if (profile.reasonCode === "refresh_failed") {
     return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
   }
-  const refreshExpiry = await describeOAuthExpiry(profile, store, cfg);
+  const refreshExpiry = await describeOAuthExpiry(profile, store, cfg, now);
   if (refreshExpiry) {
     return colorize(rich, theme.warn, refreshExpiry.message);
   }

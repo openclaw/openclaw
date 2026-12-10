@@ -32,6 +32,7 @@ vi.mock("./provider-auth-aliases.js", () => ({
 import {
   buildAuthHealthSummary,
   DEFAULT_OAUTH_WARN_MS,
+  describeOAuthExpiry,
   formatRemainingShort,
 } from "./auth-health.js";
 
@@ -180,6 +181,30 @@ describe("buildAuthHealthSummary", () => {
         outsideWindow: "ok",
         expiredAccess: "expired",
         expiredGrant: "expired",
+      });
+    },
+  );
+
+  it.each([1, 72])(
+    "reports the earlier expiry for %ih access and describes the grant at snapshot time",
+    async (accessHours) => {
+      const hour = 3_600_000;
+      const refreshExpiresAt = now + 2 * hour;
+      const profiles = { work: { ...oauth(now + accessHours * hour), refreshExpiresAt } };
+      const summary = health(profiles);
+      const profile = summary.profiles[0]!;
+      const remainingMs = Math.min(accessHours, 2) * hour;
+      expect(profile).toMatchObject({
+        status: "expiring",
+        expiresAt: now + remainingMs,
+        remainingMs,
+      });
+      expect(summary.providers[0]).toMatchObject({ expiresAt: now + remainingMs, remainingMs });
+      vi.mocked(Date.now).mockReturnValue(now + hour);
+      await expect(
+        describeOAuthExpiry(profile, createAuthProfileStoreFixture(profiles), {}, summary.now),
+      ).resolves.toMatchObject({
+        message: "Refresh grant expires in 2h. Sign in again before then.",
       });
     },
   );

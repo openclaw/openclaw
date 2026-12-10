@@ -1374,7 +1374,13 @@ async function runModelsStatusCommand(
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
             const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
-            const status = await formatAuthProfileStatus(profile, healthStore, cfg, rich);
+            const status = await formatAuthProfileStatus(
+              profile,
+              healthStore,
+              cfg,
+              rich,
+              authHealth.now,
+            );
             runtime.log(`  - ${labelLocal} ${status}`);
           }
         }

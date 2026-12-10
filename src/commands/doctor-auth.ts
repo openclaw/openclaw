@@ -451,7 +451,12 @@ async function collectAuthProfileTargetFindings(params: {
     });
   }
   for (const issue of params.summary.profiles.filter(isAuthProfileHealthIssue)) {
-    const refreshExpiry = await describeOAuthExpiry(issue, params.store, params.cfg);
+    const refreshExpiry = await describeOAuthExpiry(
+      issue,
+      params.store,
+      params.cfg,
+      params.summary.now,
+    );
     const remaining =
       issue.remainingMs !== undefined ? ` (${formatRemainingShort(issue.remainingMs)})` : "";
     const reason = issue.reasonCode ? ` [${issue.reasonCode}]` : "";

@@ -14,6 +14,7 @@ type OAuthBootstrapCredentialReader = (params: {
 export function resolveEffectiveOAuthCredentialCore(params: {
   profileId: string;
   credential: OAuthCredential;
+  now?: number;
   readBootstrapCredential: OAuthBootstrapCredentialReader;
 }): OAuthCredential {
   if (isUserModelAuthProfileId(params.profileId)) {
@@ -26,7 +27,7 @@ export function resolveEffectiveOAuthCredentialCore(params: {
   if (!imported) {
     return params.credential;
   }
-  if (hasUsableOAuthCredential(params.credential)) {
+  if (hasUsableOAuthCredential(params.credential, { now: params.now })) {
     return params.credential;
   }
   if (!isSafeToAdoptBootstrapOAuthIdentity(params.credential, imported)) {
@@ -39,7 +40,7 @@ export function resolveEffectiveOAuthCredentialCore(params: {
     );
     return params.credential;
   }
-  if (hasUsableOAuthCredential(imported)) {
+  if (hasUsableOAuthCredential(imported, { now: params.now })) {
     return imported;
   }
   return params.credential;
@@ -48,6 +49,7 @@ export function resolveEffectiveOAuthCredentialCore(params: {
 export function resolveEffectiveOAuthCredential(params: {
   profileId: string;
   credential: OAuthCredential;
+  now?: number;
 }): OAuthCredential {
   return resolveEffectiveOAuthCredentialCore({
     ...params,

@@ -1,9 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import {
-  buildAuthHealthSummary,
-  DEFAULT_OAUTH_WARN_MS,
-  type AuthHealthSummary,
-} from "../../agents/auth-health.js";
+import { buildAuthHealthSummary, type AuthHealthSummary } from "../../agents/auth-health.js";
 import { DEFAULT_OAUTH_REFRESH_MARGIN_MS } from "../../agents/auth-profiles/credential-state.js";
 import { isExternalCliAuthProfileInScope } from "../../agents/auth-profiles/external-cli-sync.js";
 import { getRuntimeAuthProfileStoreSnapshotsRevision } from "../../agents/auth-profiles/runtime-snapshots.js";
@@ -244,11 +240,10 @@ function buildModelAuthStatusFacts(
   // Credential warning/expiry boundaries are semantic invalidations, not a polling TTL.
   let refreshAt = Infinity;
   for (const profile of authHealth.profiles) {
-    const credential = store.profiles[profile.profileId];
-    if (credential?.type === "oauth" && credential.refreshExpiresAt !== undefined) {
+    if (profile.refreshExpiresAt !== undefined) {
       for (const at of [
-        credential.refreshExpiresAt - DEFAULT_OAUTH_WARN_MS,
-        credential.refreshExpiresAt,
+        profile.refreshExpiresAt - authHealth.warnAfterMs,
+        profile.refreshExpiresAt,
       ]) {
         if (at > now) {
           refreshAt = Math.min(refreshAt, at);
@@ -258,7 +253,7 @@ function buildModelAuthStatusFacts(
     if (profile.expiresAt === undefined) {
       continue;
     }
-    for (const margin of [DEFAULT_OAUTH_WARN_MS, DEFAULT_OAUTH_REFRESH_MARGIN_MS, 0]) {
+    for (const margin of [authHealth.warnAfterMs, DEFAULT_OAUTH_REFRESH_MARGIN_MS, 0]) {
       const at = profile.expiresAt - margin;
       if (at > now) {
         refreshAt = Math.min(refreshAt, at);

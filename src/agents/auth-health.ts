@@ -38,6 +38,7 @@ type AuthProfileHealth = {
   reasonCode?: AuthCredentialReasonCode;
   expiresAt?: number;
   remainingMs?: number;
+  refreshExpiresAt?: number;
   expiringRefreshGrantAt?: number;
   source: "store";
   label: string;
@@ -95,7 +96,7 @@ export function formatRemainingShort(
   return `${days}d`;
 }
 
-function canRenewAccessToken(credential: OAuthCredential, now = Date.now()): boolean {
+function canRenewAccessToken(credential: OAuthCredential, now: number): boolean {
   return (
     hasRefreshableOAuthGrant(credential, now) &&
     (credential.refreshExpiresAt === undefined || credential.refreshExpiresAt > credential.expires)
@@ -106,10 +107,11 @@ export async function describeOAuthExpiry(
   profile: AuthProfileHealth,
   store: AuthProfileStore,
   cfg: OpenClawConfig,
+  now: number,
 ): Promise<{ message: string; requiresSignIn: boolean } | undefined> {
   if (profile.expiringRefreshGrantAt !== undefined) {
     return {
-      message: `Refresh grant expires in ${formatRemainingShort(profile.expiringRefreshGrantAt - Date.now())}. Sign in again before then.`,
+      message: `Refresh grant expires in ${formatRemainingShort(profile.expiringRefreshGrantAt - now)}. Sign in again before then.`,
       requiresSignIn: true,
     };
   }
@@ -117,8 +119,12 @@ export async function describeOAuthExpiry(
   if (profile.status !== "expiring" || profile.type !== "oauth" || credential?.type !== "oauth") {
     return undefined;
   }
-  const effective = resolveEffectiveOAuthCredential({ profileId: profile.profileId, credential });
-  if (!canRenewAccessToken(effective)) {
+  const effective = resolveEffectiveOAuthCredential({
+    profileId: profile.profileId,
+    credential,
+    now,
+  });
+  if (!canRenewAccessToken(effective, now)) {
     return undefined;
   }
   const { canRefreshOAuthCredential } =
@@ -194,7 +200,7 @@ export function buildAuthHealthSummary(params: {
       const profileWarnAfterMs = params.warnAfterMs;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const healthCredential = runtimeCredential ?? credential;
-      const profile = {
+      const profile: Omit<AuthProfileHealth, "status"> = {
         profileId,
         provider: normalizeProviderId(healthCredential.provider),
         type: healthCredential.type,
@@ -265,7 +271,12 @@ export function buildAuthHealthSummary(params: {
       const effectiveCredential = resolveEffectiveOAuthCredential({
         profileId,
         credential: healthCredential,
+        now,
       });
+      const grantExpiry = effectiveCredential.refreshExpiresAt;
+      if (grantExpiry !== undefined) {
+        profile.refreshExpiresAt = grantExpiry;
+      }
       const eligibility = evaluateStoredCredentialEligibility({
         credential: effectiveCredential,
         now,
@@ -288,7 +299,6 @@ export function buildAuthHealthSummary(params: {
           ? DEFAULT_OAUTH_REFRESH_MARGIN_MS
           : Math.max(warnAfterMs, DEFAULT_OAUTH_REFRESH_MARGIN_MS),
       );
-      const grantExpiry = effectiveCredential.refreshExpiresAt;
       if (
         grantExpiry !== undefined &&
         (access.status === "ok" || access.status === "expiring") &&
@@ -296,6 +306,8 @@ export function buildAuthHealthSummary(params: {
       ) {
         access.status = "expiring";
         access.expiringRefreshGrantAt = grantExpiry;
+        access.expiresAt = Math.min(effectiveCredential.expires, grantExpiry);
+        access.remainingMs = access.expiresAt - now;
       }
       return access;
     })

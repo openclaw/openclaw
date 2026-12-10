@@ -558,6 +558,13 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           Date.now(),
           expectsOAuth.has(prov.provider),
         );
+        const hideGrantExpiry = (profile: AuthProviderHealth["profiles"][number]) =>
+          !includeProfileIdentity &&
+          profile.expiringRefreshGrantAt !== undefined &&
+          profile.expiresAt === profile.expiringRefreshGrantAt;
+        const hideRollupExpiry = (prov.effectiveProfiles ?? prov.profiles).some(
+          (profile) => profile.expiresAt === rollup.expiresAt && hideGrantExpiry(profile),
+        );
         const apiKey = apiKeys.get(normalizeProviderId(prov.provider));
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
@@ -570,7 +577,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
               : rollup.status,
-          expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),
+          expiry: hideRollupExpiry ? undefined : buildExpiry(rollup.remainingMs, rollup.expiresAt),
           profiles: prov.profiles.map((prof) => {
             const metadata = resolveAuthProfileMetadata({ cfg, store, profileId: prof.profileId });
             const lastUsedAt = store.usageStats?.[prof.profileId]?.lastUsed;
@@ -586,15 +593,16 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                   : localProfileIds.has(prof.profileId)
                     ? "saved"
                     : "inherited",
-              expiry: buildExpiry(
-                prof.expiresAt === undefined ? prof.remainingMs : prof.expiresAt - Date.now(),
-                prof.expiresAt,
-              ),
+              expiry: hideGrantExpiry(prof)
+                ? undefined
+                : buildExpiry(
+                    prof.expiresAt === undefined ? prof.remainingMs : prof.expiresAt - Date.now(),
+                    prof.expiresAt,
+                  ),
             };
             if (includeProfileIdentity) {
               const credential = store.profiles[prof.profileId];
-              profile.refreshExpiresAt =
-                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
+              profile.refreshExpiresAt = prof.refreshExpiresAt;
               const planLabel =
                 credential?.type === "oauth"
                   ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
