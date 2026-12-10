@@ -26,6 +26,26 @@ const DAY = 86_400_000;
 const maya = { id: "profile-maya", identity: { type: "profile" as const, id: "profile-maya" } };
 const priya = { id: "profile-priya", identity: { type: "profile" as const, id: "profile-priya" } };
 const names = { [maya.id]: "Maya Okafor", [priya.id]: "Priya Raman" };
+const viewer = {
+  id: "profile-vyctor",
+  identity: { type: "profile" as const, id: "profile-vyctor" },
+};
+const rowAgents = {
+  inventory: "lumen",
+  cardsort: "scout",
+  changelog: "lumen",
+  labels: "scout",
+  escalations: "relay",
+  reconnect: "molty",
+  badges: "lumen",
+} as const;
+const agentFaces = [
+  { id: "main", name: "Main", emoji: "🦞" },
+  { id: "lumen", name: "Lumen", emoji: "🎨" },
+  { id: "scout", name: "Scout", emoji: "🔍" },
+  { id: "relay", name: "Relay", emoji: "📌" },
+  { id: "molty", name: "Molty", emoji: "🦞" },
+];
 
 function isoDay(timestamp: number) {
   const date = new Date(timestamp);
@@ -38,16 +58,16 @@ function fixture(now: number) {
   const recap = (text: string) => ({ state: "current", text, updatedAt: now });
   const row = (
     person: typeof maya,
-    name: string,
+    name: keyof typeof rowAgents,
     label: string,
     ageMs: number,
     extra: Record<string, unknown> = {},
   ) => ({
-    key: `agent:main:${name}`,
+    key: `agent:${rowAgents[name]}:${name}`,
     kind: "direct",
     label,
     displayName: label,
-    agentId: "main",
+    agentId: rowAgents[name],
     updatedAt: now - ageMs,
     createdActor: { type: "human" as const, ...person, label: names[person.id] },
     ...extra,
@@ -61,6 +81,12 @@ function fixture(now: number) {
       execNode: "mac-studio",
       activitySummary: recap("Writing the Workboard inventory and its kit fixture."),
     }),
+    row(maya, "cardsort", "Second card-sort round for the People navigation", 9 * 60_000, {
+      hasActiveRun: true,
+      activeRunIds: ["run-cardsort"],
+      category: "Research",
+      activitySummary: recap("Clustering 96 new card-sort results against last week's groups."),
+    }),
     row(
       maya,
       "changelog",
@@ -68,6 +94,8 @@ function fixture(now: number) {
       40 * 60_000,
       {
         category: "Release",
+        unread: true,
+        participants: [{ identity: viewer.identity, label: "Vyctor" }],
         placement: {
           state: "active",
           providerId: "aws",
@@ -75,9 +103,13 @@ function fixture(now: number) {
           environmentId: "env-changelog",
           machine: { osLabel: "Ubuntu 24.04", class: "standard" },
         },
-        activitySummary: recap(
-          "Drafted the changelog with 23 entries grouped by component and asked for a release decision.",
-        ),
+        activitySummary: {
+          ...recap(
+            "Drafted the changelog with 23 entries grouped by component and asked for a release decision.",
+          ),
+          state: "stale",
+          canEnsure: true,
+        },
       },
     ),
     row(maya, "labels", "Research journal: navigation labels", 2 * DAY, {
@@ -175,18 +207,23 @@ function fixture(now: number) {
   const ready = { rateLimited: false, status: "ready" as const };
   const pullRequests: ControlUiSessionPullRequestsChanged = {
     sessions: {
-      "agent:main:inventory": {
+      "agent:lumen:inventory": {
         ...ready,
         pullRequests: [],
-        branch: { branch: "design/control-ui-inventory", additions: 540, deletions: 22 },
+        branch: {
+          branch: "design/control-ui-inventory",
+          additions: 540,
+          deletions: 22,
+          changedFiles: 14,
+        },
       },
-      "agent:main:changelog": {
+      "agent:lumen:changelog": {
         ...ready,
         pullRequests: [
           pullRequest(4807, "docs/changelog", "Design systems changelog", "open", 64, 19),
         ],
       },
-      "agent:main:reconnect": {
+      "agent:molty:reconnect": {
         ...ready,
         pullRequests: [
           pullRequest(
@@ -202,8 +239,8 @@ function fixture(now: number) {
     },
   };
   const images: Record<string, ImageName[]> = {
-    "agent:main:inventory": ["sky", "avatar"],
-    "agent:main:badges": ["sky"],
+    "agent:lumen:inventory": ["sky", "avatar"],
+    "agent:lumen:badges": ["sky"],
   };
   return {
     sessions,
@@ -291,7 +328,7 @@ async function openProfile(page: Page, personId: string | null, themeMode: "ligh
     { gatewayUrl: controlUiBundledGatewayUrl(suite.server.baseUrl), mode: themeMode },
   );
   const gateway = await installMockGateway(page, {
-    sessionKey: "agent:main:inventory",
+    sessionKey: "agent:lumen:inventory",
     openclawIdEnabled: true,
     featureMethods: [
       ...defaultControlUiFeatureMethods,
@@ -300,12 +337,16 @@ async function openProfile(page: Page, personId: string | null, themeMode: "ligh
       "artifacts.download",
     ],
     presenceUsers: [
+      { ...viewer, name: "Vyctor", self: true },
       {
         ...maya,
         name: names[maya.id],
         platform: "macOS",
         deviceFamily: "Mac",
-        watchedSessions: ["agent:main:inventory"],
+        onlineSince: now - 13 * 3_600_000,
+        lastActivityAt: now - 60_000,
+        timeZone: "Asia/Kolkata",
+        watchedSessions: ["agent:lumen:inventory"],
       },
     ],
     methodResponses: {
@@ -324,6 +365,23 @@ async function openProfile(page: Page, personId: string | null, themeMode: "ligh
       "sessions.usage": data.usage,
       "users.list": { profiles: data.profiles },
       [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+      "agents.list": {
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: agentFaces.map(({ id, name, emoji }) => ({ id, name, identity: { name, emoji } })),
+      },
+      "agent.identity.get": {
+        cases: agentFaces.map(({ id, name, emoji }) => ({
+          match: { agentId: id },
+          response: { agentId: id, name, emoji },
+        })),
+      },
+      "sessions.activitySummary.ensure": {
+        sessions: data.sessions
+          .filter((session) => session.activitySummary.state === "stale")
+          .map(({ key, agentId, activitySummary }) => ({ key, agentId, activitySummary })),
+      },
       ...(await imageResponses(data.images)),
     },
   });
@@ -387,11 +445,16 @@ suite.define(() => {
           "Running",
           "Recent",
         ]);
-        const running = activity.locator('[data-activity-session="agent:main:inventory"]');
+        const running = activity.locator('[data-activity-session="agent:lumen:inventory"]');
         expect(await running.locator(".session-row__spinner").count()).toBe(1);
         expect(await running.locator(".session-row__time").count()).toBe(0);
-        const recent = activity.locator('[data-activity-session="agent:main:changelog"]');
-        expect(await recent.locator(".session-row__time").textContent()).toBe("40m");
+        const recent = activity.locator('[data-activity-session="agent:lumen:changelog"]');
+        expect(await recent.locator(".session-row__time").count()).toBe(0);
+        expect(
+          await activity
+            .locator('[data-activity-session="agent:scout:labels"] .session-row__time')
+            .textContent(),
+        ).toBe("2d");
         expect(await activity.locator('[role="tablist"], [role="tab"]').count()).toBe(0);
         const titleBottom = (await activity.locator(".page-title").boundingBox())!;
         const searchTop = (await activity.locator(".activity-feed__search").boundingBox())!;
@@ -404,6 +467,25 @@ suite.define(() => {
         );
         expect(await runningMeta.locator(".activity-feed__diff").textContent()).toMatch(/540.*22/);
         expect(await runningMeta.textContent()).toContain("mac-studio");
+        expect(await runningMeta.locator(".activity-feed__files").textContent()).toBe("14 files");
+        expect(
+          await runningMeta.locator(".activity-feed__branch").evaluate((el) => {
+            const style = getComputedStyle(el);
+            return [style.borderTopWidth, style.backgroundColor, style.paddingLeft];
+          }),
+        ).toEqual(["0px", "rgba(0, 0, 0, 0)", "0px"]);
+        const lead = running.locator(".activity-feed__lead");
+        expect(Math.round((await lead.locator(".session-row__agent").boundingBox())!.width)).toBe(
+          32,
+        );
+        expect(Math.round((await lead.locator(".session-owner-chip").boundingBox())!.width)).toBe(
+          16,
+        );
+        expect(await recent.locator(".session-row__unread").count()).toBe(1);
+        const note = activity.locator(
+          '[data-activity-recap="agent:lumen:changelog"] .activity-feed__note',
+        );
+        expect(await note.textContent()).toBe("New activity since this recapRetry recap");
         const recentMeta = recent.locator(".activity-feed__session-meta");
         expect(await recentMeta.locator(".activity-feed__pr").textContent()).toContain(
           "openclaw#4807",
@@ -411,7 +493,7 @@ suite.define(() => {
         expect(await recentMeta.textContent()).toContain("aws · linux-standard");
         expect(await recentMeta.textContent()).toContain("Ubuntu 24.04 · standard");
         const runningRow = activity.locator(".activity-feed__session-row", {
-          has: page.locator('[data-activity-session="agent:main:inventory"]'),
+          has: page.locator('[data-activity-session="agent:lumen:inventory"]'),
         });
         await expect.poll(() => runningRow.locator(".activity-feed__thumb img").count()).toBe(2);
         const listed = await gateway.getRequests("artifacts.list");
@@ -426,7 +508,7 @@ suite.define(() => {
           ),
         ).toBe(true);
 
-        const bare = activity.locator('[data-activity-session="agent:main:labels"]');
+        const bare = activity.locator('[data-activity-session="agent:scout:labels"]');
         expect(await bare.locator(".activity-feed__session-meta").isVisible()).toBe(false);
         const gap = async (key: string, above: string) => {
           const row = activity.locator(".activity-feed__session-row", {
@@ -436,8 +518,8 @@ suite.define(() => {
           const recap = (await row.locator(".activity-feed__recap-text").boundingBox())!;
           return Math.round(recap.y - (top.y + top.height));
         };
-        expect(await gap("agent:main:labels", ".activity-feed__session-title")).toBe(
-          await gap("agent:main:changelog", ".activity-feed__session-meta"),
+        expect(await gap("agent:scout:labels", ".activity-feed__session-title")).toBe(
+          await gap("agent:lumen:changelog", ".activity-feed__session-meta"),
         );
         const list = await gateway.getRequests("sessions.list", { includePeople: true });
         expect(list.at(-1)?.params).toMatchObject({ activeMinutes: 10_080 });
@@ -473,7 +555,7 @@ suite.define(() => {
           ).toBe(true);
           await capture(page, `activity-${layout}-${themeMode}`);
           if (layout === "desktop" && themeMode === "dark") {
-            await page.locator('[data-activity-recap="agent:main:changelog"]').hover();
+            await page.locator('[data-activity-recap="agent:lumen:changelog"]').hover();
             await capture(page, "activity-desktop-dark-row-hover");
           }
         }));
@@ -496,8 +578,11 @@ suite.define(() => {
           `/access?member=${maya.id}`,
         );
         expect(await profile.locator(".activity-profile__presence-state").textContent()).toBe(
-          "Online",
+          "Online for 13h",
         );
+        expect(
+          await profile.locator(".activity-profile__presence-state + * + span").textContent(),
+        ).toMatch(/ local$/);
         expect(await page.locator(".hub-page-header").count()).toBe(0);
         await settleUsage(page);
         const usage = await gateway.getRequests("sessions.usage");

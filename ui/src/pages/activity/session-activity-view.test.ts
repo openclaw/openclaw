@@ -513,9 +513,9 @@ describe("session activity automation grouping", () => {
       expandedAutomationDays: new Set([dayKey!]),
     });
     expect(all("[data-activity-session]")).toHaveLength(3);
-    expect(text('[data-activity-session="Scheduled report"] .session-row__facts')).toContain(
-      "via automation",
-    );
+    expect(
+      text('[data-activity-session="Scheduled report"] .activity-feed__session-meta'),
+    ).toContain("via automation");
 
     show({ rows: [regular, automationOne] });
     expect(find("[data-activity-automation-group]")).toBeNull();

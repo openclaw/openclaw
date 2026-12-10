@@ -30,6 +30,8 @@ const enActivity = {
       notFound: "This person doesn’t appear in your Activity results.",
     },
     git: {
+      files: "{count} files",
+      filesOne: "{count} file",
       pullRequest: "{repository} pull request #{number}: {title} ({state})",
       branchDiff: "{branch}: changes against the default branch, including uncommitted work",
       stale: "Git status may be out of date",

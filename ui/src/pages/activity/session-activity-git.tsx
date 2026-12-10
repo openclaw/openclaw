@@ -113,7 +113,9 @@ function SessionGit(
   const connection = () => gatewayProjection.read().snapshot;
   const snapshot = () => projection.read().get(source.key);
   const branch = createMemo(
-    (): Pick<ControlUiSessionBranch, "branch" | "additions" | "deletions"> | undefined => {
+    ():
+      | Pick<ControlUiSessionBranch, "branch" | "additions" | "deletions" | "changedFiles">
+      | undefined => {
       const current = snapshot();
       return current?.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft")
         ? undefined
@@ -148,6 +150,15 @@ function SessionGit(
                   </span>
                   <span class="activity-feed__git-label">{current().branch}</span>
                   <SessionGitDiff classPrefix="activity-feed" item={current()} />
+                  <Show when={current().changedFiles}>
+                    {(count) => (
+                      <span class="activity-feed__files">
+                        {t(count() === 1 ? "activity.git.filesOne" : "activity.git.files", {
+                          count: count().toLocaleString(),
+                        })}
+                      </span>
+                    )}
+                  </Show>
                 </span>
               )}
             </Show>

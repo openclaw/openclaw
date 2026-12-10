@@ -48,7 +48,7 @@ openclaw-activity-page {
 }
 
 .activity-feed:not(.activity-feed--profile) > .activity-feed__toolbar {
-  padding-top: var(--space-5);
+  padding-block: var(--space-5) 30px;
 }
 
 /* Reserve feedback outside the scroll content so errors and retries never shift results. */
@@ -306,35 +306,65 @@ openclaw-activity-page {
 .activity-feed__branch {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
   min-width: 0;
-  padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  background: var(--bg-elevated);
-  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
-.activity-feed__pr:hover,
-.activity-feed__pr:focus-visible {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
+.activity-feed__pr {
+  color: var(--muted-strong);
   text-decoration: none;
+}
+
+.activity-feed__pr:is(:hover, :focus-visible) .activity-feed__git-label {
+  color: var(--text-strong);
+}
+
+.activity-feed__git-label {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
 }
 
 .activity-feed__git-icon,
 .activity-feed__git-stale {
   display: inline-flex;
   flex: none;
+  margin-inline-end: 4px;
   color: var(--muted);
 }
 
 .activity-feed__git-icon svg,
 .activity-feed__git-stale svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
+}
+
+.activity-feed__pr .activity-feed__git-icon {
+  margin-inline-end: 5px;
+}
+
+.activity-feed__pr .activity-feed__git-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.activity-feed__diff {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-inline-start: 5px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.activity-feed__branch .activity-feed__diff {
+  margin-inline-start: 3px;
+}
+
+.activity-feed__files {
+  margin-inline-start: 5px;
+  color: var(--muted);
 }
 
 .activity-feed__pr[data-state="open"] .activity-feed__git-icon,
@@ -450,10 +480,10 @@ openclaw-activity-page {
   color: var(--text);
 }
 
-.activity-feed__session .viewer-avatar {
-  width: 26px;
-  height: 26px;
-  border-color: var(--card);
+.activity-feed__lead .session-owner-chip .viewer-avatar {
+  width: 100%;
+  height: 100%;
+  border: 0;
   font-size: 9px;
 }
 
@@ -1226,6 +1256,7 @@ openclaw-activity-page {
 }
 
 .activity-feed .activity-feed__session-row {
+  padding: 16px 0 20px;
   isolation: isolate;
 }
 
@@ -1269,7 +1300,8 @@ openclaw-activity-page {
 }
 
 .activity-feed .activity-feed__session {
-  padding-inline: 0;
+  min-height: 0;
+  padding: 0;
 }
 
 .activity-feed .activity-feed__recap,
@@ -1284,14 +1316,6 @@ openclaw-activity-page {
 
 .activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) {
   min-height: 0;
-
-  .session-row__lead {
-    height: 0;
-  }
-
-  .session-row__end {
-    height: 0;
-  }
 }
 
 .activity-feed__images {
@@ -1482,10 +1506,13 @@ openclaw-activity-page {
 
 .activity-feed__session-meta .activity-feed__git {
   flex-wrap: nowrap;
+  gap: 0 10px;
   padding: 0;
+  font-size: 12px;
 }
 
 .activity-feed__session-meta .session-row__facts {
+  flex: none;
   mask-image: none;
 }
 
@@ -1524,7 +1551,19 @@ openclaw-activity-page {
 }
 
 .activity-feed__toolbar .activity-feed__search {
-  flex: 0 1 288px;
+  flex: 0 1 300px;
+}
+
+:is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search input {
+  height: 36px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+:is(.activity-feed__toolbar, .activity-profile__toolbar)
+  .activity-feed__search
+  input:not(:hover, :focus-visible) {
+  border-color: transparent;
 }
 
 .activity-feed__toolbar .activity-feed__feedback {
@@ -1541,4 +1580,201 @@ openclaw-activity-page {
 .activity-run-inspector-back svg {
   width: 16px;
   height: 16px;
+}
+
+.activity-feed__lead {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  pointer-events: none;
+}
+
+.activity-feed__lead > :is(openclaw-session-owner-chip, .activity-feed__unknown-avatar) {
+  position: absolute;
+  inset-inline-end: -4px;
+  inset-block-end: -4px;
+}
+
+.activity-feed__lead .session-owner-chip,
+.activity-feed__lead > .activity-feed__unknown-avatar {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  box-shadow: 0 0 0 2px var(--bg);
+  font-size: 9px;
+}
+
+.activity-feed__lead > .activity-feed__unknown-avatar svg {
+  width: 10px;
+  height: 10px;
+}
+
+.activity-feed__session-row:is(:hover, :focus-within) .activity-feed__lead .session-owner-chip,
+.activity-feed__session-row:is(:hover, :focus-within)
+  .activity-feed__lead
+  > .activity-feed__unknown-avatar {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--bg));
+}
+
+.activity-feed .activity-feed__session-main {
+  gap: 2px;
+}
+
+.activity-feed .activity-feed__session-end {
+  align-self: start;
+  height: 20px;
+}
+
+.activity-feed .activity-feed__session-meta {
+  gap: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent);
+}
+
+.activity-feed__session-meta > :not(:empty) ~ :not(:empty)::before {
+  content: "·";
+  margin-inline: 6px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.activity-feed__session-meta > openclaw-activity-session-git:not(:empty) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.activity-feed__session-meta .session-row__fact + .session-row__fact::before {
+  margin-inline: 6px;
+}
+
+.activity-feed .activity-feed__recap {
+  margin-top: 8px;
+  padding: 0 0 0 calc(32px + var(--space-3));
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.activity-feed .activity-feed__recap-text {
+  display: -webkit-box;
+  max-width: 680px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  text-wrap: pretty;
+}
+
+.activity-feed__session-row:has(.session-row__spinner) .activity-feed__recap-text {
+  -webkit-line-clamp: 1;
+}
+
+.activity-feed .activity-feed__note {
+  gap: 0;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.activity-feed .activity-feed__recap > .activity-feed__note:first-child {
+  margin-top: 0;
+}
+
+.activity-feed .activity-feed__note > span + .activity-feed__note-action::before {
+  content: "·";
+  margin-inline: 6px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.activity-feed .activity-feed__note-action {
+  color: var(--muted-strong);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.activity-feed .activity-feed__note-action:is(:hover, :focus-visible) {
+  color: var(--text-strong);
+  text-decoration: underline;
+}
+
+.activity-feed .activity-feed__thumbs {
+  margin-top: 10px;
+  padding: 0 0 0 calc(32px + var(--space-3));
+}
+
+.activity-feed .activity-feed__day + .activity-feed__day {
+  margin-top: 30px;
+}
+
+.activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) .activity-feed__lead {
+  margin-block: -6px;
+}
+
+@media (max-width: 640px) {
+  .activity-feed .activity-feed__session-row {
+    padding: 14px 0 18px;
+  }
+
+  .activity-feed .activity-feed__session-title {
+    font-size: 15px;
+  }
+
+  .activity-feed .activity-feed__session-meta,
+  .activity-feed__session-meta .activity-feed__git {
+    font-size: 12.5px;
+  }
+
+  .activity-feed .activity-feed__recap {
+    font-size: 14px;
+  }
+
+  .activity-feed > .activity-feed__toolbar {
+    position: relative;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .activity-feed:not(.activity-feed--profile) > .activity-feed__toolbar {
+    padding-bottom: 46px;
+  }
+
+  .activity-feed > .activity-feed__toolbar .activity-feed__search {
+    flex: 1 1 0;
+    order: 0;
+    min-width: 0;
+  }
+
+  .activity-feed > .activity-feed__toolbar .activity-feed__feedback {
+    position: absolute;
+    inset: 100% 0 auto;
+    margin: 0;
+  }
+
+  .activity-feed > .activity-feed__toolbar .activity-feed__people-control {
+    margin-left: 0;
+  }
+
+  :is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search input {
+    height: 44px;
+    padding-left: 40px;
+    border-radius: 12px;
+    font-size: 16px;
+  }
+
+  :is(.activity-feed__toolbar, .activity-profile__toolbar) .activity-feed__search svg {
+    left: 13px;
+    width: 18px;
+    height: 18px;
+  }
+
+  .activity-feed__toolbar .activity-feed__select {
+    height: 44px;
+    font-size: 15px;
+  }
 }
