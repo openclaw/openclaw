@@ -399,6 +399,7 @@ if (args[0] === "auth" && args[1] === "login") {
         }
         if (matching) {
           expect(prompts.select.mock.calls[1]?.[0]).toMatchObject({
+            initialValue: "use",
             options: expect.arrayContaining([
               expect.objectContaining({ value: "sign-in", label: "Sign in again to this account" }),
             ]),

@@ -245,6 +245,7 @@ export async function runClaudeSubscriptionAuth(
             ? "Claude Code reports API access, not a Claude subscription. It will not be used for this subscription connection."
             : "The native login's account identity or access type is not verified. It will not be accepted as your subscription account.";
     const action = await ctx.prompter.select({
+      ...(candidate && remembered ? { initialValue: "use" } : {}),
       message: candidate
         ? `${candidate.email}${candidate.subscriptionType ? ` · ${candidate.subscriptionType}` : ""}\nOrganization: ${candidate.orgName ?? candidate.orgId}\n${detail}\n\nClaude Code runs on ${host} as ${user}. Confirm the account you want this Claw to use.`
         : `${reason}\n\n${remembered ? "You can restore this saved native login, or choose another account without replacing it." : "A separate native login will be saved without replacing existing native logins or API keys."} Your current OpenClaw model and connection remain unchanged. Your browser only handles Claude's account approval.`,
