@@ -409,7 +409,6 @@ describe("SessionLinkTitler", () => {
 
     await vi.advanceTimersByTimeAsync(5 * 60_000);
 
-    // Find compares what the reader sees, so the title stays searchable while it is displayed.
     expect(anchor.textContent).toBe("Quarterly capacity plan");
     expect(titler.readTitle(SESSION_KEY, "")).toBe("Quarterly capacity plan");
   });
@@ -424,7 +423,6 @@ describe("SessionLinkTitler", () => {
     await titler.decorate(anchor);
     expect(anchor.textContent).toBe("Quarterly capacity plan");
 
-    // Virtualized transcript rows drop their DOM while the message stays loaded.
     unregister();
     await vi.advanceTimersByTimeAsync(5 * 60_000);
 
@@ -443,7 +441,6 @@ describe("SessionLinkTitler", () => {
       const key = `agent:main:research-${index}`;
       keys.push(key);
       const anchor = sessionAnchor(key);
-      // Rows unmount as the thread scrolls, so only the displayed title carries the fact.
       const unregister = titler.register(anchor, document.createElement("span"));
       await titler.decorate(anchor);
       unregister();
@@ -451,7 +448,6 @@ describe("SessionLinkTitler", () => {
 
     await vi.advanceTimersByTimeAsync(5 * 60_000);
 
-    // The lookup cache holds 100 entries; loaded messages keep their displayed titles anyway.
     expect(titler.readTitle(keys[0]!, "")).toBe(`Plan ${keys[0]}`);
     expect(titler.readTitle(keys[100]!, "")).toBe(`Plan ${keys[100]}`);
   });
