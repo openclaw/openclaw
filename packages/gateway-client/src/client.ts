@@ -266,7 +266,7 @@ export class GatewayClient {
           throw new Error("gateway connect challenge timestamp invalid");
         }
         const role = this.opts.role ?? "operator";
-        const assemble = async (storedAuth: DeviceAuthTokenRecord | null) => {
+        const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
           authority.assertCurrent();
           const signedAtMs = challengeTs ?? Date.now();
           // Auth selection is intentionally centralized: retry decisions depend on
@@ -407,11 +407,6 @@ export class GatewayClient {
               nonce,
             };
           }
-          if (this.opts.bridge87DeviceAuth) {
-            if (!connectParams.device) { throw new Error("bridge87 requires the existing device identity"); }
-            connectParams.device.bridge87 = await this.opts.bridge87DeviceAuth(connectParams);
-            authority.assertCurrent();
-          }
           const assembled: AssembledConnect = {
             params: connectParams,
             authApprovalRuntimeToken,
@@ -422,8 +417,23 @@ export class GatewayClient {
             usingStoredDeviceToken,
           };
 
-          this.connectionStoredToken = { generation, token: assembled.storedToken ?? null };
-          return assembled;
+          const complete = () => {
+            authority.assertCurrent();
+            this.connectionStoredToken = { generation, token: assembled.storedToken ?? null };
+            return assembled;
+          };
+          if (this.opts.bridge87DeviceAuth) {
+            const device = connectParams.device;
+            if (!device) {
+              throw new Error("bridge87 requires the existing device identity");
+            }
+            return Promise.resolve(this.opts.bridge87DeviceAuth(connectParams)).then((proof) => {
+              authority.assertCurrent();
+              device.bridge87 = proof;
+              return complete();
+            });
+          }
+          return complete();
         };
         const storedAuth = this.opts.deviceIdentity
           ? this.deviceAuth.load({

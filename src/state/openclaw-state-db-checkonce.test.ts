@@ -22,6 +22,7 @@ import {
 import { assertExistingOpenClawStateRuntimeSchema as assertRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { openExistingOpenClawStateWriter as openExistingWriter } from "./openclaw-state-db-existing-write.js";
 import { expectRow, readRow, readRows } from "./openclaw-state-db-fixtures.test-support.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import {
   assertSupportedStateSchemaVersion as assertVersion,
   readStateSchemaContentVersion as readVersion,
@@ -100,6 +101,11 @@ function expectTrackedReadmission(
   expect(read()).toBe(expected);
   expect(validationStatements(observed.queries)).toEqual([]);
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION + 1}`);
+  // This fixture represents an incompatible writer, not a compatible future
+  // schema retaining the current store's explicit reader floor.
+  if (tableExists(db, "config_machine_state")) {
+    db.exec("DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'");
+  }
   callback.mockClear();
   expect(read).toThrow(/newer schema version/iu);
   expect(callback).not.toHaveBeenCalled();
@@ -108,7 +114,9 @@ function expectTrackedReadmission(
 it("admits a restarted current schema before repeated version and migration probes", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-restart-") };
   const first = openState({ env });
-  first.db.exec(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('restart.fixture', '"retained"', 1)`);
+  first.db.exec(
+    `INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('restart.fixture', '"retained"', 1)`,
+  );
   closeState();
   // Exercise cold admission rather than restoring this orderly close's seal.
   revokeSqliteDatabaseAdmissionsForPath(first.path);
@@ -128,6 +136,9 @@ it("admits a restarted current schema before repeated version and migration prob
     "restart.fixture",
   );
   restarted.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+  restarted.db.exec(
+    "DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+  );
   expect(() => assertVersion(restarted.db, restarted.path)).toThrow(/newer schema version/iu);
 });
 
@@ -194,6 +205,9 @@ it("invalidates retained subset admission after a tracked header change", () => 
   const options = { env, path: state.path };
   const writer = openExistingWriter(options, {
     schemaSql: extractSqliteTableSchema(SCHEMA_SQL, "config_machine_state"),
+    schemaCompatibility: {
+      allowedColumnDefinitions: { "config_machine_state.min_reader": ["min_reader INTEGER"] },
+    },
     operationLabel: "checkonce subset",
   });
   try {
@@ -241,6 +255,7 @@ it("readmits startup checkpoint storage after a tracked header change", () => {
 
 it("validates a replacement file before reusing a shared-state pathname", () => {
   const { env } = replacedState(`PRAGMA user_version = ${SCHEMA_VERSION + 1};
+    DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';
     UPDATE schema_meta SET app_version = '2026.10.8' WHERE meta_key = 'primary'`);
   const observation = observeSqliteReadSql(StatementSync.prototype);
   expect(() => openState({ env })).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);

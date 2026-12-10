@@ -150,6 +150,7 @@ function connect(
     | "token"
     | "password"
     | "assertConnectionCurrent"
+    | "bridge87DeviceAuth"
     | "tickWatchMinIntervalMs"
     | "tickWatchTimeoutMs"
   > = {},
@@ -196,13 +197,47 @@ const hello = {
 };
 
 describe("GatewayClient host token storage", () => {
+  it("preserves synchronous legacy connect assembly", () => {
+    const { socket } = connect({});
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(socket.send.mock.calls[0]![0]).params.device.bridge87).toBeUndefined();
+  });
+
+  it("waits for the selected bridge87 proof before sending connect", async () => {
+    const proof = createDeferred<string>();
+    const provider = vi.fn(() => proof.promise);
+    const { socket } = connect({}, { bridge87DeviceAuth: provider });
+    expect(provider).toHaveBeenCalledOnce();
+    expect(socket.send).not.toHaveBeenCalled();
+    proof.resolve("selected-bridge87-proof");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(socket.send.mock.calls[0]![0]).params.device.bridge87).toBe(
+      "selected-bridge87-proof",
+    );
+  });
+
+  it("does not retry without bridge87 when its selected provider fails", async () => {
+    const proof = createDeferred<string>();
+    const failure = new Error("selected bridge87 provider failed");
+    const { socket, onConnectError } = connect({}, { bridge87DeviceAuth: () => proof.promise });
+    proof.reject(failure);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onConnectError).toHaveBeenCalledWith(failure);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
   it("refuses explicit bridge87 before consulting identity creation", () => {
     const loadOrCreateDeviceIdentity = vi.fn();
-    expect(() => new GatewayClient({
-      url: "ws://127.0.0.1:18789",
-      bridge87DeviceAuth: async () => "unused",
-      hostDeps: { loadOrCreateDeviceIdentity },
-    })).toThrow("explicitly supplied existing device identity");
+    expect(
+      () =>
+        new GatewayClient({
+          url: "ws://127.0.0.1:18789",
+          bridge87DeviceAuth: async () => "unused",
+          hostDeps: { loadOrCreateDeviceIdentity },
+        }),
+    ).toThrow("explicitly supplied existing device identity");
     expect(loadOrCreateDeviceIdentity).not.toHaveBeenCalled();
   });
   it.each([

@@ -1545,7 +1545,7 @@ var External = [
     /(^bundleHash$|^openclawVersion$|^protocolFeatures$|^bundlePrewarm$)/u,
     /(^agentId$|^sessionKey$)/u,
     /(^agentId$|^shortId$|^slugHint$)/u,
-    /(^id$|^publicKey$|^signature$|^signedAt$|^nonce$)/u,
+    /(^id$|^publicKey$|^signature$|^signedAt$|^nonce$|^bridge87$)/u,
     /(^token$|^bootstrapToken$|^deviceToken$|^password$|^approvalRuntimeToken$|^agentRuntimeIdentityToken$)/u,
     /(^bundleHash$|^openclawVersion$|^protocolFeatures$|^bundlePrewarm$)/u,
     /(^type$|^id$|^method$|^params$)/u,
@@ -18227,7 +18227,8 @@ var External = [
     check_6(value.publicKey) &&
     check_6(value.signature) &&
     check_8(value.signedAt) &&
-    check_6(value.nonce),
+    check_6(value.nonce) &&
+    (value.bridge87 === void 0 || !("bridge87" in value) || check_1718(value.bridge87)),
   check_2726 = (value) =>
     typeof value == "object" &&
     value !== null &&

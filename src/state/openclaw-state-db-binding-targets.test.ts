@@ -81,6 +81,7 @@ function createVersion14Bindings() {
       CREATE INDEX idx_current_conversation_bindings_target
         ON current_conversation_bindings(target_agent_id, target_session_key, updated_at DESC, binding_key);
       PRAGMA user_version = 14;
+      DELETE FROM config_machine_state WHERE state_key = 'state.schema.contentVersion';
       UPDATE schema_meta SET schema_version = 14, app_version = NULL WHERE meta_key = 'primary';
     `);
   const insert = legacy.prepare(`
