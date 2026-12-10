@@ -10,7 +10,10 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
-import { isFallbackSummaryError } from "./model-fallback-attempt.js";
+import {
+  isFallbackSummaryError,
+  type ModelFallbackRunFn,
+} from "./model-fallback-attempt.js";
 import {
   markProbeAttempt,
   releaseProbeAttempt,
@@ -239,9 +242,9 @@ describe("personal account fallback cooldown summaries", () => {
 });
 
 describe("fallback probe and deferred suspension guards", () => {
-  const withCooldownedProbe = async (
+  const withCooldownedProbe = async <T>(
     label: string,
-    run: ReturnType<typeof vi.fn>,
+    run: ModelFallbackRunFn<T>,
     verify: (invoke: () => ReturnType<typeof runWithModelFallback>) => Promise<void>,
   ) => {
     await withOpenClawTestState({ label }, async (state) => {
@@ -379,7 +382,9 @@ describe("fallback probe and deferred suspension guards", () => {
   });
   it("releases a probe reservation returned by harness preflight", async () => {
     const preflightError = new AgentHarnessPreflightError("local harness preflight failed");
-    const run = vi.fn(async () => "primary recovered").mockRejectedValueOnce(preflightError);
+    const run = vi
+      .fn<ModelFallbackRunFn<string>>(async () => "primary recovered")
+      .mockRejectedValueOnce(preflightError);
     await withCooldownedProbe("fallback-preflight-probe-failure", run, async (invoke) => {
       await expect(invoke()).rejects.toBe(preflightError);
       await expect(invoke()).resolves.toMatchObject({
@@ -390,7 +395,7 @@ describe("fallback probe and deferred suspension guards", () => {
     });
   });
   it("reserves a probe before another turn can pass the cooldown decision", async () => {
-    const run = vi.fn(async () => "primary probe completed");
+    const run = vi.fn<ModelFallbackRunFn<string>>(async () => "primary probe completed");
     await withCooldownedProbe("fallback-concurrent-probe-reservation", run, async (invoke) => {
       const outcomes = await Promise.allSettled([invoke(), invoke()]);
       expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
@@ -398,7 +403,7 @@ describe("fallback probe and deferred suspension guards", () => {
     });
   });
   it("keeps a cooldowned primary throttled after a provider failure", async () => {
-    const run = vi.fn(async () => {
+    const run = vi.fn<ModelFallbackRunFn<string>>(async () => {
       throw new FailoverError("synthetic provider rate limit", {
         reason: "rate_limit",
         provider: "openai",

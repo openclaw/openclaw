@@ -14,7 +14,10 @@ import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
-import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
+import {
+  installSessionPlacementAdmissionProvider,
+  type SessionPlacementAdmissionProvider,
+} from "../../agents/session-placement-admission.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
@@ -1046,7 +1049,10 @@ describe("worker turn launcher failure recovery", () => {
       uninstallPlacement = installSessionPlacementAdmissionProvider({
         assertCompactionSuccessorAllowed: () => {},
         resolveRuntimeOverride: async () => "openclaw",
-        executeLocalTurn: async <T>(_claim, runLocal) => runLocal(),
+        executeLocalTurn: async <T>(
+          _claim: Parameters<SessionPlacementAdmissionProvider["executeLocalTurn"]>[0],
+          runLocal: () => Promise<T>,
+        ) => runLocal(),
         executeTurn: async (claim, _params, runLocal) => {
           if (claim.agentId === "main" && mainPlacementCalls++ === 0) {
             const runId = `gateway-pre-dispatch-${randomUUID()}`;
