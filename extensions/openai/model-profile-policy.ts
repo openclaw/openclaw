@@ -8,13 +8,13 @@ const OPENAI_GPT5_CLASS = "openclaw:openai-gpt-5";
 const OPENAI_CLASS = "openclaw:openai";
 
 export function resolveModelProfileClasses(ctx: ProviderModelProfileClassesContext) {
-  const generation = ctx.provider === "openai" && /^gpt-(\d+)(?:[.-]|$)/i.exec(ctx.modelId)?.[1];
-  if (!generation || Number(generation) < 5) {
+  const major = ctx.provider === "openai" && /^gpt-(\d+)(?:[.-]|$)/i.exec(ctx.modelId)?.[1];
+  if (!major || Number(major) < 5) {
     return undefined;
   }
   return [
     ...ctx.classes.filter((value) => value !== GPT5_PROMPT_CLASS),
-    generation === "5" ? OPENAI_GPT5_CLASS : OPENAI_CLASS,
+    major === "5" ? OPENAI_GPT5_CLASS : OPENAI_CLASS,
   ];
 }
 
