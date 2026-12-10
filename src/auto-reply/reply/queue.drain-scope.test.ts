@@ -17,7 +17,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type { GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
+import { enqueueFollowupRun, reserveSteerCandidate, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
@@ -28,7 +28,7 @@ import { bindQueuedGroupHistory } from "./queue/types.js";
 
 installQueueRuntimeErrorSilencer();
 
-it("carries visible quiet rows across speakers without replacing the queued reply note", async () => {
+it("checkpoints deferred overflow history without replacing the queued reply note", async () => {
   const key = "agent:main:whatsapp:group:pending-group-history";
   const owner = Symbol("test-group-history");
   let captured: GroupHistorySnapshot | undefined;
@@ -45,8 +45,8 @@ it("carries visible quiet rows across speakers without replacing the queued repl
         senders: new WeakMap(entries.map((e) => [e, [e.body]])),
         limit,
         includesSender: (ids) => senderId === "Alice" || !ids.includes("hidden"),
-        capture: async (text) => {
-          captured = text;
+        capture: async (history) => {
+          captured = history;
         },
       },
     );
@@ -75,11 +75,19 @@ it("carries visible quiet rows across speakers without replacing the queued repl
   });
   const settings = { mode: "followup", cap: 1, dropPolicy: "old", debounceMs: 0 } as const;
   try {
-    expect(enqueueFollowupRun(key, evicted, settings)).toBe(true);
+    const reservation = reserveSteerCandidate(
+      key,
+      makeRequest("Carol", [], 2),
+      settings,
+      async () => {},
+    );
+    expect(reservation).toBeDefined();
+    expect(enqueueFollowupRun(key, evicted, settings, "none", undefined, false)).toBe(true);
     const input = evicted.controllerInput!;
     handoffCompletedSourceReply(operation, evicted); // replaces the source context before eviction
-    expect(enqueueFollowupRun(key, survivor, settings)).toBe(true);
+    expect(enqueueFollowupRun(key, survivor, settings, "none", undefined, false)).toBe(true);
     expect(survivor.controllerInput!.mailbox).toBe(input.mailbox);
+    reservation!.consume();
     expect(disposition).toHaveBeenCalledWith("queue-cap-old");
     await input.settlement.promise;
     handoffCompletedSourceReply(operation, survivor); // replaces the recipient context before drain

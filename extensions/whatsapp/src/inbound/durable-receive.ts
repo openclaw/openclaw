@@ -164,7 +164,7 @@ export function createWhatsAppIngressMonitor(params: {
           restored: claim.metadata?.groupHistory !== undefined,
           read: (sessionKey) => metadata.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot) => {
-            if (adopted || metadata.groupHistory?.[sessionKey] === snapshot) {
+            if (adopted) {
               return pending;
             }
             const next = {

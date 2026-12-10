@@ -1135,6 +1135,7 @@ describe("runPreparedReply media-only handling", () => {
                   {
                     source: "whatsapp",
                     type: "chat_window",
+                    label: "Chat history since last reply",
                     payload: {
                       relation: "before_current_message",
                       messages: [{ sender: "Bob", body: "The delivery is Thursday." }],

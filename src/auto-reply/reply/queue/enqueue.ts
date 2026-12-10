@@ -478,6 +478,9 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
   for (const item of items) {
     if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
+        if (!queue.inFlight.has(item)) {
+          capturePendingGroupHistory(item);
+        }
         item.controllerInput.payload = "ready";
       }
     }

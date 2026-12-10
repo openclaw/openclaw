@@ -518,10 +518,10 @@ export async function processMessage(params: {
                     key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
                     limit: historyLimit,
                     capture: ingressHistory
-                      ? (snapshot) => {
+                      ? (history) => {
                           const checkpoint = ingressHistory.capture(
                             params.route.sessionKey,
-                            snapshot,
+                            history,
                           );
                           trackBackgroundTask(params.backgroundTasks, checkpoint);
                           return checkpoint;
