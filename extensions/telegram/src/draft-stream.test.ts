@@ -10,10 +10,6 @@ import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./forma
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
 import { buildTelegramRichMarkdownPlan, type TelegramInputRichMessage } from "./rich-message.js";
 
-function createForumDraftStream(api: ReturnType<typeof createMockDraftApi>) {
-  return createDraftStream(api, { thread: { id: 99, scope: "forum" } });
-}
-
 function expectPreviewSend(
   api: ReturnType<typeof createMockDraftApi>,
   text: string,

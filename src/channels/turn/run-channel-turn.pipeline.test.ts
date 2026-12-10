@@ -119,7 +119,6 @@ describe("channel turn pipeline", () => {
       const silent = setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true });
       await runDelivery({ deliver: noSend }, createDispatch([], silent), ingress);
       expect(noSend).not.toHaveBeenCalled();
-      // Direct adapters with no receive time cannot produce this interval.
       await runDelivery(
         { deliver: async () => ({ visibleReplySent: true }) },
         createDirectDeliveryDispatch(),
