@@ -523,18 +523,29 @@ recovered publication result records the accepted update; it does not mean the
 PR is still open. Inspect its current state before making a new, explicit
 publication request for further work.
 
-Before creating a publication commit or changing the local branch and index, the Gateway verifies that the accepted commit shares Git history with the authenticated pull request base, and that the published branch is absent or an ancestor of the accepted local head. Recreating a local branch or expiring its reflog does not invalidate shared commit history. A failed lookup is not treated as an absent branch. A rebased, behind, or unrelated branch is rejected with recovery guidance before new local publication changes. Recovery of an already-started request-owned index transaction still runs first. The push is conditional on the exact observed remote head or branch absence, so a concurrent branch change is rejected. The broker never rewrites published history or rewrites local history automatically.
+Before creating a publication commit or changing the local branch and index, the Gateway verifies that the accepted commit shares Git history with the authenticated pull request base, and that the published branch is absent or an ancestor of the accepted local head. Recreating a local branch or expiring its reflog does not invalidate shared commit history. A failed lookup is not treated as an absent branch. A rebased, behind, or unrelated branch is rejected with recovery guidance before new local publication changes. Recovery of an already-started request-owned index transaction still runs first. The push is conditional on the exact observed remote head or branch absence, so a concurrent branch change is rejected. Ordinary publication never rewrites published history or rewrites local history automatically.
 
 To rebase an open PR onto its current base on GitHub, use `github_publish` with
 `action: "rebase"` and `pullRequestUrl` to inspect its source branch. Repeat
-with the returned `headCommit` as `expectedHeadCommit` to request the update. A contributor needs write access to the source branch
-through their linked account, not just the publisher's credentials. The branch
-may belong to a fork or a shared repository. Existing session participation and
-branch protections still apply. GitHub rejects a stale head or conflicts; this
-action does not upload local changes or merge the PR. A requested rebase is not
-proof of completion: read back the PR before reporting the new head.
+with the returned `headCommit` as `expectedHeadCommit` to request a GitHub-side rebase.
+A request is not proof of completion: inspect the PR again.
 
-To refresh an existing PR with local changes, preserve its published history and apply the intended edits on top of the published head. For an imported original PR, preserve local work until its updated source has been explicitly accepted; never create a replacement PR or redirect its publication to another branch. For ordinary session-created PRs, if rewritten history is intentional, use a new session branch and a replacement PR instead. Do not merge the old published history back merely to make a rebased branch pushable.
+If GitHub reports conflicts, resolve them on the PR's bound managed Git worktree,
+commit the resolution, and test that commit. Repeat the rebase action with all
+three pins: the original `expectedHeadCommit`, the inspected `expectedBaseCommit`
+(returned as `baseCommit`), and the tested local `resolvedHeadCommit`. The worktree
+must be clean and its committed history must be a non-empty linear change on the
+exact base. A sandbox file projection without that committed history does not
+qualify. The Gateway pushes only to the original PR branch, using the original
+head as a lease, then verifies the PR head. If it cannot confirm the outcome,
+inspect the PR before retrying. No action here merges a PR. Ordinary publication
+still requires fast-forward history.
+
+Both rebase modes require publisher write access to an unprotected topic branch.
+Contributors need verified source-branch write access through their linked
+GitHub account, including for PRs their session published using the shared
+account. A publication receipt, participation, or PR edit access is not a grant
+to rewrite branch history.
 
 A separate request for unchanged content reuses an owned open PR without a new commit when the remote and local heads match, the accepted index and workspace match that tree, and the head already has a publication marker and all currently required contributor trailers. First publication still creates a request-owned marker, including for already-committed work; missing contributor credit also requires a new marker. The publisher signs off its own marker only when it changes no files relative to its parent. It does not sign off workspace edits or copy a contributor’s sign-off. Repository-only checkpoint publication already rejects unchanged published trees as `no_changes` and extends only its recorded published head. It cannot adopt external changes to that branch; publish the intended checkpoint from a new session branch if the recorded head no longer matches. These paths retain their existing retry and provenance contracts. For title/body-only edits, update the PR text directly rather than requesting workspace publication; reusing a PR does not update its text.
 

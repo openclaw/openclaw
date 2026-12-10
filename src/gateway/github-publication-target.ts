@@ -112,7 +112,7 @@ export async function preparePublishedPullRequestTarget(
 }
 
 /** A refreshed observation must still name the bound PR and its original repositories/refs. */
-function assertBoundGitHubPullRequest(
+export function assertBoundGitHubPullRequest(
   binding: SessionGitHubPullRequestBinding,
   current: SessionGitHubPullRequestInspectResult,
 ): void {

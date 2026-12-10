@@ -452,7 +452,11 @@ export async function readOwnGitHubPullRequest(params: {
       }
     }
     if (!writable) {
-      throw new Error("Your linked GitHub account needs write access to the PR branch.");
+      throw new Error(
+        ownPublication
+          ? "This session published the PR, but its receipt does not grant permission to rewrite history. Your linked GitHub account needs write access to the PR branch."
+          : "Your linked GitHub account needs write access to the PR branch.",
+      );
     }
   }
   const result: Inspection = {
@@ -517,7 +521,15 @@ export async function performSelectedGitHubPullRequestAction(
   });
   inspected.assertCurrent();
   if (params.action === "rebase") {
-    options.respond(true, await requestGitHubBranchRebase(inspected, params.expectedHeadCommit));
+    options.respond(
+      true,
+      await requestGitHubBranchRebase(
+        inspected,
+        params,
+        { ...session, sessionId: loaded.entry.sessionId },
+        admitted.requester,
+      ),
+    );
     return;
   }
   options.respond(true, inspected.result);
