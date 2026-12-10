@@ -138,6 +138,12 @@
       "childRole": "releaseChecksCandidate",
       "jobName": "Run QA Live Matrix catalog / Run Matrix live QA lane",
       "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (runner-dependent test environment/flake; fixes tracked on main)."
+    },
+    {
+      "targetVersion": "2026.12.8",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Operator (Dallin Romney) waived these 2026.12.8 release-check failures (aggregate verifier over the waived live/E2E lanes)."
     }
   ]
 }
