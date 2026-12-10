@@ -77,9 +77,11 @@ export abstract class XaiRealtimeVoiceProtocol {
     });
     this.pendingToolResultAcks.add(callId);
     this.pendingToolCallIds.delete(callId);
-    if (options?.suppressResponse !== true) {
-      this.requestResponseCreate();
+    if (options?.suppressResponse === true) {
+      this.flushPendingResponseCreate();
+      return;
     }
+    this.requestResponseCreate();
   }
 
   acknowledgeMark(markName?: string): void {
@@ -273,6 +275,33 @@ export abstract class XaiRealtimeVoiceProtocol {
     this.responseCreatePending = false;
     this.responseCreateInFlight = true;
     this.sendEvent({ type: "response.create" });
+  }
+
+  protected shouldFenceResponseEvent(
+    eventType: string,
+    responseId: string | undefined,
+    outputResponse: { id?: string; ended: boolean } | undefined,
+  ): boolean {
+    if (!eventType.startsWith("response.") || eventType === "response.created" || !outputResponse) {
+      return false;
+    }
+    if (outputResponse.ended) {
+      return true;
+    }
+    return (
+      responseId !== undefined &&
+      outputResponse.id !== undefined &&
+      responseId !== outputResponse.id
+    );
+  }
+
+  protected clearActiveResponseTurn(): void {
+    this.markQueue = [];
+    this.assistantAudioItem = null;
+    this.responseActive = false;
+    this.responseCreateInFlight = false;
+    this.responseCancelInFlight = false;
+    this.toolCallBuffers.clear();
   }
 
   protected flushPendingResponseCreate(): void {
