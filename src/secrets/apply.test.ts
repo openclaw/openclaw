@@ -48,6 +48,7 @@ import {
   writeJsonFile,
   type ApplyFixture,
 } from "./apply.test-support.js";
+import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
 
 const { prepareSecretsRuntimeSnapshotMock } = vi.hoisted(() => ({
@@ -255,6 +256,60 @@ describe("secrets apply", () => {
     closeOpenClawAgentDatabasesForTest();
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
+  });
+
+  it("migrates default and per-agent SSH material through configure and apply", async () => {
+    const sandbox = {
+      backend: "ssh" as const,
+      ssh: {
+        target: "user@host.invalid:22",
+        identityData: "synthetic-ssh-identity",
+        certificateData: "synthetic-ssh-certificate",
+        knownHostsData: "synthetic-ssh-known-hosts",
+        identityFile: "/synthetic/id_ed25519",
+        certificateFile: "/synthetic/id_ed25519-cert.pub",
+        knownHostsFile: "/synthetic/known_hosts",
+      },
+    };
+    const config = { agents: { defaults: { sandbox }, entries: { worker: { sandbox } } } };
+    await writeConfig(config);
+    const candidates = buildConfigureCandidatesForScope({ config });
+    const paths = [
+      "agents.defaults.sandbox.ssh.certificateData",
+      "agents.defaults.sandbox.ssh.identityData",
+      "agents.defaults.sandbox.ssh.knownHostsData",
+      "agents.entries.worker.sandbox.ssh.certificateData",
+      "agents.entries.worker.sandbox.ssh.identityData",
+      "agents.entries.worker.sandbox.ssh.knownHostsData",
+    ];
+    expect(candidates.map(({ path: targetPath }) => targetPath).toSorted()).toEqual(paths);
+    const plan = buildSecretsConfigurePlan({
+      selectedTargets: new Map(
+        candidates.map((candidate) => [
+          candidate.path,
+          { ...candidate, ref: OPENAI_API_KEY_ENV_REF },
+        ]),
+      ),
+      providerChanges: { upserts: {}, deletes: [] },
+    });
+
+    expect(await apply(plan, false)).toMatchObject({ mode: "dry-run", changed: true });
+    expect(await readJsonFile(fixture.configPath)).toEqual(config);
+    expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
+    const migrated = await readJsonFile(fixture.configPath);
+    for (const targetPath of paths) {
+      expect(migrated).toHaveProperty(targetPath, OPENAI_API_KEY_ENV_REF);
+    }
+    for (const prefix of ["agents.defaults", "agents.entries.worker"]) {
+      for (const field of [
+        "target",
+        "identityFile",
+        "certificateFile",
+        "knownHostsFile",
+      ] as const) {
+        expect(migrated).toHaveProperty(`${prefix}.sandbox.ssh.${field}`, sandbox.ssh[field]);
+      }
+    }
   });
 
   it("preflights and applies one-way scrub without plaintext backups", async () => {
