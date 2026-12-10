@@ -26,6 +26,7 @@ import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harne
 import { buildSessionContext, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -524,6 +525,11 @@ export async function runAcpHarnessAttempt(params: {
       accountCheckFailed = true;
       throw new Error(
         `${params.label} needs Google account verification (HTTP 403). The verification link is in Antigravity's log: search ~/.gemini/antigravity-cli/log/ for validation_url and open it in a browser signed in to that Google account.`,
+        {
+          cause: new ProviderAuthFailure("provider_unavailable", {
+            providerDetail: `Google wants you to verify the Google account ${params.label} uses: on the computer running OpenClaw, find the validation_url link in Antigravity's log folder ~/.gemini/antigravity-cli/log/ and open it in a browser signed in to that account.`,
+          }),
+        },
       );
     }
     // Mixed turns keep their raw text, including literal control-token examples.

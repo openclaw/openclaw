@@ -13,6 +13,7 @@ import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
@@ -607,6 +608,13 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     const error = (result.terminal as { error: Error }).error;
     expect(error.message).toContain("HTTP 403");
     expect(error.message).toContain("validation_url");
+    expect(error.cause).toBeInstanceOf(ProviderAuthFailure);
+    const signIn = error.cause as ProviderAuthFailure;
+    expect(signIn.recovery).toBe("wait");
+    expect(signIn.message).toContain(
+      "Google wants you to verify the Google account Antigravity uses",
+    );
+    expect(signIn.message).toContain("validation_url");
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([]);
