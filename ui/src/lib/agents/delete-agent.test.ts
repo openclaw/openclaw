@@ -100,6 +100,52 @@ it("excludes system and absent agents and preserves the last normal agent", asyn
   }
 });
 
+it("blocks a repeated delete until that target settles without blocking another agent", async () => {
+  const { context, roster, request } = await fixture();
+  roster.agents.push({ id: "other" });
+  await context.agents.refreshList();
+  const target = { id: "research", name: "Research" };
+  const dispatched = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<unknown>();
+  let first = true;
+  confirm.mockResolvedValue(true);
+  request.mockImplementation(async (method, params?: { agentId: string }) => {
+    if (method === "agents.list") {
+      return structuredClone(roster);
+    }
+    if (method === "agents.delete" && params?.agentId === target.id && first) {
+      first = false;
+      dispatched.resolve();
+      return reply.promise;
+    }
+    return {};
+  });
+  const writes = () => request.mock.calls.filter(([method]) => method === "agents.delete");
+  const pending = deleteAgent(context, target);
+  try {
+    await dispatched.promise;
+    await deleteAgent(context, target);
+    expect(writes()).toEqual([["agents.delete", { agentId: "research", deleteFiles: true }]]);
+    expect(confirm).toHaveBeenCalledOnce();
+    await deleteAgent(context, { id: "other", name: "Other" });
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toEqual(["agents.delete", { agentId: "other", deleteFiles: true }]);
+    reply.reject(new Error("Synthetic deletion failure"));
+    await pending;
+    expect(toast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Synthetic deletion failure",
+    });
+    await deleteAgent(context, target);
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]).toEqual(writes()[0]);
+  } finally {
+    reply.resolve({});
+    await pending;
+    context.agents.dispose();
+  }
+});
+
 it.each([false, true])(
   "refreshes the roster after deletion (rejected=%s) and reports errors",
   async (reject) => {

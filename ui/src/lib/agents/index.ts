@@ -116,6 +116,7 @@ export function createAgentCapability(gateway: AgentGateway) {
     agentsList: null,
   };
   const files = new Map<string, AgentFilesRequestStatus>();
+  let pendingDeletions = new Set<string>();
   const listeners = new Set<(state: AgentCapabilityState) => void>();
   let disposed = false;
   // Retain attempted identities until a response or config proves the write's outcome.
@@ -294,6 +295,7 @@ export function createAgentCapability(gateway: AgentGateway) {
     state.client = snapshot.client;
     state.connected = connected;
     if ((connectionChanged && (identityChanged || !connected)) || accessLost) {
+      pendingDeletions = new Set();
       state.pendingAgent = undefined;
       state.recentlyCreatedAgentId = undefined;
       retireAgentsRequest();
@@ -335,6 +337,20 @@ export function createAgentCapability(gateway: AgentGateway) {
     },
     ensureList: () => loadList(false),
     refreshList: () => loadList(true),
+    isDeleting: (agentId: string) => pendingDeletions.has(agentId),
+    beginDeletion(agentId: string) {
+      const pending = pendingDeletions;
+      if (disposed || pending.has(agentId)) {
+        return null;
+      }
+      pending.add(agentId);
+      publish();
+      return () => {
+        if (pending === pendingDeletions && pending.delete(agentId)) {
+          publish();
+        }
+      };
+    },
     beginCreation,
     async create(
       name: string,
@@ -434,6 +450,7 @@ export function createAgentCapability(gateway: AgentGateway) {
       retireFileRequests();
       files.clear();
       creationAttempts.clear();
+      pendingDeletions.clear();
       retireAgentsRequest();
     },
   };

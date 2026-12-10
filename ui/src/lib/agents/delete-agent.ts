@@ -27,7 +27,13 @@ export async function deleteAgent(
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const client = context.gateway.snapshot.client;
-  if (!client || !isCurrent() || !canDeleteAgent(context, agent.id)) {
+  const { agents } = context;
+  if (
+    !client ||
+    agents.isDeleting(agent.id) ||
+    !isCurrent() ||
+    !canDeleteAgent(context, agent.id)
+  ) {
     return;
   }
   const confirmed = await showConfirmDialog({
@@ -47,11 +53,15 @@ export async function deleteAgent(
   ) {
     return;
   }
+  const finish = agents.beginDeletion(agent.id);
+  if (!finish) {
+    return;
+  }
   try {
     await client.request("agents.delete", { agentId: agent.id, deleteFiles: true });
   } catch (error) {
     showToast({ severity: "error", message: formatUiError(error) });
   } finally {
-    await context.agents.refreshList();
+    await agents.refreshList().finally(finish);
   }
 }
