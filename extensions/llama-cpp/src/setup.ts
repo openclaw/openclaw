@@ -588,18 +588,10 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   if (plan.kind === "chat" && plan.draft) {
     const on = plan.draft.enabled;
     plan.draft.enabled = await ctx.prompter.select({
-      message: `The speed-up model is ${on ? "on" : "off"}. It makes ${plan.candidate.model.name} reply faster.`,
+      message: `The speed-up model is ${on ? "on" : "off"}. With it, ${plan.candidate.model.name} replies faster and runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
       options: [
-        {
-          value: true,
-          label: on ? "Keep the speed-up model on" : "Turn on the speed-up model",
-          hint: `Runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost})`,
-        },
-        {
-          value: false,
-          label: on ? "Turn off the speed-up model" : "Leave the speed-up model off",
-          hint: "Runs on the CPU",
-        },
+        { value: true, label: on ? "Keep it on" : "Turn it on" },
+        { value: false, label: on ? "Turn it off" : "Leave it off" },
       ],
       initialValue: on,
     });

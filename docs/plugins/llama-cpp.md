@@ -379,9 +379,9 @@ Some catalog models have a small matching speed-up model that lets them finish
 answers faster. When the selected model and this machine qualify, managed setup
 first asks to install the model, then says whether the speed-up model is on or
 off and offers two choices: turn it on (or keep it on), or leave it off (or turn
-it off). The first choice says that the model then runs on the NVIDIA graphics
-card instead of the CPU, what it still needs to download, and how much graphics
-card memory the model and helper use together. Answers can be worded slightly
+it off). The question says that the model then runs on the NVIDIA graphics card
+instead of the CPU, what it still needs to download, and how much graphics card
+memory the model and helper use together. Answers can be worded slightly
 differently from the model running alone.
 
 This is the only place to turn it on or off: run managed setup again and pick

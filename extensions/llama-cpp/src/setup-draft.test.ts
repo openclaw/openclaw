@@ -136,7 +136,7 @@ it.each([
     const question = select.mock.calls[0]?.[0] as
       | {
           message: string;
-          options: { value: boolean; label: string; hint?: string }[];
+          options: { value: boolean; label: string }[];
           initialValue: boolean;
         }
       | undefined;
@@ -166,18 +166,12 @@ it.each([
       confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
     ).not.toContainEqual(expect.stringContaining("speed-up"));
     if (question) {
-      expect(question.message).toContain(`The speed-up model is ${wasOn ? "on" : "off"}.`);
+      expect(question.message).toContain(
+        `The speed-up model is ${wasOn ? "on" : "off"}. With it, Muse Glimmer 30B (Q4_K_M) replies faster and runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory).`,
+      );
       expect(question.options).toEqual([
-        {
-          value: true,
-          label: wasOn ? "Keep the speed-up model on" : "Turn on the speed-up model",
-          hint: `Runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
-        },
-        {
-          value: false,
-          label: wasOn ? "Turn off the speed-up model" : "Leave the speed-up model off",
-          hint: "Runs on the CPU",
-        },
+        { value: true, label: wasOn ? "Keep it on" : "Turn it on" },
+        { value: false, label: wasOn ? "Turn it off" : "Leave it off" },
       ]);
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
