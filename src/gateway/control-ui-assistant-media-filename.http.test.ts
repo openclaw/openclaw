@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -29,24 +28,19 @@ describe("inbound attachment download filenames", () => {
     );
     const params = new URLSearchParams({
       source: `media://inbound/${saved.id}`,
-      token: "test-token",
     });
     if (hint !== undefined) {
       params.set("filename", hint);
     }
     try {
       const { res } = makeMockHttpResponse();
-      const handled = await handleControlUiAssistantMediaRequest(
-        {
-          url: `/__openclaw__/assistant-media?${params}`,
-          method: "GET",
-          headers: {},
-          headersDistinct: {},
-          socket: { remoteAddress: "127.0.0.1" },
-        } as IncomingMessage,
-        res,
-        { auth: { mode: "token", token: "test-token", allowTailscale: false } },
-      );
+      res.req.url = `/__openclaw__/assistant-media?${params}`;
+      res.req.method = "GET";
+      res.req.headers.authorization = "Bearer test-token";
+      Object.defineProperty(res.req.socket, "remoteAddress", { value: "127.0.0.1" });
+      const handled = await handleControlUiAssistantMediaRequest(res.req, res, {
+        auth: { mode: "token", token: "test-token", allowTailscale: false },
+      });
       expect(handled).toBe(true);
       expect(res.statusCode).toBe(200);
       expect(res["setHeader"]).toHaveBeenCalledWith(

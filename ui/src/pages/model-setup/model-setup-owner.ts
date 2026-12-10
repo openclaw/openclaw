@@ -143,7 +143,7 @@ export function createModelSetup(
     requestFailedMessage: () => t("modelSetup.errors.requestFailed"),
     cancelledMessage: () => t("modelSetup.wizard.cancelled"),
     sessionExpiredMessage: () => t("modelSetup.wizard.sessionExpired"),
-    gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
+    gatewayNotRespondingMessage: () => t("modelSetup.wizard.setupStartUnconfirmed"),
   });
 
   const ownsDetection = (outcome: {

@@ -11,9 +11,9 @@ vi.mock("./client.js", () => ({
 
 const { listMatrixOwnDevices, pruneMatrixStaleGatewayDevices } = await import("./devices.js");
 
-function expectResolvedActionClientCall(): void {
+function expectResolvedActionClientCall(readiness?: "none"): void {
   expect(withResolvedActionClientMock).toHaveBeenCalledExactlyOnceWith(
-    { accountId: "poe" },
+    { accountId: "poe", ...(readiness ? { readiness } : {}) },
     expect.any(Function),
   );
   expect(withStartedActionClientMock).not.toHaveBeenCalled();
@@ -28,7 +28,7 @@ describe("matrix device actions", () => {
     vi.clearAllMocks();
   });
 
-  it("lists own devices without starting a sync client", async () => {
+  it("lists own devices without preparing crypto or starting sync", async () => {
     const devices = [device("A7hWrQ70ea", "OpenClaw Gateway", true)];
     const expected = structuredClone(devices);
     withResolvedActionClientMock.mockImplementation(async (_opts, run) => {
@@ -37,7 +37,7 @@ describe("matrix device actions", () => {
 
     const result = await listMatrixOwnDevices({ accountId: "poe" });
 
-    expectResolvedActionClientCall();
+    expectResolvedActionClientCall("none");
     expect(result).toEqual(expected);
   });
 

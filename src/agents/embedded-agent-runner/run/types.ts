@@ -110,7 +110,7 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   /** The detached source prefix; unlike a side question this never replays a prepared transport. */
   memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
-    needsDispatcher: boolean;
+    dispatcher?: "tool-search" | "code-mode";
   };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
   replayCurrentTranscript?: true;

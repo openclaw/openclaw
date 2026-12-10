@@ -405,11 +405,6 @@ async function resumeRestartStore(
   deferred: Map<string, () => Promise<void>>,
 ): Promise<boolean> {
   let completed = true;
-  const {
-    assertCurrent: assertRecoveryCurrent,
-    ownsInput,
-    resume,
-  } = await prepareRestartCompletionCustody({ context, signal, log }, { target, entries });
   const summary = createRestartResumeSummary("startup");
   const queuedKeys = new Set(orphaned.map(({ sessionKey }) => sessionKey));
   const ended = new Set(outOfScope);
@@ -421,6 +416,11 @@ async function resumeRestartStore(
     );
   }
   try {
+    const {
+      assertCurrent: assertRecoveryCurrent,
+      ownsInput,
+      resume,
+    } = await prepareRestartCompletionCustody({ context, signal, log }, { target, entries });
     signal.throwIfAborted();
     for (const { sessionKey, entry: snapshotEntry } of entries) {
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
@@ -510,9 +510,6 @@ async function resumeRestartStore(
             const childResume =
               skip === "subagent" && Boolean(parked || selected.resumeAfterRestart || orphanedRun);
             stale = resolved.stale;
-            if (!marker && !stale && !selected.mainRestartRecovery && !orphanedRun) {
-              return { result: undefined };
-            }
             const entry = {
               ...selected,
               // Keep durable custody until the new turn accepts, including another
@@ -715,6 +712,7 @@ async function resumeRestartStore(
             entry,
             marker,
             assertRecoveryCurrent,
+            failed,
           );
           if (failed) {
             await settleRestartRetainedSubagentRun(sessionKey);
@@ -731,6 +729,7 @@ async function resumeRestartStore(
         }
       }
     }
+    summary.publish();
     for (const session of orphaned) {
       const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? target.agentId;
       // Input queued behind work from another restart resume scope ended with it.
@@ -765,10 +764,10 @@ async function resumeRestartStore(
         sessions.get(session.sessionKey)?.resolve();
       }
     }
+    // Admit restart inputs before recovered completion notices can start a turn.
+    resume();
   } finally {
     summary.publish();
   }
-  // Admit restart inputs before recovered completion notices can start a turn.
-  resume();
   return completed;
 }

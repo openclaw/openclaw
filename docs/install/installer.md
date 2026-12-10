@@ -230,6 +230,14 @@ A Gateway that was already stopped stays stopped. Custom launchers are left in p
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
+When the installed package has a build ID, the installer checks it against the running managed
+Gateway, even if the saved runtime stays in place. If the builds differ, verification fails and the
+Gateway keeps serving its selected release. The installer prints a recovery command for the saved
+launcher when it can identify it. If you set `OPENCLAW_PROFILE`, the recovery commands include
+`--profile` so they select the same Gateway in a new shell.
+After a rollback, the installed CLI still forwards to the restored release. To retry the
+installed build, run `openclaw update --tag "file:/absolute/path/to/the/installed/package"`
+with the package directory shown in the retry message.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
@@ -305,10 +313,10 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full

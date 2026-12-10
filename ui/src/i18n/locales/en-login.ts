@@ -28,6 +28,7 @@ const enLogin = {
     lede: "Enter the Gateway URL and secret, or open the one-time link from openclaw dashboard on the computer running OpenClaw.",
     gatewayUrl: "Gateway URL",
     gatewaySettings: "Gateway settings",
+    noAccess: "Your account can’t view anything on this Gateway. Ask an admin for access.",
     secret: "Gateway secret",
     setupCodeHint:
       "This is a device setup code for the OpenClaw mobile app, not the Gateway secret. Paste it in the app's Gateway settings instead; the Gateway secret comes from openclaw gateway auth-token --show on the Gateway host.",
@@ -114,6 +115,11 @@ const enLogin = {
         stepGenerate:
           "If no token is configured, run openclaw doctor --generate-gateway-token on the gateway host.",
         stepConnect: "Click Connect again after updating the Gateway secret.",
+      },
+      deviceTokenRepair: {
+        staleTitle: "The Gateway secret changed",
+        legacyTitle: "This browser’s pairing is out of date",
+        summary: "Pair this browser again to reconnect.",
       },
       authFailed: {
         title: "Gateway secret rejected",

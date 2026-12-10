@@ -16,8 +16,10 @@ export type SidebarSessionSection<Row> = {
     | `category:${string}`
     | `person:${string}`
     | `project:${string}`
+    | `project-category:${string}`
     | `catalog:${string}`;
   category?: string;
+  projectCategory?: string;
   personOwner?: NonNullable<GatewaySessionRow["owner"]>["actor"] & { id: string };
   /** Repo/workspace section (project grouping); `path` disambiguates same-named repos. */
   project?: { name: string; path: string };
@@ -268,6 +270,34 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   }
   sections.push(...orderedSections);
   return sections;
+}
+
+export function projectSessionGroupId(
+  path: string,
+  category: string,
+): `project-category:${string}` {
+  return `project-category:${JSON.stringify([path, category])}`;
+}
+
+export function splitSidebarProjectRows<Row extends { category?: string | null }>(
+  rows: readonly Row[],
+) {
+  const direct: Row[] = [];
+  const byCategory = new Map<string, Row[]>();
+  for (const row of rows) {
+    const name = row.category?.trim();
+    if (!name) {
+      direct.push(row);
+      continue;
+    }
+    const group = byCategory.get(name);
+    if (group) {
+      group.push(row);
+    } else {
+      byCategory.set(name, [row]);
+    }
+  }
+  return { direct, groups: [...byCategory].toSorted(([a], [b]) => a.localeCompare(b)) };
 }
 
 function sidebarRowGroup<Row extends SidebarGroupableRow>(

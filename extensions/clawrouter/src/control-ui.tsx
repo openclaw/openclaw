@@ -484,10 +484,12 @@ const mountPool: ControlUiView = (container, initialContext) => {
           <button
             class="clawrouter-pool__refresh"
             type="button"
-            disabled={view.busy || !view.connected || !view.canRead}
+            disabled={!view.connected || !view.canRead}
+            aria-disabled={view.busy ? "true" : undefined}
             onClick={() => refresh()}
           >
-            {view.busy ? t("clawrouter.pool.refreshing") : t("common.refresh")}
+            <span>{t("common.refresh")}</span>
+            <span>{t("clawrouter.pool.refreshing")}</span>
           </button>
         </header>
         {!view.connected ? (
