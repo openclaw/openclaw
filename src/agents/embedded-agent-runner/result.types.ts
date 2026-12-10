@@ -2,6 +2,7 @@
 import type { ProviderRefusalReview } from "@openclaw/llm-core/diagnostics";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentRunTimeoutPhase } from "@openclaw/normalization-core/agent-run-terminal-outcome";
+import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   CliSessionBinding,
@@ -18,6 +19,7 @@ import type { NormalizedUsage } from "../usage.js";
 
 export type EmbeddedAgentMeta = {
   sessionId: string;
+  requestedFastMode?: FastMode;
   sessionFile?: string;
   provider: string;
   model: string;

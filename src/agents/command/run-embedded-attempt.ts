@@ -50,6 +50,7 @@ import {
   isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
 } from "../run-termination.js";
+import { resolveSessionSpeedModelRef } from "../session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { measureAgentStartup } from "../startup-timing.js";
 import {
@@ -264,6 +265,10 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
       const spawnedBy = normalizedSpawned.spawnedBy ?? sessionEntry?.spawnedBy;
+      const speedModel = resolveSessionSpeedModelRef(cfg, sessionEntry, sessionAgentId) ?? {
+        provider,
+        model,
+      };
       const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry)
         ? []
         : (params.opts.modelFallbacksOverride ??
@@ -418,6 +423,7 @@ export async function runEmbeddedAgentAttempt(input: RunEmbeddedAgentAttemptPara
             model: modelOverride,
             agentId: sessionAgentId,
             sessionEntry,
+            sessionModel: speedModel,
           });
           const fastMode = params.opts.fastMode ?? fastModeState.requestMode;
           const agentHarnessRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
