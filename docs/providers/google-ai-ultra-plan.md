@@ -129,18 +129,21 @@ For thinking levels and model capabilities, see [Google (Gemini)](/providers/goo
 
 Use Hydrogen or Flash-Lite for routine work to stretch your allowance. Larger reasoning models consume it faster. Start a fresh session when switching tasks.
 
-Google's plan does not support Google Search grounding (`google_search`), server-side Deep Research, File Search, image generation, or text-to-speech. Use a Gemini API key for these features.
+Google Search grounding works on the plan through Gemini `web_search` and uses your plan allowance. See [Gemini search](/tools/gemini-search) for setup. Server-side Deep Research, File Search, image generation, and text-to-speech still need a Gemini API key.
+
+Google's [pilot guide](https://ai.dev/connect) currently lists Google Search grounding as unsupported. OpenClaw uses the plan's Interactions endpoint, which accepts Google Search requests. Availability can change during the pilot; use a Gemini API key if Google refuses a plan search.
 
 ## Plan and Gemini API key together
 
 You can keep a plan sign-in and a Gemini API key under the `google` provider at the same time.
 
-- **The plan comes first.** When both are configured, OpenClaw uses your plan.
+- **The plan comes first for model requests.** When both are configured, OpenClaw uses your plan.
 - **Image, video, and music generation use a Gemini API key.** The plan does not cover these requests. A key in the environment or provider config can be used and billed even when your auth order lists only the plan profile. With an explicit auth order, list a saved API-key profile in the order or bind it directly with `models.providers.google.apiKey` to use it for generation.
 - **Memory embeddings and audio/video understanding also need a Gemini API key.** OpenClaw uses a compatible key instead of the plan sign-in. The same key-selection rules apply as for generation.
 - **Image understanding works on the plan.** Choose a plan model for image understanding.
-- **Gemini web search and text-to-speech need configured API keys.** These features don't use your saved plan sign-in.
-- **No surprise billing.** Without an explicit auth order that includes both routes, a plan turn never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
+- **Gemini web search supports both.** Configured search API keys take precedence. Without one, OpenClaw uses your Google account, including a plan sign-in. The plan makes Gemini available in the normal search auto-detection order. Set `tools.web.search.provider` to `gemini` to select it explicitly. See [Gemini search](/tools/gemini-search) for key precedence and model selection.
+- **Text-to-speech needs a configured API key.** It doesn't use your plan sign-in.
+- **No surprise billing for model requests.** Without an explicit auth order that includes both routes, a plan model request never moves to your Gemini API key. This applies to plan limits, expired sign-ins, and other errors. Configured model fallbacks still apply.
 - **Opt in to the key as a backup.** List both the plan profile and an API-key profile in the auth order. A plan-only order does not authorize retries on an inline provider key:
 
   ```bash
