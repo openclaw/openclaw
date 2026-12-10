@@ -42,8 +42,8 @@ describe("cron target and payload guidance", () => {
 });
 
 describe("event source schedule validation", () => {
-  it("validates source definitions and agent-turn payloads without widening target validation", () => {
-    const schedule = { kind: "event" as const, source: "mcp-events", options: {} };
+  it("checks the stored event shape even when the source plugin is unavailable", () => {
+    const schedule = { kind: "event" as const, source: "retired-source", options: {} };
     expect(() =>
       assertExternalSourceScheduleSupport({
         schedule,
