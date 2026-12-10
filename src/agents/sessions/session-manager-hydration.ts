@@ -1,5 +1,5 @@
 import {
-  buildSessionContext,
+  iterateSessionContextMessages,
   iterateSessionContextEntries,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { transcriptVersionCoversCommittedAppend } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
@@ -108,7 +108,7 @@ export class SessionManagerHydration extends SessionManagerCore {
         const entries = snapshot.events.filter(isIndexedSessionEntry);
         const checkpoint = iterateSessionContextEntries(entries).next().value?.entry;
         return isPreparedCheckpoint(checkpoint, entryId)
-          ? buildSessionContext(entries).messages
+          ? Array.from(iterateSessionContextMessages(entries))
           : undefined;
       },
       this,
@@ -130,26 +130,33 @@ export class SessionManagerHydration extends SessionManagerCore {
     target: SessionTranscriptRuntimeTarget,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.hydrateSessionTarget(target, false, signal);
+    await this.hydrateSessionTarget(target, "retarget", signal);
   }
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    preserveCwd: boolean,
+    mode: "retarget" | "reload" | "complete" | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
-    complete = false,
-    cohort?: SessionManagerTranscriptCohort,
   ): Promise<boolean> {
-    this.assertTranscriptViewAvailable();
+    const cohort = typeof mode === "object" ? mode : undefined;
+    const recovery =
+      mode === "reload" && this.transcriptViewFailure instanceof SessionEntryCommittedError
+        ? this.transcriptViewFailure
+        : undefined;
     const capturedTarget = captureSessionTranscriptTargetBinding(target);
+    if (recovery && !sameSessionTranscriptTargetBinding(recovery.committedTarget, capturedTarget)) {
+      throw recovery;
+    }
+    const prior = recovery ? undefined : this.captureTranscriptView();
     const hydration = prepareSessionManagerHydration(capturedTarget, {
-      caller: complete ? "model-complete" : "model-reload",
-      limits: complete ? undefined : this.boundedContextLimits,
+      caller: mode === "complete" ? "model-complete" : "model-reload",
+      limits: mode === "complete" ? undefined : this.boundedContextLimits,
       signal,
       manager: this,
       retarget:
-        !preserveCwd && !sameSessionTranscriptTargetBinding(capturedTarget, this.persistenceTarget),
-      lane: preserveCwd ? sessionStoreLane : undefined,
+        mode === "retarget" &&
+        !sameSessionTranscriptTargetBinding(capturedTarget, this.persistenceTarget),
+      lane: mode === "retarget" ? undefined : sessionStoreLane,
     });
     if (cohort && !hydration.readCohort) {
       return false;
@@ -157,7 +164,6 @@ export class SessionManagerHydration extends SessionManagerCore {
     const fence = resolveSessionTranscriptReadFence(hydration.target);
     const assertOwned = captureOwnedTranscriptWriteAssertion(hydration.target);
     const revision = ++this.hydrationRevision;
-    const prior = this.captureTranscriptView();
     const entryCount = this.fileEntries.length;
     const opaqueCount = this.opaqueFileEntries.length;
     assertOwned();
@@ -165,18 +171,37 @@ export class SessionManagerHydration extends SessionManagerCore {
       signal?.throwIfAborted();
       assertOwned();
       hydration.assertCurrent();
-      const current = this.captureTranscriptView();
+      const current = prior && this.captureTranscriptView();
       if (
         revision !== this.hydrationRevision ||
+        this.transcriptViewFailure !== recovery ||
         this.fileEntries.length !== entryCount ||
         this.opaqueFileEntries.length !== opaqueCount ||
-        Object.keys(prior).some((key) => Reflect.get(prior, key) !== Reflect.get(current, key))
+        (prior &&
+          current &&
+          Object.keys(prior).some(
+            (key) => Reflect.get(prior, key) !== Reflect.get(current, key),
+          )) ||
+        (recovery && !sameSessionTranscriptTargetBinding(capturedTarget, this.persistenceTarget))
       ) {
         throw new Error("Session manager changed during transcript hydration");
       }
+      if (
+        recovery &&
+        (!transcriptVersionCoversCommittedAppend(
+          prepared.snapshot.version,
+          recovery.committedVersion,
+        ) ||
+          !prepared.snapshot.events.some(
+            (entry) => isIndexedSessionEntry(entry) && entry.id === recovery.committedEntryId,
+          ))
+      ) {
+        throw recovery;
+      }
       this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
       installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);
-      if (!preserveCwd) {
+      this.transcriptViewFailure = undefined;
+      if (mode === "retarget") {
         this.cwd = this.fileEntries.find((entry) => entry.type === "session")?.cwd ?? this.cwd;
       }
       this.hydrationRevision++;
@@ -211,10 +236,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     signal?: AbortSignal,
   ): Promise<boolean> {
     return this.persistenceTarget && this.boundedContextLimits
-      ? this.hydrateSessionTarget(this.persistenceTarget, true, signal, false, {
-          selection,
-          consume,
-        })
+      ? this.hydrateSessionTarget(this.persistenceTarget, { selection, consume }, signal)
       : Promise.resolve(false);
   }
 
@@ -223,60 +245,13 @@ export class SessionManagerHydration extends SessionManagerCore {
     if (!this.persistenceTarget) {
       return;
     }
-    const failure = this.transcriptViewFailure;
-    if (!(failure instanceof SessionEntryCommittedError)) {
-      await this.hydrateSessionTarget(this.persistenceTarget, true, signal);
-      return;
-    }
-    const target = captureSessionTranscriptTargetBinding(this.persistenceTarget);
-    if (!sameSessionTranscriptTargetBinding(failure.committedTarget, target)) {
-      throw failure;
-    }
-    const revision = ++this.hydrationRevision;
-    const hydration = prepareSessionManagerHydration(target, {
-      caller: "model-reload",
-      limits: this.boundedContextLimits,
-      signal,
-      manager: this,
-      lane: sessionStoreLane,
-    });
-    const fence = resolveSessionTranscriptReadFence(target);
-    const assertOwned = captureOwnedTranscriptWriteAssertion(target);
-    assertOwned();
-    const prepared = await hydration.read();
-    signal?.throwIfAborted();
-    assertOwned();
-    hydration.assertCurrent();
-    if (
-      revision !== this.hydrationRevision ||
-      failure !== this.transcriptViewFailure ||
-      !sameSessionTranscriptTargetBinding(target, this.persistenceTarget)
-    ) {
-      throw new Error("Session manager changed during transcript hydration");
-    }
-    if (
-      !transcriptVersionCoversCommittedAppend(
-        prepared.snapshot.version,
-        failure.committedVersion,
-      ) ||
-      !prepared.snapshot.events.some(
-        (entry) => isIndexedSessionEntry(entry) && entry.id === failure.committedEntryId,
-      )
-    ) {
-      throw failure;
-    }
-    this.adoptPreparedTranscriptReload(prepared, undefined, hydration.target);
-    installSessionManagerIncognitoBinding(this, hydration.incognitoBinding);
-    this.transcriptViewFailure = undefined;
-    this.hydrationRevision++;
-    this.fullReload =
-      prepared.kind === "full" ? { revision: this.hydrationRevision, fence } : undefined;
+    await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {
     this.assertTranscriptViewAvailable();
     if (this.persistenceTarget && this.boundedContextIncomplete) {
-      await this.hydrateSessionTarget(this.persistenceTarget, true, undefined, true);
+      await this.hydrateSessionTarget(this.persistenceTarget, "complete");
     }
   }
 }

@@ -140,6 +140,7 @@ export function WorkboardView(
   props: WorkboardProps & { onRefresh: () => void; onFocusTarget?: (element: HTMLElement) => void },
 ) {
   let filterTrigger: HTMLButtonElement | undefined;
+  let filterClose: HTMLButtonElement | undefined;
   const [filtersOpen, setFiltersOpen] = createSignal(false);
   const cardRefs = createElementRefs<HTMLElement>();
   const state = workboardViewState(() => props);
@@ -344,7 +345,10 @@ export function WorkboardView(
         Boolean(getVisibleDetailCard(current)),
     };
   });
-  const clearFilters = () => {
+  const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
+    if (button.ownerDocument.activeElement === button) {
+      focusTarget?.focus();
+    }
     const current = state();
     current.query = "";
     current.searchOpen = false;
@@ -520,13 +524,20 @@ export function WorkboardView(
                     <div class="workboard-filter-heading">
                       <strong>{t("workboard.filters")}</strong>
                       {view().hasActiveFilters ? (
-                        <button class="workboard-filter-clear" type="button" onClick={clearFilters}>
+                        <button
+                          class="workboard-filter-clear"
+                          type="button"
+                          onClick={(event) => clearFilters(event.currentTarget, filterClose)}
+                        >
                           {t("workboard.clearFilters")}
                         </button>
                       ) : null}
                       <button
                         type="button"
                         class="btn btn--icon"
+                        ref={(element) => {
+                          filterClose = element;
+                        }}
                         aria-label={t("common.close")}
                         onClick={(event) =>
                           event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover()
@@ -648,7 +659,11 @@ export function WorkboardView(
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
                   {view().hasActiveFilters ? (
-                    <button class="btn" type="button" onClick={clearFilters}>
+                    <button
+                      class="btn"
+                      type="button"
+                      onClick={(event) => clearFilters(event.currentTarget, filterTrigger)}
+                    >
                       {t("workboard.clearFilters")}
                     </button>
                   ) : null}

@@ -421,7 +421,10 @@ extension OnboardingView {
         }
     }
 
-    func onboardingPage(@ViewBuilder _ content: @escaping () -> some View) -> some View {
+    func onboardingPage(
+        centeringBottomInset: CGFloat = 0,
+        @ViewBuilder _ content: @escaping () -> some View) -> some View
+    {
         let scrollIndicatorGutter: CGFloat = 18
         return GeometryReader { geometry in
             ScrollView {
@@ -429,7 +432,7 @@ extension OnboardingView {
                     content()
                 }
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: geometry.size.height, alignment: .center)
+                .frame(minHeight: max(0, geometry.size.height - centeringBottomInset), alignment: .center)
                 .padding(.trailing, scrollIndicatorGutter)
             }
             .scrollIndicators(.automatic)
