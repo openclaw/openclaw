@@ -284,12 +284,19 @@ export async function executeGeminiSearch(
     dateBefore,
     sha256Hex(
       JSON.stringify([
-        planAuth ? ["oauth", planAuth.profileId ?? planAuth.source] : ["api-key", apiKey],
+        planAuth
+          ? [
+              "oauth",
+              authContext?.agentDir,
+              planAuth.profileId ?? planAuth.source,
+              planAuth.accountId,
+            ]
+          : ["api-key", apiKey],
         operatorHeaders,
       ]),
     ),
   ]);
-  const cacheTtlMs = resolveSearchCacheTtlMs(searchConfig);
+  const cacheTtlMs = planAuth && !planAuth.accountId ? 0 : resolveSearchCacheTtlMs(searchConfig);
   const cached = readCachedSearchPayload(cacheKey, cacheTtlMs);
   if (cached) {
     return cached;

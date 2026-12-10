@@ -707,6 +707,7 @@ describe("Google plan grounding", () => {
   const planAuth = (profileId = "google:search-plan", token = "synthetic-plan-token") => ({
     apiKey: JSON.stringify({ token }),
     profileId,
+    accountId: "synthetic-google-account",
     source: `oauth:${profileId}`,
     mode: "oauth" as const,
   });
@@ -802,6 +803,28 @@ describe("Google plan grounding", () => {
     await expect(tool?.execute(args)).resolves.not.toHaveProperty("cached");
     auth.mockResolvedValue(planAuth("google:search-plan", "renewed-again"));
     await expect(tool?.execute(args)).resolves.toMatchObject({ cached: true });
+    auth.mockResolvedValue({ ...planAuth(), accountId: "replacement-google-account" });
+    await expect(tool?.execute(args)).resolves.not.toHaveProperty("cached");
+    auth.mockResolvedValue(planAuth());
+    await expect(tool?.execute(args)).resolves.toMatchObject({ cached: true });
+    const otherAgent = createGeminiWebSearchProvider().createTool({
+      ...createGeminiToolOptions({ apiKey: undefined }),
+      agentDir: "/tmp/other-google-search-agent",
+    });
+    await expect(otherAgent?.execute(args)).resolves.not.toHaveProperty("cached");
+    expect(postedCalls(fetch)).toHaveLength(4);
+  });
+
+  it("does not reuse plan results without a stable account identity", async () => {
+    const fetch = installGeminiFetch(response);
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      accountId: undefined,
+    });
+    const tool = createGeminiTool({ apiKey: undefined });
+    const args = { query: "Plan search with imported account metadata missing" };
+    await tool?.execute(args);
+    await tool?.execute(args);
     expect(postedCalls(fetch)).toHaveLength(2);
   });
 
