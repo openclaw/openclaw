@@ -12,6 +12,7 @@ import {
   prepareSandboxWorkspaceForSession,
   resolveSandboxContext,
 } from "../../agents/sandbox/context.js";
+import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -63,6 +64,7 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   /** Borrowed from the caller, which retains and disposes its live workspace ownership. */
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
+  preparedBridge?: SandboxFsBridge;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -121,7 +123,7 @@ async function stageSandboxMediaIntoWorkspace(
   const pathEntries = media.flatMap((fact, index) =>
     fact.path ? [{ index, path: fact.path }] : [],
   );
-  if (pathEntries.length === 0 || !sessionKey) {
+  if (pathEntries.length === 0 || (!sessionKey && !params.preparedWorkspace)) {
     if (pathEntries.length === 0 && media.length > 0) {
       console.warn(`Staging skipped: ${media.length} media fact(s) have no path`);
     }
@@ -148,7 +150,9 @@ async function stageSandboxMediaIntoWorkspace(
     assertCurrent: assertInputCurrent,
   };
   const sshSandbox =
+    !params.preparedBridge &&
     !forceRemoteCache &&
+    sessionKey &&
     resolveSandboxConfigForAgent(
       cfg,
       resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId }),
@@ -168,7 +172,7 @@ async function stageSandboxMediaIntoWorkspace(
     preparedWorkspace?.assertCurrent();
   };
   assertCurrent();
-  const remoteBridge = sshSandbox?.fsBridge;
+  const remoteBridge = params.preparedBridge ?? sshSandbox?.fsBridge;
   if (sshSandbox && !remoteBridge) {
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }
@@ -176,9 +180,10 @@ async function stageSandboxMediaIntoWorkspace(
   // For remote attachments without sandbox, use ~/.openclaw/media (not agent workspace for privacy).
   // Managed local inbound refs are already in OpenClaw's media store; when no sandbox is
   // active, copy them into the runner workspace so host-mode shell/doc readers get a path.
-  const remoteMediaCacheDir = ctx.MediaRemoteHost
-    ? path.join(CONFIG_DIR, "media", "remote-cache", slugifySessionKey(sessionKey))
-    : null;
+  const remoteMediaCacheDir =
+    ctx.MediaRemoteHost && sessionKey
+      ? path.join(CONFIG_DIR, "media", "remote-cache", slugifySessionKey(sessionKey))
+      : null;
   const effectiveWorkspaceDir = sandbox?.workspaceDir ?? remoteMediaCacheDir ?? workspaceDir;
   if (!effectiveWorkspaceDir) {
     console.warn("Inbound media staging skipped: no workspace directory resolved");
