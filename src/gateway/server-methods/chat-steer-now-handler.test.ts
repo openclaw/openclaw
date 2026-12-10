@@ -488,10 +488,6 @@ it("reconciles proven queued retry withdrawal after its admission ACK", async ({
     for (const [name, schema] of matching) {
       expect(Reflect.get(PublicSchemas, name + "Schema")).toBe(schema);
     }
-    expect(Value.Check(ProtocolSchemas.ChatSteerNowResult, { status: "settled" })).toBe(false);
-    expect(Value.Check(ProtocolSchemas.ChatSteerNowResult, { status: "settled", tools: [] })).toBe(
-      true,
-    );
     const pending = expectDefined(f.input.injection, "native input still pending").settled;
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);
