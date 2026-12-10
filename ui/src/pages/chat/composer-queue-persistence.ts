@@ -177,7 +177,6 @@ export function admitStoredChatComposerQueueItemResult(
     if (queue.length >= MAX_STORED_QUEUE_ITEMS) {
       return "full";
     }
-    // Storage order breaks ties, so move the replacement into the source's slot.
     const insertAt = replaces
       ? storedQueue.findIndex((entry) => entry.id === replaces.id)
       : queue.length;
