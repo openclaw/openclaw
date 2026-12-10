@@ -419,12 +419,14 @@ function createSharedExecutionTransitions(
     complete: (
       row: GitHubPublicationRow,
       result: SessionGitHubPublicationResult,
+      createdPrNodeId?: string,
     ): GitHubPublicationRow => {
       const values =
         result.status === "published"
           ? {
               status: "published",
               pull_request_url: result.url,
+              created_pr_node_id: createdPrNodeId ?? null,
               repository: result.repository,
               branch: result.branch,
               head_commit: result.headCommit,
@@ -473,6 +475,7 @@ const sharedGitHubPublicationAuthorityColumns = [
   "workspace_tree",
   "head_commit",
   "pull_request_url",
+  "created_pr_node_id",
   "error_code",
   "created_at_ms",
   "updated_at_ms",

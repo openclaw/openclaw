@@ -2509,6 +2509,7 @@ CREATE TABLE IF NOT EXISTS github_publication_requests (
   updated_at_ms INTEGER NOT NULL,
   reported_at_ms INTEGER,
   draft INTEGER,
+  created_pr_node_id TEXT,
   UNIQUE (session_id, idempotency_key),
   CHECK (
     (claim_id IS NULL AND run_id IS NULL AND environment_id IS NULL

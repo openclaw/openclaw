@@ -226,10 +226,16 @@ export function createGitHubPublicationExecutionStoreAsync(
         ),
       );
     },
-    async complete(row: GitHubPublicationRow, result: SessionGitHubPublicationResult) {
+    async complete(
+      row: GitHubPublicationRow,
+      result: SessionGitHubPublicationResult,
+      createdPrNodeId?: string,
+    ) {
       return requireRow(
-        await sharedMutation(scope, { operation: "complete", row, result, instanceId }, () =>
-          authority.assertCustody(),
+        await sharedMutation(
+          scope,
+          { operation: "complete", row, result, instanceId, createdPrNodeId },
+          () => authority.assertCustody(),
         ),
       );
     },

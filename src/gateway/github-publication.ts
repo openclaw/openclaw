@@ -415,7 +415,8 @@ export function createGitHubPublicationCoordinator(params: {
               },
               bindWorkspaceSnapshot: (input) => executionStore.bindWorkspaceSnapshot(input),
               updatePublishingFacts: (input) => executionStore.updatePublishingFacts(input),
-              complete: (row, result) => executionStore.complete(row, result),
+              complete: (row, result, createdPrNodeId) =>
+                executionStore.complete(row, result, createdPrNodeId),
               defer: async (row) => {
                 await deferGitHubPublicationRequestsAsync({ kind: "request", row }, assertCurrent);
                 const deferred = await readGitHubPublicationRequestInWorker(row.request_id);

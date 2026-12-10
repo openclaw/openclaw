@@ -69,6 +69,10 @@ const publicationWorkspaceActions = [
   "upload_evidence",
 ];
 
+const rebasePins = {
+  expectedBaseCommit: Type.Optional(GitHubPublicationEditSchema.properties.expectedHeadCommit),
+  resolvedHeadCommit: Type.Optional(GitHubPublicationEditSchema.properties.expectedHeadCommit),
+};
 const commentIssueNumber = Type.Optional(
   SessionGitHubPullRequestInspectResultSchema.properties.number,
 );
@@ -82,6 +86,7 @@ export const githubPublishToolDefinition = {
       publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,
       ...GitHubBaseRefreshSchema.properties,
       ...GitHubPublicationEditSchema.properties,
+      ...rebasePins,
       evidence: Type.Optional(GitHubPublicationEvidenceSchema),
       action: Type.Optional(stringEnum(publicationWorkspaceActions)),
       title: Type.Optional(GitHubPublicationTitleSchema),
@@ -143,6 +148,7 @@ function resolveGitHubPublishParameters(params: {
             ...GitHubPublicationActionSchema.properties,
             ...(refreshBaseAvailable ? GitHubBaseRefreshSchema.properties : {}),
             ...GitHubPublicationEditSchema.properties,
+            ...rebasePins,
             ...(evidenceAvailable
               ? { evidence: Type.Optional(GitHubPublicationEvidenceSchema) }
               : {}),
@@ -277,8 +283,16 @@ export function createGitHubPublishTool(
           evidence?: GitHubPublicationEvidence;
           conflictsResolved?: boolean;
           baseCommit?: string;
+          expectedBaseCommit?: string;
+          resolvedHeadCommit?: string;
         };
       const action = input.action ?? "publish";
+      if (
+        (input.expectedBaseCommit !== undefined || input.resolvedHeadCommit !== undefined) &&
+        action !== "rebase"
+      ) {
+        throw new Error("Expected base and resolved head commits are only accepted for rebase.");
+      }
       if (input.assignee !== undefined && action !== "add_assignee") {
         throw new Error("The assignee field is only accepted with action add_assignee.");
       }
@@ -508,21 +522,45 @@ export function createGitHubPublishTool(
           !publicationAvailable ||
           !input.pullRequestUrl ||
           Object.keys(input).some(
-            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
+            (key) =>
+              ![
+                "action",
+                "pullRequestUrl",
+                "expectedHeadCommit",
+                ...Object.keys(rebasePins),
+              ].includes(key),
           )
         ) {
-          throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
+          throw new Error("rebase takes the PR URL and optional rebase commit pins.");
+        }
+        const resolved =
+          input.resolvedHeadCommit !== undefined || input.expectedBaseCommit !== undefined;
+        if (
+          resolved &&
+          !(input.expectedHeadCommit && input.expectedBaseCommit && input.resolvedHeadCommit)
+        ) {
+          throw new Error(
+            "Publishing a resolved rebase requires expectedHeadCommit, expectedBaseCommit and resolvedHeadCommit together.",
+          );
         }
         return guidedResult(
-          input.expectedHeadCommit === undefined
-            ? "To rebase, repeat with this headCommit as expectedHeadCommit."
-            : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
+          resolved
+            ? "The original PR now points to the verified local commit."
+            : input.expectedHeadCommit === undefined
+              ? "To request a GitHub rebase, repeat with headCommit as expectedHeadCommit. For a tested conflict resolution in the bound worktree, also send baseCommit as expectedBaseCommit and its exact local SHA as resolvedHeadCommit."
+              : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
           await callGateway(
             "sessions.github.action",
             {
               sessionKey: caller.sessionKey,
               action: "rebase",
               pullRequestUrl: input.pullRequestUrl,
+              ...(resolved
+                ? {
+                    expectedBaseCommit: input.expectedBaseCommit,
+                    resolvedHeadCommit: input.resolvedHeadCommit,
+                  }
+                : {}),
               ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
             },
             { signal },

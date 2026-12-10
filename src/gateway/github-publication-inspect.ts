@@ -193,6 +193,59 @@ export async function inspectOwnGitHubPullRequest(params: {
     ),
     assertCurrent: assertRequester,
     forRebase: params.forRebase,
+    verifyRebaseCreation:
+      params.forRebase &&
+      !params.requester.snapshot.participation &&
+      actor.kind === "operator" &&
+      published &&
+      "worktree_id" in published
+        ? async ({ body, nodeId, url, base, head, identity, attested }) => {
+            const markers = [...body.matchAll(/<!-- openclaw-publication:([a-f0-9-]{36}) -->/gu)];
+            if (markers.length !== 1 || params.requester.snapshot.origin) {
+              return false;
+            }
+            const created = await readSharedGitHubPublication(params.session, {
+              requestId: markers[0]![1]!,
+            });
+            assertRequester();
+            if (
+              !created ||
+              !("worktree_id" in created) ||
+              created.status !== "published" ||
+              created.session_id !== params.session.sessionId ||
+              created.session_key !== params.session.sessionKey ||
+              created.worktree_id !== published.worktree_id ||
+              created.agent_id !== params.session.agentId ||
+              created.pull_request_url !== url ||
+              created.repository !== base.repository ||
+              created.base_branch !== base.branch ||
+              created.branch !== head.branch ||
+              !matchesGitHubPublicationIdentityRow(created, identity) ||
+              !(
+                created.created_pr_node_id === nodeId ||
+                (created.created_pr_node_id == null &&
+                  attested?.some(
+                    (entry) =>
+                      entry.requestId === created.request_id && entry.pullRequestNodeId === nodeId,
+                  ))
+              )
+            ) {
+              return false;
+            }
+            const binding = await readGitHubPublicationSessionLifecycleInWorker({
+              publicationKind: "shared",
+              requestId: created.request_id,
+            });
+            assertRequester();
+            const original = decodeGitHubPublicationRequester(binding?.requester_authority_json);
+            return (
+              binding?.lifecycle_revision === (params.session.lifecycleRevision ?? null) &&
+              original?.actor.kind === "operator" &&
+              original.actor.profileId === actor.profileId &&
+              !original.origin
+            );
+          }
+        : undefined,
     requireAuthorship: Boolean(params.requester.snapshot.participation),
     verifyPublication: params.requester.snapshot.participation
       ? async (body, url) => {
@@ -263,6 +316,15 @@ export async function readOwnGitHubPullRequest(params: {
   assertCurrent: () => void;
   forRebase?: boolean;
   requireAuthorship?: boolean;
+  verifyRebaseCreation?: (facts: {
+    body: string;
+    nodeId: string;
+    url: string;
+    base: Inspection["base"];
+    head: NonNullable<Inspection["head"]>;
+    identity: Awaited<ReturnType<typeof prepareCurrentGitHubPublicationIdentity>>;
+    attested?: readonly { requestId: string; pullRequestNodeId: string }[];
+  }) => Promise<boolean>;
   verifyPublication?: (body: string, url: string) => Promise<boolean>;
 }) {
   const { host, accountIds: admittedIds, publication, operatorWrite } = params.reader;
@@ -451,8 +513,35 @@ export async function readOwnGitHubPullRequest(params: {
         break;
       }
     }
+    if (
+      !writable &&
+      ownPublication &&
+      head?.repositoryId === base.repositoryId &&
+      typeof pr.body === "string" &&
+      typeof pr.node_id === "string" &&
+      pr.node_id
+    ) {
+      const grant = config.gateway?.github?.requesterRebaseRepositories?.find(
+        (entry) => entry.host === host && entry.repositoryId === base.repositoryId,
+      );
+      if (grant && params.verifyRebaseCreation) {
+        writable = await params.verifyRebaseCreation({
+          body: pr.body,
+          nodeId: pr.node_id,
+          url: pr.html_url,
+          base,
+          head,
+          identity,
+          attested: grant.attestedCreationRequests,
+        });
+      }
+    }
     if (!writable) {
-      throw new Error("Your linked GitHub account needs write access to the PR branch.");
+      throw new Error(
+        ownPublication
+          ? "This session published the PR, but its receipt does not grant permission to rewrite history. Your linked GitHub account needs write access to the PR branch."
+          : "Your linked GitHub account needs write access to the PR branch.",
+      );
     }
   }
   const result: Inspection = {
@@ -503,12 +592,17 @@ export async function performSelectedGitHubPullRequestAction(
   if (!loaded.entry?.sessionId) {
     throw new Error("The GitHub inspection session is unavailable.");
   }
-  const session = { agentId: loaded.agentId, sessionKey: loaded.canonicalKey };
+  const session = {
+    agentId: loaded.agentId,
+    sessionKey: loaded.canonicalKey,
+    sessionId: loaded.entry.sessionId,
+    lifecycleRevision: loaded.entry.lifecycleRevision ?? null,
+  };
   const admitted = await prepareGitHubPublicationRequesterV2(options, session);
   using _ = { [Symbol.dispose]: admitted.release };
   const inspected = await inspectOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
-    session: { ...session, sessionId: loaded.entry.sessionId },
+    session: session,
     requester: admitted.requester,
     forRebase: params.action === "rebase",
     assertCurrent: () => {
@@ -517,7 +611,10 @@ export async function performSelectedGitHubPullRequestAction(
   });
   inspected.assertCurrent();
   if (params.action === "rebase") {
-    options.respond(true, await requestGitHubBranchRebase(inspected, params.expectedHeadCommit));
+    options.respond(
+      true,
+      await requestGitHubBranchRebase(inspected, params, session, admitted.requester),
+    );
     return;
   }
   options.respond(true, inspected.result);

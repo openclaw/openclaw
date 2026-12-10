@@ -302,6 +302,7 @@ function sharedMutation(database: OpenClawStateDatabase, input: SharedPublicatio
         createGitHubPublicationExecutionStoreInDatabase(database, input.instanceId).complete(
           input.row,
           input.result,
+          input.createdPrNodeId,
         ),
       ];
   }

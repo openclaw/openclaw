@@ -70,7 +70,7 @@ export function githubPublicationEffectFacts(
 }
 
 /** Decode the creation response before recording the observed PR effect. */
-export function readCreatedGitHubPullRequestUrl(stdout: string): string | undefined {
+export function readCreatedGitHubPullRequest(stdout: string) {
   let value: unknown;
   try {
     value = JSON.parse(stdout);
@@ -80,5 +80,9 @@ export function readCreatedGitHubPullRequestUrl(stdout: string): string | undefi
   if (!isRecord(value)) {
     throw new Error("GitHub pull request creation returned an invalid response");
   }
-  return readNonBlankString(value.html_url);
+  return { url: readNonBlankString(value.html_url), nodeId: readNonBlankString(value.node_id) };
+}
+
+export function readCreatedGitHubPullRequestUrl(stdout: string): string | undefined {
+  return readCreatedGitHubPullRequest(stdout).url;
 }

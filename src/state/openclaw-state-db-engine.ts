@@ -52,6 +52,7 @@ import { withLegacyWorkspaceBootstrapDeferred } from "./openclaw-state-db-schema
 import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
+import { withLegacyPublicationCreation } from "./openclaw-state-db-schema-v43-publication-creation.js";
 import {
   admitStateSchemaFacts,
   PostgresSchemaAdmissionUnavailableError,
@@ -179,9 +180,17 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     postgres: stateEngineSchema.postgres,
     postgresFragments: stateEngineSchema.postgresFragments,
   };
-  const statePostgresSchemaV41 = {
+  const statePostgresSchemaV42 = {
     ...statePostgresSchema,
-    postgres: withLegacyWorkerLossRecovery(statePostgresSchema.postgres),
+    postgres: withLegacyPublicationCreation(statePostgresSchema.postgres),
+    postgresFragments: statePostgresSchema.postgresFragments.map((fragment) => ({
+      ...fragment,
+      sql: withLegacyPublicationCreation(fragment.sql),
+    })),
+  };
+  const statePostgresSchemaV41 = {
+    ...statePostgresSchemaV42,
+    postgres: withLegacyWorkerLossRecovery(statePostgresSchemaV42.postgres),
   };
   const statePostgresSchemaV40 = {
     ...statePostgresSchemaV41,
@@ -190,7 +199,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const v39Postgres = withLegacyWorkerProvisionSource(statePostgresSchemaV40.postgres);
   const v39WithoutBootstrapDeferred = withLegacyWorkspaceBootstrapDeferred(v39Postgres);
   const statePostgresSchemaV39 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV42,
     postgres: v39Postgres,
     // Main builds used both shapes while the numeric state version was 39.
     postgresWithoutOptionalColumn: {
@@ -200,7 +209,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     },
   };
   const statePostgresSchemaV38 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV42,
     postgres: withLegacyWorkerRetention(v39WithoutBootstrapDeferred),
   };
   const statePostgresSchemaV37 = {
@@ -439,9 +448,16 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: 42,
       fromSchema: statePostgresSchemaV41,
-      schema: statePostgresSchema,
+      schema: statePostgresSchemaV42,
       sql: `ALTER TABLE worker_session_placements ADD COLUMN confirmed_loss_recovery_json text COLLATE "C";
         ${statePostgresVersionSql(42)}`,
+    },
+    {
+      version: 43,
+      fromSchema: statePostgresSchemaV42,
+      schema: statePostgresSchema,
+      sql: `ALTER TABLE github_publication_requests ADD COLUMN created_pr_node_id text COLLATE "C";
+        ${statePostgresVersionSql(43)}`,
     },
   ];
 }

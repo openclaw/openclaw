@@ -23,6 +23,26 @@ const GatewayGitHubEndpointSchema = z
   .strictObject({
     host: z.string().trim().min(1).optional(),
     apiBaseUrl: z.string().url().optional(),
+    requesterRebaseRepositories: z
+      .array(
+        z.strictObject({
+          host: z
+            .string()
+            .trim()
+            .toLowerCase()
+            .regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u),
+          repositoryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+          attestedCreationRequests: z
+            .array(
+              z.strictObject({
+                requestId: z.uuid(),
+                pullRequestNodeId: z.string().min(1).max(256),
+              }),
+            )
+            .optional(),
+        }),
+      )
+      .optional(),
   })
   .superRefine((value, ctx) => {
     if (!value.host && !value.apiBaseUrl) {

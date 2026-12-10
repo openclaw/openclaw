@@ -116,6 +116,7 @@ export type SharedPublicationMutation =
       instanceId: string;
       row: GitHubPublicationRow;
       result: SessionGitHubPublicationResult;
+      createdPrNodeId?: string;
     }
   | { operation: "defer"; selection: GitHubPublicationDeferral };
 

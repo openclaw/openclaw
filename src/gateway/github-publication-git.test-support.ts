@@ -94,6 +94,7 @@ export function createSyntheticPublicationTransport(params: {
   let publicationMessage = "";
   const pullRequest = {
     html_url: "https://github.com/openclaw/openclaw/pull/125200",
+    node_id: "PR_original",
     number: 125200,
     user: { id: 42 },
     state: "open",

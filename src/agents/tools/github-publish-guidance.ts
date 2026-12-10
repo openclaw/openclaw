@@ -21,7 +21,7 @@ export function describeGitHubPublishTool(options: {
   if (options.publicationAvailable) {
     lines.push(
       `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
-      "- rebase: read by pullRequestUrl, then rebase with expectedHeadCommit.",
+      "- rebase: read by pullRequestUrl, then request or publish a verified rebase.",
       "- edit: read first, then change title/body with expectedHeadCommit.",
       "- ready, request_review: mark ready or request re-review when asked.",
     );

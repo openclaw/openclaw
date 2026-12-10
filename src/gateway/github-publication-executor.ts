@@ -7,7 +7,7 @@ import {
   prepareGitHubPublicationContent,
   publicationParticipantDisplayName,
 } from "./github-publication-content.js";
-import { readCreatedGitHubPullRequestUrl } from "./github-publication-execution-effects.js";
+import { readCreatedGitHubPullRequest } from "./github-publication-execution-effects.js";
 import {
   createGitHubPublicationExecutionIdentity,
   GitHubPublicationAuthorityLostError,
@@ -97,7 +97,11 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     workspaceTree: string;
     headCommit: string;
   }) => Row | Promise<Row>;
-  complete: (row: Row, result: SessionGitHubPublicationResult) => Row | Promise<Row>;
+  complete: (
+    row: Row,
+    result: SessionGitHubPublicationResult,
+    createdPrNodeId?: string,
+  ) => Row | Promise<Row>;
   defer?: (row: Row) => Row | Promise<Row>;
   interrupt?: () => Row | Promise<Row>;
 }): Promise<SessionGitHubPublicationResult> {
@@ -441,16 +445,24 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       existingPullRequest,
     });
     const { assertAction } = content;
-    const completePublished = async (url: string, publishedHead: string) =>
+    const completePublished = async (
+      url: string,
+      publishedHead: string,
+      createdPrNodeId?: string,
+    ) =>
       projectGitHubPublicationResult(
-        await params.complete(row, {
-          requestId: row.request_id,
-          status: "published",
-          url,
-          repository,
-          branch,
-          headCommit: publishedHead,
-        }),
+        await params.complete(
+          row,
+          {
+            requestId: row.request_id,
+            status: "published",
+            url,
+            repository,
+            branch,
+            headCommit: publishedHead,
+          },
+          createdPrNodeId,
+        ),
       );
     assertAction();
     if (
@@ -650,6 +662,7 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       }
       return await completePublished(url, headCommit);
     }
+    let createdPrNodeId: string | undefined;
     let pullRequestUrl = await findPullRequest();
     if (!pullRequestUrl) {
       identity = await refreshIdentity();
@@ -674,7 +687,11 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
         },
       );
       if (created.code === 0) {
-        pullRequestUrl = readCreatedGitHubPullRequestUrl(created.stdout.toString("utf8"));
+        const response = readCreatedGitHubPullRequest(created.stdout.toString("utf8"));
+        pullRequestUrl = response.url;
+        if (pullRequestUrl) {
+          createdPrNodeId = response.nodeId;
+        }
       }
       await params.recordEffect?.("pull_request", pullRequestUrl ? { url: pullRequestUrl } : {});
       if (!pullRequestUrl) {
@@ -688,7 +705,7 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     if (pullRequestPending) {
       await params.recordEffect?.("pull_request", { url: pullRequestUrl });
     }
-    return await completePublished(pullRequestUrl, headCommit);
+    return await completePublished(pullRequestUrl, headCommit, createdPrNodeId);
   } catch (error) {
     if (
       isAbortError(error) ||
