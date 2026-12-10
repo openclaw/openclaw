@@ -199,7 +199,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  // Session initialization, not the channel adapter, owns reset/reuse decisions.
   const reusedThreadHistory = ctx.ChannelContext?.chat?.threadHistoryForReusedSession;
   const useTranscriptFilteredHistory =
     !isNewSession &&

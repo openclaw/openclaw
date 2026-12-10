@@ -422,8 +422,6 @@ export async function resolveSlackThreadContextData(params: {
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.join("\n\n");
         if (remainingMessageIds) {
-          // Core chooses this projection only when it actually reuses the session.
-          // An empty string means the selected window is answered, not missing.
           threadHistoryBodyForReusedSession = reusedHistoryParts.join("\n\n");
         }
       }
