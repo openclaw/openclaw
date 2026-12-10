@@ -1607,7 +1607,6 @@ describe("runWithModelFallback quota recovery", () => {
         providers: { openai: { apiKey: "configured-platform-key", baseUrl: "", models: [] } },
       },
     };
-    const { prepareAuthFixture } = await import("./runtime-plan/prepare-auth.test-support.js");
     const run = vi.fn(async (provider: string, model: string) => {
       if (provider !== "openai") {
         return "fallback reply";
