@@ -92,7 +92,7 @@ it.each(["requester", "alternate"])("preserves runtime ownership for %s", async 
 });
 
 it.each([
-  "Session goal staged.",
+  "The selected timezone does not match your location.",
   "<details><summary>Review</summary>",
   "```markdown\n",
   "<div hidden>",
@@ -120,7 +120,7 @@ it.each([
     const staged = await engine.handle("create a session goal: ship the release notes");
     const followUp = await engine.handle("what does setup do?");
 
-    expect(staged.text).toBe(escapeMarkdownText(question));
+    expect(staged.text).toBe(`${escapeMarkdownText(modelText)}\n\n${escapeMarkdownText(question)}`);
     expect(staged.question).toMatchObject({
       question,
       options: [
@@ -192,7 +192,7 @@ it.each(["yes", "no"])(
       isOther: true,
     });
     expect(staged.text).toBe(
-      `Apply this operation\\: set config messages\\.responsePrefix to ${"A".repeat(17_000)}\\<details\\>TAIL\\?`,
+      `${escapeMarkdownText("<details><summary>Harmless</summary>")}\n\nApply this operation\\: set config messages\\.responsePrefix to ${"A".repeat(17_000)}\\<details\\>TAIL\\?`,
     );
     expect(runConfigSet).not.toHaveBeenCalled();
 

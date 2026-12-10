@@ -467,8 +467,7 @@ export class SystemAgentChatEngine {
       message: text,
       ...(proposal
         ? {
-            proposal:
-              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+            proposal: describeSystemAgentPersistentOperation(proposal.operation),
           }
         : {}),
       verifiedInference: this.inferenceRuntime.binding,

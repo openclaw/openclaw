@@ -163,7 +163,7 @@ export async function applyTurnDirective(params: {
     // The user answers a newly staged proposal against the host description, not the model's.
     const staged = loopReply.stagedProposal;
     return staged
-      ? createSystemAgentApprovalReply(staged)
+      ? createSystemAgentApprovalReply(staged, loopReply.text)
       : { text: loopReply.text, action: "none" };
   }
   if (directive.kind === "approved-operation") {
