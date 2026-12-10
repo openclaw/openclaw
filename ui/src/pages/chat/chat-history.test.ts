@@ -667,14 +667,20 @@ describe("full tail after a long live turn", () => {
     older: () => Promise<ChatHistoryResult>,
     {
       cursorReset = true,
+      replaceWindow = false,
       initialEnd = 1,
       previousLeaf,
       supersedeFallback = false,
+      liveBeforeFallback = [],
+      liveDuringFallback,
     }: {
       cursorReset?: boolean;
+      replaceWindow?: boolean;
       initialEnd?: number;
       previousLeaf?: string;
       supersedeFallback?: boolean;
+      liveBeforeFallback?: ReturnType<typeof message>[];
+      liveDuringFallback?: ReturnType<typeof message>;
     } = {},
   ) {
     const state = createState(tail);
@@ -692,7 +698,7 @@ describe("full tail after a long live turn", () => {
     ];
     const fallbackStarted = createDeferred();
     const fallbackResponse = createDeferred<ChatHistoryResult>();
-    let deferFallback = supersedeFallback;
+    let deferFallback = supersedeFallback || liveDuringFallback !== undefined;
     const request = vi
       .spyOn(state.client!, "request")
       .mockImplementation(async (_method, params) => {
@@ -702,7 +708,7 @@ describe("full tail after a long live turn", () => {
         }
         // Stop persists an aborted reply, so the delta cursor resets to a bounded tail.
         if (cursor === "before-stop" && cursorReset) {
-          return { kind: "reset" };
+          return { kind: "reset", ...(replaceWindow ? { replaceWindow: true } : {}) };
         }
         const page = pages.shift();
         if (deferFallback && page === tail) {
@@ -722,6 +728,12 @@ describe("full tail after a long live turn", () => {
     for (const row of [call(2), call(4), call(6)]) {
       publishLive(state, row, scope);
     }
+    if (replaceWindow) {
+      publishLive(state, message("assistant", "stale live row", { id: "stale", seq: 8 }), scope);
+    }
+    for (const row of liveBeforeFallback) {
+      publishLive(state, row, scope);
+    }
     const loading = loadChatHistory(state);
     if (supersedeFallback) {
       await fallbackStarted.promise;
@@ -729,9 +741,78 @@ describe("full tail after a long live turn", () => {
       fallbackResponse.resolve(tail);
       await refreshed;
     }
+    if (liveDuringFallback) {
+      await fallbackStarted.promise;
+      publishLive(state, liveDuringFallback, scope);
+      fallbackResponse.resolve(tail);
+    }
     await loading;
     return { state, request };
   }
+
+  it("replaces an invalid resume with one fresh read and does not splice the cached prefix", async () => {
+    const tail = tailFrom(2);
+    const older = vi.fn(async () => tail);
+    const { state, request } = await loadAfterLiveTurn(tail, older, { replaceWindow: true });
+    expect(request).toHaveBeenCalledTimes(3); // setup, cursor, then one fresh tail
+    expect(request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor)).toEqual([
+      undefined,
+      "before-stop",
+      undefined,
+    ]);
+    expect(older).not.toHaveBeenCalled();
+    expect(state.chatMessages).toEqual(transcript.slice(2));
+    expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older:tail" });
+  });
+
+  const activeTail = () => ({
+    ...tailFrom(2),
+    inFlightRun: activeHistory("active").inFlightRun,
+    sessionInfo: { ...sessionInfo, hasActiveRun: true },
+  });
+  const activeRow = (id: string, seq: number, text: string) =>
+    message("assistant", text, { id, seq, runId: "active" });
+
+  it("keeps active replies across replacement, including a same-row update", async () => {
+    const tail = activeTail();
+    const stable = activeRow("stable", 9, "already visible");
+    const updated = activeRow("updated", 10, "updated during recovery");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      replaceWindow: true,
+      liveBeforeFallback: [stable, activeRow("updated", 10, "initial version")],
+      liveDuringFallback: updated,
+    });
+    expect(state.chatMessages).toEqual([...transcript.slice(2), stable, updated]);
+  });
+
+  it("drops a stale live row republished during the replacement read", async () => {
+    const tail = activeTail();
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      replaceWindow: true,
+      liveDuringFallback: message("assistant", "republished stale live row", {
+        id: "stale",
+        seq: 8,
+      }),
+    });
+    expect(state.chatMessages).toEqual(transcript.slice(2));
+  });
+
+  it("adopts late persistence without duplicating the retained active reply", async () => {
+    const tail = activeTail();
+    const live = activeRow("late", 9, "live version");
+    const { state } = await loadAfterLiveTurn(tail, async () => tail, {
+      replaceWindow: true,
+      liveBeforeFallback: [live],
+    });
+    expect(state.chatMessages).toEqual([...transcript.slice(2), live]);
+    const persisted = activeRow("late", 9, "persisted version");
+    const projection = reduceSessionProjection(getChatSessionProjection(state), {
+      type: "snapshotLoaded",
+      messages: [...transcript.slice(2), persisted],
+      scope: getChatSessionProjection(state).scope,
+    });
+    expect(projection.messages).toEqual([...transcript.slice(2), persisted]);
+  });
 
   it.each([
     ["after a row the pane never held", 2],

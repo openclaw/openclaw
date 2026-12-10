@@ -1,3 +1,4 @@
+import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   isVisibleChatHistoryMessage,
@@ -199,6 +200,7 @@ export async function hydrateChatHistory(
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
+    const beforeCursorRead = cursor === undefined ? undefined : getChatSessionProjection(state);
     const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
@@ -224,7 +226,9 @@ export async function hydrateChatHistory(
         }
       }
     }
-    const cursorReset = isHistoryCursor(response) && response.kind === "reset";
+    const reset = isHistoryCursor(response) && response.kind === "reset" ? response : undefined;
+    const cursorReset = reset !== undefined;
+    const replaceWindow = reset?.replaceWindow === true;
     if (cursorReset) {
       // Retain the rejected cursor until publication so a superseding read
       // repeats the reset and fills any held prefix before adopting its tail.
@@ -235,6 +239,9 @@ export async function hydrateChatHistory(
     }
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
+    }
+    if (replaceWindow && !isHistoryCursor(response)) {
+      response = { ...response, windowReset: true };
     }
     // The bounded run may refer to a row on this wire page. A held-gap fill can prepend rows.
     const runResponse = response;
@@ -260,6 +267,7 @@ export async function hydrateChatHistory(
     // Cursor resets may return a bounded tail, not a replacement display window.
     if (
       cursorReset &&
+      !replaceWindow &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       fillHeldHistoryGap
@@ -415,6 +423,34 @@ export async function hydrateChatHistory(
       sessionId: nextSessionId,
       ...(hasActiveLeafEntryId ? { activeLeafEntryId: nextDisplayedLeafEntryId } : {}),
     });
+    if (replaceWindow && beforeCursorRead) {
+      const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
+      const activeRunId =
+        res.inFlightRun?.runId ??
+        (res.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
+      const current = getChatSessionProjection(state);
+      const entries = current.entries.filter((entry) => {
+        if (
+          !entry.live ||
+          entry.pending ||
+          (activeRunId && entry.identity?.runId === activeRunId)
+        ) {
+          return true;
+        }
+        // A replay can rebuild the projection entry without changing the transcript row.
+        return !previousLive.some(
+          (previous) =>
+            previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+        );
+      });
+      if (entries.length !== current.entries.length) {
+        publishChatSessionProjection(state, {
+          ...current,
+          entries,
+          messages: entries.map((entry) => entry.message),
+        });
+      }
+    }
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     // Only the pane-owned reducer proves which live and pending rows survive;
     // terminal-renderer cleanup must not reclassify them as history. A new
