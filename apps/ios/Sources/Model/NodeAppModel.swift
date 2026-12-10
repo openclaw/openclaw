@@ -6942,10 +6942,14 @@ extension NodeAppModel {
            let index = self.heldWatchMessages.firstIndex(where: { $0.id == entry.id })
         {
             self.heldWatchMessages.remove(at: index)
-            let registered = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-            self.clientDatabases?.finishUnregisteredGatewayRemovals(registeredGatewayIDs: registered)
+            self.finishUnregisteredGatewayRemovals()
         }
         return result
+    }
+
+    private func finishUnregisteredGatewayRemovals() {
+        let registered = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+        self.clientDatabases?.finishUnregisteredGatewayRemovals(registeredGatewayIDs: registered)
     }
 
     func watchMessageJournal() async throws -> OpenClawWatchMessageJournal {
@@ -6968,6 +6972,7 @@ extension NodeAppModel {
                 }
                 self.heldWatchMessages = retained
                 self.preparedWatchJournal = journal
+                if snapshot.queueData != nil { self.finishUnregisteredGatewayRemovals() }
                 self.clearWatchChatStorageWarning(for: journal)
             }
             return journal

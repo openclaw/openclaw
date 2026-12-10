@@ -79,7 +79,10 @@ The same transaction records a `held:<ID hash>:<content hash>` receipt for each 
 recovered body. Reopening the journal or restoring stale preferences cannot
 recreate a discarded copy. Once two copies conflict, a bare recent ID cannot
 retire either body. When the phone saves the disputed copy, it also moves the original
-**Needs review** row to a local UUID and records the legacy ID hash in its kind. This keeps the older reader from deleting it by ID alone. A later
+**Needs review** row to a local UUID and records the legacy ID hash in its kind. A text-free row at the old ID prevents the released reader from sending
+another command with that ID. Its ordinary recent-ID cleanup can retire the
+reservation. If the older reader discards the original first, opening the
+current delivery list releases the leftover reservation. A later
 retirement accompanied by the matching body can still retire that original. These tagged keys share the existing receipt table with
 ordinary ID hashes. All receipts contain hashes only and survive targeted Forget.
 

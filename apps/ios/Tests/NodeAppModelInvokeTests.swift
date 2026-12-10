@@ -7507,7 +7507,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(model.commitChatOfflineDataRemoval(gatewayID: owner))
     }
 
-    @Test(arguments: ["before-stage", "before-commit"])
+    @Test(arguments: ["before-stage", "before-commit", "replay-before-commit"])
     @MainActor func `gateway Forget accounts for legacy writes before irreversible cleanup`(
         writeAt: String) async throws
     {
@@ -7518,7 +7518,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let previousMetadata = defaults.object(forKey: metadataKey)
         let gatewayID = "watch-legacy-forget-\(UUID().uuidString)"
         let firstID = UUID().uuidString
-        let laterID = writeAt == "before-commit" ? firstID : UUID().uuidString
+        let laterID = writeAt == "before-stage" ? UUID().uuidString : firstID
         let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
         let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         defer {
@@ -7532,7 +7532,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         defaults.removeObject(forKey: metadataKey)
         try defaults.set(makeLegacyWatchQueue(firstID, gateway: gatewayID, text: "Already imported"), forKey: queueKey)
         let journal = try await model.watchMessageJournal()
-        let later = try makeLegacyWatchQueue(laterID, gateway: gatewayID, text: "Written before Forget")
+        let replay = writeAt == "replay-before-commit"
+        let text = replay ? "Already imported" : "Written before Forget"
+        let later = try makeLegacyWatchQueue(laterID, gateway: gatewayID, text: text)
         if writeAt == "before-stage" { defaults.set(later, forKey: queueKey) }
         try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID))
         if writeAt == "before-stage" {
@@ -7547,6 +7549,10 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
             #expect(try await journal.entries().contains { $0.displayText == "Already imported" })
             let restored = try await relaunched.watchMessageJournal()
+            if replay {
+                #expect(!reopened.hasPendingGatewayRemoval(gatewayID: gatewayID))
+                return
+            }
             let held = try #require(relaunched.heldWatchMessages
                 .first { $0.needsRecovery(beforeForgetting: gatewayID) })
             reopened.resolvePendingGatewayRemovals(registeredGatewayIDs: [])

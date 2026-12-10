@@ -2669,23 +2669,29 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         }
         let snapshot = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [])
         try await self.journal.importLegacy(snapshot, nowMs: self.now)
-        try await self.databases.stateQueue.write { db in
-            try db.execute(
-                sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
-                arguments: [original.id])
-        }
         let saved = try #require(try await self.journal.entries().first { $0.displayText == original.text })
         if forget {
+            try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
+                    arguments: [original.id])
+            }
+            #expect(try await self.journal.entries().contains { $0.commandId == saved.commandId })
             try self.databases.removeGatewayData(gatewayID: "gw-a")
             try self.databases.stageGatewayRemoval(gatewayID: "gw-b")
         } else {
-            let owner = OpenClawWatchMessageOwner(gatewayStableID: "gw-a", routeGeneration: nil)
-            #expect(try await self.journal.discard(id: saved.commandId, exactOwner: owner) == .applied)
+            try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM watch_message_journal WHERE command_id = ?",
+                    arguments: [saved.commandId])
+            }
         }
         let reopened = try OpenClawClientDatabases(directoryURL: self.directory, registeredGatewayIDs: [])
         defer { try? reopened.close() }
         try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
-        #expect(try await reopened.watchMessages.entries().compactMap(\.displayText) == [changed.text])
+        let remaining = try await reopened.watchMessages.entries()
+        #expect(remaining.compactMap(\.displayText) == [changed.text])
+        #expect(!remaining.contains { $0.commandId == original.id })
         let held = try #require(try await reopened.watchMessages.entries().first { $0.displayText == changed.text })
         #expect(try await reopened.watchMessages.discard(id: held.commandId, exactOwner: held.owner) == .applied)
         try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
@@ -2712,6 +2718,11 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let after = try await self.journal.entries()
         #expect(after.contains { $0.displayText == (hasModernCommand ? "modern command" : original.text) })
         if !hasModernCommand {
+            #expect(try await self.databases.stateQueue.read { db in
+                try Table("watch_message_journal").exists(db, key: original.id)
+            })
+            let staleOwner = OpenClawWatchMessageOwner(gatewayStableID: "gw-a", routeGeneration: nil)
+            #expect(try await self.journal.discard(id: original.id, exactOwner: staleOwner) == .superseded)
             let collision = try await self.command(id: original.id)
             await #expect(throws: OpenClawWatchChatDeliveryError.self) {
                 _ = try await self.journal.admit(collision, nowMs: self.now)
@@ -2752,6 +2763,13 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         let held = try await self.journal.importLegacy(
             .init(messages: messages, recentMessageIDs: [first.id]), nowMs: self.now)
         #expect(held.compactMap(\.displayText) == messages.map(\.text))
+        if history == "ID-only receipt" {
+            let later = OpenClawWatchMessageLegacyImport.Message(
+                id: first.id, gatewayStableID: "gw-a", text: "Third", submittedAtMs: 3)
+            let recovered = try await self.journal.importLegacy(
+                .init(messages: [later], recentMessageIDs: []), nowMs: self.now)
+            #expect(recovered.compactMap(\.displayText) == [first.text, second.text, later.text])
+        }
     }
 
     @Test func `an expired modern row cannot consume the only legacy body`() async throws {

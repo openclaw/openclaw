@@ -1015,7 +1015,8 @@ extension GatewayIngressControllerTests {
         defer { model.disconnectGateway() }
         let journal = try await model.watchMessageJournal()
         let id = UUID().uuidString
-        let incoming = ["Saved note", "Changed note"].map { text in
+        let texts = ["Saved \(id)", "Changed \(id)"]
+        let incoming = texts.map { text in
             OpenClawWatchMessageLegacyImport.Message(
                 id: id, gatewayStableID: fixture.stableID, text: text, submittedAtMs: 1)
         }
@@ -1026,9 +1027,7 @@ extension GatewayIngressControllerTests {
         let sessionWasPreserved = fixture.persisted == saved
         #expect(sessionWasPreserved)
         #expect(session.isCurrent())
-        for entry in try await journal.entries()
-            where entry.commandId == id || model.heldWatchMessages.contains(entry)
-        {
+        for entry in try await journal.entries() where entry.displayText.map(texts.contains) == true {
             _ = try await journal.discard(id: entry.commandId, exactOwner: entry.owner)
         }
     }

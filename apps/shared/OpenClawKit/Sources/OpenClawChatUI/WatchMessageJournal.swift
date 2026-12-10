@@ -368,9 +368,12 @@ public actor OpenClawWatchMessageJournal {
         try await self.queue.write { db in
             guard let entry = try Self.fetch(db, id: id) else { return .missing }
             guard entry.owner == exactOwner, entry.phase == .needsReview,
+                  entry.kind?.hasPrefix("legacyReservation:") != true,
                   entry.command == nil, entry.expiresAtMs == nil
             else { return .superseded }
-            try db.execute(sql: "DELETE FROM watch_message_journal WHERE command_id = ?", arguments: [id])
+            try db.execute(
+                sql: "DELETE FROM watch_message_journal WHERE command_id = ? OR kind = ?",
+                arguments: [id, "legacyReservation:\(id)"])
             return .applied
         }
     }

@@ -27,7 +27,7 @@ enum WatchMessageLegacyDefaults {
 
     struct Snapshot {
         let legacyImport: OpenClawWatchMessageLegacyImport
-        fileprivate let queueData: Data?
+        let queueData: Data?
         fileprivate let metadataData: Data?
     }
 
