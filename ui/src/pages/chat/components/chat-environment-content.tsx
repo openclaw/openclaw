@@ -5,7 +5,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 
 export function EnvironmentAction(props: {
   presented: boolean;
-  onOpen?: () => void;
+  onOpen?: (source: HTMLButtonElement) => void;
   children: () => JSX.Element;
 }) {
   return (
@@ -13,9 +13,9 @@ export function EnvironmentAction(props: {
       <button
         class="chat-environment__action"
         type="button"
-        onClick={() => {
+        onClick={(event) => {
           if (props.presented) {
-            props.onOpen?.();
+            props.onOpen?.(event.currentTarget);
           }
         }}
       >
