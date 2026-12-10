@@ -2,6 +2,7 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -25,12 +26,16 @@ export async function attachLauncher(params: {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
-  if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
-    await switchLink(path.relative(prefix, runningRoot), prefix);
+  const current = params.selected ?? (await fs.realpath(slot).catch(ignoreMissingPath));
+  const target = path.relative(prefix, runningRoot);
+  if (!current) {
+    await switchLink(target, prefix);
   }
-  const releases = path.join(prefix, "releases") + path.sep;
-  if (params.convertService !== false && !runningRoot.startsWith(releases)) {
+  if (params.convertService !== false) {
     await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+  }
+  if (!params.selected && current && current !== runningRoot) {
+    await switchLink(target, prefix);
   }
   await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };

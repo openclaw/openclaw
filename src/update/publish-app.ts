@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import {
+  isAppGatewayServiceLayout,
+  summarizeGatewayServiceLayout,
+} from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -38,34 +42,44 @@ export async function publishAppRelease(
     throw new Error(`Update ${lock.lock.runId} is already running.`);
   }
   try {
-    // Before conversion the service names its release; afterwards the launcher slot does.
-    const serving =
-      (await fs.realpath(path.join(prefix, "openclaw")).catch(() => null)) ??
-      (await summarizeGatewayServiceLayout(await resolveGatewayService().readCommand(env)))
-        ?.packageRootReal;
-    if (!serving) {
-      throw new Error("The serving Gateway release could not be found.");
-    }
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    // An interrupted handoff resumes its own trial; an unstarted trial for another build is replaced.
-    if (inFlight?.target === target && ["pending", "trial", "restoring"].includes(inFlight.phase)) {
-      return inFlight;
-    }
     if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
+      if (inFlight.target === target) {
+        return inFlight;
+      }
       throw new Error(`Update ${inFlight.runId} is already running.`);
     }
-    // A retry reuses the identical build it already published.
-    if (!(await fs.stat(release).catch(() => null))) {
-      const staging = await allocateStaging({ id: buildId }, prefix);
-      const mode = fsConstants.COPYFILE_FICLONE;
-      await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
-      release = await publishStaging(staging);
+    const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(() => null);
+    const installed = await summarizeGatewayServiceLayout(
+      await resolveGatewayService().readCommand(env),
+    );
+    const serving = installed?.packageRootReal ?? selected;
+    if (!serving) {
+      throw new Error("The serving Gateway release could not be found.");
     }
-    const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
-    if (!verdict.ok) {
-      throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
+    if (
+      selected &&
+      selected !== serving &&
+      !(await isAppGatewayServiceLayout(installed, path.dirname(prefix), owner))
+    ) {
+      throw new Error(
+        `The Gateway service belongs to another OpenClaw installation. Run ${formatCliCommand("openclaw gateway status --deep", env)} in a terminal to find its location.`,
+      );
+    }
+    const pending = inFlight?.phase === "pending" && inFlight.target === target ? inFlight : null;
+    if (!pending) {
+      if (!(await fs.stat(release).catch(() => null))) {
+        const staging = await allocateStaging({ id: buildId }, prefix);
+        const mode = fsConstants.COPYFILE_FICLONE;
+        await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
+        release = await publishStaging(staging);
+      }
+      const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
+      if (!verdict.ok) {
+        throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
+      }
     }
     const { previous } = await attachLauncher({
       prefix,
@@ -73,7 +87,13 @@ export async function publishAppRelease(
       serviceRuntime,
       env,
     });
-    return await createTrialPending({ runId, target, previous, buildId, version: VERSION }, prefix);
+    if (pending && path.resolve(prefix, pending.previous) === path.resolve(prefix, previous)) {
+      return pending;
+    }
+    return await createTrialPending(
+      pending ? { ...pending, previous } : { runId, target, previous, buildId, version: VERSION },
+      prefix,
+    );
   } finally {
     await lock.release();
   }

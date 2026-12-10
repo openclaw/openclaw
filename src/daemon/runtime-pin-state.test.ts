@@ -204,4 +204,24 @@ describe("transactional runtime pin state", () => {
       expect(readDaemonRuntimePin(scope, updated).pin).toBeUndefined();
     });
   });
+  it("retains the pin only when restoring the launcher recreates the saved command", async () => {
+    await withOpenClawTestState({ label: "runtime-pin-launcher" }, async (state) => {
+      const scope = { kind: "gateway" as const, env: state.env };
+      const launcher = state.statePath("git-install", "openclaw-launcher.mjs");
+      const saved = { programArguments: [runtimePath, launcher, "gateway"] };
+      const expected = await withDaemonRuntimePinMigration(scope.env, () =>
+        readDaemonRuntimePin(scope, null),
+      );
+      commitDaemonRuntimePin(scope, { expected, pin }, saved);
+      expect(readDaemonRuntimePinForInstall(scope, command, false, launcher).pin).toEqual(pin);
+      expect(() =>
+        readDaemonRuntimePinForInstall(
+          scope,
+          { ...command, workingDirectory: "/other" },
+          false,
+          launcher,
+        ),
+      ).toThrow(/changed/);
+    });
+  });
 });

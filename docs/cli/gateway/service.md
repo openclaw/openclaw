@@ -294,8 +294,10 @@ and profile, then check `openclaw gateway status` and `openclaw health`.
 
 Back up the plist and private service environment file before repairing a malformed
 definition. If its runtime argument was also changed, select the intended executable
-explicitly with `--runtime-path` as shown above. A recorded runtime pin whose service
-definition has changed must be explicitly selected again. Keep service-only
+explicitly with `--runtime-path` as shown above. If the app's service starts its
+packaged Gateway directly, `openclaw gateway install --force` can restore the release
+launcher and keep the pin when that recreates the saved command. Other changes to
+the pinned command or its working directory require an explicit runtime choice. Keep service-only
 environment values available to the reinstall; malformed wrapper arguments can
 prevent OpenClaw from reading the previous environment file.
 

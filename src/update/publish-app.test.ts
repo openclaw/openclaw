@@ -4,11 +4,12 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerUpdateCli } from "../cli/update-cli.js";
+import * as services from "../daemon/service.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { defaultRuntime } from "../runtime.js";
-import { VERSION } from "../version.js";
 import type * as AttachLauncherModule from "./attach-launcher.js";
+import * as conversion from "./convert-service.js";
 
 const mocks = vi.hoisted(() => ({
   root: "",
@@ -43,7 +44,6 @@ import {
   readUpdateLock,
   resolvePrefix,
   writeTrial,
-  type Trial,
 } from "./store.js";
 
 let state: string | undefined;
@@ -60,32 +60,59 @@ afterEach(async () => {
   }
 });
 
-it("resumes the pending trial of an interrupted app handoff instead of refusing it", async () => {
-  state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
-  const env = { ...process.env, OPENCLAW_STATE_DIR: state };
-  const prefix = resolvePrefix(env);
-  mocks.root = path.join(state, "runtime/new-build/lib/node_modules/openclaw");
-  const serving = path.join(state, "runtime/old-build/lib/node_modules/openclaw");
-  const release = path.join(prefix, "releases/new-build/openclaw");
-  await Promise.all([serving, release].map((dir) => fs.mkdir(dir, { recursive: true })));
-  await fs.symlink(path.relative(prefix, serving), path.join(prefix, "openclaw"));
-  // Publication succeeded, then the restart failed or the app quit before dispatch.
-  const pending: Trial = {
-    v: 2,
-    runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
-    phase: "pending",
-    target: path.relative(prefix, release),
-    previous: path.relative(prefix, serving),
-    version: VERSION,
-    buildId: "new-build",
-    attempts: 0,
-    createdAt: 0,
-  };
-  await writeTrial(pending, prefix);
+function installedGateway(entry?: string) {
+  vi.spyOn(services, "resolveGatewayService").mockReturnValue({
+    ...services.resolveGatewayService(),
+    readCommand: async () =>
+      entry ? { programArguments: [process.execPath, entry, "gateway"] } : null,
+    hasInstalledDefinition: async () => Boolean(entry),
+  });
+}
 
-  await expect(publishAppRelease(env)).resolves.toEqual(pending);
+async function installDirectGateway(prefix: string) {
+  const serving = path.join(path.dirname(prefix), "runtime/old-build/lib/node_modules/openclaw");
+  const entry = path.join(serving, "dist/index.js");
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  await fs.writeFile(entry, "");
+  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ name: "openclaw" }));
+  installedGateway(entry);
+  mocks.attach.mockImplementation(
+    (await vi.importActual<typeof AttachLauncherModule>("./attach-launcher.js")).attachLauncher,
+  );
+  return serving;
+}
+
+it("resumes a pending handoff with the serving Gateway as its rollback target", async () => {
+  const { env, prefix, serving: retired } = await seedPublication(true);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(prefix, "hand-off.json"));
+  const pending = await publishAppRelease(env);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+  await fs.unlink(path.join(prefix, "openclaw"));
+  await fs.rm(retired, { recursive: true });
+  const serving = await installDirectGateway(prefix);
+  vi.spyOn(conversion, "stageReleaseService").mockResolvedValue();
+  mocks.check.mockClear();
+
+  const resumed = await publishAppRelease(env);
+  expect(resumed).toMatchObject({ runId: pending.runId, config: pending.config });
+  expect(await fs.realpath(path.resolve(prefix, resumed.previous))).toBe(
+    await fs.realpath(serving),
+  );
+  expect(await readTrial(prefix)).toEqual(resumed);
+  expect((await fs.readFile(path.join(serving, ".openclaw-launcher"), "utf8")).trim()).toBe(
+    path.join(prefix, "openclaw-launcher.mjs"),
+  );
   expect(mocks.check).not.toHaveBeenCalled();
-  expect(await readTrial(prefix)).toEqual(pending);
+});
+
+it("keeps the selected release when staging the direct service refuses", async () => {
+  const { env, prefix, serving: selected } = await seedPublication(true);
+  await installDirectGateway(prefix);
+  vi.spyOn(conversion, "stageReleaseService").mockRejectedValue(new Error("pin mismatch"));
+
+  await expect(publishAppRelease(env)).rejects.toThrow("pin mismatch");
+  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(selected));
+  expect(await readTrial(prefix)).toBeNull();
 });
 
 async function seedPublication(converted = false) {
@@ -101,11 +128,13 @@ async function seedPublication(converted = false) {
   await fs.mkdir(mocks.root, { recursive: true });
   await fs.writeFile(path.join(mocks.root, "package.json"), "{}");
   await fs.mkdir(serving, { recursive: true });
+  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ name: "openclaw" }));
+  installedGateway(converted ? path.join(prefix, "openclaw-launcher.mjs") : undefined);
   await fs.mkdir(prefix, { recursive: true });
   await fs.symlink(serving, path.join(prefix, "openclaw"));
   mocks.check.mockResolvedValue({ ok: true });
   mocks.attach.mockResolvedValue({ previous: path.relative(prefix, serving) });
-  return { env, prefix };
+  return { env, prefix, serving };
 }
 
 it("refuses a held update lock without publishing a trial", async () => {

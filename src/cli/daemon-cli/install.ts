@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -35,7 +36,11 @@ import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  isAppGatewayServiceLayout,
+  resolveServiceEntrypoint,
+  summarizeGatewayServiceLayout,
+} from "../../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
   GatewayServiceDefinitionBackupReceipt,
@@ -64,6 +69,7 @@ import {
 } from "../../gateway/net.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
+import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../../infra/git-release-paths.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -234,13 +240,37 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   };
   let pinSnapshot;
   try {
+    const explicit = opts.runtime !== undefined || opts.runtimePath !== undefined;
+    let restoreLauncher: string | undefined;
+    if (
+      process.platform === "darwin" &&
+      opts.force &&
+      !explicit &&
+      !opts.wrapper &&
+      !installEnv[OPENCLAW_WRAPPER_ENV_KEY]
+    ) {
+      const { isManagedReleaseLauncher } = await import("../../update/launcher.js");
+      const prefix = resolveGitReleasePrefix(installEnv);
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      if (
+        (await isManagedReleaseLauncher(launcher, installEnv)) &&
+        (await isAppGatewayServiceLayout(
+          await summarizeGatewayServiceLayout(existingServiceCommand),
+          path.dirname(prefix),
+          "macos-app",
+        ))
+      ) {
+        restoreLauncher = launcher;
+      }
+    }
     // A legacy source refusal precedes the pin copy. Release native custody before waiting.
     pinSnapshot = await readForInstall(() =>
       withDaemonRuntimePinMigration(installEnv, () =>
         readDaemonRuntimePinForInstall(
           { kind: "gateway", env: installEnv },
           existingServiceCommand,
-          opts.runtime !== undefined || opts.runtimePath !== undefined,
+          explicit,
+          restoreLauncher,
         ),
       ),
     );

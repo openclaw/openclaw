@@ -53,7 +53,12 @@ export async function stageReleaseService(params: {
     return;
   }
   const pin = await withDaemonRuntimePinMigration(params.env, () =>
-    readDaemonRuntimePinForInstall({ kind: "gateway", env: params.env }, command, false),
+    readDaemonRuntimePinForInstall(
+      { kind: "gateway", env: params.env },
+      command,
+      false,
+      params.runtime ? params.launcher : undefined,
+    ),
   );
   const programArguments = [...managed.programArguments];
   programArguments[entry] = params.launcher;

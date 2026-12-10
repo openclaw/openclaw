@@ -118,7 +118,7 @@ export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void
 export async function createTrialPending(
   input: Pick<
     Trial,
-    "runId" | "target" | "previous" | "version" | "buildId" | "acceptCapabilities"
+    "runId" | "target" | "previous" | "version" | "buildId" | "acceptCapabilities" | "config"
   >,
   prefix = resolvePrefix(),
 ): Promise<Trial> {
@@ -132,7 +132,7 @@ export async function createTrialPending(
     phase: "pending",
     createdAt: 0,
     attempts: 0,
-    config: resolveConfigPath(process.env),
+    config: input.config ?? resolveConfigPath(process.env),
   };
   await writeTrial(trial, prefix);
   return trial;
