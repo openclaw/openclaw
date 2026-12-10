@@ -65,14 +65,14 @@ describe("Codex app-server argument validation", () => {
   it.each([
     {
       label: "config args without the app-server subcommand",
-      appServer: { mode: "yolo", args: ["-c", "model_catalog_json=/tmp/models.json"] },
+      appServer: { mode: "yolo" as const, args: ["-c", "model_catalog_json=/tmp/models.json"] },
       env: {},
       message:
         /plugins\.entries\.codex\.config\.appServer\.args must include the "app-server" subcommand/u,
     },
     {
       label: "env args without the app-server subcommand",
-      appServer: { mode: "yolo" },
+      appServer: { mode: "yolo" as const },
       env: { OPENCLAW_CODEX_APP_SERVER_ARGS: "-c model_catalog_json=/tmp/models.json" },
       message: /OPENCLAW_CODEX_APP_SERVER_ARGS must include the "app-server" subcommand/u,
     },
@@ -87,10 +87,38 @@ describe("Codex app-server argument validation", () => {
     ).toThrow(message);
   });
 
+  it.each([
+    {
+      label: "an explicit native codex path",
+      appServer: { command: "/usr/local/bin/codex" },
+      env: {},
+    },
+    {
+      label: "a Windows native codex.exe from the environment",
+      appServer: {},
+      env: { OPENCLAW_CODEX_APP_SERVER_BIN: String.raw`C:\tools\Codex.EXE` },
+    },
+  ])("rejects missing app-server for $label", ({ appServer, env }) => {
+    expect(() =>
+      resolveCodexAppServerRuntimeOptions({
+        pluginConfig: {
+          appServer: {
+            mode: "yolo" as const,
+            args: ["-c", "model_catalog_json=/tmp/models.json"],
+            ...appServer,
+          },
+        },
+        env,
+        requirementsToml: null,
+        codexConfigToml: null,
+      }),
+    ).toThrow(/appServer\.args must include the "app-server" subcommand/u);
+  });
+
   it("rejects a value-taking option that has no value", () => {
     expect(() =>
       resolveCodexAppServerRuntimeOptions({
-        pluginConfig: { appServer: { mode: "yolo", args: ["app-server", "-c"] } },
+        pluginConfig: { appServer: { mode: "yolo" as const, args: ["app-server", "-c"] } },
         env: {},
         requirementsToml: null,
         codexConfigToml: null,
@@ -98,11 +126,48 @@ describe("Codex app-server argument validation", () => {
     ).toThrow(/plugins\.entries\.codex\.config\.appServer\.args: -c requires a value/u);
   });
 
+  it.each([
+    {
+      label: "a configured wrapper that adds the subcommand itself",
+      appServer: { command: "/opt/codex/run-app-server" },
+      env: {},
+    },
+    {
+      label: "an environment wrapper that adds the subcommand itself",
+      appServer: {},
+      env: { OPENCLAW_CODEX_APP_SERVER_BIN: "/opt/codex/run-app-server" },
+    },
+    {
+      label: "a websocket connection, which launches nothing",
+      appServer: { transport: "websocket", url: "ws://127.0.0.1:4500" },
+      env: {},
+    },
+    {
+      label: "a unix socket connection, which launches nothing",
+      appServer: { transport: "unix", homeScope: "user", url: "unix:///tmp/codex.sock" },
+      env: {},
+    },
+  ] as const)("keeps args without app-server for $label", ({ appServer, env }) => {
+    const runtime = resolveCodexAppServerRuntimeOptions({
+      pluginConfig: {
+        appServer: {
+          mode: "yolo" as const,
+          args: ["-c", "model_catalog_json=/tmp/models.json"],
+          ...appServer,
+        },
+      },
+      env,
+      requirementsToml: null,
+      codexConfigToml: null,
+    });
+    expect(runtime.start.args).toEqual(["-c", "model_catalog_json=/tmp/models.json"]);
+  });
+
   it("keeps configured overrides before the app-server positional", () => {
     const runtime = resolveCodexAppServerRuntimeOptions({
       pluginConfig: {
         appServer: {
-          mode: "yolo",
+          mode: "yolo" as const,
           args: ["-c", "model_catalog_json=/tmp/models.json", "app-server", "--listen", "stdio://"],
         },
       },
@@ -111,9 +176,6 @@ describe("Codex app-server argument validation", () => {
       codexConfigToml: null,
     });
     const args = normalizeCodexAppServerArgs(runtime.start.args);
-    expect(args.indexOf("model_catalog_json=/tmp/models.json")).toBeLessThan(
-      args.indexOf("app-server"),
-    );
     expect(args).toEqual([
       "-c",
       "model_catalog_json=/tmp/models.json",

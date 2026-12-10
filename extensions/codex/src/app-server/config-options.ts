@@ -133,12 +133,15 @@ export function createCodexAppServerConfig({
       assertCodexAppServerCommandHasNoInlineArgs({ command, source: commandSource });
     }
     const args = resolveArgs(config.args, env.OPENCLAW_CODEX_APP_SERVER_ARGS);
-    assertCodexAppServerArgsLaunchable(
+    assertCodexAppServerArgsLaunchable({
+      transport,
+      command,
       args,
-      config.args === undefined
-        ? "OPENCLAW_CODEX_APP_SERVER_ARGS"
-        : "plugins.entries.codex.config.appServer.args",
-    );
+      configPath:
+        config.args === undefined
+          ? "OPENCLAW_CODEX_APP_SERVER_ARGS"
+          : "plugins.entries.codex.config.appServer.args",
+    });
     const headers = normalizeHeaders(config.headers);
     const clearEnv = normalizeTrimmedStringList(config.clearEnv);
     const authToken = normalizeResolvedSecretInputString({
