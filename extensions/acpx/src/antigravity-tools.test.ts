@@ -86,6 +86,17 @@ describe("prepareAntigravityToolsTurn", () => {
     forgetAntigravityToolsSession(resourceKey);
   });
 
+  it("restarts the session when core serves a fresh bearer", async () => {
+    const { resourceKey, openToolLoopback, turn } = setup();
+    await turn();
+    openToolLoopback.mockImplementationOnce(async () => ({
+      ...(await openToolLoopback.getMockImplementation()!()),
+      bearer: "c".repeat(64),
+    }));
+    expect((await turn()).reconnect).toBe(true);
+    forgetAntigravityToolsSession(resourceKey);
+  });
+
   it("restarts a session that had tools once the bridge is turned off", async () => {
     const { openToolLoopback, turn } = setup();
     await turn();

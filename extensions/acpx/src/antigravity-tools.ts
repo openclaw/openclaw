@@ -101,7 +101,9 @@ export async function prepareAntigravityToolsTurn(params: {
     };
   }
   const catalog = `${loopback.url} ${loopback.catalogFingerprint}`;
-  const reconnect = sessions.get(resourceKey)?.catalog !== catalog;
+  const previous = sessions.get(resourceKey);
+  // Core serves a fresh bearer when it retired the old one: agy must restart to use it.
+  const reconnect = previous?.catalog !== catalog || previous.bearer !== loopback.bearer;
   sessions.set(resourceKey, { bearer: loopback.bearer, catalog });
   return {
     mcpServers: [
