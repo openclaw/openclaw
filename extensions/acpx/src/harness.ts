@@ -330,6 +330,10 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const config = resolveAcpxPluginConfig({
+        rawConfig: params.api.pluginConfig,
+        workspaceDir: input.workspaceDir,
+      });
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -338,6 +342,7 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(params.agent === "antigravity" ? { nativeTools: config.nativeToolsMcpBridge } : {}),
       });
     },
     async reset(input) {

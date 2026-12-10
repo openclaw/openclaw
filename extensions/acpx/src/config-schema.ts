@@ -52,6 +52,7 @@ export type ResolvedAcpxPluginConfig = {
   nonInteractivePermissions: AcpxNonInteractivePermissionPolicy;
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
+  nativeToolsMcpBridge: boolean;
   timeoutSeconds?: number;
   agentProcessEnvAllow?: string[];
   agentProcessEnvBlock?: string[];
@@ -111,6 +112,7 @@ export const AcpxPluginConfigSchema = z.strictObject({
   openClawToolsMcpBridge: z
     .boolean({ error: "openClawToolsMcpBridge must be a boolean" })
     .optional(),
+  nativeToolsMcpBridge: z.boolean({ error: "nativeToolsMcpBridge must be a boolean" }).optional(),
   timeoutSeconds: z
     .number({ error: "timeoutSeconds must be a number >= 0.001" })
     .min(0.001, { error: "timeoutSeconds must be a number >= 0.001" })

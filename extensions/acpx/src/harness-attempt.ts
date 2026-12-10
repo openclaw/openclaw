@@ -11,9 +11,11 @@ import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
+  buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -36,6 +38,13 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
+type ToolLoopback = NonNullable<
+  Awaited<
+    ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
+  >
+>;
+const toolServers = new Map<string, string>();
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -44,12 +53,14 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  nativeTools?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const agentId = input.agentId;
+  const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
@@ -121,6 +132,9 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  let loopback: ToolLoopback | undefined;
+  let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let toolsBefore: string | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -163,13 +177,82 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
+    if (params.nativeTools !== undefined) {
+      toolsBefore = toolServers.get(resourceKey);
+      const open = params.nativeTools ? input.hostCapabilities.openToolLoopback : undefined;
+      const oldBearer = toolsBefore?.split(" ")[2];
+      loopback = await open?.({ bearer: oldBearer, excludedTools: ["sessions_yield"] });
+      const served = () =>
+        loopback
+          ? `${loopback.url} ${loopback.catalogFingerprint} ${loopback.bearer}`
+          : params.nativeTools
+            ? "none"
+            : undefined;
+      if (
+        open &&
+        loopback &&
+        toolsBefore !== undefined &&
+        served() !== toolsBefore &&
+        loopback?.bearer === oldBearer
+      ) {
+        await loopback.close();
+        assertActive();
+        loopback = await open({ excludedTools: ["sessions_yield"] });
+      }
+      assertActive();
+      const current = served();
+      if (current) {
+        toolServers.delete(resourceKey);
+        toolServers.set(resourceKey, current);
+        if (toolServers.size > 512) {
+          toolServers.delete(toolServers.keys().next().value ?? resourceKey);
+        }
+      } else {
+        toolServers.delete(resourceKey);
+      }
+      const existing =
+        current !== toolsBefore
+          ? await runtime.findSession({ sessionKey: resourceKey, agent: params.agent, agentId })
+          : undefined;
+      assertActive();
+      if (existing) {
+        const owned = { ...existing, bridgeSession: { agentId, sessionKey, native: true } };
+        await runtime.close({
+          handle: owned,
+          reason: "native-tools-catalog-changed",
+          discardPersistentState: false,
+        });
+        assertActive();
+      }
+    }
     const target = {
       agentId,
-      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
+      sessionKey: resourceKey,
       agent: params.agent,
       agentCommand: params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(params.nativeTools
+          ? {
+              mcpServers: loopback
+                ? [
+                    {
+                      type: "http" as const,
+                      name: "openclaw",
+                      url: loopback.url,
+                      headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                        name,
+                        value,
+                      })),
+                    },
+                  ]
+                : [],
+            }
+          : {}),
+      },
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
@@ -286,6 +369,21 @@ export async function runAcpHarnessAttempt(params: {
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        loopback?.toolNames.length
+          ? buildHarnessVisibleReplyGuidance({
+              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+              messageToolAvailable: loopback.toolNames.includes("message"),
+              currentConversation: {
+                agentSessionKey: sessionKey,
+                currentChannelProvider: input.messageChannel ?? input.messageProvider,
+                currentChannelId: input.currentChannelId,
+                currentMessagingTarget: input.currentMessagingTarget,
+              },
+              requireExplicitMessageTarget:
+                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+              messageToolFinalByDefault: input.messageToolFinalByDefault,
+            })
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -522,15 +620,25 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    if (loopback) {
+      clearTimeout(timer);
+    }
+    toolFacts = await loopback?.close();
+    assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
-    if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+    if (
+      (!text.trim() || (text === SILENT_REPLY_TOKEN && toolFacts?.didSendViaMessagingTool)) &&
+      toolMetas.some((tool) => tool.isError) &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool
+    ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
+    assertActive();
     assistant = {
       role: "assistant",
       provider: input.provider,
@@ -558,8 +666,7 @@ export async function runAcpHarnessAttempt(params: {
       updateMode: "inline",
       message: { ...assistant, idempotencyKey: assistantItemId },
       preparation: {
-        source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
-          .assertLegacyCurrent,
+        source: createNativeSessionBindingScope(assertActive).assertLegacyCurrent,
       },
     });
     if (written.kind !== "result") {
@@ -579,6 +686,11 @@ export async function runAcpHarnessAttempt(params: {
   } finally {
     settled = true;
     clearTimeout(timer);
+    const clean = !timedOut && !signal.aborted && !cancelled && !failure;
+    toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
+    if (!clean && (loopback || toolsBefore !== undefined || params.nativeTools)) {
+      toolServers.set(resourceKey, "");
+    }
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(
@@ -619,8 +731,12 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
+    ...toolFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0 || (toolFacts?.toolCallCount ?? 0) > 0,
+      replaySafe: !started,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

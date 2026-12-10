@@ -88,7 +88,12 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
 };
 type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
-type BridgeSession = { sessionKey: string; agentId?: string; native?: boolean };
+type BridgeSession = {
+  sessionKey: string;
+  agentId?: string;
+  native?: boolean;
+  mcpServers?: readonly AcpxMcpServer[];
+};
 type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {
   agentCommand?: string[];
   bridgeSession?: BridgeSession | null;
@@ -412,6 +417,18 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const target = this.sessionScope.getStore();
             if (target === null) {
               return [];
+            }
+            if (target?.mcpServers) {
+              const replaced = new Set([
+                ...(this.pluginToolsMcpBridgeEnabled ? [ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME] : []),
+                ...(this.openclawToolsMcpBridgeEnabled
+                  ? [ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME]
+                  : []),
+              ]);
+              return [
+                ...servers.filter((server) => !replaced.has(server.name)),
+                ...target.mcpServers,
+              ];
             }
             if (!this.managedToolsMcpBridgeEnabled) {
               return servers;
@@ -889,6 +906,22 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           });
         }
         this.generationRegistry.assertCurrentGeneration(generation);
+        if (
+          resolveBridgeSession(input)?.mcpServers?.length &&
+          (await this.sessionStore.load(handle.acpxRecordId ?? resource).catch(() => undefined))
+            ?.agentCapabilities?.mcpCapabilities?.http !== true
+        ) {
+          await this.close({
+            handle,
+            reason: "native-tools-unsupported",
+            discardPersistentState: false,
+          });
+          throw new AcpRuntimeError(
+            "ACP_SESSION_INIT_FAILED",
+            "OpenClaw tools in Antigravity need agy 1.5.26 or newer. " +
+              "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
+          );
+        }
         return handle;
       }),
     );
