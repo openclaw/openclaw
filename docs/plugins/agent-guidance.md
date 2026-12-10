@@ -136,9 +136,11 @@ policy gate**, tool authorization or a guarantee of model obedience.
 Agent Guidance declares [generation overlap](/plugins/manifest#generation-overlap):
 each registration holds only its own snapshot and prompt hook. When a reload's
 files fail to load, the replacement is discarded and the previous snapshot keeps
-serving; the reload reports the failing file's position. A Gateway restart reads
-the files again, so restore valid files, reload and verify the plugin before
-resuming dependent work.
+serving; the reload reports the failing file's position. Overlap needs both
+generations to declare it, so this protection starts once the Gateway runs a
+release with the declaration; an older running generation still takes the
+serialized path. A Gateway restart reads the files again, so restore valid
+files, reload and verify the plugin before resuming dependent work.
 
 See [Managing plugins](/plugins/manage-plugins) and
 [Plugin architecture](/plugins/architecture) for native permissions and lifecycle.
