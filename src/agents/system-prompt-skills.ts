@@ -92,10 +92,10 @@ export function buildSkillsSection(params: {
           ]),
       ...(installedSkillSearch
         ? [
-            `For specialized, unfamiliar, or reusable workflows, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} by goal/terms (it matches descriptions of installed skills only; skip for simple local file work or self-contained answers).`,
+            `Only when the task needs domain knowledge you lack, ${hasListedSkills ? "use a clearly matching listed name or search" : "search"} ${searchCall} (it matches installed skill descriptions). When the task names local files or data, read them first.`,
           ]
         : []),
-      "Pick at most one (most specific) up front; read none if irrelevant; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
+      "Load at most one; never invent names or paths. Batch external writes safely and honor 429/Retry-After.",
       ...(renderedSkillsPrompt ? [renderedSkillsPrompt] : []),
       "",
     ],
