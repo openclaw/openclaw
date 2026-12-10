@@ -363,7 +363,9 @@ async function withFaults(
 }
 
 function expectResult(outcome: ScenarioOutcome): Extract<ScenarioOutcome, { kind: "result" }> {
-  assert(outcome.kind === "result", "expected fault sequence to recover");
+  if (outcome.kind === "error") {
+    throw outcome.error;
+  }
   return outcome;
 }
 
@@ -948,7 +950,11 @@ it.each([
           if (status === 401) {
             expect(params.authProfileId).toBe("openai:p2");
           }
-          return continueWithoutTools(params, limited, { providerRetryMaxDelayMs: 60_000 });
+          const nextFailure =
+            status === 401
+              ? { ...limited, errorMessage: "HTTP 402: insufficient credits" }
+              : limited;
+          return continueWithoutTools(params, nextFailure, { providerRetryMaxDelayMs: 60_000 });
         });
       }
       runEmbeddedAttemptMock.mockImplementationOnce((params) => {
@@ -996,7 +1002,11 @@ it.each([
         provider: "groq",
         model: "mock-2",
         attempts: [
-          { provider: "openai", model: "mock-1", reason: status === 401 ? "auth" : "rate_limit" },
+          {
+            provider: "openai",
+            model: "mock-1",
+            reason: status === 401 ? "billing" : "rate_limit",
+          },
         ],
       });
       expect(outcome.result.payloads).toEqual([

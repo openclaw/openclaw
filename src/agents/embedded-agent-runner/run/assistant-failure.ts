@@ -187,14 +187,12 @@ export async function handleEmbeddedAssistantFailure(input: {
   );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
   const continuation = input.settledToolContinuation;
-  const mayContinueAfterTools =
-    assistantFailoverReason === "auth" || assistantFailoverReason === "rate_limit";
   if (
-    !(continuation && mayContinueAfterTools) &&
+    !continuation &&
     (terminalAssistantError ||
       isEmbeddedRunTimeoutFinal(attempt) ||
       !isCurrentAttemptReplaySafe(attempt) ||
-      (mayContinueAfterTools && !attempt.replayMetadata.replaySafe))
+      !attempt.replayMetadata.replaySafe)
   ) {
     return buildOutcome(input, {
       action: "proceed",
@@ -573,12 +571,14 @@ export async function handleEmbeddedAssistantFailure(input: {
       resolveFailoverStatus(reason) ??
       (isTimeoutErrorMessage(message) ? 408 : undefined);
     if (continuation) {
-      const runContext = getAgentRunContext(runInput.runParams.runId);
-      if (!continuation.canFallback || !runContext || decision.action !== "fallback_model") {
+      if (
+        !continuation.canFallback ||
+        !getAgentRunContext(runInput.runParams.runId)?.transcriptContinuation ||
+        decision.action !== "fallback_model"
+      ) {
         return buildOutcome(input, { action: "proceed", assistantProfileFailureReason });
       }
       await markFailedProfile();
-      runContext.transcriptContinuation = { unsettledTail: continuation.unsettledTail };
     }
     if (decision.action === "fallback_model") {
       logDecision("fallback_model", { status });

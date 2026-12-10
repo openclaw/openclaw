@@ -18,7 +18,7 @@ import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
 import { log } from "./logger.js";
 import type { EmbeddedPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
-import { createEmbeddedRunReplayState } from "./replay-state.js";
+import { createEmbeddedRunReplayState, replayMetadataFromState } from "./replay-state.js";
 import { handleEmbeddedAssistantFailure } from "./run/assistant-failure.js";
 import { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import { recoverEmbeddedRunAttempt } from "./run/attempt-recovery.js";
@@ -251,9 +251,14 @@ export async function runPreparedEmbeddedLoop(
             `provider=${provider}/${modelId} attempts=${runRetryBudget.attemptsDispatched} ` +
             `countedAttempts=${runRetryBudget.attemptsCounted} maxAttempts=${runRetryBudget.maxAttempts}`,
         );
+        const canContinueToolResults =
+          getAgentRunContext(params.runId)?.transcriptContinuation !== undefined &&
+          contextRecoveryState.observeToolSettlement(undefined);
         const retryLimitDecision = resolveRunFailoverDecision({
           stage: "retry_limit",
-          fallbackConfigured,
+          fallbackConfigured:
+            fallbackConfigured &&
+            (replayMetadataFromState(accumulatedReplayState).replaySafe || canContinueToolResults),
           failoverReason: lastRetryFailoverReason,
         });
         return providerReview.finish(

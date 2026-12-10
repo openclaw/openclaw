@@ -665,10 +665,12 @@ export async function recoverEmbeddedRunAttempt(input: {
       attempt.finalPromptText,
     );
   }
-  const mayContinueAfterTools = failureReason === "auth" || failureReason === "rate_limit";
-  if (!currentAttemptReplaySafe || (mayContinueAfterTools && !attempt.replayMetadata.replaySafe)) {
+  if (!currentAttemptReplaySafe || !attempt.replayMetadata.replaySafe) {
+    const runContext = getAgentRunContext(params.runId);
     if (
-      mayContinueAfterTools &&
+      (failureReason === "auth" ||
+        failureReason === "rate_limit" ||
+        (currentAttemptReplaySafe && failureReason !== null)) &&
       !promptError &&
       !outputLimitFailure &&
       settledRunTools &&
@@ -683,15 +685,19 @@ export async function recoverEmbeddedRunAttempt(input: {
       const canFallback =
         runInput.fallbackConfigured &&
         params.isFinalFallbackAttempt === false &&
-        getAgentRunContext(params.runId) !== undefined;
+        runContext !== undefined;
       if (
         canFallback ||
         (failureReason === "auth" && (runtime.lastProfileId || runtime.runtimeAuthState))
       ) {
+        const continuation = { unsettledTail: !rejectedWithoutOutput };
+        if (canFallback) {
+          runContext.transcriptContinuation = continuation;
+        }
         recordRecoveryDecision("accepted", "settled_tools_fallback");
         return {
           action: "proceed",
-          settledToolContinuation: { unsettledTail: !rejectedWithoutOutput, canFallback },
+          settledToolContinuation: { ...continuation, canFallback },
         };
       }
     }
