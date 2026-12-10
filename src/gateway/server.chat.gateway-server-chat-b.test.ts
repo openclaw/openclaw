@@ -25,11 +25,7 @@ import {
 import {
   appendTranscriptMessage,
   loadSessionEntry,
-  loadExactSessionEntry,
   loadTranscriptEventsSync,
-  listSessionPendingInputs,
-  patchSessionEntryCore,
-  replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -40,9 +36,7 @@ import {
   type AgentEventStream,
 } from "../infra/agent-events.js";
 import { onDiagnosticEvent, type DiagnosticEventPayload } from "../infra/diagnostic-events.js";
-import { readPersistedMediaFacts } from "../media/media-facts.js";
-import { resolveMediaReferenceLocalPath } from "../media/media-reference.js";
-import { getMediaDir } from "../media/store.js";
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   captureSessionControllerSettlement,
@@ -55,8 +49,8 @@ import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-cha
 import { getMaxChatHistoryMessagesBytes } from "./chat-history-budget.js";
 import { readWarmChatStartup } from "./server-chat-startup.test-support.js";
 import {
-  createChatVisionModelCatalogSnapshot,
   createDirectChatContext,
+  createHistoryEventHandler,
   createOversizedReplayTranscriptEvent,
   createTextTranscriptEvent,
   registerChatConnectionIdentityTest,
@@ -79,11 +73,11 @@ import type {
 } from "./server-methods/shared-types.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
 import { registerChatAdmissionRetryTests } from "./server.chat-admission-retry.test-support.js";
+import { registerChatAdmittedMediaTests } from "./server.chat-admitted-media.test-support.js";
 import {
   callDirectChatHandler,
   callDirectChat,
 } from "./server.chat-direct-handler.test-support.js";
-import { CHAT_DOT_PNG_BASE64, INLINE_DOT_PNG_IMAGE } from "./server.chat-image.test-support.js";
 import {
   captureChatResponse,
   captureChatResult,
@@ -92,6 +86,7 @@ import {
 import {
   createDirectChatSessionStoreFixture,
   futureFixtureUpdatedAt,
+  holdSessionMutation,
   prepareMainHistoryHarness,
   writeMainSessionStore,
   writeStoredMainSession,
@@ -112,29 +107,7 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 
-const restartRecoveryMocks = vi.hoisted(() => ({
-  retryRestartAbortedMainSessionRecovery: vi.fn<
-    typeof import("../agents/main-session-recovery/main-session-restart-recovery.js").retryRestartAbortedMainSessionRecovery
-  >(async () => ({ started: 0, settled: 0, failed: 1, skipped: 0 })),
-}));
 const preparedThinkingPolicy = vi.hoisted(() => ({ fallback: "off" as "base" | "off" }));
-
-vi.mock(
-  "../agents/main-session-recovery/main-session-restart-recovery.js",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("../agents/main-session-recovery/main-session-restart-recovery.js")
-      >();
-    return {
-      ...actual,
-      // Keep background recovery out of this shared-store chat fixture.
-      scheduleRestartAbortedMainSessionRecoveryAfterOwnerRelease: vi.fn(),
-      retryRestartAbortedMainSessionRecovery:
-        restartRecoveryMocks.retryRestartAbortedMainSessionRecovery,
-    };
-  },
-);
 
 vi.mock("../plugins/provider-thinking.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/provider-thinking.js")>()),
@@ -156,7 +129,7 @@ installGatewayTestHooks({ scope: "suite" });
 const FAST_WAIT_OPTS = { timeout: 2_000, interval: 1 } as const;
 function waitForFast<T>(
   callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
+  options: { timeout?: number; interval?: number },
 ) {
   return vi.waitFor(callback, { interval: 1, ...options });
 }
@@ -220,6 +193,8 @@ type HistoryPage = {
   nextOffset?: number;
   offset?: number;
   hasMore?: boolean;
+  olderCursor?: string;
+  newerCursor?: string;
   totalMessages?: number;
 };
 
@@ -264,7 +239,7 @@ async function requestChat(
 
 async function requestControlUiChat(
   options: Omit<Parameters<typeof sendControlUiChat>[0], "respond">,
-  capture = captureChatResponse,
+  capture: typeof captureChatResponse,
 ) {
   const responses: CapturedChatResponse[] = [];
   await sendControlUiChat({ ...options, respond: capture(responses) });
@@ -312,51 +287,9 @@ function replayEvent(
 
 function historyPage<T extends Record<string, unknown> = HistoryPage>(
   ws: GatewaySocket,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   return rpcReq<T>(ws, "chat.history", makeMainSessionParams(params));
-}
-
-async function holdSessionMutation(
-  scope: string,
-  release: ReturnType<typeof createDeferred<void>>,
-  options: {
-    kind?: Parameters<typeof runSessionMutation>[0]["kind"];
-    identities: Iterable<string | undefined>;
-  } = { identities: ["sess-main"] },
-) {
-  const started = createDeferred();
-  const mutation = runSessionMutation({
-    scope,
-    ...options,
-    run: async () => {
-      started.resolve();
-      await release.promise;
-    },
-  });
-  await started.promise;
-  return { mutation };
-}
-
-async function createHistoryEventHandler(context: GatewayRequestContext) {
-  const {
-    createAgentEventHandler,
-    createSessionEventSubscriberRegistry,
-    createSessionMessageSubscriberRegistry,
-  } = await import("./server-chat.js");
-  return createAgentEventHandler({
-    broadcast: context.broadcast,
-    broadcastToConnIds: context.broadcastToConnIds,
-    nodeHasSessionSubscribers: () => false,
-    nodeSendToSession: context.nodeSendToSession,
-    agentRunSeq: context.agentRunSeq,
-    chatRunState: context.chatRunState,
-    resolveSessionKeyForRun: () => "main",
-    clearAgentRunContext: vi.fn(),
-    toolEventRecipients: context.chatRunState.toolEventRecipients,
-    sessionEventSubscribers: createSessionEventSubscriberRegistry(),
-    sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
-  });
 }
 
 function readOpenClawSeq(message: unknown): number | undefined {
@@ -385,7 +318,6 @@ async function writeGatewayConfig(config: Record<string, unknown>) {
 async function withDirectChatSession(
   run: (sessionDir: string, storePath: string) => Promise<void>,
 ) {
-  // Deferred recovery must not adopt a later case that reuses this synthetic session ID.
   const { sessionDir, storePath } = openDirectChatSession({ fresh: true });
   try {
     await run(sessionDir, storePath);
@@ -408,6 +340,8 @@ async function resetDirectChatSession() {
   resetConfigRuntimeState();
 }
 
+// An authless Gateway: a local socket on it is admitted as the local host.
+const NO_AUTH = { authMethod: "none" };
 function createControlUiClient(
   scopes = ["operator.write", "operator.admin"],
   properties: Record<string, unknown> = {},
@@ -416,6 +350,7 @@ function createControlUiClient(
     ...properties,
     connect: {
       client: { id: GATEWAY_CLIENT_NAMES.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+      role: "operator",
       scopes,
     },
   } as never;
@@ -442,7 +377,7 @@ function makeMainSessionScope(storePath: string | undefined) {
   return { agentId: "main", sessionId: "sess-main", sessionKey: "agent:main:main", storePath };
 }
 
-function makeGatewayWebchatClient(id: string = GATEWAY_CLIENT_NAMES.CONTROL_UI) {
+function makeGatewayWebchatClient(id: string) {
   return {
     client: { id, version: "1.0.0", platform: "web", mode: GATEWAY_CLIENT_MODES.WEBCHAT },
   };
@@ -500,11 +435,9 @@ async function sendControlUiChat(params: {
     req: { type: "req", id: params.idempotencyKey, method: "chat.send", params: requestParams },
     params: requestParams,
     client: createControlUiClient(undefined, {
-      ...(params.localClient ? { internal: { isLocalClient: true } } : {}),
-      ...(params.authenticatedUserId ? { authenticatedUserId: params.authenticatedUserId } : {}),
-      ...(params.authenticatedUserProfile
-        ? { authenticatedUserProfile: params.authenticatedUserProfile }
-        : {}),
+      ...(params.localClient ? { internal: { isLocalClient: true }, authPolicy: NO_AUTH } : {}),
+      authenticatedUserId: params.authenticatedUserId,
+      authenticatedUserProfile: params.authenticatedUserProfile,
     }),
     isWebchatConnect: () => true,
     respond: params.respond,
@@ -771,7 +704,6 @@ describe("gateway server chat", () => {
         runId: "run-embedded",
         text: "",
         startedAt: 1_700_000_000_000,
-        sessionAbortable: true,
         events: [
           replayEvent("run-embedded", 1, "item", {
             kind: "preamble",
@@ -805,19 +737,7 @@ describe("gateway server chat", () => {
       expect(await readInFlight(context)).toMatchObject({
         runId: "run-queued-client",
         text: "Queued reply",
-        sessionAbortable: true,
       });
-      for (const registration of [
-        { sessionKey: "agent:main:other", agentId: "main" },
-        { sessionKey: "main", agentId: "other" },
-      ]) {
-        context.chatRunState.registry.remove("run-embedded", "run-queued-client");
-        context.chatRunState.registry.add("run-embedded", {
-          ...registration,
-          clientRunId: "run-queued-client",
-        });
-        expect(await readInFlight(context)).toMatchObject({ runId: "run-embedded", text: "" });
-      }
     } finally {
       detachActiveEmbeddedRun("sess-main", handle, "agent:main:main");
       source.release();
@@ -1321,112 +1241,10 @@ describe("gateway server chat", () => {
     }
   });
 
-  test("chat.metadata coalesces configured models and text commands", async () => {
-    await withGatewayChatHarness(async ({ ws }) => {
-      await writeGatewayConfig({
-        agents: {
-          ownership: "explicit",
-          defaults: { systemAgent: { agentId: "main" } },
-          entries: {
-            main: {},
-            work: {
-              model: { primary: "minimax/MiniMax-M2.7-highspeed" },
-              tools: { swarm: { enabled: true } },
-            },
-          },
-        },
-        models: {
-          providers: {
-            minimax: {
-              baseUrl: "https://minimax.example.com/v1",
-              models: [{ id: "MiniMax-M2.7-highspeed", name: "MiniMax M2.7 Highspeed" }],
-            },
-          },
-        },
-      });
-      await connectOk(ws, { prePairDevice: true });
-
-      const metadata = await rpcReq<{
-        commands?: Array<{ name?: string; textAliases?: string[] }>;
-        models?: Array<{ id?: string; provider?: string }>;
-        swarmEnabled?: boolean;
-      }>(ws, "chat.metadata", { agentId: "work" });
-
-      expect(metadata.ok).toBe(true);
-      expect(metadata.payload?.swarmEnabled).toBe(true);
-      expect(metadata.payload?.models).toContainEqual(
-        expect.objectContaining({ id: "MiniMax-M2.7-highspeed", provider: "minimax" }),
-      );
-      expect(metadata.payload?.commands).toContainEqual(
-        expect.objectContaining({ name: "model", textAliases: expect.arrayContaining(["/model"]) }),
-      );
-    });
-  });
-
-  test("chat.send retains durably admitted media when later setup throws before the ACK", async () => {
-    await withDirectChatSession(async (_sessionDir, storePath) => {
-      await writeStoredMainSession({ modelProvider: "test-provider", model: "vision-model" });
-      const context = createDirectChatContext({
-        // addChatRun runs after durable input admission but before the ACK.
-        addChatRun: vi.fn(() => {
-          throw new Error("setup exploded before ack");
-        }),
-      });
-      const inboundDir = path.join(getMediaDir(), "inbound");
-      const inboundBaseline = new Set(await fs.readdir(inboundDir).catch(() => []));
-      const responses = await requestChat(
-        "chat.send",
-        context,
-        makeChatSendParams({
-          message: "setup error with media",
-          idempotencyKey: "idem-setup-error-media",
-          attachments: [
-            {
-              type: "file",
-              mimeType: "text/plain",
-              fileName: "notes.txt",
-              content: Buffer.from("offloaded inbound media").toString("base64"),
-            },
-          ],
-        }),
-        {
-          client: {
-            connId: "conn-owner",
-            connect: {
-              client: {
-                id: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-                mode: GATEWAY_CLIENT_MODES.BACKEND,
-                version: "1.0.0",
-                platform: "node",
-              },
-              device: { id: "dev-owner" },
-              scopes: ["operator.write"],
-            },
-          } as never,
-        },
-      );
-      expect(responses).toEqual([
-        chatResponse(false, expect.objectContaining({ status: "error" }), expect.anything()),
-      ]);
-      await getDirectChatSessionWorkRelease();
-      const pending = await listSessionPendingInputs(makeMainSessionScope(storePath));
-      expect(pending).toMatchObject({
-        total: 1,
-        items: [{ state: "interrupted", runId: "idem-setup-error-media" }],
-      });
-      const media = readPersistedMediaFacts(
-        expectDefined(pending.items[0]?.message, "Expected the retained pending input"),
-      );
-      expect(media).toHaveLength(1);
-      const retainedUrl = expectDefined(media?.[0]?.url, "Expected the pending attachment URL");
-      expect(retainedUrl).toMatch(/^media:\/\/inbound\//);
-      const retainedPath = await resolveMediaReferenceLocalPath(retainedUrl);
-      await expect(fs.readFile(retainedPath, "utf8")).resolves.toBe("offloaded inbound media");
-      const remaining = await fs.readdir(inboundDir);
-      expect(remaining.filter((name) => !inboundBaseline.has(name))).toEqual([
-        path.basename(retainedPath),
-      ]);
-    });
+  registerChatAdmittedMediaTests({
+    withChatSession: (run) =>
+      withDirectChatSession(async (_sessionDir, storePath) => run(makeMainSessionScope(storePath))),
+    settle: getDirectChatSessionWorkRelease,
   });
 
   test("chat.abort cancels chat.send while lifecycle admission waits", async () => {
@@ -1725,105 +1543,6 @@ describe("gateway server chat", () => {
     }
   });
 
-  test.each([true, false])(
-    "chat.send keeps managed image uploads without duplicating vision input (vision=%s)",
-    async (vision) => {
-      openDirectChatSession();
-      try {
-        const provider = vision ? "test-provider" : "anthropic";
-        const model = vision ? "vision-model" : "claude-opus-4-6";
-        testState.agentConfig = vision
-          ? { model: { primary: provider + "/" + model } }
-          : {
-              model: {
-                primary: "anthropic/claude-opus-4-6",
-                fallbacks: ["anthropic/claude-haiku-4-6"],
-              },
-              imageModel: { primary: "openai/gpt-4o", fallbacks: ["openai/gpt-4o-mini"] },
-              models: { "anthropic/claude-opus-4-6": {} },
-            };
-        await writeStoredMainSession({ modelProvider: provider, model });
-        const context = createDirectChatContext(
-          vision
-            ? {
-                getRuntimeConfig,
-                loadGatewayModelCatalogSnapshot: vi
-                  .fn<GatewayRequestContext["loadGatewayModelCatalogSnapshot"]>()
-                  .mockResolvedValue(createChatVisionModelCatalogSnapshot()),
-              }
-            : {
-                getRuntimeConfig,
-                loadGatewayModelCatalog: vi.fn<GatewayRequestContext["loadGatewayModelCatalog"]>(
-                  async () => [
-                    {
-                      id: "claude-opus-4-6",
-                      name: "Claude Opus 4.6",
-                      provider: "anthropic",
-                      input: ["text"],
-                    },
-                    { id: "gpt-4o", name: "GPT-4o", provider: "openai", input: ["text", "image"] },
-                    {
-                      id: "gpt-4o-mini",
-                      name: "GPT-4o mini",
-                      provider: "openai",
-                      input: ["text", "image"],
-                    },
-                    {
-                      id: "claude-haiku-4-6",
-                      name: "Claude Haiku 4.6",
-                      provider: "anthropic",
-                      input: ["text"],
-                    },
-                  ],
-                ),
-              },
-        );
-        const idempotencyKey = vision
-          ? "idem-inline-image-managed-media"
-          : "idem-configured-image-model-with-image-fallback";
-        const captured = createDeferred<{
-          ctx: Record<string, unknown>;
-          replyOptions?: GetReplyOptions;
-        }>();
-        dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
-          const params = args as { ctx: Record<string, unknown>; replyOptions?: GetReplyOptions };
-          expect(params.replyOptions?.runId).toBe(idempotencyKey);
-          captured.resolve(params);
-        });
-        const responses = await requestChat(
-          "chat.send",
-          context,
-          makeChatSendParams({
-            message: "inspect the uploaded file",
-            idempotencyKey,
-            attachments: [
-              {
-                type: "image",
-                mimeType: "image/png",
-                fileName: "dot.png",
-                content: CHAT_DOT_PNG_BASE64,
-              },
-            ],
-          }),
-        );
-        expect(responses[0]?.ok).toBe(true);
-        const input = await captured.promise;
-        expect(input.replyOptions?.images).toEqual(vision ? [INLINE_DOT_PNG_IMAGE] : undefined);
-        expect(input.ctx.media).toEqual([
-          expect.objectContaining({
-            path: expect.any(String),
-            contentType: "image/png",
-            ...(vision ? { hydrationSuppressed: true } : { workspaceDir: expect.any(String) }),
-          }),
-        ]);
-        await getDirectChatSessionWorkRelease();
-      } finally {
-        dispatchInboundMessageMock.mockReset();
-        testState.agentConfig = undefined;
-      }
-    },
-  );
-
   registerChatConnectionIdentityTest({
     withDirectChatSession,
     prepareSession: () => writeStoredMainSession(makeDoneSessionEntry()),
@@ -1833,93 +1552,14 @@ describe("gateway server chat", () => {
       loadTranscriptEventsSync(makeMainSessionScope(testState.sessionStorePath)),
   });
 
-  test("chat.send preserves a terminal source claim before admitting the next turn", async () => {
-    const { storePath } = openDirectChatSession();
-    const dispatchRelease = createDeferred();
-    const priorRunId = "idem-prior-terminal-claim";
-    const nextRunId = "idem-after-terminal-claim";
-    const removal = createDeferred();
-    try {
-      await writeStoredMainSession(
-        makeDoneSessionEntry({
-          abortedLastRun: false,
-          restartRecoveryDeliveryRunId: priorRunId,
-          restartRecoveryDeliverySourceRunId: priorRunId,
-          restartRecoveryTerminalRunIds: ["idem-older-terminal-claim"],
-        }),
-      );
-      const context = createDirectChatContext({
-        removeChatRun: vi.fn((runId) => {
-          if (runId === nextRunId) {
-            removal.resolve(undefined);
-          }
-          return undefined;
-        }),
-      });
-      dispatchInboundMessageMock.mockImplementationOnce(async () => dispatchRelease.promise);
-      let snapshotAtAck: ReturnType<typeof loadSessionEntry>;
-      const freshAdmission = vi.fn(async () => {
-        expect(rpcSourceTesting.get(nextRunId)?.adapter.controlUiVisible).not.toBe(false);
-        return true;
-      });
-
-      await sendControlUiChat({
-        context,
-        idempotencyKey: nextRunId,
-        message: "admit after terminal claim",
-        onAdmissionOwned: freshAdmission,
-        respond: ((ok, payload) => {
-          if (ok && (payload as { status?: unknown } | undefined)?.status === "started") {
-            snapshotAtAck = loadSessionEntry(makeMainSessionScope(storePath));
-          }
-        }) as RespondFn,
-      });
-
-      expect(freshAdmission).toHaveBeenCalledTimes(1);
-      expect(rpcSourceTesting.get(nextRunId)?.adapter.controlUiVisible).toBeUndefined();
-      expect(snapshotAtAck).toMatchObject({
-        restartRecoveryDeliveryRunId: nextRunId,
-        restartRecoveryDeliverySourceRunId: nextRunId,
-        restartRecoveryTerminalRunIds: ["idem-older-terminal-claim", priorRunId],
-        lifecycleRunId: nextRunId,
-      });
-      expect(snapshotAtAck?.status).toBeUndefined();
-
-      const retryResponses: Array<{ ok: boolean; payload?: unknown; meta?: unknown }> = [];
-      const replayAdmission = vi.fn(async () => true);
-      await sendControlUiChat({
-        context,
-        idempotencyKey: priorRunId,
-        message: "must not execute again",
-        onAdmissionOwned: replayAdmission,
-        respond: ((ok, payload, _error, meta) =>
-          retryResponses.push({ ok, payload, meta })) as RespondFn,
-      });
-      expect(replayAdmission).not.toHaveBeenCalled();
-      expect(retryResponses).toEqual([
-        {
-          ok: true,
-          payload: { runId: priorRunId, status: "ok" },
-          meta: { cached: true, runId: priorRunId },
-        },
-      ]);
-      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-
-      dispatchRelease.resolve(undefined);
-      await removal.promise;
-      expect(context.removeChatRun).toHaveBeenCalledTimes(1);
-    } finally {
-      dispatchRelease.resolve(undefined);
-      await resetDirectChatSession();
-    }
-  });
-
   test("chat.send runs an admission-owned callback for only one concurrent retry", async () => {
-    openDirectChatSession();
+    const { storePath } = openDirectChatSession();
+    const releaseMutation = createDeferred();
     const dispatchRelease = createDeferred();
     const runId = "idem-concurrent-admission-owner";
     try {
       await writeStoredMainSession(makeDoneSessionEntry());
+      const { mutation } = await holdSessionMutation(storePath, releaseMutation);
       const context = createDirectChatContext();
       dispatchInboundMessageMock.mockImplementationOnce(async () => dispatchRelease.promise);
       const firstAdmission = vi.fn(async () => true);
@@ -1934,7 +1574,22 @@ describe("gateway server chat", () => {
           respond: captureChatResponse(responses),
         });
 
-      await Promise.all([send(firstAdmission), send(secondAdmission)]);
+      // Keep the retry in pending admission, before the first input is accepted.
+      const outcomes = await Promise.allSettled([
+        send(firstAdmission),
+        (async () => {
+          try {
+            await waitForFast(() => {
+              expect(context.dedupe.has(pendingChatSendDedupeKey(runId))).toBe(true);
+            }, FAST_WAIT_OPTS);
+            await send(secondAdmission);
+          } finally {
+            releaseMutation.resolve();
+          }
+        })(),
+        mutation,
+      ]);
+      throwIfSettledRejected(outcomes, "Concurrent chat admission failed");
 
       expect(firstAdmission.mock.calls.length + secondAdmission.mock.calls.length).toBe(1);
       expect(responses).toHaveLength(2);
@@ -1957,6 +1612,7 @@ describe("gateway server chat", () => {
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
       expect(context.removeChatRun).toHaveBeenCalledTimes(1);
     } finally {
+      releaseMutation.resolve();
       dispatchRelease.resolve(undefined);
       await resetDirectChatSession();
     }
@@ -2018,6 +1674,7 @@ describe("gateway server chat", () => {
   });
 
   registerChatAdmissionRetryTests({
+    createAgentEventHandler: createHistoryEventHandler,
     withCommittedChatSession: (run) =>
       withDirectChatSession(async (_sessionDir, storePath) => {
         await writeStoredMainSession(makeDoneSessionEntry());
@@ -2026,152 +1683,35 @@ describe("gateway server chat", () => {
     sendControlUiChat,
   });
 
-  test.each(["recorded", "recovered", "archived", "replaced"] as const)(
-    "chat.send reconciles a %s durable recovery claim without duplicate dispatch",
-    async (state) => {
-      const { storePath } = openDirectChatSession();
-      const idempotencyKey = `idem-recovery-${state}`;
-      const claim = {
-        status: "interrupted" as const,
-        abortedLastRun: true,
-        restartRecoveryDeliveryRunId: "recovery-run",
-        restartRecoveryDeliverySourceRunId: idempotencyKey,
-      };
-      try {
-        if (state === "recorded") {
-          await writeSessionStore({ entries: {} });
-          await replaceSessionEntry(
-            { sessionKey: "main", storePath },
-            {
-              ...claim,
-              sessionId: "sess-main",
-              updatedAt: Date.now(),
-            },
-          );
-          await appendTranscriptMessage(
-            { ...makeMainSessionScope(storePath), sessionKey: "main" },
-            {
-              message: {
-                role: "user",
-                content: "already admitted",
-                idempotencyKey: `${idempotencyKey}:user`,
-              },
-            },
-          );
-        } else {
-          await writeStoredMainSession({
-            ...claim,
-            ...(state === "archived" ? { archivedAt: Date.now() } : {}),
-          });
-        }
-        if (state === "recovered" || state === "replaced") {
-          restartRecoveryMocks.retryRestartAbortedMainSessionRecovery.mockImplementationOnce(
-            async ({ sessionKey, storePath: recoveryStorePath }) => {
-              await patchSessionEntryCore({ sessionKey, storePath: recoveryStorePath }, () => ({
-                ...(state === "recovered"
-                  ? { abortedLastRun: false, status: undefined }
-                  : {
-                      sessionId: "replacement-session",
-                      restartRecoveryDeliveryRunId: "replacement-recovery",
-                      restartRecoveryDeliverySourceRunId: "replacement-source",
-                    }),
-                updatedAt: Date.now(),
-              }));
-              return { started: state === "recovered" ? 1 : 0, settled: 0, failed: 0, skipped: 0 };
-            },
-          );
-        }
-        const responses = await requestControlUiChat(
-          {
-            context: createDirectChatContext(),
-            idempotencyKey,
-            message: "already admitted",
-          },
-          state === "recovered" ? captureChatResult : captureChatResponse,
-        );
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-        if (state === "archived" || state === "replaced") {
-          expect(responses).toEqual([
-            chatResponse(
-              false,
-              undefined,
-              expect.objectContaining({
-                code: state === "archived" ? "INVALID_REQUEST" : "UNAVAILABLE",
-                retryable: false,
-              }),
-            ),
-          ]);
-        } else {
-          expect(responses).toEqual([
-            state === "recorded"
-              ? chatResponse(true, { runId: idempotencyKey, status: "ok", messageSeq: 1 })
-              : chatResult(true, { runId: idempotencyKey, status: "ok" }),
-          ]);
-          const stored = loadExactSessionEntry({ sessionKey: "agent:main:main", storePath })?.entry;
-          expect(stored).toMatchObject({
-            restartRecoveryDeliveryRunId: "recovery-run",
-            restartRecoveryDeliverySourceRunId: idempotencyKey,
-            sessionId: "sess-main",
-            abortedLastRun: state === "recorded",
-          });
-          expect(stored?.status).toBe(state === "recorded" ? "interrupted" : undefined);
-        }
-        if (state === "recorded" || state === "archived") {
-          expect(
-            restartRecoveryMocks.retryRestartAbortedMainSessionRecovery,
-          ).not.toHaveBeenCalled();
-        }
-      } finally {
-        await getDirectChatSessionWorkRelease();
-        restartRecoveryMocks.retryRestartAbortedMainSessionRecovery.mockClear();
-        await resetDirectChatSession();
-      }
-    },
-  );
-
-  test("chat.send suppresses a durable retry settled while lifecycle admission waits", async () => {
-    const { storePath } = openDirectChatSession();
-    const idempotencyKey = "idem-recovery-settled-during-admission";
-    const releaseMutation = createDeferred();
-    let mutation: Promise<void> | undefined;
+  test("chat.send refuses new work in an archived session", async () => {
+    openDirectChatSession();
+    const idempotencyKey = "idem-archived-send";
     try {
-      await writeStoredMainSession(makeDoneSessionEntry());
-      ({ mutation } = await holdSessionMutation(storePath, releaseMutation, {
-        identities: ["agent:main:main", "sess-main"],
-      }));
-
+      await writeStoredMainSession({
+        archivedAt: Date.now(),
+      });
       const context = createDirectChatContext();
-      const responses: Array<{ ok: boolean; payload?: unknown; meta?: unknown }> = [];
-      const send = sendControlUiChat({
+      const responses: Array<{ error?: unknown; ok: boolean; payload?: unknown }> = [];
+
+      await sendControlUiChat({
         context,
         idempotencyKey,
-        message: "already recovered",
-        respond: ((ok, payload, _error, meta) =>
-          responses.push({ ok, payload, meta })) as RespondFn,
+        message: "must stay archived",
+        respond: captureChatResponse(responses),
       });
-      await waitForFast(
-        () => expect(context.dedupe.has(pendingChatSendDedupeKey(idempotencyKey))).toBe(true),
-        FAST_WAIT_OPTS,
-      );
-      await patchSessionEntryCore({ sessionKey: "agent:main:main", storePath }, () => ({
-        restartRecoveryTerminalRunIds: [idempotencyKey],
-        updatedAt: Date.now(),
-      }));
-      releaseMutation.resolve();
-      await Promise.all([send, mutation]);
 
       expect(responses).toEqual([
-        {
-          ok: true,
-          payload: { runId: idempotencyKey, status: "ok" },
-          meta: { cached: true, runId: idempotencyKey },
-        },
+        chatResponse(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: 'Session "agent:main:main" is archived. Restore it before starting new work.',
+          }),
+        ),
       ]);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      expect(rpcSourceTesting.has(idempotencyKey)).toBe(false);
     } finally {
-      releaseMutation.resolve();
-      await Promise.allSettled(mutation ? [mutation] : []);
       await resetDirectChatSession();
     }
   });
@@ -2180,7 +1720,12 @@ describe("gateway server chat", () => {
     const { storePath } = openDirectChatSession();
     const runId = "idem-restart-safe-projection-retry";
     await writeStoredMainSession(makeDoneSessionEntry());
-    const context = createDirectChatContext();
+    const config = getRuntimeConfig();
+    const localConfig: OpenClawConfig = {
+      ...config,
+      gateway: { ...config.gateway, auth: { mode: "none" } },
+    };
+    const context = createDirectChatContext({ getRuntimeConfig: () => localConfig });
     const agentStarts = vi.fn();
     let recoveredAuthority: ReturnType<typeof bindActiveOperatorTurnAuthority> = undefined;
     dispatchInboundMessageMock
@@ -2224,11 +1769,10 @@ describe("gateway server chat", () => {
     ).toEqual([runId, runId]);
     expect(loadSessionEntry({ sessionKey: "agent:main:main", storePath })).toMatchObject({
       abortedLastRun: false,
-      restartRecoveryDeliveryRunId: runId,
     });
   });
 
-  test("chat.send releases a durable claim after synchronous post-admission failure", async () => {
+  test("chat.send records synchronous post-admission transport failure", async () => {
     const { storePath } = openDirectChatSession();
     const runId = "idem-restart-safe-setup-error";
     await writeStoredMainSession(makeDoneSessionEntry());
@@ -2253,11 +1797,6 @@ describe("gateway server chat", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     const failed = loadSessionEntry({ sessionKey: "agent:main:main", storePath });
     expect(failed).toMatchObject({ abortedLastRun: false, status: "failed" });
-    expect(failed?.restartRecoveryDeliveryRequestFingerprint).toEqual(
-      expect.stringMatching(/^hmac-sha256:v1:/u),
-    );
-    expect(failed?.restartRecoveryDeliveryRunId).toBe(runId);
-    expect(failed?.restartRecoveryDeliverySourceRunId).toBe(runId);
   });
 
   test.each([
@@ -2278,7 +1817,7 @@ describe("gateway server chat", () => {
       runId: "idem-aborted-run-hint",
       entry: { abortedLastRun: true },
     },
-  ])("chat.send leaves $caseName outside restart-safe admission", async ({ entry, runId }) => {
+  ])("chat.send admits new work with $caseName", async ({ entry, runId }) => {
     const { storePath } = openDirectChatSession();
     await writeStoredMainSession(makeDoneSessionEntry({ ...entry, updatedAt: Date.now() }));
     const context = createDirectChatContext();
@@ -2297,7 +1836,6 @@ describe("gateway server chat", () => {
     });
 
     expect(ackSnapshot.entry).toMatchObject({ ...entry, status: "done" });
-    expect(ackSnapshot.entry?.restartRecoveryDeliveryRunId).toBeUndefined();
     await getDirectChatSessionWorkRelease();
     expect(context.removeChatRun).toHaveBeenCalledTimes(1);
   });
@@ -2389,21 +1927,23 @@ describe("gateway server chat", () => {
           }
           return {};
         });
-        const { createAgentTurnService } = await import("./agent-turn/agent-turn-service.js");
-        const service = createAgentTurnService({ context, isWebchatConnect: () => true });
+        const { prepareExactAgentTurnWait } = await import("./agent-turn/agent-wait.js");
+        const waitForRun = () => prepareExactAgentTurnWait(context, { runId, timeoutMs: 0 }).wait();
         const chatEvents = () =>
           broadcast.mock.calls.flatMap(([event, payload]) =>
             event === "chat" && (payload as { runId?: string }).runId === runId ? [payload] : [],
           );
-        try {
-          await callDirectChat("chat.send", {
-            id: "queued-followup",
+        const sendQueuedInput = (id: string, respond: RespondFn) =>
+          callDirectChat("chat.send", {
+            id,
             params: makeChatSendParams({ message: "queued prompt", idempotencyKey: runId }),
             client: makeTuiClient(),
             isWebchatConnect: () => true,
-            respond: vi.fn() as RespondFn,
+            respond,
             context,
           });
+        try {
+          await sendQueuedInput("queued-followup", vi.fn() as RespondFn);
           await withinTest(dispatchStarted.promise, signal);
           expect(options?.turnAdoptionLifecycle?.ownerKey).toBe("connection:conn-tui");
           expect(chatEvents()).toEqual([]);
@@ -2413,7 +1953,7 @@ describe("gateway server chat", () => {
           expect(context.dedupe.get(`chat:${runId}`)).toMatchObject(
             chatResult(true, { status: "accepted" }),
           );
-          await expect(service.waitForTurn({ runId, timeoutMs: 0 })).resolves.toMatchObject({
+          await expect(waitForRun()).resolves.toMatchObject({
             result: { runId, status: "pending", timeoutPhase: "queue", providerStarted: false },
           });
           expect(isRpcSourceQueued(rpcSourceTesting.get(runId))).toBe(true);
@@ -2422,19 +1962,13 @@ describe("gateway server chat", () => {
           // Live queued identity still fences replay if its receipt has been evicted.
           context.dedupe.delete(`chat:${runId}`);
           const replayRespond = vi.fn() as RespondFn;
-          await callDirectChat("chat.send", {
-            id: "queued-followup-replay",
-            params: makeChatSendParams({ message: "queued prompt", idempotencyKey: runId }),
-            client: makeTuiClient(),
-            isWebchatConnect: () => true,
-            respond: replayRespond,
-            context,
-          });
-          expect(replayRespond).toHaveBeenCalledWith(false, undefined, {
-            code: "UNAVAILABLE",
-            message: "Chat input is being admitted; retry the same request.",
-            retryable: true,
-          });
+          await sendQueuedInput("queued-followup-replay", replayRespond);
+          expect(replayRespond).toHaveBeenCalledWith(
+            true,
+            { runId, status: "in_flight" },
+            undefined,
+            { cached: true, runId },
+          );
           expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
 
           if (settlement === "dropped") {
@@ -2476,7 +2010,11 @@ describe("gateway server chat", () => {
             expect.objectContaining({
               runId,
               ...(settlement === "dropped"
-                ? { state: "error", errorMessage: "Queued input was dropped (queue-cap-old)." }
+                ? {
+                    state: "error",
+                    errorMessage:
+                      "Your queued message was dropped because the session queue is full.",
+                  }
                 : {
                     state: "final",
                     message: expect.objectContaining({
@@ -2485,7 +2023,7 @@ describe("gateway server chat", () => {
                   }),
             }),
           ]);
-          await expect(service.waitForTurn({ runId, timeoutMs: 0 })).resolves.toMatchObject({
+          await expect(waitForRun()).resolves.toMatchObject({
             result: {
               runId,
               status: settlement === "dropped" ? "error" : "ok",
@@ -2624,7 +2162,8 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          { sessionKeys: ["agent:main:main"] },
+          // The final carries the run's notification facts, read before cleanup.
+          { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
           (payload) => payload.phase === "first-assistant-event",
@@ -2634,44 +2173,6 @@ describe("gateway server chat", () => {
           expectDefined(broadcast.mock.invocationCallOrder[0], "final broadcast order"),
         );
       }
-    });
-  });
-
-  test("chat.history offset pages backfill after filtering stale announce replies", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await connectOk(ws);
-      await createSessionDir();
-      const sessionStartedAt = Date.parse("2026-05-23T04:02:30.000Z");
-      const announce = {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:subagent:child",
-        sourceTool: "subagent_announce",
-      };
-      await writeStoredMainSession({ sessionStartedAt });
-      await writeMainSessionTranscript([
-        makeTranscriptTextEvent("older visible turn", {
-          role: "user",
-          timestamp: "2026-05-23T04:03:10.000Z",
-        }),
-        JSON.stringify({
-          timestamp: "2026-05-16T16:00:31.000Z",
-          message: {
-            role: "user",
-            content:
-              "[Inter-session message] sourceSession=agent:main:subagent:child sourceChannel=internal sourceTool=subagent_announce",
-            provenance: announce,
-          },
-        }),
-        makeTranscriptTextEvent("stale announce reply", { timestamp: "2026-05-16T16:00:33.000Z" }),
-        makeTranscriptTextEvent("latest visible reply", { timestamp: "2026-05-23T04:03:20.000Z" }),
-      ]);
-
-      const page = await historyPage(ws, { limit: 1, offset: 1, maxChars: 100 });
-      expect(page.ok).toBe(true);
-      expect(JSON.stringify(page.payload?.messages)).toContain("older visible turn");
-      expect(JSON.stringify(page.payload)).not.toContain("stale announce reply");
-      expect(page.payload?.nextOffset).toBeUndefined();
-      expect(page.payload?.hasMore).toBe(false);
     });
   });
 
@@ -3131,41 +2632,6 @@ describe("gateway server chat", () => {
     });
   });
 
-  test("chat.history backfills older offset pages across a dense silent gap", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await prepareMainHistoryHarness({ ws, createSessionDir });
-      const startedAt = Date.now();
-      await writeMainSessionTranscript([
-        createTextTranscriptEvent("user", "older visible question", { timestamp: startedAt }),
-        createTextTranscriptEvent("assistant", "older visible answer", {
-          timestamp: startedAt + 1,
-        }),
-        ...Array.from({ length: 80 }, (_, index) =>
-          createTextTranscriptEvent("assistant", "NO_REPLY", { timestamp: startedAt + index + 2 }),
-        ),
-        createTextTranscriptEvent("assistant", "latest visible answer", {
-          timestamp: startedAt + 82,
-        }),
-      ]);
-
-      const firstPage = await historyPage(ws, { limit: 1, offset: 0, maxChars: 100 });
-      expect(firstPage.ok).toBe(true);
-      expect(JSON.stringify(firstPage.payload?.messages)).toContain("latest visible answer");
-      expect(firstPage.payload?.nextOffset).toBe(1);
-
-      const olderPage = await historyPage(ws, {
-        limit: 2,
-        offset: firstPage.payload?.nextOffset,
-        maxChars: 100,
-      });
-      expect(olderPage.ok).toBe(true);
-      expect(olderPage.payload?.messages?.map(readOpenClawSeq)).toEqual([1, 2]);
-      expect(JSON.stringify(olderPage.payload?.messages)).not.toContain("NO_REPLY");
-      expect(olderPage.payload?.hasMore).toBe(false);
-      expect(olderPage.payload?.nextOffset).toBeUndefined();
-    });
-  });
-
   test.each([
     {
       boundary: {
@@ -3273,48 +2739,6 @@ describe("gateway server chat", () => {
     },
   );
 
-  test("chat.history centers a bounded page around a message id", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      const sessionDir = await prepareMainHistoryHarness({ ws, createSessionDir });
-      await writeMainSessionTranscript([
-        JSON.stringify({ type: "model_change", provider: "mock", modelId: "mock" }),
-        JSON.stringify({ type: "thinking_level_change", thinkingLevel: "off" }),
-      ]);
-      const storePath = testState.sessionStorePath;
-      if (!storePath) {
-        throw new Error("session store path was not initialized");
-      }
-      for (let index = 0; index < 7; index += 1) {
-        await appendTranscriptMessage(makeMainSessionScope(storePath), {
-          eventId: `message-${index + 1}`,
-          message: {
-            role: index % 2 === 0 ? "user" : "assistant",
-            content: [{ type: "text", text: `message ${index + 1} ${"x".repeat(700)}` }],
-            timestamp: Date.now() + index,
-          },
-        });
-      }
-      await waitForSessionTranscriptIndexReconcile({
-        agentId: "main",
-        path: path.join(sessionDir, "openclaw-agent.sqlite"),
-      });
-
-      const history = await historyPage(ws, {
-        limit: 3,
-        messageId: "message-3",
-        sessionId: "sess-main",
-        maxChars: 100,
-      });
-
-      expect(history.ok).toBe(true);
-      expect(history.payload?.messages?.map(readOpenClawSeq)).toEqual([2, 3, 4]);
-      expect(history.payload?.offset).toBeUndefined();
-      expect(history.payload?.nextOffset).toBeUndefined();
-      expect(history.payload?.hasMore).toBeUndefined();
-      expect(history.payload?.totalMessages).toBeUndefined();
-    });
-  });
-
   test("chat.history reopens a search anchor from a prior session id", async () => {
     await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
       await prepareMainHistoryHarness({ ws, createSessionDir });
@@ -3367,19 +2791,6 @@ describe("gateway server chat", () => {
         "matching anchor",
         "after anchor",
       ]);
-    });
-  });
-
-  test("chat.history rejects offset and message id together", async () => {
-    await withGatewayChatHarness(async ({ ws, createSessionDir }) => {
-      await prepareMainHistoryHarness({ ws, createSessionDir });
-
-      const history = await historyPage(ws, { offset: 0, messageId: "message-1" });
-
-      expect(history.ok).toBe(false);
-      expect((history.error as { message?: string } | undefined)?.message).toContain(
-        "offset and messageId cannot be used together",
-      );
     });
   });
 
@@ -3469,4 +2880,3 @@ describe("gateway server chat", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

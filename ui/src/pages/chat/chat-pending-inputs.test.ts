@@ -21,6 +21,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -28,11 +29,7 @@ import {
   sessionId,
   sessionKey,
 } from "./chat-pending-inputs.test-support.ts";
-import {
-  applyChatPendingInputs,
-  buildPendingInputItems,
-  getChatPendingInputs,
-} from "./chat-pending-inputs.ts";
+import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -155,18 +152,50 @@ describe("server-owned pending input display", () => {
     expect(rendered).toEqual([[], [input.id], []]);
   });
 
-  it.each([
-    ["without run", "queued", undefined, undefined],
-    [
-      "interrupted",
-      "interrupted",
-      input.runId,
-      "Interrupted before the agent started it. If it does not resume, copy it and send again.",
-    ],
-  ] as const)("describes worker setup custody %s", (_name, state, runId, notice) => {
-    const items = buildPendingInputItems([{ ...input, state, runId }], [], true);
+  it("keeps legacy interrupted custody out of the conversation", () => {
+    expect(buildPendingInputItems([{ ...input, state: "interrupted" }])).toEqual([]);
+    const items = buildPendingInputItems([{ ...input, state: "queued", runId: undefined }], {
+      workerSetupPending: true,
+    });
     expect(items.some((item) => item.kind === "message")).toBe(true);
-    expect(noticeText(items)).toEqual(notice ? [notice] : []);
+    expect(noticeText(items)).toEqual([]);
+  });
+
+  it("shows one recovery notice for input that never reached history", () => {
+    const failed = { ...input, endCause: "failed" as const };
+    const failure = (runId: string) => ({
+      role: "custom",
+      content: "Request failed.",
+      timestamp: 110,
+      openclawRunError: { runId, summary: "Request failed." },
+      __openclaw: { id: `${runId}:failure`, seq: 1, runId },
+    });
+    const options = { pendingInputs: [failed], canResend: true };
+    const items = threadItems({
+      ...options,
+      messages: [failure(input.runId!), failure("another-run")],
+    });
+    expect(items.filter((item) => item.kind === "notice").map((item) => item.text)).toEqual([
+      "This message could not be started. Send it again.",
+      "Request failed.",
+    ]);
+    expect(
+      items.some((item) => item.kind === "notice" && item.retiredPendingInput?.id === input.id),
+    ).toBe(true);
+    const admitted = threadItems({
+      ...options,
+      messages: [
+        userMessage("Committed input", {
+          id: input.id,
+          seq: 1,
+          idempotencyKey: `${input.runId}:user`,
+        }),
+        failure(input.runId!),
+      ],
+    });
+    expect(admitted.filter((item) => item.kind === "notice")).toEqual([
+      expect.objectContaining({ runError: expect.objectContaining({ runId: input.runId }) }),
+    ]);
   });
 
   it("keeps cached local submissions available after pane remount", async () => {
@@ -522,7 +551,7 @@ describe("server-owned pending input display", () => {
     },
   );
 
-  it.each(["send", "agent.run.started", "agent.input.settled"])(
+  it.each(["send", "agent.run.started", "agent.input.steering", "agent.input.settled"])(
     "refreshes accepted inputs on %s while a retained pane is running",
     async (reason) => {
       const host = makeChatPageHost({

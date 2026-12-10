@@ -59,13 +59,15 @@ export function runAgentCoreStream<T>(
 export async function consumeAgentCoreStream(
   stream: ReturnType<StreamFn>,
   runtime?: Pick<AgentCoreRuntimeDeps, "runStream">,
+  /** Called on each streamed event, e.g. to refresh a silence timeout. */
+  onEvent?: () => void,
 ) {
   return await runAgentCoreStream(
     stream,
     async () => {
       const response = await stream;
       for await (const _ of response) {
-        // drain
+        onEvent?.();
       }
       return response.result();
     },

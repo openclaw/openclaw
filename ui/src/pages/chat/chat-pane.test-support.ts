@@ -39,7 +39,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type PaneHeaderWorkspace = ReturnType<typeof createChatPaneRails>["sessionWorkspace"];
@@ -85,7 +85,14 @@ export function mountBoardPanel(
     ...view,
     draw: () => {
       const source = pane.boardPanelSource(pane.resolveBoardView(), layout);
-      setContent(source ? buildChatBoardPanel(source) : null);
+      setContent(
+        source
+          ? buildChatBoardPanel(
+              source,
+              source.board.provider.widgetFrameUrl.bind(source.board.provider),
+            )
+          : null,
+      );
       flush();
     },
   };
@@ -100,24 +107,21 @@ export type TestChatPane = HTMLElement &
       "attach" | "composerDraft" | "composerPersistence" | "createRenderLifecycle"
     >;
     state: ChatPageHost;
+    restorePaneSidebarLayout: (
+      layout: ChatPageHost["sidebarLayout"],
+    ) => ChatPageHost["sidebarLayout"];
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
+    retireHeaderSessionMutations: () => void;
     createSession: () => Promise<boolean>;
-    recoverSession: () => Promise<boolean>;
-    restartRecoveryComposerBanner: ChatPaneRuntime["restartRecoveryComposerBanner"];
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;
-    resolveTaskSuggestion: ChatPaneRuntime["resolveTaskSuggestion"];
-    copyTaskSuggestionPrompt: ChatPaneRuntime["copyTaskSuggestionPrompt"];
     handleDocumentKeydown: (event: KeyboardEvent) => void;
-    handleTaskSuggestionEvent: ChatPaneRuntime["handleTaskSuggestionEvent"];
-    refreshTaskSuggestions: () => Promise<void>;
     refreshSessionPullRequests: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
     sessionPullRequests: ControlUiSessionPullRequest[];
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;
-    suggestionChatProps: ChatPaneRuntime["suggestionChatProps"];
     addCurrentSessionSuggestion: () => Promise<void>;
     resetSessionSuggestions: () => void;
     sessionSuggestionsRefreshPromise: Promise<void> | undefined;
@@ -132,14 +136,15 @@ export type TestChatPane = HTMLElement &
     sendTypingState: (typing: boolean, preview?: string, cursor?: number) => void;
     refreshSessionSuggestions: () => Promise<void>;
     resolveCurrentSessionSuggestion: ChatPaneRuntime["resolveCurrentSessionSuggestion"];
+    sessionSuggestionChatProps: ChatPaneRuntime["sessionSuggestionChatProps"];
     deferSessionHydrationUntilTranscript: ChatPaneRuntime["deferSessionHydrationUntilTranscript"];
     catalogItemMessage: ChatPaneRuntime["catalogItemMessage"];
     handleTranscriptScroll: (event: Event) => void;
     handleTranscriptHistoryIntent: (event: Event) => void;
     historyAutoLoadBlocked: boolean;
-    historyObserverArmed: boolean;
+    historyReaderIntent: boolean;
     transcriptScrollTop: number | null;
-    syncHistoryObserver: () => void;
+    evaluateHistoryEdge: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
@@ -337,6 +342,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
       },
     );
     return this.state;
+  }
+
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
   }
 
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {

@@ -20,7 +20,6 @@ import {
   hasTerminalMainSessionTranscriptNewerThanRegistryAsync,
   resolveSessionLifecycleTimestampsAsync,
 } from "../../config/sessions/lifecycle-read.js";
-import { isRestartRecoveryTombstone } from "../../config/sessions/lifecycle.js";
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import {
   resolveChannelResetConfig,
@@ -28,12 +27,9 @@ import {
   resolveSessionResetType,
   resolveThreadFlag,
 } from "../../config/sessions/reset.js";
-import {
-  commitReplySessionInitialization,
-  loadReplySessionInitializationSnapshot,
-} from "../../config/sessions/session-accessor.js";
+import { commitReplySessionInitialization } from "../../config/sessions/session-accessor.js";
+import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
-import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { selectSessionModelOverride } from "../../config/sessions/session-entry-selection.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
@@ -52,6 +48,7 @@ import {
   forgetActiveSessionForShutdown,
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -81,14 +78,10 @@ import {
 } from "../../sessions/model-overrides.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
-import {
-  classifySessionStateActor,
-  registerMainSessionGroupWatch,
-} from "../../sessions/session-state-events.js";
+import { registerMainSessionGroupWatch } from "../../sessions/session-state-events.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   deliveryContextFromSession,
@@ -129,21 +122,19 @@ import type {
   SessionInitResult,
 } from "./session-init.types.js";
 import {
+  acknowledgeCommittedReplyInitialization,
   assertReplySessionInitializationAllowed,
+  loadReplySessionInitializationForAttempt,
   prepareReplySessionInitialization,
   resolveInitSessionStateAttemptContext,
-  resolveInitializationSessionReader,
   type InitSessionStateParams,
   type InitSessionStateAttemptContext,
 } from "./session-initialization-admission.js";
-import {
-  canReplaceRestartTombstoneFromParent,
-  prepareReplySessionParentFork,
-} from "./session-parent-fork-prepare.js";
+import { prepareReplySessionParentFork } from "./session-parent-fork-prepare.js";
 import {
   clearCommittedSessionResetRuntimeState,
   prepareSessionResetCleanupGuard,
-  stopSessionResetSubagents,
+  stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
 import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
@@ -256,7 +247,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
               assertCurrent: () => params.signal?.throwIfAborted(),
             });
             try {
-              return await stopSessionResetSubagents({
+              return await stopSessionResetWork({
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
@@ -365,13 +356,11 @@ async function initSessionStateAttemptLocked(
   const initializationSnapshot = await measureDiagnosticsTimelineSpan(
     "reply.session.snapshot",
     () =>
-      loadReplySessionInitializationSnapshot(
+      loadReplySessionInitializationForAttempt(
         { ...sessionTarget, relatedSessionKeys },
-        {
-          reader: resolveInitializationSessionReader(params, attemptContext),
-          includeLifecycle: true,
-          assertCurrent: () => params.signal?.throwIfAborted(),
-        },
+        params,
+        attemptContext,
+        mainSessionKey,
       ),
   );
   if (ingressTimingEnabled) {
@@ -390,32 +379,19 @@ async function initSessionStateAttemptLocked(
     inputDeliveryKey: attemptContext.inputDeliveryKey,
   });
   const entry = initializationSnapshot.currentEntry;
-  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
-  const parentForkSourceEntry =
-    parentSessionKey && parentSessionKey !== sessionKey
-      ? initializationSnapshot.readEntry(parentSessionKey)
-      : undefined;
-  const actorType = isSystemEvent
-    ? "system"
-    : classifySessionStateActor({ inputProvenance: ctx.InputProvenance }).actorType;
-  const restartTombstoneReset =
-    resetTriggered &&
-    isRestartRecoveryTombstone(entry) &&
-    entry?.pluginOwnerId === undefined &&
-    actorType === "human";
-  const restartTombstoneParentFork = canReplaceRestartTombstoneFromParent({
-    actorType,
-    entry,
-    hasParentForkSource: Boolean(parentForkSourceEntry?.sessionId),
-    inboundAccessAuthorized: ctx.InboundAccessAuthorized,
-    inboundEventKind: ctx.InboundEventKind,
-    nativeCommandTarget: resolveCommandTurnTargetSessionKey(ctx),
+  // The creation owner installs the admitted isolation requirement only on a
+  // new row. A concurrent existing target keeps its own sandbox contract.
+  const creationSandbox =
+    !entry && params.operatorAuthority?.rolePolicy?.sandboxRequired ? "required" : undefined;
+  admitOperatorSessionTarget(params.operatorAuthority, {
+    agentId,
     sessionKey,
+    entry,
+    sandbox: entry?.sandbox ?? creationSandbox,
+    creationSandbox: ctx.SessionCreation?.sandbox,
   });
-  assertReplySessionInitializationAllowed(sessionKey, entry, {
-    allowRestartTombstoneReplacement: restartTombstoneReset || restartTombstoneParentFork,
-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
-  });
+  const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
+  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
   // lifecycle cleanup so a reset cannot detach the durable harness binding.
   const lockedModelSelection = isModelSelectionLocked(entry);
@@ -498,12 +474,11 @@ async function initSessionStateAttemptLocked(
     (entryFreshness?.fresh ?? false) &&
     isRecoverableTerminalSessionStatus(entry?.status);
   const freshEntry =
-    !restartTombstoneParentFork &&
-    (((lockedModelSelection || isSystemEvent) && canReuseExistingEntry) ||
-      ((((pinExpectedExistingSession || reconnectResumeRequested || softResetAllowed) &&
-        canReuseExistingEntry) ||
-        (entryFreshness?.fresh ?? false)) &&
-        !terminalMainTranscriptNewerThanRegistry));
+    ((lockedModelSelection || isSystemEvent) && canReuseExistingEntry) ||
+    ((((pinExpectedExistingSession || reconnectResumeRequested || softResetAllowed) &&
+      canReuseExistingEntry) ||
+      (entryFreshness?.fresh ?? false)) &&
+      !terminalMainTranscriptNewerThanRegistry);
   const activeReplyOperation = getSessionControllerOperation(
     sessionKey,
     captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
@@ -559,11 +534,8 @@ async function initSessionStateAttemptLocked(
   const abortedLastRun = baseEntry?.abortedLastRun ?? false;
   // Durable resets retain their transcript identity for cursor continuity; ACP
   // resets still rotate the local session id that owns provider conversation state.
-  let sessionId =
-    baseEntry?.sessionId ??
-    (isAcpSessionKey(sessionKey) || restartTombstoneParentFork
-      ? crypto.randomUUID()
-      : (entry?.sessionId ?? crypto.randomUUID()));
+  const retainedTranscript = baseEntry ?? (isAcpSessionKey(sessionKey) ? undefined : entry);
+  let sessionId = retainedTranscript?.sessionId ?? crypto.randomUUID();
   // Explicit and implicit resets preserve user selections; automatic fallback
   // overrides are filtered by resolveResetPreservedSelection.
   const preservedState: Partial<SessionEntry> | undefined = baseEntry
@@ -631,7 +603,7 @@ async function initSessionStateAttemptLocked(
           origin: baseDeliveryOrigin,
         });
   const creationStamp =
-    !entry && ctx.SessionCreation ? buildSessionCreationStamp(ctx.SessionCreation) : undefined;
+    !entry && ctx.SessionCreation ? buildNewSessionCreationFields(ctx.SessionCreation) : undefined;
   const recordedActivity =
     !isNewSession &&
     params.recordedSessionActivity?.sessionId === sessionId &&
@@ -643,7 +615,9 @@ async function initSessionStateAttemptLocked(
     ...baseEntry,
     ...preservedState,
     ...creationStamp,
+    ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
+    previousSessionId: retainedTranscript?.previousSessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0
@@ -655,11 +629,11 @@ async function initSessionStateAttemptLocked(
     sessionStartedAt: isNewSession
       ? now
       : (baseEntry?.sessionStartedAt ?? lifecycleTimestamps.sessionStartedAt),
-    lastInteractionAt: isSystemEvent
-      ? baseEntry?.lastInteractionAt
-      : recordedActivity
-        ? Math.max(baseEntry?.lastInteractionAt ?? 0, recordedActivity.at)
-        : now,
+    // An inbound message is visible chat content; internal turns keep both stored values.
+    ...(!isSystemEvent && {
+      lastInteractionAt: Math.max(baseEntry?.lastInteractionAt ?? 0, recordedActivity?.at ?? now),
+      lastActivityAt: Math.max(baseEntry?.lastActivityAt ?? 0, recordedActivity?.at ?? now),
+    }),
     agentStatus: isSystemEvent ? baseEntry?.agentStatus : undefined,
     pinnedAt: entry?.pinnedAt,
     snoozedUntil: isSystemEvent ? entry?.snoozedUntil : undefined,
@@ -682,9 +656,7 @@ async function initSessionStateAttemptLocked(
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
   }
-  if (!sessionEntry.chatType) {
-    sessionEntry.chatType = "direct";
-  }
+  sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
   // Derived labels initialize titles; channel renames and generated titles own later changes.
   if (threadLabel && !sessionEntry.displayName) {
@@ -799,7 +771,6 @@ async function initSessionStateAttemptLocked(
               ...sessionTarget,
               alreadyForked,
               parentSessionKey,
-              requireParentForkReplacement: restartTombstoneParentFork,
               readEntry,
               sessionEntry: entryToCommit,
               warn: (message) => log.warn(message),
@@ -858,21 +829,15 @@ async function initSessionStateAttemptLocked(
     // The outer retry owns conflicts; never retry while holding the writer lane.
     throw new ReplySessionInitConflictError(sessionKey);
   }
-  if (
-    params.replyOperation?.key === sessionKey &&
-    (entry?.sessionId !== committed.sessionEntry.sessionId ||
-      entry?.lifecycleRevision !== committed.sessionEntry.lifecycleRevision)
-  ) {
-    await acknowledgeReplySessionTransition(params.replyOperation, {
-      previous: entry,
-      current: committed.sessionEntry,
-    });
-  }
+  await acknowledgeCommittedReplyInitialization(
+    params,
+    sessionTarget,
+    { previous: entry, current: committed.sessionEntry },
+    !isSystemEvent && !isInterSession,
+  );
   clearCommittedSessionResetRuntimeState({
+    ...sessionTarget,
     previousSessionEntry,
-    storePath,
-    agentId,
-    sessionKey,
     signal: params.signal,
     onError: (error) =>
       log.warn(`failed to clear reset runtime state for session ${sessionKey}: ${String(error)}`),
@@ -911,6 +876,11 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     sessionStore,
   });
+  // Every reader of this turn uses this one runtime identity: a direct message in the
+  // main session gets its peer-scoped key, so policy and browser tabs do not leak across DMs.
+  const runtimePolicySessionKey =
+    resolveRuntimePolicySessionKey({ agentId, cfg, ctx: sessionCtxForState, sessionKey }) ??
+    sessionKey;
   if (previousSessionEntry?.sessionId) {
     emitSessionAutoResetHook({
       ...sessionTarget,
@@ -931,15 +901,6 @@ async function initSessionStateAttemptLocked(
         });
       },
     });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
-        cfg,
-        ctx: sessionCtxForState,
-        sessionKey,
-      }) ?? sessionKey;
     void runWithGatewayIndependentRootWorkContinuation(async () => {
       await cleanupBrowserSessionsForLifecycleEnd({
         cfg,
@@ -984,7 +945,7 @@ async function initSessionStateAttemptLocked(
     if (sessionId) {
       // Track the new session so the shutdown finalizer fires a typed
       // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
+      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,
@@ -1012,6 +973,7 @@ async function initSessionStateAttemptLocked(
       previousSessionMemory,
       previousSessionResetMessages,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession: isFirstSessionTurn,
       resetTriggered,
@@ -1026,4 +988,3 @@ async function initSessionStateAttemptLocked(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

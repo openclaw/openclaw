@@ -1,5 +1,4 @@
 import { createMemo, lazy } from "solid-js";
-import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ChatDetailSlotProps } from "../chat-pane-embedded-types.ts";
@@ -7,12 +6,18 @@ import { selectedChatSessionRow } from "../chat-state-route.ts";
 import { openSlot } from "../sidebar-layout.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
-import { getSessionWorkspace } from "./chat-session-workspace-state.ts";
 import {
-  openSessionWorkspaceFile,
-  openSessionWorkspaceFileView,
-  revealSessionWorkspaceFile,
-} from "./chat-session-workspace.ts";
+  captureSessionWorkspaceNavigation,
+  clearWorkspaceTimer,
+  getSessionWorkspace,
+  isCurrentSessionWorkspace,
+  loadSessionWorkspace,
+  selectSessionWorkspacePreview,
+  sessionWorkspaceForHost,
+} from "./chat-session-workspace-state.ts";
+import type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
+import { openSessionWorkspaceFile } from "./chat-session-workspace.ts";
+import type { FileReaderView, WorkspaceFileLinkTarget } from "./chat-sidebar-content-types.ts";
 
 // The output formatter belongs to the selected detail, not ordinary chat boot.
 const ChatToolOutput = lazy(() => import("./chat-tool-output-view.tsx"), {
@@ -21,6 +26,57 @@ const ChatToolOutput = lazy(() => import("./chat-tool-output-view.tsx"), {
 const ChatDetailPanel = lazy(() => import("./chat-detail-panel.tsx"), {
   export: "ChatDetailPanel",
 });
+
+/** Deliver a mode only to the exact retained preview settled by this native open. */
+async function openSessionWorkspaceFileView(
+  state: SessionWorkspaceHost,
+  path: string,
+  view: FileReaderView,
+) {
+  const workspace = getSessionWorkspace(state);
+  const client = state.client;
+  const epoch = state.connectionEpoch;
+  const order = (workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1);
+  const preview = await openSessionWorkspaceFile(state, { path });
+  if (
+    !preview ||
+    !state.connected ||
+    state.client !== client ||
+    state.connectionEpoch !== epoch ||
+    !isCurrentSessionWorkspace(state, workspace) ||
+    workspace.navigationOrder !== order ||
+    workspace.activePreviewId !== preview.id ||
+    !workspace.previews.includes(preview) ||
+    preview.content.kind !== "file"
+  ) {
+    return;
+  }
+  const file = preview.content;
+  const navigation = { view: { file, view } };
+  preview.navigation = navigation;
+  preview.navigationOrder = order;
+  file.navigation = navigation;
+  workspace.previews = [...workspace.previews];
+  sessionWorkspaceForHost(state).publish();
+}
+
+function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
+  const workspace = getSessionWorkspace(state);
+  clearWorkspaceTimer(workspace);
+  const normalizedPath = path.replaceAll("\\", "/");
+  const separator = normalizedPath.lastIndexOf("/");
+  workspace.browserPath = separator > 0 ? normalizedPath.slice(0, separator) : "";
+  workspace.browserSearch = "";
+  workspace.filter = "all";
+  workspace.tree!.treeVisible = true;
+  workspace.tree!.searchOpen = false;
+  // Selecting Files must restore the explicit reveal, not the previous catalog filter.
+  workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
+  selectSessionWorkspacePreview(state, null);
+  workspace.activeId = `file:${path}`;
+  loadSessionWorkspace(state, workspace, true);
+  sessionWorkspaceForHost(state).publish();
+}
 
 export function ChatDetailSlot(props: ChatDetailSlotProps) {
   const attachmentRuntime = createMemo(() => ({
@@ -80,8 +136,11 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
       {props.content.kind === "loading" ? (
         <PanelLoadingSkeleton variant="review" label={t("common.loading")} />
       ) : props.content.kind === "unavailable" ? (
-        <div class="callout danger review-unavailable" role="alert">
-          <strong>{t("chat.detailPanel.unavailable")}</strong>
+        <div
+          class={["callout review-unavailable", { danger: !props.content.permission }]}
+          role={props.content.permission ? "status" : "alert"}
+        >
+          {!props.content.permission && <strong>{t("chat.detailPanel.unavailable")}</strong>}
           <span>{props.content.message}</span>
         </div>
       ) : props.content.kind === "tool-output" ? (
@@ -100,6 +159,7 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
           fallback={<PanelLoadingSkeleton variant="review" label={t("common.loading")} />}
         >
           <ChatDetailPanel
+            registerPanelHost={props.registerPanelHost}
             class="chat-sidebar"
             content={content()}
             attachmentChat={props.chat}
@@ -121,7 +181,7 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
             canvasPluginSurfaceUrl={props.host.canvasPluginSurfaceUrl}
             embedSandboxMode={props.host.embedSandboxMode}
             allowExternalEmbedUrls={props.host.allowExternalEmbedUrls}
-            onOpenWorkspaceFile={(target: MarkdownFileLinkTarget) => {
+            onOpenWorkspaceFile={(target: WorkspaceFileLinkTarget) => {
               void openSessionWorkspaceFile(
                 props.host,
                 target,
@@ -134,6 +194,7 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
               }
             }}
             onOpenSessionLink={props.chat.onOpenSessionLink}
+            onBrowseFiles={props.onBrowseFiles}
             onRevealInWorkspace={(path: string) => {
               revealSessionWorkspaceFile(props.host, path);
               props.host.updateSidebarLayout(openSlot(props.host.sidebarLayout, "workspace"));

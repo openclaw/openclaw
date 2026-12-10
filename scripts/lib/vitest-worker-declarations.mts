@@ -2,15 +2,6 @@
 export const nativeSchtasksIntegrationEnabled =
   process.platform === "win32" && process.env.CI_WINDOWS_SCHTASKS_INTEGRATION === "1";
 
-// Package-root modules loaded outside the compiled graph retain their bootstrap dependencies.
-export const vitestWorkerRuntimeAssets = [
-  "cli-invocation.mjs",
-  "cli-parent-lifetime.mjs",
-  "gateway-shutdown-budget.mjs",
-  "node-host-launcher.mjs",
-  "node-runtime-env.mjs",
-];
-
 export const rootRuntimeProcessDeclarationEntries = {
   "extensions/memory-core/manager-cpu-entrypoints":
     "extensions/memory-core/src/memory/manager-cpu-entrypoints.ts",
@@ -32,6 +23,8 @@ export const runtimeProcessDeclarationEntries = {
     "extensions/codex/session-history-worker-entrypoint.ts",
 };
 export const vitestWorkerDeclarationEntries = {
+  "talk/client-voice-session-runtime.test-support":
+    "src/talk/client-voice-session-runtime.test-support.ts",
   "infra/postgres-sync/locks-runtime.test-support":
     "src/infra/postgres-sync/locks-runtime.test-support.ts",
   "worker/native-worker-entrypoints.test-support":
@@ -94,8 +87,6 @@ export const vitestWorkerDeclarationEntries = {
     "src/commands/sessions-cleanup-runtime.test-support.ts",
   "test/scripts/tooling-probe-runtime.test-support":
     "test/scripts/tooling-probe-runtime.test-support.mts",
-  "test/scripts/tooling-native-runtime.test-support":
-    "test/scripts/tooling-native-runtime.test-support.ts",
   "infra/native-process-runtime.test-support": "src/infra/native-process-runtime.test-support.ts",
   "infra/storage-process-runtime.test-support": "src/infra/storage-process-runtime.test-support.ts",
   "infra/worker-task-pool-runtime.test-support":
@@ -194,6 +185,8 @@ export const vitestWorkerDeclarationEntries = {
     "src/gateway/session-title-retention.test-support.ts",
   "gateway/dashboard-session-title-runtime.test-support":
     "src/gateway/dashboard-session-title-runtime.test-support.ts",
+  "system-agent/setup-inference-detect-entrypoint.test-support":
+    "src/system-agent/setup-inference-detect-entrypoint.test-support.ts",
   "node-host/config-runtime.test-support": "src/node-host/config-runtime.test-support.ts",
   "worker/worker-runtime-background-exec-entrypoints.test-support":
     "src/worker/worker-runtime-background-exec-entrypoints.test-support.ts",

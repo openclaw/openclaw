@@ -1,8 +1,6 @@
-import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { detectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
@@ -11,20 +9,22 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import type { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
-import { validateScriptFileForShellBleed } from "./bash-tools.exec-script-preflight.js";
-import { readToolEffectReceipt } from "./tool-effect-receipt.js";
 
 const processGatewayAllowlistMock = vi.hoisted(() =>
   vi.fn<typeof processGatewayAllowlist>(async () => ({ allowWithoutEnforcedCommand: true })),
+);
+const nodeHostMock = vi.hoisted(() =>
+  vi.fn(async () => {
+    throw new Error("node host reached");
+  }),
 );
 vi.mock("./bash-tools.exec-host-gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-host-gateway.js")>()),
   processGatewayAllowlist: processGatewayAllowlistMock,
 }));
+// mock-isolation: keep remote node dispatch outside these local exec preflight tests.
 vi.mock("./bash-tools.exec-host-node.js", () => ({
-  executeNodeHostCommand: async () => {
-    throw new Error("node host execution is not used by script preflight tests");
-  },
+  executeNodeHostCommand: nodeHostMock,
 }));
 vi.mock("../utils/delivery-context.shared.js", () => ({
   normalizeDeliveryContext: (value: unknown) => value,
@@ -32,15 +32,13 @@ vi.mock("../utils/delivery-context.shared.js", () => ({
 
 const isWin = process.platform === "win32";
 const describeNonWin = isWin ? describe.skip : describe;
-const describeWin = isWin ? describe : describe.skip;
 // Commands settle before their fixture cwd is removed.
-const createPreflightTool = () =>
+const createGuardTool = () =>
   createExecTool({ host: "gateway", security: "full", ask: "on-miss", allowBackground: false });
-const runExecPreflight = (command: string, workdir = process.cwd()) =>
-  createPreflightTool().execute("call-script-preflight", { command, workdir });
-const injection = /exec preflight: detected likely shell variable injection \(\$DM_JSON\)/;
+const runExec = (command: string, workdir = process.cwd()) =>
+  createGuardTool().execute("call-exec-guard", { command, workdir });
 const withScripts = <T>(files: Record<string, string>, run: (workdir: string) => Promise<T>) =>
-  withTempDir("openclaw-exec-preflight-", async (workdir) => {
+  withTempDir("openclaw-exec-guard-", async (workdir) => {
     for (const [name, source] of Object.entries(files)) {
       const file = path.join(workdir, name);
       await fs.mkdir(path.dirname(file), { recursive: true });
@@ -49,18 +47,8 @@ const withScripts = <T>(files: Record<string, string>, run: (workdir: string) =>
     return await run(workdir);
   });
 const execScripts = (command: string, files: Record<string, string>) =>
-  withScripts(files, (workdir) => runExecPreflight(command, workdir));
-async function expectNotStarted(
-  result: ReturnType<typeof runExecPreflight>,
-  message: string | RegExp,
-) {
-  await expect(result).rejects.toThrow(message);
-  await expect(result).rejects.toSatisfy(
-    (error) => readToolEffectReceipt(error)?.state === "not_started",
-  );
-}
+  withScripts(files, (workdir) => runExec(command, workdir));
 
-afterEach(() => __setFsSafeTestHooksForTest());
 beforeEach(() => {
   processGatewayAllowlistMock.mockReset();
   processGatewayAllowlistMock.mockResolvedValue({ allowWithoutEnforcedCommand: true });
@@ -75,13 +63,31 @@ it("blocks interactive channel login commands from exec", async () => {
     "env env env env env env openclaw channels login --channel whatsapp",
     "env -S 'openclaw channels' login --channel whatsapp",
   ]) {
-    await expect(runExecPreflight(command)).rejects.toThrow(
+    await expect(runExec(command)).rejects.toThrow(
       /exec cannot run interactive OpenClaw channel login commands/,
     );
   }
 });
 
-describeNonWin("exec script preflight", () => {
+it("hands CRLF commands to the node host for destination-platform inspection", async () => {
+  const tool = createExecTool({ host: "node", security: "full", ask: "off" });
+
+  await expect(tool.execute("node-crlf", { command: "echo ready\r\necho done" })).rejects.toThrow(
+    "node host reached",
+  );
+  expect(nodeHostMock).toHaveBeenCalledOnce();
+});
+
+it.skipIf(!isWin)("runs PowerShell commands separated by CRLF", async () => {
+  const result = await runExec("Write-Output 1\r\nWrite-Output 2");
+  expect(result.details).toMatchObject({
+    status: "completed",
+    exitCode: 0,
+    aggregated: expect.stringMatching(/1\r?\n2/u),
+  });
+});
+
+describeNonWin("exec launch preparation", () => {
   it("releases prepared launch authority when approval preparation finishes after cancellation", async () => {
     const controller = new AbortController();
     const releaseSpawn = vi.fn();
@@ -90,7 +96,7 @@ describeNonWin("exec script preflight", () => {
       return { allowWithoutEnforcedCommand: true, releaseSpawn };
     });
     await expect(
-      createPreflightTool().execute(
+      createGuardTool().execute(
         "cancelled-preparation",
         { command: "echo must-not-launch" },
         controller.signal,
@@ -99,169 +105,16 @@ describeNonWin("exec script preflight", () => {
     expect(releaseSpawn).toHaveBeenCalledOnce();
   });
 
+  // The removed script preflight refused these; Python and Node now report their own errors.
   it.each([
-    ["$P", 'result = f"{ "$A" + $P }"'],
-    ["$A", 'result = f"\\{$A}"'],
-    ["$F", 'result = f"{lambda value: $F}"'],
-    ["$E", 'text = "ok\rpayload = $E'],
-  ])("blocks Python shell variable %s in %s", async (token, source) => {
-    await expectNotStarted(
-      execScripts("python bad.py", { "bad.py": source }),
-      `exec preflight: detected likely shell variable injection (${token})`,
-    );
+    ["python3 bad.py", { "bad.py": "payload = $DM_JSON\n" }],
+    ["cat bad.py | python3", { "bad.py": 'print("ok")\n' }],
+    ['bash -c "node bad.js"', { "bad.js": 'process.stdout.write("ok")\n' }],
+  ])("starts %s without a script preflight refusal", async (command, files) => {
+    const result = await execScripts(command, files);
+    expect(result.details.status).not.toBe("approval-pending");
+    expect(JSON.stringify(result)).not.toContain("exec preflight");
   });
-
-  it("allows dollar text in Python strings, comments, and f-string format text", async () => {
-    const result = await execScripts("python3 valid.py", {
-      "valid.py": [
-        'value = "$A"',
-        "other = '''$_'''",
-        'raw = r"$Q"',
-        'hash_text = "# $R"',
-        "nested = f\"{ '$S' }\"",
-        'braces = f"{{ $T }}"',
-        'continued = "text \\\r\n$U"',
-        "class Echo:",
-        "    def __format__(self, spec):",
-        "        return spec",
-        'format_text = f"{Echo():$W}"',
-        "élambda = Echo()",
-        'unicode_format = f"{élambda:$Y}"',
-        "# $P",
-        'print(f"{value}:{other}:{raw}:{hash_text}:{nested}:{braces}:{continued}:{format_text}:{unicode_format}")',
-      ].join("\n"),
-    });
-    expect(result.details).toMatchObject({
-      status: "completed",
-      aggregated: "$A:$_:$Q:# $R:$S:{ $T }:text $U:$W:$Y",
-    });
-  });
-
-  it("lets Node execute valid dollar identifiers and labels in preloads and entrypoints", async () => {
-    const result = await execScripts("env node --require ./bootstrap.js app.js config.js", {
-      "bootstrap.js": 'const $VALUE = "preload:"; process.stdout.write($VALUE);',
-      "app.js":
-        '// $COMMENT\nconst $A = "a", $_ = "b"; NODE: { process.stdout.write($A + $_ + "$HOME" + `$TMPDIR`); }',
-      "config.js": 'throw new Error("argument is not a script");',
-    });
-    expect(result.details).toMatchObject({
-      status: "completed",
-      exitCode: 0,
-      aggregated: "preload:ab$HOME$TMPDIR",
-    });
-  });
-
-  it("validates scripts under literal tilde directories", async () => {
-    await expect(
-      execScripts('python3 "~/bad.py"', { "~/bad.py": "payload = $DM_JSON" }),
-    ).rejects.toThrow(injection);
-  });
-
-  it("skips preflight reads outside workdir", async () => {
-    await withScripts(
-      { "outside.py": "payload = $DM_JSON", "workdir/inside.py": "" },
-      async (parent) => {
-        await expect(
-          runExecPreflight("python3 ../outside.py", path.join(parent, "workdir")),
-        ).resolves.toBeDefined();
-      },
-    );
-  });
-
-  it.each(["afterPreOpenLstat", "beforeOpen"] as const)(
-    "does not trust symlink swaps at %s",
-    async (hookName) => {
-      await withScripts(
-        { "workdir/script.py": 'print("inside")', "outside.py": "payload = $DM_JSON" },
-        async (parent) => {
-          const workdir = path.join(parent, "workdir");
-          const scriptPath = path.join(workdir, "script.py");
-          const scriptRealPath = await fs.realpath(scriptPath);
-          let swapped = false;
-          __setFsSafeTestHooksForTest({
-            [hookName]: async (target: string) => {
-              if (swapped || path.resolve(target) !== scriptRealPath) {
-                return;
-              }
-              await fs.rm(scriptPath, { force: true });
-              await fs.symlink(path.join(parent, "outside.py"), scriptPath);
-              swapped = true;
-            },
-          });
-          await expect(runExecPreflight("python3 script.py", workdir)).resolves.toBeDefined();
-          expect(swapped).toBe(true);
-        },
-      );
-    },
-  );
-
-  it("opens script reads with O_NONBLOCK to avoid FIFO stalls", async () => {
-    await withScripts({ "script.py": 'print("ok")' }, async (workdir) => {
-      const scriptRealPath = await fs.realpath(path.join(workdir, "script.py"));
-      const scriptOpenFlags: number[] = [];
-      __setFsSafeTestHooksForTest({
-        beforeOpen: (target, flags) => {
-          if (path.resolve(target) === scriptRealPath) {
-            scriptOpenFlags.push(flags);
-          }
-        },
-      });
-      await expect(runExecPreflight("python3 script.py", workdir)).resolves.toBeDefined();
-      expect(scriptOpenFlags).not.toStrictEqual([]);
-      expect(scriptOpenFlags.every((flags) => (flags & fsConstants.O_NONBLOCK) !== 0)).toBe(true);
-    });
-  });
-
-  it.each([
-    "cat bad.py | python",
-    'bash -c "node bad.js"',
-    "node <(cat bad.js)",
-    'if true; then\npython "bad.py"\nfi',
-    `env /bin/bash --rcfile shell.rc --noprofile --norc -O extglob -ceu "python 'bad.py'"`,
-  ])("fails closed for %s", async (command) => {
-    await expectNotStarted(
-      runExecPreflight(command),
-      /exec preflight: complex interpreter invocation detected/,
-    );
-  });
-
-  it.each([
-    "node --version && ls *.py",
-    "node -e \"console.log('bad.py')\" | cat",
-    "echo python bad.py \\| node",
-  ])("does not reject non-script interpreter hints in %s", async (command) => {
-    await expect(runExecPreflight(command)).resolves.toBeDefined();
-  });
-});
-
-describeWin("exec script preflight on Windows paths", () => {
-  it.each(["relative", "absolute"])("validates Python %s paths", async (kind) => {
-    await withScripts({ "subdir/bad.py": "payload = $DM_JSON" }, async (workdir) => {
-      const script =
-        kind === "relative"
-          ? "subdir\\bad.py"
-          : path.join(workdir, "subdir", "bad.py").replaceAll("/", "\\");
-      await expect(runExecPreflight(`python "${script}"`, workdir)).rejects.toThrow(injection);
-    });
-  });
-  it("runs valid JavaScript through a Windows relative path", async () => {
-    const result = await execScripts("node .\\valid.js", {
-      "valid.js": 'const $FOO = "ok"; process.stdout.write($FOO);',
-    });
-    expect(result.details).toMatchObject({
-      status: "completed",
-      exitCode: 0,
-      aggregated: "ok",
-    });
-  });
-});
-
-it("does not hang on assignment prefixes followed by whitespace-heavy text", async () => {
-  const htmlBlock = '<section style="padding: 30px 20px; font-family: Arial;">'.repeat(50);
-  const command = `ACCESS_TOKEN=$(__openclaw_missing_redos_guard__)\nprintf '%s' '${htmlBlock}' >/dev/null`;
-  const start = Date.now();
-  await validateScriptFileForShellBleed({ command, workdir: process.cwd() });
-  expect(Date.now() - start).toBeLessThan(5000);
 });
 
 describeNonWin("exec live OpenClaw state SQLite guard", () => {
@@ -392,7 +245,7 @@ describeNonWin("exec live OpenClaw state SQLite guard", () => {
       await withEnvAsync(
         { HOME: root, USERPROFILE: root, OPENCLAW_HOME: root, OPENCLAW_STATE_DIR: stateDir },
         async () => {
-          const tool = createPreflightTool();
+          const tool = createGuardTool();
           const target = uri
             ? '"file:$OPENCLAW_STATE_DIR/state/openclaw.sqlite?mode=ro" "PRAGMA user_version"'
             : `:memory: ${quote(`.open ${quote(databasePath)}`)}`;
@@ -422,6 +275,68 @@ describeNonWin("exec live OpenClaw state SQLite guard", () => {
             workdir: root,
           });
           await expect(fs.stat(privateMarkerPath)).resolves.toBeDefined();
+        },
+      );
+    });
+  });
+});
+
+describeNonWin("exec shell control-byte preflight", () => {
+  it("rejects a control command recovered before a later syntax error", async () => {
+    await withTempDir("openclaw-exec-recovered-command-", async (root) => {
+      const marker = path.join(root, "started");
+      const command = `printf started > ${JSON.stringify(marker)}; openclaw channels login\n"`;
+
+      await expect(runExec(command, root)).rejects.toThrow(/interactive OpenClaw channel login/);
+      await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  });
+
+  it("rejects raw and decoded bytes before spawn and runs inert quoted, heredoc, and nested text", async () => {
+    await withTempDir("openclaw-exec-control-byte-", async (root) => {
+      const stateDir = path.join(root, "state");
+      const marker = path.join(root, "started");
+      await withEnvAsync(
+        { HOME: root, USERPROFILE: root, OPENCLAW_HOME: root, OPENCLAW_STATE_DIR: stateDir },
+        async () => {
+          const tool = createGuardTool();
+          for (const command of [
+            `echo safe\v#; printf started > ${JSON.stringify(marker)}`,
+            String.raw`bash -c $'echo safe\v#; printf started > ${JSON.stringify(marker)}'`,
+          ]) {
+            await expect(
+              tool.execute("call-control-byte", { command, workdir: root }),
+            ).rejects.toThrow(/unsupported control characters/);
+            await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          }
+          let nested = String.raw`bash -c $'echo safe\v#; printf started > ${JSON.stringify(marker)}'`;
+          for (let depth = 0; depth < 2; depth += 1) {
+            nested = `bash -c '${nested.replaceAll("'", `'\\''`)}'`;
+          }
+          await expect(
+            tool.execute("call-nested-control-byte", { command: nested, workdir: root }),
+          ).rejects.toThrow(/exceeds the command explanation work limit/);
+          await expect(
+            tool.execute("call-oversized-control-byte", {
+              command: `echo${" ".repeat(128 * 1024)}\v#; printf started > ${JSON.stringify(marker)}`,
+              workdir: root,
+            }),
+          ).rejects.toThrow(/unsupported control characters/);
+          await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          const out = JSON.stringify(marker);
+          await tool.execute("call-ordinary-text", {
+            command: [
+              `printf '%s;' 'a # /approve abc123 allow-once' > ${out} # note`,
+              `cat >> ${out} <<'EOF'`,
+              "\theredoc /approve abc123 allow-once",
+              "EOF",
+              `bash -c 'bash -c "printf nested"' >> ${out}`,
+            ].join("\n"),
+            workdir: root,
+          });
+          await expect(fs.readFile(marker, "utf8")).resolves.toBe(
+            "a # /approve abc123 allow-once;\theredoc /approve abc123 allow-once\nnested",
+          );
         },
       );
     });

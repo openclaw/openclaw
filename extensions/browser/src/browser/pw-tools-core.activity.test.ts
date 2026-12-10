@@ -7,9 +7,10 @@ harness.installPwToolsCoreTestHooks();
 const {
   getConsoleMessagesViaPlaywright: readConsole,
   getNetworkRequestsViaPlaywright: readRequests,
+  getPageErrorsViaPlaywright: readErrors,
   getPageTextViaPlaywright: readText,
 } = await import("./pw-tools-core.activity.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 function installTextPage(
@@ -55,23 +56,42 @@ it.each(["cancel", "timeout"])("settles a stalled selector probe on %s", async (
   expect(innerText).not.toHaveBeenCalled();
 });
 
-it.each([".excerpt", undefined])("extracts the first matching element (%s)", async (selector) => {
-  installTextPage(
-    selector ? { ".excerpt": "Selected", article: "Article", body: "Body" } : { body: "Body" },
-  );
-  expect(await readText({ ...target, selector })).toEqual({
-    text: selector ? "Selected" : "Body",
-    truncated: false,
-  });
+it.each([
+  [".excerpt", undefined, "Selected", false],
+  [undefined, 2, "Bo", true],
+  [undefined, 3, "A😀", true],
+  ["article", 2, "A", true],
+  ["article", 3, "A😀", true],
+  ["article", 4, "A😀B", false],
+  ["main", DEFAULT_AI_SNAPSHOT_MAX_CHARS * 2, "x".repeat(DEFAULT_AI_SNAPSHOT_MAX_CHARS), true],
+] as const)("extracts bounded text from %s (%s)", async (selector, maxChars, text, truncated) => {
+  const contents = {
+    ".excerpt": "Selected",
+    article: "A😀B",
+    main: "x".repeat(DEFAULT_AI_SNAPSHOT_MAX_CHARS + 1),
+  };
+  installTextPage(selector || maxChars === 3 ? contents : { body: "Body" });
+  expect(await readText({ ...target, selector, maxChars })).toEqual({ text, truncated });
 });
 
-it("caps article text at the hard limit", async () => {
-  const text = "x".repeat(DEFAULT_AI_SNAPSHOT_MAX_CHARS + 1);
-  installTextPage({ article: text, main: "Main", body: "Body" });
-  expect(await readText({ ...target, maxChars: DEFAULT_AI_SNAPSHOT_MAX_CHARS * 2 })).toEqual({
-    text: text.slice(0, DEFAULT_AI_SNAPSHOT_MAX_CHARS),
-    truncated: true,
+it("rejects text the locator read from a document that replaced the page", async () => {
+  const mainFrame = {};
+  const listeners: Array<(frame: object) => void> = [];
+  harness.setPwToolsCoreCurrentPage({
+    mainFrame: () => mainFrame,
+    on: (_event: string, listener: (frame: object) => void) => listeners.push(listener),
+    locator: () => ({
+      first: () => ({
+        innerText: async () => {
+          for (const listener of listeners) {
+            listener(mainFrame);
+          }
+          return "Next page";
+        },
+      }),
+    }),
   });
+  await expect(readText({ ...target, selector: "#total" })).rejects.toThrow(/Frame changed/);
 });
 
 it("filters by URL or resource type and clears the full network buffer", async () => {
@@ -81,22 +101,65 @@ it("filters by URL or resource type and clears the full network buffer", async (
   const requests = [byUrl, byType, { id: "3", url: "https://x/logo", resourceType: "image" }];
   const state = {
     ...session.ensurePageState(),
-    requests: new Map(requests.map((request) => [request.id, request])),
-    requestIds: new WeakMap(),
+    readNetworkRequests: vi.fn(() =>
+      requests.map((request) => Object.assign({}, request, { observationSource: ["about:blank"] })),
+    ),
   };
   session.ensurePageState.mockReturnValueOnce(state);
   expect(await readRequests({ ...target, filter: "fetch", clear: true })).toEqual({
     requests: [byUrl, byType],
   });
-  expect(state.requests).toEqual(new Map());
+  expect(state.readNetworkRequests).toHaveBeenCalledWith(true);
 });
 
 it("treats warn as warning priority", async () => {
   harness.setPwToolsCoreCurrentPage({});
   session.ensurePageState.mockReturnValueOnce({
     ...session.ensurePageState(),
-    console: ["error", "warning", "info"].map((type) => ({ type, text: type, timestamp: "1" })),
+    console: ["error", "warning", "info"].map((type) => ({
+      type,
+      text: type,
+      timestamp: "1",
+      observationSource: ["about:blank"],
+    })),
   });
   const messages = await readConsole({ ...target, level: "warn" });
   expect(messages.map((message) => message.type)).toEqual(["error", "warning"]);
+});
+
+it("admits retained activity by its source and strips internal provenance", async () => {
+  harness.setPwToolsCoreCurrentPage({});
+  const allowed = { observationSource: ["https://93.184.215.14"] };
+  const denied = { observationSource: ["http://127.0.0.1:8080"] };
+  const state = {
+    ...session.ensurePageState(),
+    console: [
+      { type: "log", text: "allowed", timestamp: "1", ...allowed },
+      { type: "log", text: "denied", timestamp: "2", ...denied },
+      { type: "log", text: "unknown", timestamp: "3" },
+    ],
+    errors: [
+      { message: "allowed error", timestamp: "1", ...allowed },
+      { message: "denied error", timestamp: "2", ...denied },
+    ],
+    readNetworkRequests: () => [
+      { id: "1", url: "http://127.0.0.1/allowed-page-fetch", ...allowed },
+      { id: "2", url: "https://93.184.215.14/denied-page-fetch", ...denied },
+    ],
+  };
+  session.ensurePageState.mockReturnValue(state);
+  expect(await readConsole(target)).toEqual([{ type: "log", text: "allowed", timestamp: "1" }]);
+  expect(await readErrors({ ...target, clear: true })).toEqual({
+    errors: [{ message: "allowed error", timestamp: "1" }],
+  });
+  expect(state.errors).toEqual([]);
+  expect(await readRequests(target)).toEqual({
+    requests: [{ id: "1", url: "http://127.0.0.1/allowed-page-fetch" }],
+  });
+  expect(
+    await readConsole({ ...target, ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } }),
+  ).toEqual([
+    { type: "log", text: "allowed", timestamp: "1" },
+    { type: "log", text: "denied", timestamp: "2" },
+  ]);
 });

@@ -1,13 +1,15 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import "./chat-attribution.css";
 import { pathForRoute } from "../../../app-route-paths.ts";
-import { registerSessionTitleTarget } from "../../../components/session-title-target-registration.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
 
 registerChatMessageMetadataEnglish();
@@ -15,8 +17,9 @@ registerChatMessageMetadataEnglish();
 export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   mainKey?: string;
   basePath?: string;
-  linkSource?: boolean;
   updateCount?: number;
+  sourceOnly?: boolean;
+  displayFacts?: ChatDisplayFacts;
 };
 
 type ForwardedGroup = Pick<MessageGroup, "senderSession"> & Partial<Pick<MessageGroup, "messages">>;
@@ -37,8 +40,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     Boolean(opts.agentId) &&
     sourceParsed.agentId !== opts.agentId;
   // Only agent-prefixed keys are navigable; legacy keys stay plain text.
-  const linkableSourceKey =
-    opts.linkSource !== false && sourceParsed ? sourceSessionKey : undefined;
+  const linkableSourceKey = sourceParsed ? sourceSessionKey : undefined;
   const sourceAgentDisplayName = sourceParsed
     ? opts.agents?.find((agent) => agent.id === sourceParsed.agentId)?.identity?.name?.trim() ||
       sourceParsed.agentId
@@ -65,69 +67,13 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceIsMainSession,
     sourceLabel,
     sourceAgentPrefix,
+    display: sourceLabel
+      ? undefined
+      : opts.displayFacts?.forRow(persistedMessageEntryId(group.messages?.[0]?.message)),
   };
 }
 
 type ForwardedSource = ReturnType<typeof forwardedSource>;
-
-function sessionTitleRefs() {
-  let target: HTMLElement;
-  let label: HTMLSpanElement;
-  onSettled(() =>
-    target.hasAttribute("data-session-key") ? registerSessionTitleTarget(target, label) : undefined,
-  );
-  return {
-    target: (element: HTMLElement) => {
-      target = element;
-    },
-    label: (element: HTMLSpanElement) => {
-      label = element;
-    },
-  };
-}
-
-function ForwardedSessionLink(props: { source: ForwardedSource; label: string }) {
-  const refs = sessionTitleRefs();
-  return (
-    <a
-      ref={refs.target}
-      class={[
-        "markdown-session-link",
-        {
-          "markdown-session-link--titled": Boolean(props.source.sourceLabel),
-          "markdown-session-link--agent": Boolean(
-            props.source.sourceIsOtherAgent && props.source.sourceIsMainSession,
-          ),
-        },
-      ]}
-      role="link"
-      tabindex="0"
-      data-session-key={props.source.linkableSourceKey}
-    >
-      <span ref={refs.label} class="session-label" textContent={props.label} />
-    </a>
-  );
-}
-
-function ForwardedSourceLabel(props: { source: ForwardedSource; label: string }) {
-  const refs = sessionTitleRefs();
-  return (
-    <span
-      ref={refs.target}
-      data-session-title-only={
-        props.source.sourceParsed && !props.source.cronJobId ? "" : undefined
-      }
-      data-session-key={
-        props.source.sourceParsed && !props.source.cronJobId
-          ? props.source.sourceSessionKey
-          : undefined
-      }
-      class={{ "markdown-session-link--titled": Boolean(props.source.sourceLabel) }}
-    >
-      <span ref={refs.label} class="session-label" textContent={props.label} />
-    </span>
-  );
-}
 
 function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
   // The titler owns later label/href writes. Equal initial labels must not erase them.
@@ -139,7 +85,15 @@ function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
       when={props.source.cronJobId && props.source.cronRunSessionId}
       fallback={
         <Show when={props.source.linkableSourceKey} keyed>
-          {(_sessionKey) => <ForwardedSessionLink source={props.source} label={initialLabel()} />}
+          {(_sessionKey) => (
+            <SessionLink
+              sessionKey={props.source.linkableSourceKey}
+              label={initialLabel()}
+              titled={Boolean(props.source.sourceLabel)}
+              agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
+              display={props.source.display}
+            />
+          )}
         </Show>
       }
     >
@@ -168,7 +122,9 @@ export function ForwardedAttribution(props: {
     () => source().sourceLabel ?? source().sourceSessionKey ?? "",
   );
   const avatarAgentId = () =>
-    source().sourceIsOtherAgent && props.options.updateCount === undefined
+    source().sourceIsOtherAgent &&
+    !props.options.sourceOnly &&
+    props.options.updateCount === undefined
       ? source().sourceParsed?.agentId
       : undefined;
   const hasAvatar = () => {
@@ -221,14 +177,9 @@ export function ForwardedAttribution(props: {
             {(_sessionKey) => (
               <>
                 <span>{from()}</span>{" "}
-                <Show when={source().sourceAgentPrefix}>
-                  {(prefix) => (
-                    <>
-                      <span>{prefix()} ·</span>{" "}
-                    </>
-                  )}
-                </Show>
-                <ForwardedSourceLabel source={source()} label={initialPlainLabel()} />
+                <span class={{ "markdown-session-link--titled": Boolean(source().sourceLabel) }}>
+                  <span class="session-label" textContent={initialPlainLabel()} />
+                </span>
               </>
             )}
           </Show>

@@ -37,6 +37,7 @@ import {
   resolveDiscordAccountAllowFrom,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
+import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js";
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
@@ -80,7 +81,11 @@ import { normalizeExplicitDiscordSessionKey } from "./session-key-normalization.
 import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
-import { parseDiscordTarget } from "./target-parsing.js";
+import {
+  normalizeDiscordSnowflake,
+  parseDiscordTarget,
+  resolveDiscordDirectTarget,
+} from "./target-parsing.js";
 import { discordConversationBindings } from "./thread-bindings-channel.js";
 
 const DISCORD_ACCOUNT_STARTUP_STAGGER_MS = 10_000;
@@ -111,24 +116,25 @@ async function sendDiscordHeartbeatTyping(params: {
   signal?: AbortSignal;
   assertPlatformSendAuthorized?: () => void;
 }) {
-  const resolvedTo = resolveDiscordAttachedOutboundTarget(params);
-  const target = parseDiscordTarget(resolvedTo, { defaultKind: "channel" });
-  if (!target || target.kind !== "channel") {
-    return;
-  }
-  const { sendTypingDiscord } = await loadDiscordSendModule();
+  const { resolveDiscordTargetChannelId, sendTypingDiscord } = await loadDiscordSendModule();
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertPlatformSendAuthorized?.();
   };
+  const opts = {
+    cfg: params.cfg,
+    accountId: params.accountId ?? undefined,
+    signal: params.signal,
+  };
   assertCurrent();
-  await withDiscordRequestAuthority(assertCurrent, () =>
-    sendTypingDiscord(target.id, {
-      cfg: params.cfg,
-      accountId: params.accountId ?? undefined,
-      signal: params.signal,
-    }),
-  );
+  await withDiscordRequestAuthority(assertCurrent, async () => {
+    // DM sessions target `user:<id>`; typing goes to the DM channel, as for every DM send.
+    const { channelId } = await resolveDiscordTargetChannelId(
+      resolveDiscordAttachedOutboundTarget(params),
+      opts,
+    );
+    await sendTypingDiscord(channelId, opts);
+  });
 }
 
 const resolveDiscordAllowlistGroupOverrides = createNestedAllowlistOverrideResolver({
@@ -153,6 +159,10 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
   createChatChannelPlugin<ResolvedDiscordAccount, DiscordProbe, unknown, 2>({
     base: {
       ...discordPluginBase,
+      identityLink: {
+        prepare: async (cfg, accountId) =>
+          (await import("./identity-link.js")).discordIdentityLink.prepare(cfg, accountId),
+      },
       allowlist: {
         ...buildLegacyDmAccountAllowlistAdapter({
           channelId: "discord",
@@ -188,6 +198,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         targetPrefixes: ["discord"],
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
+        resolveDirectTarget: resolveDiscordDirectTarget,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),
@@ -625,6 +636,10 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     security: discordSecurityAdapter,
     threading: {
       matchesToolContextTarget: matchesDiscordToolContextTarget,
+      resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,
+      isThreadAddressedByTarget: ({ to, threadId }) =>
+        /^\d+$/.test(String(threadId)) &&
+        to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
       // A Discord thread is addressed by its own channel id, so only a send to
       // that thread's channel carries the current thread. Parent and sibling
       // channels stay unthreaded; this never redirects a send into the thread.
@@ -655,9 +670,40 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             : currentMessagingTarget,
           currentChatType,
           currentMessagingTarget,
-          currentMessageId: context.CurrentMessageId,
+          currentMessageId: normalizeDiscordSnowflake(context.CurrentMessageId ?? "") ?? undefined,
           hasRepliedRef,
         };
+      },
+      resolveReplyTransport: ({
+        accountId,
+        currentMessageId,
+        replyToId,
+        replyToIsExplicit,
+        sessionKey,
+        threadId,
+        to,
+      }) => {
+        if (
+          replyToIsExplicit &&
+          replyToId &&
+          replyToId !== currentMessageId &&
+          normalizeDiscordSnowflake(replyToId)
+        ) {
+          return null;
+        }
+        if (threadId == null && currentMessageId && sessionKey && to?.startsWith("channel:")) {
+          const adopted = resolveDiscordAdoptedReplyThread({
+            accountId: accountId ?? DEFAULT_ACCOUNT_ID,
+            sessionKey,
+            sourceChannelId: to.slice("channel:".length),
+            sourceMessageId: currentMessageId,
+          });
+          if (adopted) {
+            return { threadId: adopted, replyToId: null };
+          }
+        }
+        // Session-event UUIDs are not valid Discord reply references.
+        return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
       },
     },
     outbound: {

@@ -105,6 +105,29 @@ export function handleMarkdownCodeBlockClick(event: Event): void {
   );
 }
 
+export function revealMarkdownCodeBlockMatches(viewports: ReadonlySet<Element | null>): void {
+  for (const viewport of viewports) {
+    if (!viewport) {
+      continue;
+    }
+    const wrapper = viewport.closest<HTMLElement>(".code-block-wrapper--json");
+    if (wrapper) {
+      const raw = viewport.classList.contains("code-block-viewport");
+      const otherView = raw ? viewport.previousElementSibling : viewport.nextElementSibling;
+      if (wrapper.classList.contains("is-json-raw") !== raw && !viewports.has(otherView)) {
+        setMarkdownJsonMode(wrapper, raw);
+      }
+    }
+    const expand = viewport.nextElementSibling;
+    if (
+      expand instanceof HTMLElement &&
+      expand.matches(".code-block-expand[aria-expanded='false']")
+    ) {
+      expand.click();
+    }
+  }
+}
+
 function handleCodeBlockDisclosure(target: Element): void {
   const wrapper = target.closest<HTMLElement>(".code-block-wrapper");
   if (!wrapper) {
@@ -129,11 +152,7 @@ function handleCodeBlockDisclosure(target: Element): void {
   }
   const jsonMode = target.closest<HTMLButtonElement>(".code-block-json-mode");
   if (jsonMode) {
-    wrapper.classList.toggle("is-json-raw", jsonMode.dataset.jsonMode === "raw");
-    for (const button of wrapper.querySelectorAll(".code-block-json-mode")) {
-      button.setAttribute("aria-pressed", String(button === jsonMode));
-    }
-    updateCodeBlockWidthOverflow(wrapper);
+    setMarkdownJsonMode(wrapper, jsonMode.dataset.jsonMode === "raw");
   }
   const wrapButton = target.closest<HTMLButtonElement>(".code-block-wrap");
   if (!wrapButton) {
@@ -147,15 +166,39 @@ function handleCodeBlockDisclosure(target: Element): void {
   updateCodeBlockWidthOverflow(wrapper);
 }
 
-export function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
+function setMarkdownJsonMode(wrapper: HTMLElement, raw: boolean): void {
+  wrapper.classList.toggle("is-json-raw", raw);
+  for (const button of wrapper.querySelectorAll<HTMLElement>(".code-block-json-mode")) {
+    button.setAttribute("aria-pressed", String((button.dataset.jsonMode === "raw") === raw));
+  }
+  updateCodeBlockWidthOverflow(wrapper);
+}
+
+function updateCodeBlockWidthOverflow(wrapper: HTMLElement): void {
+  measureCodeBlockWidthOverflow(wrapper)?.();
+}
+
+/** Read geometry before applying overflow chrome. */
+export function measureCodeBlockWidthOverflow(wrapper: HTMLElement): (() => void) | undefined {
   const viewport = wrapper.querySelector<HTMLElement>(".code-block-viewport");
   const code = viewport?.querySelector<HTMLElement>("code");
   if (!viewport || !code) {
-    return;
+    return undefined;
   }
-  const overflowing =
-    !wrapper.classList.contains("is-wrapped") && code.scrollWidth > viewport.clientWidth + 1;
-  wrapper.classList.toggle("has-horizontal-overflow", overflowing);
+  // Human fences start wrapped, so their toggle matters only while a row soft-wraps.
+  // Unwrapped, their rows scroll with the padding that clears the toggle.
+  const wrapOnly = wrapper.classList.contains("code-block-wrapper--wrap-only");
+  const overflowing = wrapper.classList.contains("is-wrapped")
+    ? wrapOnly && softWraps(code)
+    : (wrapOnly ? viewport : code).scrollWidth > viewport.clientWidth + 1;
+  return () => {
+    wrapper.classList.toggle("has-horizontal-overflow", overflowing);
+  };
+}
+
+function softWraps(code: HTMLElement): boolean {
+  const rows = code.clientHeight / Number.parseFloat(getComputedStyle(code).lineHeight);
+  return rows > (code.textContent ?? "").replace(/\n$/, "").split("\n").length + 0.5;
 }
 
 /** Highlight when available; plain escaped code remains readable while the chunk loads. */
@@ -194,6 +237,11 @@ function renderCodeBlockCopyButton(text: string): string {
   return `<button type="button" class="code-block-copy" data-markdown-key="copy" data-code="${attrSafe}" data-code-encoding="${blockArtCodeBlockCopyPayloadEncoding}" aria-label="${escapeHtml(t("common.copyCode"))}"><span class="code-block-copy__idle" aria-hidden="true"></span><span class="code-block-copy__done" aria-hidden="true"></span><span class="code-block-copy__failed" aria-hidden="true">!</span></button>`;
 }
 
+function renderCodeBlockWrapButton(wrapped = false): string {
+  const label = escapeHtml(t(wrapped ? "chat.codeBlock.disableWrap" : "chat.codeBlock.enableWrap"));
+  return `<button type="button" class="code-block-wrap" data-markdown-key="wrap" aria-label="${label}" title="${label}" aria-pressed="${wrapped}"><span class="code-block-wrap__icon" aria-hidden="true"></span></button>`;
+}
+
 export function renderMarkdownCodeBlock(
   text: string,
   lang: string,
@@ -205,6 +253,8 @@ export function renderMarkdownCodeBlock(
   // SAFETY: markdown-it supplies normalized internal renderer options.
   const renderEnv = env as Partial<MarkdownRenderEnv> | undefined;
   const interactive = renderEnv?.codeBlockInteraction === "interactive";
+  // Aligned block art never wraps, so it keeps the passive block.
+  const wrapOnly = renderEnv?.codeBlockInteraction === "wrap" && !blockArt;
   const { wrapperClass, hiddenLineCount, long } = markdownCodeBlockLayout(text, lang);
   const deferredHighlight =
     interactive && long && hiddenLineCount > 0 && highlight !== false && !blockArt;
@@ -217,8 +267,11 @@ export function renderMarkdownCodeBlock(
   const deferredAttr = deferredHighlight ? ` data-code-highlight="${escapeHtml(lang)}"` : "";
   const codeBlock = `<pre><code${classAttr}${deferredAttr}>${highlighted}</code></pre>`;
   const copyEnabled = renderEnv?.codeBlockChrome !== "none";
-  if (!copyEnabled && !interactive) {
+  if (!copyEnabled && !interactive && !wrapOnly) {
     return codeBlock;
+  }
+  if (wrapOnly) {
+    return `<div class="code-block-wrapper code-block-wrapper--wrap-only is-wrapped">${renderCodeBlockWrapButton(true)}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div></div>`;
   }
   const copyButton = copyEnabled ? renderCodeBlockCopyButton(options.copyText ?? text) : "";
   // Reveal and wrap controls are inert without a host that runs the code-block
@@ -227,9 +280,7 @@ export function renderMarkdownCodeBlock(
     return `<div class="${wrapperClass}">${renderCodeBlockHeader(lang, copyButton)}${codeBlock}</div>`;
   }
   const jsonSource =
-    !blockArt && highlight !== false && (!lang || lang.toLowerCase() === "json")
-      ? (options.json ?? parseMarkdownJson(text))
-      : null;
+    !blockArt && highlight !== false ? (options.json ?? parseMarkdownJson(text, lang)) : null;
   const tree = jsonSource ? renderMarkdownJsonTree(jsonSource) : "";
   const hiddenCount = { count: String(hiddenLineCount) };
   const expandLabel = t(
@@ -243,11 +294,9 @@ export function renderMarkdownCodeBlock(
   const expandButton = hiddenLineCount
     ? `<button type="button" class="code-block-expand" data-markdown-key="expand" aria-label="${escapeHtml(expandLabel)}" aria-expanded="false"><span class="code-block-chevron" aria-hidden="true"></span><span>${escapeHtml(hiddenLabel)}</span></button>`
     : "";
-  const wrapLabel = escapeHtml(t("chat.codeBlock.enableWrap"));
-  const wrapButton = `<button type="button" class="code-block-wrap" data-markdown-key="wrap" aria-label="${wrapLabel}" title="${wrapLabel}" aria-pressed="false"><span class="code-block-wrap__icon" aria-hidden="true"></span></button>`;
   const header = renderCodeBlockHeader(
     lang,
-    `${tree ? renderMarkdownJsonModes() : ""}${wrapButton}${copyButton}`,
+    `${tree ? renderMarkdownJsonModes() : ""}${renderCodeBlockWrapButton()}${copyButton}`,
   );
   return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
 }

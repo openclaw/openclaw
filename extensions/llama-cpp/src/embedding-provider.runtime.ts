@@ -1,12 +1,12 @@
 import {
   getEmbeddingProvider,
+  type AcquireConfiguredProviderLocalService,
   type EmbeddingProvider,
   type EmbeddingProviderCreateOptions,
   type EmbeddingProviderCreateResult,
   type EmbeddingProviderIndexIdentity,
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
@@ -14,20 +14,18 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { sha256File } from "./llama-server-install.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
   ensureLlamaCppModel,
   prepareManagedLlamaServer,
+  resolveKnownLlamaCppModelArtifact,
   reconcileManagedLlamaServer as reconcileLocalService,
+  resolveLlamaCppPresetPath,
 } from "./managed-server.js";
 import { resolveLlamaCppMediaModels } from "./media-config.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
-
-type AcquireLocalService = OpenClawPluginApi["runtime"]["llm"]["acquireLocalService"];
-type LocalServiceAwareOptions = EmbeddingProviderCreateOptions & {
-  acquireLocalService?: AcquireLocalService;
-};
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 
@@ -42,8 +40,17 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
-): Promise<void> {
+  canonicalSource: string,
+) {
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
+  // Direct commands do not consume the managed preset, so a new default cannot
+  // replace their loaded model or safely identify its existing vector space.
+  const preset = resolveLlamaCppPresetPath(provider.localService);
+  if (!preset && !options.local?.modelPath?.trim()) {
+    throw new Error(
+      "Direct-model llama.cpp services require memory.search.local.modelPath to identify the model actually loaded by the service. Set it to that model, or rerun managed llama.cpp setup before using the default embedding model.",
+    );
+  }
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
@@ -51,15 +58,22 @@ async function prepareEmbeddingServer(
     cacheDir,
     download: true,
   });
-  await prepareManagedLlamaServer({
+  const pin = resolveKnownLlamaCppModelArtifact(canonicalSource)?.expectedSha256;
+  const sha256 =
+    preset && (pin || !/^(?:hf|huggingface):/iu.test(embeddingSource))
+      ? await sha256File(embeddingModelPath)
+      : undefined;
+  const server = await prepareManagedLlamaServer({
     chatModel: { mode: "preserve" },
     configuredChatModelIds: provider.models.map((model) => model.id),
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
+    embeddingSha256: sha256,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
+  return { sha256: sha256 === pin ? undefined : sha256, changed: server.embeddingWeightsChanged };
 }
 
 export async function createLlamaCppEmbeddingProvider(
@@ -73,12 +87,12 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  await prepareEmbeddingServer(options, embeddingSource);
+  const weights = await prepareEmbeddingServer(options, embeddingSource, identity.model);
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
   }
-  const acquireLocalService = (options as LocalServiceAwareOptions).acquireLocalService; // SAFETY: core runtime owns this injected option.
+  const acquireLocalService = options.acquireLocalService;
   const result = await genericAdapter.create({
     ...options,
     provider: LLAMA_CPP_PROVIDER_ID,
@@ -88,8 +102,18 @@ export async function createLlamaCppEmbeddingProvider(
     dimensions: undefined,
     ...(acquireLocalService
       ? {
-          acquireLocalService: (...[target, signal]: Parameters<AcquireLocalService>) =>
-            acquireLocalService({ ...target, reconcile: reconcileLocalService }, signal),
+          acquireLocalService: (
+            ...[target, signal]: Parameters<AcquireConfiguredProviderLocalService>
+          ) =>
+            acquireLocalService(
+              {
+                ...target,
+                reconcile: weights.changed
+                  ? (ctx) => reconcileLocalService(ctx, weights.changed)
+                  : reconcileLocalService,
+              },
+              signal,
+            ),
         }
       : {}),
   });
@@ -127,6 +151,7 @@ export async function createLlamaCppEmbeddingProvider(
     });
   };
   const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
+    weights.changed?.throwIfAborted();
     try {
       const value = await operation();
       await refreshFacts();
@@ -135,11 +160,15 @@ export async function createLlamaCppEmbeddingProvider(
       const failure = formatLlamaServerRuntimeError(error);
       await refreshFacts(failure.message);
       throw failure;
+    } finally {
+      weights.changed?.throwIfAborted();
     }
   };
   const wrapped: EmbeddingProvider = {
     id: "local",
     model: canonicalModel,
+    weightsSha256: weights.sha256,
+    weightsChanged: weights.changed,
     dimensions,
     // Reserve BOS/EOS, a possible SentencePiece prefix, and the causal context boundary.
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
@@ -159,6 +188,7 @@ export async function createLlamaCppEmbeddingProvider(
       id: "local",
       inlineQueryTimeoutMs: 5 * 60_000,
       inlineBatchTimeoutMs: 10 * 60_000,
+      inlineIndexConcurrency: 1,
       cacheKeyData: identity.cacheKeyData,
       ...((identity.aliases?.length ?? 0) > 0 ? { indexIdentityAliases: identity.aliases } : {}),
     },

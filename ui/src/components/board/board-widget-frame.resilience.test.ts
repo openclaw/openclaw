@@ -20,6 +20,7 @@ function mountFrame(
   context: ApplicationContext,
   overrides: Parameters<typeof createFrameOwner>[1] = {},
   subscribe = false,
+  proxyReady = true,
 ) {
   const fetchDocument = vi.fn(async () => new Response("<p>Dashboard</p>"));
   vi.stubGlobal("fetch", fetchDocument);
@@ -42,9 +43,17 @@ function mountFrame(
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   const notify = (data: object, ports: MessagePort[] = []) =>
     dispatchFrameMessage(frame, { origin: new URL(frame.src).origin, data, ports });
-  notify({ method: "ui/notifications/sandbox-proxy-ready", params: { sandboxUrl: frame.src } });
+  if (proxyReady) {
+    notify({ method: "ui/notifications/sandbox-proxy-ready", params: { sandboxUrl: frame.src } });
+  }
   return { root, frame, post, notify, fetchDocument, refresh };
 }
+const connectedContext = {
+  gateway: {
+    snapshot: { phase: "connected" },
+    connection: { gatewayUrl: "https://gateway.example" },
+  },
+} as ApplicationContext;
 afterEach(() => {
   lifecycle?.disconnect();
   lifecycle = undefined;
@@ -144,12 +153,6 @@ it("resumes its board bridge after suspension rolls back without reconnecting", 
 
 it("keeps a stalled inner document mounted, offers retry, and accepts only the current render", async () => {
   vi.useFakeTimers();
-  const context = {
-    gateway: {
-      snapshot: { phase: "connected" },
-      connection: { gatewayUrl: "https://gateway.example" },
-    },
-  } as ApplicationContext;
   const {
     root,
     frame,
@@ -157,7 +160,7 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
     notify: dispatch,
     fetchDocument,
     refresh,
-  } = mountFrame(grantedFrameWidgetFixture(), context, {}, true);
+  } = mountFrame(grantedFrameWidgetFixture(), connectedContext, {}, true);
   const notify = (method: string, params: object) => dispatch({ method, params });
   await vi.advanceTimersByTimeAsync(0);
   const renderId = () =>
@@ -171,6 +174,9 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
   expect(frame.style.opacity).toBe("0");
   expect(root.querySelector("iframe")).toBe(frame);
   expect(root.querySelector('[role="alert"]')).toBeNull();
+  expect(root.querySelector('[role="status"]')?.textContent).toContain(
+    "Couldn’t load this widget.",
+  );
   const retry = root.querySelector<HTMLButtonElement>('[role="status"] button');
   expect(retry?.textContent).toContain("Retry");
   retry!.click();
@@ -186,6 +192,58 @@ it("keeps a stalled inner document mounted, offers retry, and accepts only the c
   expect(frame.style.opacity).toBe("");
   expect(frame.hasAttribute("inert")).toBe(false);
   expect(root.querySelector('[role="status"] button')).toBeNull();
+});
+
+it.each([
+  { sandboxOrigin: undefined, hint: true },
+  { sandboxOrigin: "https://sandbox.example", hint: false },
+])(
+  "offers sandboxOrigin guidance behind More info after the ready deadline (sandboxOrigin=$sandboxOrigin)",
+  async ({ sandboxOrigin, hint }) => {
+    vi.useFakeTimers();
+    // The outer sandbox frame never announces readiness.
+    const widget = { ...grantedFrameWidgetFixture(), sandboxOrigin };
+    const { root } = mountFrame(widget, connectedContext, {}, true, false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    flush();
+    const notice = root.querySelector('[role="status"]');
+    expect(notice?.textContent).toContain("reconnects automatically");
+    const details = notice?.querySelector("details");
+    expect(Boolean(details)).toBe(hint);
+    if (details) {
+      // The short notice leads; the possible cause stays collapsed until asked for.
+      expect(details.open).toBe(false);
+      expect(details.querySelector("summary")?.textContent).toBe("More info");
+      expect(details.querySelector("p")?.textContent).toContain("mcp.apps.sandboxOrigin");
+    }
+  },
+);
+
+it("names the Gateway admin in the waiting widget disclosure", () => {
+  const widget = boardWidget({ name: "weather" });
+  const noop = () => {};
+  const owner: BoardWidgetFrameOwner = {
+    ...createFrameOwner(() => widget),
+    bindFrame: noop,
+    frameConnected: () => noop,
+    postBoardHostState: noop,
+    prepareView: () => ({
+      src: "",
+      sandboxSrc: "about:blank",
+      visible: false,
+      painting: false,
+      waiting: true,
+      sandboxUnreachable: true,
+      stalled: false,
+      covered: undefined,
+      linkFailed: false,
+    }),
+  };
+  const root = document.body.appendChild(document.createElement("div"));
+  mountBoardWidgetFrame(owner, widget, root, disposers);
+  expect(root.querySelector('[role="status"] details p')?.textContent).toContain(
+    "If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can",
+  );
 });
 
 it.each(["current", "revision", "replacement", "reconnect"] as const)(

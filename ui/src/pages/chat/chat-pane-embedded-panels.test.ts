@@ -8,7 +8,6 @@ import "./components/chat-detail-panel.tsx";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
-import * as videoPosters from "../../lib/media/video-poster.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
@@ -16,6 +15,7 @@ import {
   renderPanelFixture,
   sidebarPanelFixtureParams,
 } from "../../test-helpers/chat-pane-embedded-panels.ts";
+import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
@@ -37,16 +37,15 @@ import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
 } from "./components/chat-message-media.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   getSessionWorkspace,
   loadSessionWorkspace,
   openSessionWorkspacePreview,
+  selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-} from "./components/chat-session-workspace.ts";
+import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./components/chat-sidebar.test-support.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
@@ -118,7 +117,59 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it("renders and updates the workspace rail inside the Files panel", async () => {
+it("names the pane's agent in Browser and keeps a localized fallback when access is lost", async () => {
+  let name = "Sardine";
+  const context = createInitializationContext(
+    createGatewayBrowserClientFixture({
+      request: vi.fn(async () => ({
+        agents: [{ id: "writer", name }],
+        defaultId: "writer",
+        mainKey: "main",
+        scope: "per-sender",
+      })),
+    }),
+  );
+  const mount = document.body.appendChild(document.createElement("div"));
+  const state = createPageState(context, { afterCommit: () => () => {} }, mount);
+  state.sidebarLayout = openSlot({ columns: [] }, "browser");
+  state.browserPanelAvailable = true;
+  await context.agents.ensureList();
+  const render = (agentId: string | null) =>
+    renderPanelFixture(
+      mount,
+      state.sidebarLayout,
+      sidebarPanelDefinitions(sidebarPanelFixtureParams(state, { agentId })),
+      undefined,
+      context,
+    );
+  const expectDescription = (expectedAgent: string) =>
+    waitForSolid(() =>
+      expect(mount.querySelector(".empty-state__description")?.textContent).toBe(
+        `A shared browser for you and ${expectedAgent}.`,
+      ),
+    );
+  await render("writer");
+  await vi.dynamicImportSettled();
+  await expectDescription("Sardine");
+  const panel = mount.querySelector("openclaw-browser-panel");
+  name = "Scout";
+  await context.agents.refreshList();
+  await expectDescription("Scout");
+  await render(null);
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBe(panel);
+  state.browserPanelAvailable = false;
+  state.browserPanelUnavailableReason = "disconnected";
+  expect(
+    sidebarPanelDefinitions(sidebarPanelFixtureParams(state)).find(({ slot }) => slot === "browser")
+      ?.unavailableReason,
+  ).toBe("This Browser panel needs a Gateway connection to open.");
+  await render("writer");
+  await expectDescription("the agent");
+  expect(mount.querySelector("openclaw-browser-panel")).toBeNull();
+});
+
+it("renders and updates the shared workspace catalog inside the Files panel", async () => {
   const { list, mount, renderPanels, sessions, state, query } = createReviewFixture();
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
   loadSessionWorkspace(state, getSessionWorkspace(state), true);
@@ -130,17 +181,72 @@ it("renders and updates the workspace rail inside the Files panel", async () => 
   });
   await vi.waitFor(() => expect(createSessionWorkspaceProps(state).loading).toBe(false));
   await renderPanels();
-  const rail = element(mount, "openclaw-chat-files-panel .chat-workspace-rail");
+  const rail = element(mount, "openclaw-chat-files-panel .workspace-desktop");
   expect(rail.querySelector('button[aria-label="notes.txt"]')).not.toBeNull();
   getSessionWorkspace(state).browserSearch = "notes";
   await renderPanels();
-  expect(query(".chat-workspace-rail")).toBe(rail);
+  expect(query(".workspace-desktop")).toBe(rail);
   expect(rail.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("notes");
   element(rail, 'button[aria-label="notes.txt"]').click();
   await vi.waitFor(() =>
     expect(sessions.getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, "notes.txt", {
       agentId: "main",
     }),
+  );
+});
+
+it("finds an oversized attachment in Files without opening a guessed path", async () => {
+  useFakeClock();
+  const { list, mount, rails, renderPanels, sessions, state, query } = createReviewFixture();
+  state.chatMessage = "Keep my unsent question.";
+  list.resolve({
+    sessionKey: state.sessionKey,
+    root: "/synthetic/workspace",
+    files: [],
+    browser: {
+      path: "",
+      search: "orders-large.zip",
+      entries: ["exports/orders-large.zip", "archive/orders-large.zip"].map((path) => ({
+        path,
+        name: "orders-large.zip",
+        kind: "file" as const,
+      })),
+    },
+  });
+  const transcript = document.body.appendChild(document.createElement("div"));
+  const onFindWorkspaceFile = rails().onFindWorkspaceFile;
+  const card = mountSolid(
+    () =>
+      createComponent(AssistantAttachments, {
+        attachments: [
+          {
+            type: "attachment_error",
+            attachment: { code: "file-too-large", kind: "document", label: "orders-large.zip" },
+          },
+        ],
+        options: { sessionKey: state.sessionKey, agentId: "main", onFindWorkspaceFile },
+      }),
+    { container: transcript },
+  );
+  onTestFinished(() => card.unmount());
+  buttonWithText(transcript, "Find in Files").click();
+  expect(isSidebarSlotVisible(state.sidebarLayout, "workspace")).toBe(true);
+  await vi.advanceTimersByTimeAsync(160);
+  vi.useRealTimers();
+  await renderPanels();
+  expect(query<HTMLInputElement>('input[type="search"]')?.value).toBe("orders-large.zip");
+  expect(query('[aria-label="exports/orders-large.zip"]')).not.toBeNull();
+  expect(query('[aria-label="archive/orders-large.zip"]')).not.toBeNull();
+  expect(sessions.listFiles).toHaveBeenCalledOnce();
+  expect(sessions.getFile).not.toHaveBeenCalled();
+  expect(state.chatMessage).toBe("Keep my unsent question.");
+  element(mount, '[aria-label="exports/orders-large.zip"]').click();
+  await vi.waitFor(() =>
+    expect(sessions.getFile).toHaveBeenCalledExactlyOnceWith(
+      state.sessionKey,
+      "/synthetic/workspace/exports/orders-large.zip",
+      { agentId: "main" },
+    ),
   );
 });
 
@@ -155,7 +261,7 @@ it("navigates an existing file tab to an explicit line without resetting its edi
       restorePropertyDescriptor(Range.prototype, key, descriptor);
     });
   }
-  const { file, mount, renderPanels, state, sessions, query } = createReviewFixture();
+  const { file, list, mount, rails, renderPanels, state, sessions, query } = createReviewFixture();
   const navigate = async (line?: number) => {
     await openSessionWorkspaceFile(state, {
       path: "navigation.txt",
@@ -195,6 +301,24 @@ it("navigates an existing file tab to an explicit line without resetting its edi
   await renderPanels();
   editor.dispatch({ changes: { from: 0, to: 0, insert: "draft " } });
   const draft = editor.state.doc.toString();
+  const retainedPreview = expectDefined(
+    getSessionWorkspace(state).activePreviewId,
+    "open file tab",
+  );
+  useFakeClock();
+  list.resolve({ sessionKey: state.sessionKey, root: "/synthetic/workspace", files: [] });
+  rails().onFindWorkspaceFile({
+    name: "orders-large.zip",
+    sessionKey: state.sessionKey,
+    agentId: "main",
+  });
+  await vi.advanceTimersByTimeAsync(160);
+  vi.useRealTimers();
+  await renderPanels();
+  selectSessionWorkspacePreview(state, retainedPreview);
+  await renderPanels();
+  expect(query(".cm-editor")).toBe(editorElement);
+  expect(editor.state.doc.toString()).toBe(draft);
   const scroll = vi.spyOn(EditorView, "scrollIntoView");
   onTestFinished(() => scroll.mockRestore());
   await navigate(7);
@@ -267,6 +391,7 @@ it.each(["ready", "unavailable", "error"] as const)(
     const attachment = videoAttachment(source, {
       sizeBytes: 574_000,
       artifactId: `artifact_${attachmentId}`,
+      playback: "native",
     });
     let rerender = () => {};
     mountSolid(
@@ -369,7 +494,6 @@ it.each(["history", "stream"] as const)(
   "reuses attachment metadata when Open shows %s content in Files",
   async (surface) => {
     installTranscriptDomMocks();
-    vi.spyOn(videoPosters, "requestVideoPoster").mockResolvedValue(null);
     const { context, mount, state, query } = createReviewFixture();
     const transcript = document.body.appendChild(document.createElement("div"));
     const fetchMetadata = vi.fn(() =>
@@ -388,16 +512,18 @@ it.each(["history", "stream"] as const)(
         return url.searchParams.get("meta") === "1" ? fetchMetadata() : fetchContent(input, init);
       }),
     );
-    const filename = surface === "history" ? "recording.mp4" : "report.pdf";
+    const filename = "report.pdf";
     const source = `/tmp/preview-cache-${surface}/${filename}`;
+    const attachment: AttachmentItem = {
+      type: "attachment",
+      attachment: { kind: "document", label: filename, mimeType: "application/pdf", url: source },
+    };
     const controller = createTestTranscript();
     const chat = {
       ...threadProps(
         `attachment-preview-${surface}`,
         state.sessionKey,
-        surface === "history"
-          ? [{ role: "user", content: [videoAttachment(source, { label: filename })] }]
-          : [],
+        surface === "history" ? [{ role: "user", content: [attachment] }] : [],
       ),
       stream: surface === "stream" ? `MEDIA:${source}` : null,
       streamStartedAt: surface === "stream" ? 1 : null,
@@ -449,33 +575,27 @@ it.each(["history", "stream"] as const)(
       );
       await query("openclaw-chat-detail-panel")?.updateComplete;
       expect(fetchMetadata).toHaveBeenCalledOnce();
-      if (surface === "history") {
-        expect(mount.textContent).toContain(filename);
-        expect(query("openclaw-chat-video-player")).not.toBeNull();
-        expect(fetchContent).not.toHaveBeenCalled();
-      } else {
-        await contentRequested.promise;
-        expect(fetchContent).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining("/__openclaw__/assistant-media?"),
-          expect.objectContaining({ credentials: "same-origin", redirect: "error" }),
-        );
-        await new Promise<void>((resolve) => {
-          const settle = () => {
-            if (query(".sidebar-pdf-preview [role=alert]")) {
-              observer.disconnect();
-              resolve();
-            }
-          };
-          const observer = new MutationObserver(settle);
-          onTestFinished(() => observer.disconnect());
-          observer.observe(mount, { childList: true, subtree: true });
-          settle();
-        });
-        expect(mount.textContent).toContain("Preview unavailable");
-        expect(query(".sidebar-pdf-preview")?.getAttribute("aria-label")).toBe(filename);
-        expect(fetchMetadata).toHaveBeenCalledOnce();
-        expect(query<HTMLAnchorElement>("a[download]")?.download).toBe(filename);
-      }
+      await contentRequested.promise;
+      expect(fetchContent).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("/__openclaw__/assistant-media?"),
+        expect.objectContaining({ credentials: "same-origin", redirect: "error" }),
+      );
+      await new Promise<void>((resolve) => {
+        const settle = () => {
+          if (query(".sidebar-pdf-preview [role=alert]")) {
+            observer.disconnect();
+            resolve();
+          }
+        };
+        const observer = new MutationObserver(settle);
+        onTestFinished(() => observer.disconnect());
+        observer.observe(mount, { childList: true, subtree: true });
+        settle();
+      });
+      expect(mount.textContent).toContain("Preview unavailable");
+      expect(query(".sidebar-pdf-preview")?.getAttribute("aria-label")).toBe(filename);
+      expect(fetchMetadata).toHaveBeenCalledOnce();
+      expect(query<HTMLAnchorElement>("a[download]")?.download).toBe(filename);
     } finally {
       view.unmount();
       controller.dispose();
@@ -510,14 +630,16 @@ it.each(["Files", "minimized"] as const)(
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "detail")).toBe(false);
     if (presentation === "Files") {
-      expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
-        "Attachment in Files",
+      await waitForSolid(() =>
+        expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
+          "Attachment in Files",
+        ),
       );
     }
     state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
-    expect(previewAlt()).toBe("preview.png");
+    await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
   },
 );
 
@@ -541,8 +663,15 @@ it("retains default Review content and collapsed files while switching tabs, foc
     client: { request },
     connected: true,
     connectionEpoch: 1,
-    hello: { features: { methods: ["sessions.diff"] } },
+    hello: gatewayHelloForMethods(["sessions.diff"]),
     sessionKey: "agent:main:review",
+    sessionsResult: {
+      ts: 1,
+      path: "test",
+      count: 1,
+      defaults: { modelProvider: null, model: null, contextTokens: null },
+      sessions: [{ key: "agent:main:review", kind: "direct", workspaceReadDisabledReason: null }],
+    },
     sidebarLayout: { columns: [] },
   });
   let presented = true;
@@ -552,6 +681,7 @@ it("retains default Review content and collapsed files while switching tabs, foc
     const definitions = sidebarPanelDefinitions(
       sidebarPanelFixtureParams(state, {
         panePresentation: { owner, isPresented: () => presented },
+        workspace: createSessionWorkspaceProps(state, { presentation: "desktop" }),
       }),
     );
     await renderPanelFixture(mount, layout, definitions);
@@ -611,6 +741,7 @@ it("retains default Review content and collapsed files while switching tabs, foc
   await renderPanels(filesLayout);
   expect(files.querySelector("openclaw-chat-detail-panel")).toBeNull();
   expect(files.querySelector(".chat-files-panel__page")).toBe(browser);
+  expect(element(files, ".workspace-desktop").hidden).toBe(false);
   await renderPanels(closeSlot(review, "detail"));
   expect(query("openclaw-session-diff")).toBeNull();
   expect(request).toHaveBeenCalledExactlyOnceWith("sessions.diff", {
@@ -649,7 +780,7 @@ it("shows why a file could not open instead of falling back to the session diff"
   const notice = query(".review-unavailable");
   expect(notice?.getAttribute("role")).toBe("alert");
   expect(notice?.classList.contains("danger")).toBe(true);
-  expect(notice?.querySelector("strong")?.textContent).toBe("Unable to open");
+  expect(notice?.querySelector("strong")?.textContent).toBe("Couldn’t load this view");
   expect(notice?.querySelector("span")?.textContent).toBe(message);
   expect(notice?.querySelector("img")).toBeNull();
   expect(query("openclaw-session-diff")).toBeNull();

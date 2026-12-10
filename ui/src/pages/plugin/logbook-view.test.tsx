@@ -2,6 +2,7 @@ import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { i18n } from "../../i18n/index.ts";
+import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createLogbook } from "./logbook-state.ts";
@@ -28,6 +29,45 @@ afterEach(() => {
   cleanupSolid();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it("shows a pinned day before capture status while retaining the capture timezone", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-02T12:00:00Z"));
+  const status = logbookStatus("2026-01-02", { timeZone: "America/Los_Angeles" });
+  const pending = createDeferred<typeof status>();
+  let statusReads = 0;
+  const request = vi.fn(async (method: string, params: unknown) => {
+    if (method === "logbook.status") {
+      return statusReads++ === 0 ? status : pending.promise;
+    }
+    if (method === "logbook.timeline") {
+      const day = (params as { day: string }).day;
+      return logbookTimeline(day, [
+        {
+          title: day === "2026-01-01" ? "Historical card" : "Current card",
+          startMs: Date.UTC(2026, 0, 2, 0, 30),
+          endMs: Date.UTC(2026, 0, 2, 1, 30),
+        },
+      ]);
+    }
+    throw new Error("Unexpected method: " + method);
+  });
+  const mounted = mountLogbook(request);
+  await waitForSolid(() => expect(mounted.container.textContent).toContain("Current card"));
+  mounted.getByRole("button", { name: "Previous day" }).click();
+  try {
+    await waitForSolid(() => expect(mounted.container.textContent).toContain("Historical card"));
+    expect(mounted.container.querySelector(".logbook-card__time")?.textContent).toContain(
+      "04:30 PM",
+    );
+  } finally {
+    pending.resolve({ ...status, nodeName: "Settled capture host" });
+  }
+  await waitForSolid(() => expect(mounted.container.textContent).toContain("Settled capture host"));
+  for (const method of ["logbook.status", "logbook.timeline"]) {
+    expect(request.mock.calls.filter(([called]) => called === method)).toHaveLength(2);
+  }
 });
 
 it("renders timeline clocks in the capture host timezone and preserves detail text", async () => {
@@ -77,28 +117,80 @@ it("keeps action focus and capture toggle state current across refreshes", async
     throw new Error(`Unexpected Logbook request: ${method}`);
   });
   const view = mountLogbook(request);
-  await waitForSolid(() => expect(view.queryByRole("button", { name: "Pause" })).not.toBeNull());
-  const toggle = view.getByRole("button", { name: "Pause" }) as HTMLButtonElement;
+  await waitForSolid(() =>
+    expect(view.queryByRole("button", { name: "Pause capture" })).not.toBeNull(),
+  );
+  const toggle = view.getByRole("button", { name: "Pause capture" }) as HTMLButtonElement;
   expect(toggle.disabled).toBe(true);
   const analyze = view.getByRole("button", { name: "Analyze now" });
   analyze.focus();
 
   serverStatus = { ...serverStatus, captureEnabled: true };
   await advance(30_000);
-  expect(view.getByRole("button", { name: "Pause" })).toBe(toggle);
+  expect(view.getByRole("button", { name: "Pause capture" })).toBe(toggle);
   expect(toggle.disabled).toBe(false);
   expect(document.activeElement).toBe(analyze);
 
   for (const paused of [true, false]) {
     toggle.click();
     await advance();
-    expect(view.getByRole("button", { name: paused ? "Resume" : "Pause" })).toBe(toggle);
+    expect(view.getByRole("button", { name: paused ? "Resume capture" : "Pause capture" })).toBe(
+      toggle,
+    );
     expect(toggle.disabled).toBe(false);
   }
 
   serverStatus = { ...serverStatus, captureEnabled: false };
   await advance(30_000);
   expect(toggle.disabled).toBe(true);
+});
+
+it("admits Today once and keeps its pending cue through the current-day timeline read", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 6, 4, 12));
+  const today = "2026-07-04";
+  const past = "2026-07-03";
+  const pastTimeline = logbookTimeline(past, [{ title: "Past card" }]);
+  const todayTimeline = logbookTimeline(today, [{ title: "Today card" }]);
+  const pendingPast = createDeferred<typeof pastTimeline>();
+  const pendingToday = createDeferred<typeof todayTimeline>();
+  let returning = false;
+  const request = vi.fn(async (method: string, params: unknown) => {
+    if (method === "logbook.status") {
+      return logbookStatus(today);
+    }
+    const { day } = params as { day: string };
+    if (day === past) {
+      return returning ? pendingPast.promise : pastTimeline;
+    }
+    return returning ? pendingToday.promise : todayTimeline;
+  });
+  const view = mountLogbook(request);
+  await waitForSolid(() => expect(view.container.textContent).toContain("Today card"));
+  view.getByRole("button", { name: "Previous day" }).click();
+  await waitForSolid(() => expect(view.container.textContent).toContain("Past card"));
+
+  request.mockClear();
+  returning = true;
+  const button = view.getByRole("button", { name: "Today" });
+  button.click();
+  button.click();
+  expect(request.mock.calls).toEqual([
+    ["logbook.status", {}],
+    ["logbook.timeline", { day: past }],
+  ]);
+  await waitForSolid(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+  expect(button).toHaveProperty("disabled", true);
+
+  pendingPast.resolve(pastTimeline);
+  await waitForSolid(() =>
+    expect(request).toHaveBeenLastCalledWith("logbook.timeline", { day: today }),
+  );
+  expect(view.getByRole("button", { name: "Today" })).toBe(button);
+  expect(button).toHaveProperty("disabled", true);
+  pendingToday.resolve(todayTimeline);
+  await waitForSolid(() => expect(view.container.textContent).toContain("Today card"));
+  expect(view.queryByRole("button", { name: "Today" })).toBeNull();
 });
 
 function pendingRefresh(title?: string) {
@@ -133,6 +225,46 @@ describe("Logbook request ownership", () => {
 
   afterEach(() => disposals.splice(0).forEach((dispose) => dispose()));
 
+  it("allows a new day and a new Today request to supersede a held Today request", async () => {
+    const today = "2026-07-04";
+    const firstDay = "2026-07-03";
+    const secondDay = "2026-07-02";
+    const pendingFirst = createDeferred<ReturnType<typeof logbookTimeline>>();
+    const pendingSecond = createDeferred<ReturnType<typeof logbookTimeline>>();
+    let heldDay: string | undefined;
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === "logbook.status") {
+        return logbookStatus(today);
+      }
+      const { day } = params as { day: string };
+      if (day === heldDay) {
+        return (day === firstDay ? pendingFirst : pendingSecond).promise;
+      }
+      return logbookTimeline(day);
+    });
+    const model = createModel(request);
+    await model.load({ day: firstDay });
+    heldDay = firstDay;
+    const first = model.load({ today: true });
+    request.mockClear();
+    await advance(30_000);
+    expect(request).not.toHaveBeenCalled();
+
+    await model.load({ day: secondDay });
+    heldDay = secondDay;
+    const second = model.load({ today: true });
+    pendingFirst.resolve(logbookTimeline(firstDay));
+    await first;
+    expect(model.state.todayPending).toBe(true);
+    expect(model.state.day).toBe(secondDay);
+    expect(model.state.timeline?.day).toBe(secondDay);
+
+    pendingSecond.resolve(logbookTimeline(secondDay));
+    await second;
+    expect(model.state.timeline?.day).toBe(today);
+    expect(model.state.todayPending).toBe(false);
+  });
+
   it("does not poll from a render discarded before settlement", () => {
     const request = vi.fn(async () => null);
     const dispose = createRoot((disposeRoot) => {
@@ -147,6 +279,40 @@ describe("Logbook request ownership", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("pauses background reads while hidden and catches up once on return", async () => {
+    const show = mockDocumentVisibility("hidden");
+    const request = vi.fn(async (method: string) =>
+      method === "logbook.analyze.now"
+        ? { started: true }
+        : dayResponse(method, "2026-07-04", "Current timeline"),
+    );
+    const model = createModel(request);
+    await advance(90_000);
+    expect(request).not.toHaveBeenCalled();
+
+    show("visible");
+    await advance();
+    expect(request).toHaveBeenCalledTimes(2);
+    show("visible");
+    await advance();
+    expect(request).toHaveBeenCalledTimes(2);
+    await advance(30_000);
+    expect(request).toHaveBeenCalledTimes(4);
+
+    show("hidden");
+    await advance(90_000);
+    expect(request).toHaveBeenCalledTimes(4);
+    await model.analyze();
+    await advance();
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(model.state.timeline?.cards[0]?.title).toBe("Current timeline");
+
+    model.dispose();
+    show("visible");
+    await advance(30_000);
+    expect(request).toHaveBeenCalledTimes(7);
+  });
+
   it.each(["analysis", "queued analysis", "disposed"] as const)(
     "serializes %s refreshes and admits only live results",
     async (mode) => {
@@ -158,10 +324,10 @@ describe("Logbook request ownership", () => {
         expect(request).toHaveBeenCalledTimes(2);
       }
       const analysis = model.analyze();
-      expect(state.actionPending).toBe(true);
+      expect(state.analysisPending).toBe(true);
       await model.analyze();
       await analysis;
-      expect(state.actionPending).toBe(false);
+      expect(state.analysisPending).toBe(false);
       expect(request).toHaveBeenCalledTimes(3);
       if (mode === "disposed") {
         model.dispose();
@@ -183,6 +349,64 @@ describe("Logbook request ownership", () => {
       expect(state.timeline?.cards[0]?.title).toBe("Resumed poll");
     },
   );
+
+  it("keeps a failed status load admitted until its timeline settles", async () => {
+    const pending = createDeferred<ReturnType<typeof logbookTimeline>>();
+    let historical = false;
+    const request = vi.fn(async (method: string) => {
+      if (!historical) {
+        return dayResponse(method, "2026-07-04", "Current card");
+      }
+      if (method === "logbook.status") {
+        throw new Error("Capture status unavailable");
+      }
+      return pending.promise;
+    });
+    const model = createModel(request);
+    await model.load();
+    historical = true;
+    let settled = false;
+    const load = model.load({ day: "2026-07-03" }).then(() => {
+      settled = true;
+    });
+    await advance();
+    try {
+      expect(settled).toBe(false);
+      expect(model.state.loading).toBe(true);
+    } finally {
+      pending.resolve(logbookTimeline("2026-07-03", [{ title: "Historical card" }]));
+      await load;
+    }
+    expect(model.state.timeline?.cards[0]?.title).toBe("Historical card");
+    expect(model.state.error).toBe("Capture status unavailable");
+    expect(model.state.loading).toBe(false);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a capture acknowledgement newer than a delayed analysis refresh", async () => {
+    const day = "2026-07-04";
+    const status = logbookStatus(day);
+    const timeline = createDeferred<ReturnType<typeof logbookTimeline>>();
+    const model = createModel((method) => {
+      if (method === "logbook.timeline") {
+        return timeline.promise;
+      }
+      return Promise.resolve(
+        method === "logbook.status"
+          ? status
+          : method === "logbook.capture.set"
+            ? { ...status, capturePaused: true }
+            : { started: true },
+      );
+    });
+    await model.analyze();
+    await model.setCapturePaused(true);
+    expect(model.state.status?.capturePaused).toBe(true);
+    timeline.resolve(logbookTimeline(day, [{ title: "Refreshed activity" }]));
+    await advance();
+    expect(model.state.timeline?.cards[0]?.title).toBe("Refreshed activity");
+    expect(model.state.status?.capturePaused).toBe(true);
+  });
 
   it("discards a capture result after its polling owner retires", async () => {
     const pending = createDeferred<unknown>();

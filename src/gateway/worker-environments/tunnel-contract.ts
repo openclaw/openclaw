@@ -122,6 +122,10 @@ type WorkerRepositoryCheckpointPreparation = {
 
 /** Attested by the dedicated node's one-use workspace binding. */
 export type PreparedRepositoryWorkspace = {
+  initialCheckpoint?: {
+    environmentId: string;
+    snapshot?: import("./prepared-repository-checkpoint.js").PreparedRepositorySnapshot;
+  };
   baseCommit: string;
   workspaceDir: string;
   sourceManifestRef: string;
@@ -206,6 +210,8 @@ export type WorkerWorkspaceReconcileRequest = {
         authorize?: () => void;
         markPhase?: (phase: string) => void;
         referenceManifestRef: string;
+        /** Last durably accepted checkpoint, independent of placement/startup captures. */
+        acceptedManifestRef?: string;
         prepareCheckpoint(
           payload: WorkerRepositoryCheckpointPayload,
         ): Promise<WorkerRepositoryCheckpointPreparation>;
@@ -250,18 +256,26 @@ type WorkerTurnLaunchRequest = {
 };
 
 export type WorkerWorkspaceTunnelHandle = {
+  integratePublication?: (
+    input: import("../repository-publication-integration.js").RepositoryPublicationIntegrationInput,
+  ) => ReturnType<
+    import("../repository-publication-integration.js").PrepareRepositoryPublicationIntegration
+  >;
   environmentId: string;
   ownerEpoch: number;
   launchTurn?: never;
   measureLaunchTurn?: never;
-  readLaunchToolNames?: never;
+  readLaunchCapabilities?: never;
   runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
   stageAttachments?(request: {
     localPath: string;
     isAuthorized: () => boolean;
     signal: AbortSignal;
   }): Promise<void>;
-  quiesceWorkspace(remoteWorkspaceDir: string): Promise<WorkerWorkspaceQuiescence>;
+  quiesceWorkspace(
+    remoteWorkspaceDir: string,
+    authorize?: () => void,
+  ): Promise<WorkerWorkspaceQuiescence>;
   syncWorkspace(request: WorkerWorkspaceSyncRequest): Promise<WorkerWorkspaceSyncResult>;
   reconcileWorkspace(
     request: WorkerWorkspaceReconcileRequest,
@@ -273,11 +287,15 @@ export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostE
 
 export type WorkerTurnTunnelHandle = Omit<
   WorkerWorkspaceTunnelHandle,
-  "launchTurn" | "measureLaunchTurn" | "readLaunchToolNames"
+  "launchTurn" | "measureLaunchTurn" | "readLaunchCapabilities"
 > & {
   measureLaunchTurn(plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim): number;
-  /** Placement tool implementations available in the destination's installed supervisor. */
-  readLaunchToolNames(): Promise<readonly string[]>;
+  /** One current paired-node proof; installed-bundle features are checked separately. */
+  readLaunchCapabilities(): Promise<{
+    toolNames: readonly string[];
+    localMcp: boolean;
+    requesterProcessStop: boolean;
+  }>;
   launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
 };
 

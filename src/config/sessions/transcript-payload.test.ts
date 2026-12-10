@@ -5,11 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { jsonValid } from "../../infra/database-engine/json-values.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
+import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   getMessageRangeReaders,
   parseActiveTranscriptMessageRow,
@@ -30,6 +35,7 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
+  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
   transcriptEventResetNavigationSql,
   transcriptEventWithoutCustomDataBytesSql,
@@ -55,7 +61,11 @@ function createTable(database: DatabaseSync): void {
     navigation_type TEXT, navigation_custom_type TEXT, navigation_display INTEGER NOT NULL DEFAULT 0,
     message_role TEXT, navigation_last_type TEXT, navigation_last_custom_type TEXT,
     navigation_valid INTEGER NOT NULL DEFAULT 1
-  ) STRICT`);
+  ) STRICT;
+  CREATE TABLE session_transcript_active_event_facts (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, serialized_bytes INTEGER NOT NULL,
+    dependency_navigation_json TEXT NOT NULL, PRIMARY KEY(session_id, seq)
+  ) STRICT, WITHOUT ROWID`);
   admitSqliteSchema(database);
 }
 
@@ -105,13 +115,9 @@ function readBody(database: DatabaseSync, seq: number, mode: "sql" | "row" = "sq
 }
 
 function compressedRecord(bytes: Uint8Array, rawBytes = bytes.byteLength): PayloadFixture {
-  const codec = resolveZstdCodec();
-  if (!codec) {
-    throw new Error("Transcript compression boundary tests require native zstd support");
-  }
   return {
     event_json: null,
-    event_zstd: codec.compress(bytes, 1, true),
+    event_zstd: resolveZstdCodec().compress(bytes, 1, true),
     event_utf8_bytes: rawBytes,
     navigation_json: '{"type":"custom"}',
   };
@@ -135,6 +141,19 @@ describe("transcript payload storage boundary", () => {
     }
     expect(prepared.event_zstd).not.toBeNull();
     expect(readTranscriptPayload(prepared)).toBe(original);
+    for (const role of ["user", "assistant"]) {
+      const event = { type: "message", id: "x".repeat(1100), message: { role, content: "" } };
+      const json = JSON.stringify(event);
+      const observation = observeSqliteReadSql(
+        nodeSqlite.requireNodeSqlite().StatementSync.prototype,
+      );
+      try {
+        expect(prepareTranscriptPayload(database, json, event).event_json).toBe(json);
+        expect(observation.queries).toEqual([]);
+      } finally {
+        observation.restore();
+      }
+    }
     for (const surrogate of ["\ud800", "\udfff"]) {
       const malformed = `{"type":"custom","data":"${"x".repeat(2048)}${surrogate}"}`;
       const identity = prepareTranscriptPayload(database, malformed);
@@ -190,59 +209,90 @@ describe("transcript payload storage boundary", () => {
   });
 
   it("publishes predicate columns with inserts and rewrites and rolls both back together", () => {
-    const database = openNodeSqliteDatabase(":memory:");
-    try {
+    using database = openNodeSqliteDatabase(":memory:");
+    createTable(database);
+    database.exec(`ALTER TABLE transcript_events ADD COLUMN session_id TEXT;
+      ALTER TABLE transcript_events ADD COLUMN created_at INTEGER`);
+    const write = createTranscriptEventInserter(database, "session");
+    write({
+      seq: 1,
+      createdAt: 1,
+      eventJson: '{"type":"message","message":{"role":"user","role":"assistant"}}',
+    });
+    const read = () =>
+      database
+        .prepare(`SELECT navigation_type, navigation_last_type,
+      navigation_display, message_role, navigation_valid FROM transcript_events WHERE seq = 1`)
+        .get();
+    const original = {
+      navigation_type: "message",
+      navigation_last_type: "message",
+      navigation_display: 0,
+      message_role: "user",
+      navigation_valid: 1,
+    };
+    expect(read()).toEqual(original);
+    database.exec(
+      "INSERT INTO session_transcript_active_event_facts VALUES ('session', 1, 79, '{}')",
+    );
+    const facts = () =>
+      database.prepare("SELECT * FROM session_transcript_active_event_facts").all();
+    const beforeFacts = facts();
+    database.exec("BEGIN");
+    createTranscriptPayloadUpdater(
+      database,
+      "session",
+    )({
+      seq: 1,
+      ...prepareTranscriptPayload(
+        database,
+        '{"type":"custom_message","type":"reset","display":true}',
+      ),
+    });
+    expect(read()).toEqual({
+      navigation_type: "custom_message",
+      navigation_last_type: "reset",
+      navigation_display: 1,
+      message_role: null,
+      navigation_valid: 1,
+    });
+    expect(facts()).toEqual([]);
+    database.exec("ROLLBACK");
+    expect(read()).toEqual(original);
+    expect(facts()).toEqual(beforeFacts);
+  });
+
+  it.each([true, false])(
+    "requires facts except in an admitted predecessor repair (legacy: %s)",
+    (legacy) => {
+      using database = openNodeSqliteDatabase(":memory:");
       createTable(database);
       database.exec(`ALTER TABLE transcript_events ADD COLUMN session_id TEXT;
-        ALTER TABLE transcript_events ADD COLUMN created_at INTEGER`);
-      const write = createTranscriptEventInserter(database, "session");
-      write({
-        seq: 1,
-        createdAt: 1,
-        eventJson: '{"type":"message","message":{"role":"user","role":"assistant"}}',
-      });
-      const read = () =>
-        database
-          .prepare(`SELECT navigation_type, navigation_last_type,
-        navigation_display, message_role, navigation_valid FROM transcript_events WHERE seq = 1`)
-          .get();
-      expect(read()).toEqual({
-        navigation_type: "message",
-        navigation_last_type: "message",
-        navigation_display: 0,
-        message_role: "user",
-        navigation_valid: 1,
-      });
+      ALTER TABLE transcript_events ADD COLUMN created_at INTEGER;
+      DROP TABLE session_transcript_active_event_facts;
+      PRAGMA user_version = ${AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION - (legacy ? 1 : 0)};
+      INSERT INTO transcript_events (seq, session_id, event_json, created_at) VALUES (1, 'repair', '{}', 1)`);
+      admitSqliteSchema(database);
       database.exec("BEGIN");
-      createTranscriptPayloadUpdater(
-        database,
-        "session",
-      )({
-        seq: 1,
-        ...prepareTranscriptPayload(
+      const rewrite = () =>
+        createTranscriptPayloadUpdater(
           database,
-          '{"type":"custom_message","type":"reset","display":true}',
-        ),
-      });
-      expect(read()).toEqual({
-        navigation_type: "custom_message",
-        navigation_last_type: "reset",
-        navigation_display: 1,
-        message_role: null,
-        navigation_valid: 1,
-      });
+          "repair",
+        )({ seq: 1, ...prepareTranscriptPayload(database, '{"type":"custom","id":"repaired"}') });
+      if (legacy) {
+        expect(rewrite).not.toThrow();
+        expect(database.prepare("SELECT event_json FROM transcript_events").get()?.event_json).toBe(
+          '{"type":"custom","id":"repaired"}',
+        );
+      } else {
+        expect(rewrite).toThrow(/session_transcript_active_event_facts/);
+      }
       database.exec("ROLLBACK");
-      expect(read()).toEqual({
-        navigation_type: "message",
-        navigation_last_type: "message",
-        navigation_display: 0,
-        message_role: "user",
-        navigation_valid: 1,
-      });
-    } finally {
-      database.close();
-    }
-  });
+      expect(database.prepare("SELECT event_json FROM transcript_events").get()?.event_json).toBe(
+        "{}",
+      );
+    },
+  );
 
   it.each([
     ["UTF-16le", "UTF-8"],
@@ -325,6 +375,12 @@ describe("transcript payload storage boundary", () => {
           1,
         ],
         ['{"type":"custom","id":"\\ud800","data":"a\\u0000b"}', "custom", null, 1],
+        [
+          JSON.stringify({ type: "session", id: "header", version: 3, padding: "x".repeat(4096) }),
+          "session",
+          null,
+          1,
+        ],
         ['{"type":"custom","data":"literal\0nul"}', null, null, 0],
         ["null", null, null, 1],
       ] as const;
@@ -352,44 +408,56 @@ describe("transcript payload storage boundary", () => {
     }
   });
 
-  it.each([[3]])("keeps a genuine large header in identity storage with version %j", (version) => {
+  it("measures raw model bytes once unless the row has replay state to remove", () => {
     const database = openNodeSqliteDatabase(":memory:");
     try {
-      admitSqliteSchema(database);
-      const original = JSON.stringify({
-        type: "session",
-        id: "header",
-        version,
-        padding: "x".repeat(4096),
+      createTable(database);
+      const message = { role: "assistant", content: "recorded text" };
+      const serialize = (value: typeof message & { providerReplay?: unknown }) =>
+        JSON.stringify({ type: "message", message: value });
+      const plain = serialize(message);
+      const inputs = [
+        plain,
+        serialize({ ...message, providerReplay: null }),
+        serialize({ ...message, providerReplay: { type: "openai-responses-compaction" } }),
+      ];
+      for (const [seq, input] of inputs.entries()) {
+        insert(database, seq, prepareTranscriptPayload(database, input));
+      }
+      let measured = 0;
+      database.function("octet_length", (value) => {
+        if (typeof value !== "string") {
+          throw new TypeError("Expected a model projection");
+        }
+        measured++;
+        return Buffer.byteLength(value);
       });
-      const payload = prepareTranscriptPayload(database, original);
-      expect(payload).toEqual({
-        event_json: original,
-        event_zstd: null,
-        event_utf8_bytes: Buffer.byteLength(original),
-        navigation_json: null,
-        navigation_type: "session",
-        navigation_custom_type: null,
-        navigation_display: 0,
-        message_role: null,
-        navigation_last_type: "session",
-        navigation_last_custom_type: null,
-        navigation_valid: 1,
-      });
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      const costs = executeSqliteQuerySync(
+        database,
+        db
+          .selectFrom("transcript_events")
+          .select([
+            transcriptEventModelBytesSql(database).as("full"),
+            transcriptEventRetainedModelBytesSql(database).as("retained"),
+          ])
+          .orderBy("seq"),
+      );
+      expect(costs.rows.map(({ full, retained }) => [full, retained ?? full])).toEqual(
+        inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
+      );
+      expect(measured).toBe(5);
     } finally {
       database.close();
     }
   });
 
-  it.each(["text fallback"])("preserves owner projections with %s JSON", (mode) => {
-    const jsonb =
-      mode === "text fallback"
-        ? vi.spyOn(nodeSqlite, "supportsNodeSqliteJsonb").mockReturnValue(false)
-        : undefined;
+  it("preserves owner projections with text fallback JSON", () => {
+    const jsonb = vi.spyOn(nodeSqlite, "supportsNodeSqliteJsonb").mockReturnValue(false);
     const database = openNodeSqliteDatabase(":memory:");
     try {
       createTable(database);
-      const original = `{"type":"message","type":"reset","id":"first","id":"last","parentId":"parent","targetId":"target","appendParentId":"append","appendMode":"preserve","firstKeptEntryId":"kept","timestamp":"2026-01-01","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"large":"${"argument ".repeat(mode === "large" ? 256 * 1024 : 512)}"}}],"providerReplay":{"type":"checkpoint","data":"opaque"}},"message":{"role":"user","role":"toolResult","toolCallId":"call"}}`;
+      const original = `{"type":"message","type":"reset","id":"first","id":"last","parentId":"parent","targetId":"target","appendParentId":"append","appendMode":"preserve","firstKeptEntryId":"kept","timestamp":"2026-01-01","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"large":"${"argument ".repeat(512)}"}}],"providerReplay":{"type":"checkpoint","data":"opaque"}},"message":{"role":"user","role":"toolResult","toolCallId":"call"}}`;
       const prepared = prepareTranscriptPayload(database, original);
       expect(prepared.event_zstd).not.toBeNull();
       insert(database, 0, {
@@ -408,8 +476,8 @@ describe("transcript payload storage boundary", () => {
             transcriptEventNavigationSql(database).as("navigation"),
             transcriptEventResetNavigationSql(database).as("reset"),
             transcriptEventModelNavigationSql(database).as("model"),
-            transcriptEventModelBytesSql(database, sql.lit(0)).as("modelBytes"),
-            transcriptEventModelBytesSql(database, sql.lit(1)).as("modelWithoutCheckpointBytes"),
+            transcriptEventModelBytesSql(database).as("modelBytes"),
+            transcriptEventRetainedModelBytesSql(database).as("modelWithoutCheckpointBytes"),
             transcriptEventWithoutCustomDataBytesSql(database).as("withoutCustomDataBytes"),
             eb
               .fn<string>("json_extract", [
@@ -470,7 +538,7 @@ describe("transcript payload storage boundary", () => {
       expect(JSON.parse(stored!.model).message.providerReplay).toEqual({ type: "checkpoint" });
     } finally {
       database.close();
-      jsonb?.mockRestore();
+      jsonb.mockRestore();
     }
   });
 
@@ -563,6 +631,32 @@ describe("transcript payload storage boundary", () => {
     );
   });
 
+  it.each(["sql", "row"] as const)(
+    "classifies missing and malformed bodies through %s reads",
+    (mode) => {
+      using database = openNodeSqliteDatabase(":memory:");
+      createTable(database);
+      insert(database, 7, {
+        event_json: null,
+        event_zstd: null,
+        event_utf8_bytes: 128,
+        navigation_json: '{"type":"message"}',
+      });
+      const read = () => readBody(database, 7, mode);
+      expect(read).toThrow(
+        expect.objectContaining({ name: "SessionTranscriptColdError", code: "TRANSCRIPT_COLD" }),
+      );
+      database.prepare("UPDATE transcript_events SET event_zstd = ?").run(Buffer.alloc(0));
+      expect(read).toThrow(
+        expect.objectContaining({
+          name: "SessionTranscriptCorruptionError",
+          code: "TRANSCRIPT_CORRUPT",
+          message: expect.stringContaining("Restore a verified backup"),
+        }),
+      );
+    },
+  );
+
   it("bounds malformed frames and rejects size, checksum and UTF-8 corruption", () => {
     const database = openNodeSqliteDatabase(":memory:");
     try {
@@ -624,14 +718,14 @@ describe("transcript payload storage boundary", () => {
         INSERT INTO session_transcript_active_events VALUES ('selected', 0, 0), ('selected', 1, 1), ('selected', 2, 2)`);
       const readers = getMessageRangeReaders({ db: database, agentId: "main", path: ":memory:" });
       const range = { sessionId: "selected", start: 1, endExclusive: 3 };
-      const events = Array.from(readers.messages(range), parseActiveTranscriptMessageRow);
+      const parseMessage = (row: Parameters<typeof parseActiveTranscriptMessageRow>[0]) =>
+        parseActiveTranscriptMessageRow(row, {});
+      const events = Array.from(readers.messages(range), parseMessage);
       expect(events).toEqual(
         messages.map((event, index) => ({ event, eventSeq: index + 1, seq: index + 2 })),
       );
-      expect(parseActiveTranscriptMessageRow(readers.latest(range)!)).toEqual(events[1]);
-      expect(() =>
-        Array.from(readers.messages({ ...range, start: 0 }), parseActiveTranscriptMessageRow),
-      ).toThrow();
+      expect(parseMessage(readers.latest(range)!)).toEqual(events[1]);
+      expect(() => Array.from(readers.messages({ ...range, start: 0 }), parseMessage)).toThrow();
     } finally {
       database.close();
     }

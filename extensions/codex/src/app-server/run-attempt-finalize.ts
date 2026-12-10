@@ -15,6 +15,8 @@ import {
 } from "./attempt-results.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { buildCodexContinuityCalibration } from "./context-engine-projection.js";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
+import { applyCodexAssistantTerminalOutcome } from "./event-projector-assistant-message.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { readCodexRateLimitsRevision, readRecentCodexRateLimits } from "./rate-limit-cache.js";
 import type { CodexAttemptActiveTurn } from "./run-attempt-active-turn.js";
@@ -31,7 +33,8 @@ import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import {
   canClearCodexBindingForRecovery,
   clearCodexBindingAfterInvalidImagePayload,
-  shouldUseFreshCodexThreadAfterContextEngineOverflow,
+  retireCodexTransportAfterFailure,
+  shouldUseFreshCodexThreadAfterContextOverflow,
 } from "./run-attempt-state.js";
 import type { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
@@ -195,8 +198,9 @@ export async function finalizeCodexAttempt(
       );
     }
     if (
+      !params.providerReviewAcknowledgment &&
       resourceState.thread.connectionScope !== "supervision" &&
-      shouldUseFreshCodexThreadAfterContextEngineOverflow({
+      shouldUseFreshCodexThreadAfterContextOverflow({
         error: enrichedPromptError,
         contextEngineActive: Boolean(activeContextEngine),
         thread: resourceState.thread,
@@ -204,7 +208,7 @@ export async function finalizeCodexAttempt(
       canClearBindingForRecovery("clearing a native context after overflow")
     ) {
       embeddedAgentLog.warn(
-        "codex app-server context-engine turn overflowed after resume; clearing thread binding for recovery",
+        "codex app-server context overflow; clearing thread binding for next-turn recovery",
         {
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
@@ -220,7 +224,7 @@ export async function finalizeCodexAttempt(
     }
     const refreshedUsageLimitPromptError = await refreshCodexUsageLimitPromptError({
       client: resourceState.client,
-      message: enrichedPromptErrorMessage,
+      promptError: enrichedPromptError,
       timeoutMs: appServer.requestTimeoutMs,
       signal: runAbortController.signal,
     });
@@ -230,7 +234,7 @@ export async function finalizeCodexAttempt(
         authProfileId: startupAuthProfileId,
         rateLimits: refreshedUsageLimitPromptError.rateLimitsForProfile,
       });
-      enrichedPromptError = new CodexUsageLimitPromptError(refreshedUsageLimitPromptError.message);
+      enrichedPromptError = refreshedUsageLimitPromptError.promptError;
     } else if (
       enrichedPromptError instanceof CodexUsageLimitPromptError &&
       state.rateLimitsRevisionBeforeLastTurnStart !== undefined &&
@@ -324,19 +328,7 @@ export async function finalizeCodexAttempt(
         result.currentAttemptAssistant,
         terminalAssistantSource,
       ]) {
-        if (message?.role === "assistant") {
-          const providerRefusal = message.diagnostics?.some(
-            (diagnostic) => diagnostic.type === "provider_refusal",
-          );
-          // The projector owns refusal classification. Preserve it unless a stronger
-          // local abort or prompt failure supersedes this turn's provider outcome.
-          if (!providerRefusal || finalAborted || finalPromptError) {
-            message.stopReason = finalAborted ? "aborted" : finalPromptError ? "error" : "stop";
-            message.errorMessage = finalPromptError
-              ? formatErrorMessage(finalPromptError)
-              : undefined;
-          }
-        }
+        applyCodexAssistantTerminalOutcome(message, finalAborted, finalPromptError);
       }
       return {
         effectiveTimedOut,
@@ -507,22 +499,28 @@ export async function finalizeCodexAttempt(
       (diagnostic) => diagnostic.type === "provider_refusal",
     );
     await runCodexAgentEndHook(params, {
-      skillExperienceReviewSource: providerRefusal ? undefined : terminalAnchor,
+      completedTurnSource: providerRefusal ? undefined : terminalAnchor,
       event: {
         messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
         success: !finalAborted && !finalPromptError,
         ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
         durationMs: Date.now() - attemptStartedAt,
+        modelIterations: result.modelIterations,
       },
       ctx: {
         ...hookContext,
         modelProviderId: resourceState.thread.modelProvider ?? effectiveRuntimeProviderId,
         modelId: resourceState.thread.model ?? effectiveRuntimeModelId,
         authProfileId: resourceState.thread.authProfileId ?? startupAuthProfileId,
-        modelIterations: result.modelIterations ?? 0,
-        skillWorkshopAvailable: flattenCodexDynamicToolFunctions(
-          attemptTools.toolBridge.availableSpecs,
-        ).some((tool) => tool.name === "skill_workshop"),
+        // Report the surface the model could call; a listed tool this turn refuses is left out.
+        toolNames: flattenCodexDynamicToolFunctions(attemptTools.toolBridge.availableSpecs)
+          .map((tool) => tool.name)
+          .filter(
+            (name) =>
+              !attemptTools.toolBridge.availableTools.some(
+                (tool) => tool.name === name && !isCodexDynamicToolCallable(tool),
+              ),
+          ),
         compacted: (result.compactionCount ?? 0) > 0,
         senderId: params.senderId ?? undefined,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(
@@ -717,7 +715,7 @@ export async function finalizeCodexAttempt(
     }
     emitLifecycleTerminal({
       phase: finalPromptError ? "error" : "end",
-      ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
+      ...(finalPromptError ? { error: finalPromptError } : {}),
       ...(assistantTranscriptIdempotencyKey ? { assistantTranscriptIdempotencyKey } : {}),
       ...buildLifecycleTerminalMeta({
         aborted: finalAborted,
@@ -727,6 +725,9 @@ export async function finalizeCodexAttempt(
     });
     if (turnSucceeded && toolState.yieldDetected && !runAbortController.signal.aborted) {
       resourceState.nativeHookRelay?.authorizeRetentionAfterSuccessfulYield();
+    }
+    if (projectionDrained && terminalState.settledTurnStatus === "failed") {
+      retireCodexTransportAfterFailure(resourceState, finalPromptError);
     }
     return finalizedResult;
   } finally {

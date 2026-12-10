@@ -47,7 +47,7 @@
 ## Code Quality
 
 - TypeScript (ESM), strict typing, avoid `any`
-- Keep files under ~700 LOC - extract helpers when larger
+- Keep each module focused on one responsibility; extract helpers when they clarify or share behavior
 - Colocated tests: `*.test.ts` next to source files
 - Run `pnpm check` before commits (production type check + lint + format)
 - Run `pnpm check:test-types` when you need test type coverage, or `pnpm tsgo:all` for a full production plus test type sweep

@@ -81,7 +81,6 @@ export async function startGatewayCoreRuntime(input: {
     nodeSendToAllSubscribed,
     refreshGatewayHealthSnapshotWithRuntime,
     dedupe,
-    restartRecoveryCandidates,
     chatRunState,
     removeChatRun,
     agentRunSeq,
@@ -105,16 +104,22 @@ export async function startGatewayCoreRuntime(input: {
     workerPlacementControlAvailable,
     desktopSessionRegistry,
     gatewayComputerService,
+    openclawIdService,
     listStartupChannelGatewayMethods,
     workerEnvironmentStartup,
     activateRuntimeSecrets,
   } = runtime;
   runtime.registerGatewayLifetimeSidecars({
+    name: "computer-and-desktop-sessions",
     preparePluginReload: gatewayComputerService.preparePluginReload,
     stop: async () => {
       await gatewayComputerService.close();
       await desktopSessionRegistry.stopAll();
     },
+  });
+  runtime.registerGatewayLifetimeSidecars({
+    name: "openclaw-id",
+    stop: () => openclawIdService.stop(),
   });
   const secretEgressProxy =
     cfgAtStart.secrets?.egressProxy?.enabled === true
@@ -130,7 +135,7 @@ export async function startGatewayCoreRuntime(input: {
         )
       : undefined;
   if (secretEgressProxy) {
-    runtime.registerGatewayLifetimeSidecars(secretEgressProxy);
+    runtime.registerGatewayLifetimeSidecars({ name: "secret-egress-proxy", ...secretEgressProxy });
   }
   const sendNodeSessionEvent: (...args: Parameters<typeof nodeSendToSession>) => void = (
     sessionKey,
@@ -161,6 +166,7 @@ export async function startGatewayCoreRuntime(input: {
             nodeRegistry,
             swapDiscovery: kernel.swapDiscovery,
             pluginRegistry: pluginRuntime.registry,
+            getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
             broadcast,
             maintenance: {
               nodeSendToAllSubscribed,
@@ -173,7 +179,6 @@ export async function startGatewayCoreRuntime(input: {
               logHealth,
               clients,
               dedupe,
-              restartRecoveryCandidates,
               chatRunState,
               removeChatRun,
               agentRunSeq,
@@ -218,7 +223,6 @@ export async function startGatewayCoreRuntime(input: {
       toolEventRecipients,
       sessionEventSubscribers,
       sessionMessageSubscribers,
-      restartRecoveryCandidates,
       refreshConnectedUserProfiles: () =>
         runtime.resolvePluginGatewayContext()?.refreshConnectedUserProfile?.(),
     }),
@@ -246,6 +250,7 @@ export async function startGatewayCoreRuntime(input: {
     >
   >();
   const approvalSessionEvents = createOperatorApprovalSessionEventRuntime({
+    getSessionRowProjection: runtime.getSessionRowProjection,
     clients,
     sessionMessageSubscribers,
     broadcastToConnIds,
@@ -277,6 +282,7 @@ export async function startGatewayCoreRuntime(input: {
       hasRunAbortMarker: (runId) => chatRunState.hasAbortMarker(runId),
       getNativeApprovalRouteCoordinator: () =>
         runtime.gatewayInstanceRuntimeRef.current?.nativeApprovals.routeCoordinator,
+      isSessionViewedByProfile: runtime.isSessionViewedByProfile,
       // Grant terms freeze at mint. This reads the live config so a policy
       // change applies to grants minted after it, never retroactively.
       resolveGrantDefaultExpiresAtMs: (nowMs) => {
@@ -320,6 +326,7 @@ export async function startGatewayCoreRuntime(input: {
     beginCloseApprovalObservers();
   }
   runtime.registerGatewayLifetimeSidecars({
+    name: "operator-interactions",
     stop: async () => {
       requestLifetime.removeEventListener("abort", beginCloseApprovalObservers);
       await stopOperatorInteractions();
@@ -384,6 +391,14 @@ export async function startGatewayCoreRuntime(input: {
             descriptor.name !== "worker.desktop.observe" &&
             descriptor.name !== "worker.desktop.launch")),
     );
+    if (!runtime.baseMethods.includes("update.run")) {
+      const updateDescriptor = coreDescriptors.find(
+        (descriptor) => descriptor.name === "update.run",
+      );
+      if (updateDescriptor) {
+        updateDescriptor.advertise = false;
+      }
+    }
     return createGatewayMethodRegistry(
       [
         ...coreDescriptors,
@@ -421,7 +436,7 @@ export async function startGatewayCoreRuntime(input: {
     ]);
     const nextHandlerKeys = new Set(Object.keys(loaded.pluginRegistry.gatewayHandlers));
     return {
-      publish: () => {
+      publish: (retirePrevious?: () => Promise<void>) => {
         adoptPluginHttpRouteHandoffs(pluginRuntime.registry, loaded.pluginRegistry);
         // Startup and reload share one synchronous handoff, so another Gateway cannot
         // select and retire this candidate between activation and owner publication.
@@ -433,7 +448,7 @@ export async function startGatewayCoreRuntime(input: {
           pluginRuntime.registry,
           trackActivationCleanup,
         );
-        pluginRuntime.publish(loaded.pluginRegistry);
+        pluginRuntime.publish(loaded.pluginRegistry, retirePrevious);
         pluginRuntime.baseGatewayMethods = loaded.gatewayMethods;
         for (const key of attachedPluginGatewayHandlerKeys) {
           delete attachedGatewayExtraHandlers[key];

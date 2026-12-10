@@ -16,7 +16,11 @@ import type { OpenResult } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveConfigDir } from "../utils.js";
 import { createBoundedOutboundMediaReadFile, readOutboundMediaFile } from "./bounded-read-file.js";
-import type { OutboundMediaAccess, OutboundMediaReadFile } from "./load-options.js";
+import {
+  resolveOutboundMediaAccessForConfig,
+  type OutboundMediaAccess,
+  type OutboundMediaReadFile,
+} from "./load-options.js";
 import { openLocalMediaFile, readLocalMediaFile } from "./local-media-access.js";
 import {
   getAgentScopedMediaLocalRoots,
@@ -87,6 +91,8 @@ type AgentScopedOutboundMediaAccessParams = {
   /** Workspace-bounded transport reader; sender policy remains owned by this resolver. */
   workspaceMediaAccess?: OutboundMediaAccess;
   mediaReadFile?: OutboundMediaReadFile;
+  /** Native reads must also stay in this source's admitted workspace. */
+  sourceRoot?: string;
 } & OutboundHostMediaPolicyContext;
 
 /** Resolves roots and optional host read capability for outbound media in an agent context. */
@@ -108,7 +114,10 @@ function resolveAgentScopedMediaAccess(
   includeHostOpener: boolean,
 ): HostOutboundMediaAccess {
   if (params.allowHostWorkspace === false) {
-    return { localRoots: getManagedMediaLocalRoots(params.mediaSources) };
+    return {
+      ...resolveOutboundMediaAccessForConfig(params.cfg),
+      localRoots: getManagedMediaLocalRoots(params.mediaSources),
+    };
   }
   const resolvedWorkspaceDir =
     params.workspaceDir ??
@@ -200,6 +209,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(resolvedPath, localRoots, {
         maxBytes: options?.maxBytes ?? Number.MAX_SAFE_INTEGER,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   }
@@ -223,6 +233,7 @@ function resolveAgentScopedMediaAccess(
       return await readLocalMediaFile(filePath, localRoots, {
         maxBytes,
         excludedRoots: registeredRoots,
+        sourceRoot: params.sourceRoot,
       });
     });
   };
@@ -244,6 +255,7 @@ function resolveAgentScopedMediaAccess(
     ? createWorkspaceAwareMediaReadFile(params.workspaceMediaAccess, registeredReadFile)
     : undefined;
   const mediaAccess: OutboundMediaAccess = {
+    ...resolveOutboundMediaAccessForConfig(params.cfg),
     ...(localRoots.length ? { localRoots } : {}),
     ...(readFile ? { readFile } : {}),
     ...(resolvedWorkspaceDir ? { workspaceDir: resolvedWorkspaceDir } : {}),
@@ -267,6 +279,7 @@ function resolveAgentScopedMediaAccess(
     return await openLocalMediaFile(filePath, localRoots, {
       ...options,
       excludedRoots: registeredRoots,
+      sourceRoot: params.sourceRoot,
     });
   };
   return { ...mediaAccess, openFile };

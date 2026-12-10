@@ -34,6 +34,11 @@ export const REPORT_SCRIPT = `(() => {
       }
     };
     applyTheme(root.dataset.theme, false);
+    document.querySelector('[data-report-refresh]')?.addEventListener('click', event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      location.reload();
+    });
     for (const link of document.querySelectorAll('[data-work-session-key]')) {
       link.addEventListener('click', event => {
         if (window.parent === window || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

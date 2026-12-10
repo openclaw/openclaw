@@ -4,6 +4,7 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
+import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
 import { chatGoalPresentation } from "./chat-goals.ts";
 import {
   canLoadChatBranches,
@@ -13,13 +14,19 @@ import {
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
+import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
-import type { ChatDetailsElements, ChatDetailsViewProps } from "./components/chat-details.tsx";
+import type { ChatDetailsViewProps } from "./components/chat-details.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
-import { chatPullRequestId, retainedPublication } from "./components/chat-pull-requests.ts";
+import {
+  chatPullRequestId,
+  publicationPullRequest,
+  retainedPublication,
+} from "./components/chat-pull-requests.ts";
 import {
   getSessionWorkspace,
   isCurrentSessionWorkspace,
@@ -27,7 +34,6 @@ import {
 } from "./components/chat-session-workspace-state.ts";
 import { resolveSessionDiffSidebarContent } from "./components/chat-session-workspace.ts";
 import type { SidebarPanelDefinition } from "./components/chat-sidebar-region-types.ts";
-import { captureChatDetailsSnapshot } from "./session-message-cache.ts";
 import {
   sidebarActivePanel,
   sidebarMainPanel,
@@ -61,6 +67,14 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       backTo: { area: "details" },
     });
   };
+
+  /**
+   * Processes belong to a session row. A pane learns the row from the roster, its cached
+   * transcript or its history read; a main conversation has none until its first turn.
+   */
+  protected processesOpener(state: ChatPageHost, session: GatewaySessionRow | undefined) {
+    return session || state.currentSessionId ? this.showDetailsProcess : undefined;
+  }
 
   protected readonly returnToProcessDetails = () => {
     if (!this.state) {
@@ -122,9 +136,11 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         openDetailsPage({ kind: "pull-request", id: chatPullRequestId(request) }, request.title),
       publication: chatProps.githubPublication
         ? {
+            // One PR keeps one pill: once its PR is listed, the PR pill continues the lifecycle.
             eligible: Boolean(
-              (!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
-              retainedPublication(chatProps.githubPublication),
+              ((!chatProps.pullRequestsBranchDismissed && chatProps.pullRequestsBranch) ||
+                retainedPublication(chatProps.githubPublication)) &&
+              !publicationPullRequest(chatProps.githubPublication, chatProps.pullRequests ?? []),
             ),
             onOpen: (source) =>
               openDetailsPage(
@@ -169,10 +185,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     } = input;
     nativeHeader.externalPanelsToggle = externalPanelsToggle;
     const desktopFrame =
-      this.sessionPresentation === "desktop" &&
-      !catalog &&
-      !this.compact &&
-      !this.onBackToSubagents;
+      this.sessionPresentation === "desktop" && !catalog && !this.compact && !this.subagentReader;
     const main = sidebarMainPanel(sidebarLayout);
     const side = sidebarActivePanel(sidebarLayout);
     const destinations = {
@@ -289,14 +302,34 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined;
     const detailsProgress = this.detailsProgressCardPresentation;
-    const cached = captureChatDetailsSnapshot(state);
+    const cached =
+      !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
+        ? captureChatDetailsSnapshot(state)
+        : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
           elements,
+          dockingLayout: chatDetailsDockingLayout([
+            window.innerWidth,
+            this.context.navigation.snapshot.navWidth,
+            this.context.navigation.snapshot.navCollapsed,
+            this.context.theme.settings.chatSplitLayout,
+            this.paneId,
+            sidebarLayout,
+          ]),
           chat: merge(paneChatProps, detailsActions, detailsOutputs, {
+            sharing: selectedSession
+              ? this.collaboration.sharingStates.get(
+                  this.sessionSharingCacheKey(selectedSession.key),
+                )
+              : undefined,
             cachedDetails: cached?.details,
+            displayPullRequests: this.visibleDetailsPullRequests,
+            sessionFactsReady:
+              this.resourceSessionObservation()?.hasObserved === true &&
+              state.sessionWorkspaceReadDisabledReason !== undefined,
             onDetailsSnapshot: cached?.write,
             selectedSession: paneChatProps.transcriptMetadata
               ? {
@@ -344,8 +377,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
             progressCard:
-              detailsProgress?.card ??
-              (this.detailsProgressCardInitialLoading ? cached?.snapshot.progressCard : null),
+              this.cachedSessionStatePending() && this.cachedSessionState()?.archived
+                ? null
+                : (detailsProgress?.card ??
+                  (this.detailsProgressCardInitialLoading ? cached?.snapshot.progressCard : null)),
             progressCardIdentity: detailsProgress?.identity,
             progressCardLifetime: detailsProgress?.lifetime,
             progressCardInitialLoading: this.detailsProgressCardInitialLoading,
@@ -373,7 +408,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 backTo: { area: "details" },
               });
             },
-            onOpenProcesses: this.showDetailsProcess,
+            onOpenProcesses: this.processesOpener(state, selectedSession),
           } satisfies Partial<ChatDetailsProps>),
           mobileBindings: {
             sharing: this.prepareSessionSharing(selectedSession, {
@@ -402,7 +437,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.mergedChrome && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -413,16 +448,17 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,
           conversationMain,
+          emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,
           externalTrigger: !conversationMain,
           setRef: (details) => {
             this.headerDetailsRef.value = details;
           },
         }
       : undefined;
-    const subagentHeader = this.onBackToSubagents
+    const subagentHeader = this.subagentReader
       ? {
           sessionKey: state.sessionKey,
-          onBack: this.onBackToSubagents,
+          ...this.subagentReader,
           title: this.resolveHeaderSessionTitle(selectedSession),
           stop: subagentStop,
           details: headerDetails,

@@ -4,6 +4,10 @@ import {
   validateAgentParams,
   validateAgentWaitParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  type ChatAbortDiagnosticReason,
+  readAgentRunAbortCause,
+} from "../../agents/run-termination.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { removedPluginCapabilityDescriptor } from "../../plugins/removed-capability-error.js";
 import {
@@ -57,60 +61,6 @@ function throwEnvelopeRejection(method: string, error: ErrorShape): never {
   }) as never;
 }
 
-/** Shares exact-registration start/cancel observation across trusted turn adapters. */
-export function createAgentTurnStartOwner(params: {
-  context: GatewayRequestOptions["context"];
-  runId: string;
-  entry: RpcSourceRef;
-  isCurrent: () => boolean;
-}): import("./internal-facade.types.js").AgentTurnStartOwner {
-  const observe = () => {
-    if (!params.isCurrent()) {
-      return undefined;
-    }
-    const executionStarted = isRpcSourceExecuting(params.entry);
-    if (params.entry.input.abortSignal.aborted || params.entry.input.retirementRequested === true) {
-      return undefined;
-    }
-    // The start watch is complete; attempt policy may itself read this owner.
-    const watchdog = executionStarted ? undefined : params.entry.input.claim?.operation?.watchdog;
-    const snapshot = watchdog?.snapshot();
-    const decision = snapshot?.current ? watchdog?.decide() : undefined;
-    const deadlineAtMs = decision
-      ? decision.action === "observe" || decision.action === "warn"
-        ? Math.min(snapshot?.executionDeadlineAtMs ?? Infinity, decision.deadlineAtMs ?? Infinity)
-        : Date.now()
-      : undefined;
-    return Object.defineProperty(
-      {
-        executionStarted,
-        startDeadlineAtMs:
-          deadlineAtMs !== undefined
-            ? Number.isFinite(deadlineAtMs)
-              ? deadlineAtMs
-              : null
-            : isRpcSourceQueued(params.entry) && params.entry.input.phase === "waiting"
-              ? null
-              : undefined,
-      },
-      "expiresAtMs",
-      REMOVED_START_OWNER_EXPIRY,
-    );
-  };
-  return {
-    observe,
-    // Captured registration, not a later run-id lookup, owns cancellation.
-    abort: () =>
-      observe()?.executionStarted === false &&
-      abortChatRunById(params.context, {
-        runId: params.runId,
-        expectedEntry: params.entry,
-        sessionKey: getRpcSourceIdentity(params.entry).sessionKey,
-        stopReason: "timeout",
-      }).aborted,
-  };
-}
-
 /** Typed, frame-free access to agent turns owned by the running Gateway instance. */
 export function createInternalAgentTurnFacade(
   options: InternalAgentTurnFacadeOptions,
@@ -148,7 +98,6 @@ export function createInternalAgentTurnFacade(
         client: options.client,
         context,
         methodRegistry,
-        recoveryInput: dispatchOptions.recoveryInput,
         controllerInput: dispatchOptions.controllerInput,
         assertPreparationCurrent: dispatchOptions.assertAdmissionCurrent,
       });
@@ -212,27 +161,72 @@ export function createInternalAgentTurnFacade(
           return;
         }
         startOwnerPublished = true;
-        dispatchOptions.onStartOwner(
-          createAgentTurnStartOwner({
-            context,
-            runId,
-            entry: owner,
-            isCurrent: () => isSourceIdentityCurrent(owner),
-          }),
-        );
+        const observe = () => {
+          if (!isSourceIdentityCurrent(owner)) {
+            return undefined;
+          }
+          const executionStarted = isRpcSourceExecuting(owner);
+          if (owner.input.abortSignal.aborted || owner.input.retirementRequested === true) {
+            return undefined;
+          }
+          // The start watch is complete; attempt policy may itself read this owner.
+          const watchdog = executionStarted ? undefined : owner.input.claim?.operation?.watchdog;
+          const snapshot = watchdog?.snapshot();
+          const decision = snapshot?.current ? watchdog?.decide() : undefined;
+          const deadlineAtMs = decision
+            ? decision.action === "observe"
+              ? Math.min(
+                  snapshot?.executionDeadlineAtMs ?? Infinity,
+                  decision.deadlineAtMs ?? Infinity,
+                )
+              : Date.now()
+            : undefined;
+          return Object.defineProperty(
+            {
+              executionStarted,
+              startDeadlineAtMs:
+                deadlineAtMs !== undefined
+                  ? Number.isFinite(deadlineAtMs)
+                    ? deadlineAtMs
+                    : null
+                  : isRpcSourceQueued(owner) && owner.input.phase === "waiting"
+                    ? null
+                    : undefined,
+            },
+            "expiresAtMs",
+            REMOVED_START_OWNER_EXPIRY,
+          );
+        };
+        dispatchOptions.onStartOwner({
+          observe,
+          // Captured registration, not a later run-id lookup, owns cancellation.
+          abort: () =>
+            observe()?.executionStarted === false &&
+            abortChatRunById(context, {
+              runId,
+              expectedEntry: owner,
+              stopReason: "timeout",
+              diagnosticReason: "timeout",
+            }).aborted,
+        });
       };
-      let pendingCancelReason: "rpc" | "timeout" | undefined;
-      const cancelAcceptedRun = (reason: "rpc" | "timeout") => {
-        pendingCancelReason ??= reason;
+      let pendingCancel:
+        | { stopReason: "rpc" | "timeout"; cause: ChatAbortDiagnosticReason }
+        | undefined;
+      const cancelAcceptedRun = (
+        stopReason: "rpc" | "timeout",
+        cause: ChatAbortDiagnosticReason,
+      ) => {
+        pendingCancel ??= { stopReason, cause };
         const owner = acceptedAbortOwner;
         if (!owner || !isRpcSourceRegistered(owner.entry)) {
           return;
         }
         abortChatRunById(context, {
           runId: owner.runId,
-          sessionKey: getRpcSourceIdentity(owner.entry).sessionKey,
           expectedEntry: owner.entry,
-          stopReason: pendingCancelReason,
+          stopReason: pendingCancel.stopReason,
+          diagnosticReason: pendingCancel.cause,
         });
       };
       const io: AgentTurnIo = {
@@ -264,8 +258,8 @@ export function createInternalAgentTurnFacade(
                   : undefined;
             if (acceptedRunId && acceptedEntry) {
               acceptedAbortOwner = { entry: acceptedEntry, runId: acceptedRunId };
-              if (pendingCancelReason) {
-                cancelAcceptedRun(pendingCancelReason);
+              if (pendingCancel) {
+                cancelAcceptedRun(pendingCancel.stopReason, pendingCancel.cause);
               }
               if (meta?.cached === true) {
                 publishStartOwner(acceptedRunId, acceptedEntry);
@@ -359,6 +353,7 @@ export function createInternalAgentTurnFacade(
                 privateCompletion: dispatchOptions.privateCompletion,
                 replyExpectation: dispatchOptions.replyExpectation,
                 settleWakeReplay: dispatchOptions.settleWakeReplay,
+                subagentCompletions: dispatchOptions.subagentCompletions,
               });
             },
             {
@@ -421,12 +416,15 @@ export function createInternalAgentTurnFacade(
         dispatchOptions.cancelOnDeadline || dispatchOptions.onSignalAbort
           ? async () => {
               if (dispatchOptions.cancelOnDeadline) {
-                cancelAcceptedRun("rpc");
+                // The caller's abort reason names why it stopped waiting.
+                cancelAcceptedRun("rpc", readAgentRunAbortCause(dispatchOptions.signal?.reason));
               }
               await dispatchOptions.onSignalAbort?.();
             }
           : undefined,
-        dispatchOptions.cancelOnDeadline ? () => cancelAcceptedRun("timeout") : undefined,
+        dispatchOptions.cancelOnDeadline
+          ? () => cancelAcceptedRun("timeout", "timeout")
+          : undefined,
       );
     } finally {
       if (!preparationOwnedByExecution) {
@@ -498,7 +496,7 @@ export function createInternalAgentTurnFacade(
               options.client,
               async () => {
                 retainRoot?.();
-                const { createAgentTurnService } = await import("./agent-turn-service.js");
+                const { prepareExactAgentTurnWait } = await import("./agent-wait.js");
                 if (prepareDispatchCurrent) {
                   await prepareDispatchCurrent();
                 }
@@ -506,10 +504,19 @@ export function createInternalAgentTurnFacade(
                 entry?.assertOpen();
                 options.assertContextCurrent?.();
                 entry?.release();
-                const observation = await createAgentTurnService({
-                  context,
-                  isWebchatConnect,
-                }).waitForTurn(params);
+                const prepared = prepareExactAgentTurnWait(context, params);
+                const pluginId = options.client.internal?.pluginRuntimeOwnerId;
+                if (!pluginId) {
+                  return (await prepared.wait()).result;
+                }
+                const observation = await prepared.wait(async (id, generation) => {
+                  const { createAgentWaitReadAccess } = await import("../server-methods/agent.js");
+                  return createAgentWaitReadAccess(
+                    context,
+                    options.client,
+                    pluginId,
+                  ).readRestartError(id, generation);
+                });
                 return observation.result;
               },
               {

@@ -12,7 +12,6 @@ import { safeParseJson, truncateCodePoints } from "openclaw/plugin-sdk/text-util
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { startWebSocketKeepalive } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveClickClackInboundAccess } from "./access.js";
-import { resolveClickClackAccount } from "./accounts.js";
 import {
   ClickClackHttpError,
   createClickClackClient,
@@ -111,10 +110,7 @@ async function resolveEventMessage(params: {
 export async function startClickClackGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedClickClackAccount>,
 ) {
-  const configuredAccount = resolveClickClackAccount({
-    cfg: ctx.cfg,
-    accountId: ctx.account.accountId,
-  });
+  const configuredAccount = ctx.account;
   if (!configuredAccount.configured) {
     throw new Error(`ClickClack is not configured for account "${configuredAccount.accountId}"`);
   }
@@ -133,8 +129,7 @@ export async function startClickClackGatewayAccount(
   const processIncomingEvent = async (event: ClickClackEvent) => {
     const { abortSignal, cfg: config, log } = ctx;
     const botUserId = account.botUserId;
-    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-      .buildContext;
+    const buildContext = (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext;
     if (event.type !== "message.created" && event.type !== "thread.reply_created") {
       return;
     }

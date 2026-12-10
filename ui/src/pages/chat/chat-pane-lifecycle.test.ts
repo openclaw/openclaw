@@ -1,6 +1,6 @@
 // The non-isolated runner resets modules between files but preserves customElements.
 // A dedicated jsdom context keeps the registered pane class on this file's module graph.
-import { createEffect, createRoot, flush } from "solid-js";
+import { createComponent, createEffect, createSignal, createRoot, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-lifecycle.test/"} */
@@ -15,12 +15,14 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { registerComposerEditor } from "../../lib/composer-input.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createFrameQueue } from "../../test-helpers/animation-frame-queue.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../../test-helpers/gateway-methods.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   createGatewayBrowserClientFixture,
@@ -42,6 +44,7 @@ import {
   dismissConfirmedActionPopovers,
   openChatRewindConfirmation,
 } from "./components/chat-message-confirmation-view.tsx";
+import { ChatSessionSuggestions } from "./components/chat-session-suggestions.solid.tsx";
 import * as chatThread from "./components/chat-thread-interactions.ts";
 import { handleChatDraftChange } from "./input-history.ts";
 import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -280,6 +283,43 @@ it("publishes a disconnected gateway snapshot through reactive page state", () =
   }
 });
 
+it("routes explicit composer focus to its visible editor after the textarea is hidden", () => {
+  const { pane } = barePane();
+  const surface = document.body.appendChild(document.createElement("div"));
+  surface.className = "agent-chat__input";
+  const textarea = surface.appendChild(document.createElement("textarea"));
+  textarea.hidden = true;
+  const editor = surface.appendChild(document.createElement("div"));
+  editor.tabIndex = 0;
+  const dispose = registerComposerEditor(textarea, {
+    element: editor,
+    focusElement: editor,
+    scrollElement: editor,
+    coordsAtPos: () => null,
+    isAtomicRange: () => false,
+    sync: vi.fn(),
+    requestSync: vi.fn(),
+    focus: () => editor.focus(),
+    select: vi.fn(),
+    replace: vi.fn(),
+    replaceAll: vi.fn(),
+    undo: vi.fn(),
+  });
+  try {
+    getChatComposerState(pane.presentationId).composerTextarea = textarea;
+    const lifecycle = pane as TestChatPane & {
+      focusComposer: boolean;
+      updated: (changes?: Map<PropertyKey, unknown>) => void;
+    };
+    lifecycle.focusComposer = true;
+    lifecycle.updated(new Map([["focusComposer", false]]));
+    expect(document.activeElement).toBe(editor);
+  } finally {
+    dispose();
+    surface.remove();
+  }
+});
+
 it("renews the attention cue for repeated draft prefill", () => {
   vi.useFakeTimers();
   const { pane } = barePane();
@@ -442,6 +482,7 @@ it.each(["attachments", "mentions"] as const)(
           : "chat.sessionSuggestions.attachmentsUnsupported",
       ),
     );
+    expect(state.lastErrorDetail).toBeUndefined();
     expect(state.chatMessage).toBe("@Alex text only");
   },
 );
@@ -518,39 +559,71 @@ it("clears displayed typing actors when the session instance rotates", () => {
   expect(pane.typingActors.size).toBe(0);
 });
 
-it("keeps an owner's self-authored resolved suggestion through the following list", async () => {
-  const listed = createDeferred<SessionSuggestionsListResult>();
-  const resolvedResponse = createDeferred<{ suggestion: SessionSuggestion }>();
-  const request = vi.fn((method: string) => {
-    if (method === "session.suggestions.resolve") {
-      return resolvedResponse.promise;
-    }
-    if (method === "session.suggestions.list") {
-      return listed.promise;
-    }
-    throw new Error(`unexpected method: ${method}`);
-  });
+it.each(["queue", "dismiss"] as const)(
+  "keeps the author’s own row through %s and its following list",
+  async (resolution) => {
+    const listed = createDeferred<SessionSuggestionsListResult>();
+    const resolvedResponse = createDeferred<{ suggestion: SessionSuggestion }>();
+    const request = vi.fn((method: string) => {
+      if (method === "session.suggestions.resolve") {
+        return resolvedResponse.promise;
+      }
+      if (method === "session.suggestions.list") {
+        return listed.promise;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+    const { pane, state } = createSuggestionPane(request);
+    pane.context.gateway.snapshot.selfUser = { id: "owner" } as never;
+    selectSuggestionRows(state, suggestionRow(state));
+    const pending = pendingSuggestion(state, "owner", "resolved suggestion", suggestionOwner);
+    const resolved: SessionSuggestion = {
+      ...pending,
+      state: resolution === "dismiss" ? "dismissed" : "accepted",
+    };
+    pane.collaboration.role = "owner";
+    pane.collaboration.suggestions = [pending];
+
+    const resolving = pane.resolveCurrentSessionSuggestion(pending, resolution);
+    expect(pane.sessionSuggestionChatProps(true, false, true).sessionSuggestions).toEqual([
+      pending,
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+    pane.handleSessionSuggestionEvent({ action: "resolved", suggestion: resolved });
+    expect(pane.collaboration.suggestions).toEqual([resolved]);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    listed.resolve({ suggestions: [resolved], role: "owner" });
+    await vi.waitFor(() => expect(pane.collaboration.suggestions).toEqual([resolved]));
+    resolvedResponse.resolve({ suggestion: resolved });
+    await resolving;
+
+    expect(pane.collaboration.suggestions).toEqual([resolved]);
+    expect(pane.collaboration.role).toBe("owner");
+  },
+);
+
+it("keeps a confirmed dismissal out of an older unfinished list", async () => {
+  const oldList = createDeferred<SessionSuggestionsListResult>();
+  const reply = createDeferred<{ suggestion: SessionSuggestion }>();
+  const request = vi.fn().mockReturnValueOnce(oldList.promise).mockReturnValueOnce(reply.promise);
   const { pane, state } = createSuggestionPane(request);
-  pane.context.gateway.snapshot.selfUser = { id: "owner" } as never;
+  pane.context.gateway.snapshot.selfUser = { id: "owner", name: "Owner" };
   selectSuggestionRows(state, suggestionRow(state));
-  const pending = pendingSuggestion(state, "owner", "resolved suggestion", suggestionOwner);
-  const resolved = { ...pending, state: "accepted" as const };
-  pane.collaboration.role = "owner";
-  pane.collaboration.suggestions = [pending];
-
-  const resolving = pane.resolveCurrentSessionSuggestion(pending, "queue");
-  expect(request).toHaveBeenCalledTimes(1);
-  pane.handleSessionSuggestionEvent({ action: "resolved", suggestion: resolved });
-  expect(pane.collaboration.suggestions).toEqual([resolved]);
-  expect(request).toHaveBeenCalledTimes(2);
-
-  listed.resolve({ suggestions: [resolved], role: "owner" });
-  await vi.waitFor(() => expect(pane.collaboration.suggestions).toEqual([resolved]));
-  resolvedResponse.resolve({ suggestion: resolved });
+  const row = pendingSuggestion(state, "peer");
+  const other = pendingSuggestion(state, "newer");
+  pane.collaboration.suggestions = [row];
+  const stale = pane.refreshSessionSuggestions();
+  const resolving = pane.resolveCurrentSessionSuggestion(row, "dismiss");
+  reply.resolve({ suggestion: { ...row, state: "dismissed" } });
   await resolving;
-
-  expect(pane.collaboration.suggestions).toEqual([resolved]);
-  expect(pane.collaboration.role).toBe("owner");
+  const fresh = createDeferred<SessionSuggestionsListResult>();
+  request.mockReturnValueOnce(fresh.promise);
+  oldList.resolve({ suggestions: [row], role: "owner" });
+  await stale;
+  expect(pane.collaboration.suggestions).toEqual([]);
+  fresh.resolve({ suggestions: [other], role: "owner" });
+  await vi.waitFor(() => expect(pane.collaboration.suggestions).toEqual([other]));
 });
 
 it("drops a resolve completion after the same session key rotates instances", async () => {
@@ -704,4 +777,73 @@ it("dismisses only confirmations owned by the disconnected pane", () => {
   for (const check of checkRemovals) {
     check();
   }
+});
+
+it("shows only live author resolutions, closes dismissed chips, and retires accepted transcript receipts", async () => {
+  const request = vi.fn();
+  const { pane, state } = createSuggestionPane(request);
+  pane.context.gateway.snapshot.selfUser = { id: "alice" } as never;
+  selectSuggestionRows(state, { ...suggestionRow(state), sharingRole: "viewer" });
+  const pending = pendingSuggestion(state, "pending");
+  const accepted = { ...pendingSuggestion(state, "accepted"), state: "accepted" as const };
+  const dismissed = { ...pendingSuggestion(state, "dismissed"), state: "dismissed" as const };
+  const list = { suggestions: [pending, accepted, dismissed], role: "viewer" as const };
+  request.mockResolvedValue(list);
+  const view = () => pane.sessionSuggestionChatProps(true, false, true);
+  const [tray, publishTray] = createSignal(() => view());
+  const { container } = mountSolid(() =>
+    createComponent(ChatSessionSuggestions, {
+      get suggestions() {
+        return tray().sessionSuggestions;
+      },
+      get liveResolutions() {
+        return tray().sessionSuggestionLiveResolutions;
+      },
+      get role() {
+        return tray().sessionSuggestionRole;
+      },
+      get messages() {
+        tray();
+        return state.chatMessages;
+      },
+      busyIds: new Set<string>(),
+      archived: false,
+      canResolve: false,
+      onResolve: vi.fn(),
+    }),
+  );
+  const visible = () => {
+    publishTray(() => view());
+    flush();
+    return [...container.querySelectorAll("[data-suggestion-id]")].map((node) =>
+      node.getAttribute("data-suggestion-id"),
+    );
+  };
+
+  await pane.refreshSessionSuggestions();
+  expect(visible()).toEqual([pending.id]);
+
+  pane.handleSessionSuggestionEvent({ action: "resolved", suggestion: accepted });
+  pane.handleSessionSuggestionEvent({ action: "resolved", suggestion: dismissed });
+  await pane.refreshSessionSuggestions();
+  expect(visible()).toEqual([pending.id, accepted.id, dismissed.id]);
+  view().onCloseSessionSuggestion(dismissed.id);
+  await pane.refreshSessionSuggestions();
+  expect(visible()).toEqual([pending.id, accepted.id]);
+  state.chatMessages = [
+    {
+      role: "user",
+      content: accepted.text,
+      __openclaw: {
+        id: "accepted-turn",
+        idempotencyKey: "session-suggestion:accepted:user",
+        seq: 1,
+      },
+    },
+  ];
+  expect(visible()).toEqual([pending.id]);
+  pane.resetSessionSuggestions();
+  await pane.refreshSessionSuggestions();
+  expect(visible()).toEqual([pending.id]);
+  expect(request.mock.calls.every(([method]) => method === "session.suggestions.list")).toBe(true);
 });

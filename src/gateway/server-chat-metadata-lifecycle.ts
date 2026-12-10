@@ -69,7 +69,7 @@ export async function createGatewayChatMetadataLifecycle(params: {
     if (context) {
       invalidateSharedReadResponses(context.broadcast, "chat.metadata.changed");
     }
-    // Auth and skill facts are subordinate to the prepared model owner. During replacement the
+    // Config, auth and skill facts follow the prepared model owner. During replacement the
     // publication event owns the one catch-up refresh after every related fact is committed.
     if (preparedModelRuntimeState === "available") {
       if (availabilityOnly) {
@@ -95,10 +95,12 @@ export async function createGatewayChatMetadataLifecycle(params: {
       { registerRuntimeAuthProfileStoreMutationListener },
       { registerPreparedModelRuntimePublicationListener },
       { registerSkillsChangeListener },
+      { isOpenClawAgentDatabaseRegistryChange },
     ] = await Promise.all([
       import("../agents/auth-profiles/runtime-snapshots.js"),
       import("../agents/prepared-model-runtime.js"),
       import("../skills/runtime/refresh.js"),
+      import("../state/openclaw-agent-db-registry-listing.js"),
     ]);
     const unregisterPreparedModelRuntimePublication =
       registerPreparedModelRuntimePublicationListener((event) => {
@@ -160,8 +162,10 @@ export async function createGatewayChatMetadataLifecycle(params: {
       registerRuntimeAuthProfileStoreMutationListener((event) => {
         refreshForSubordinateChange(false, event.availabilityOnly);
       });
-    const unregisterTopology = sessionChanges.subscribe((change) => {
-      if (isSessionStoreTopologyChange(change)) {
+    const unregisterTopology = sessionChanges.subscribeProjection((change) => {
+      // Metadata follows read admission, not registration of physical stores. The
+      // projection receives the original commit; display notifications omit its provenance.
+      if (isSessionStoreTopologyChange(change) && !isOpenClawAgentDatabaseRegistryChange(change)) {
         refreshForSubordinateChange();
       }
     });
@@ -231,9 +235,11 @@ export async function createGatewayChatMetadataLifecycle(params: {
               commandsChanged: false,
             });
           }
+          refreshForSubordinateChange();
         }
       });
       publishSidecars({
+        name: "chat-metadata",
         stop: async () => {
           sessionCostUsageNotifications.onUpdated = () => {};
           clearTimeout(usageTimer);

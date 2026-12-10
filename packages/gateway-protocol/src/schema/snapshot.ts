@@ -51,6 +51,8 @@ export const PresenceEntrySchema = closedObject({
       email: Type.Optional(NonEmptyString),
       name: Type.Optional(NonEmptyString),
       avatarUrl: Type.Optional(NonEmptyString),
+      /** Current policy presentation, independent of connection scopes and display identity. */
+      isGuest: Type.Optional(Type.Boolean()),
     }),
   ),
   /** Sessions this connection declares it is viewing, independent of transport subscriptions. Sorted lexicographically. */
@@ -127,6 +129,8 @@ const HealthSnapshotSchema = closedObject({
           queueName: Type.String(),
           count: Type.Integer({ minimum: 0 }),
           oldestFailedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+          retainedCount: Type.Optional(Type.Integer({ minimum: 0 })),
+          oldestUnresolvedAt: Type.Optional(Type.Integer({ minimum: 0 })),
         }),
       ),
       ingressFailed: Type.Optional(
@@ -174,8 +178,7 @@ const HealthSnapshotSchema = closedObject({
       hotReloadStatus: stringLiteralUnion(["active", "disabled"]),
     }),
   ),
-  // The running process reports the Node binary it will use for child workers.
-  // A deleted Homebrew Cellar path stays reachable at the Gateway port.
+  // Readers see runtime availability; only admins receive the Node binary path.
   childRuntime: Type.Optional(
     closedObject({
       execPath: Type.String(),
@@ -244,6 +247,10 @@ export const SnapshotSchema = closedObject({
   /** Credential-free browser sign-in endpoint advertised to authenticated operators. */
   controlUiIdentityUrl: Type.Optional(NonEmptyString),
   authMode: Type.Optional(stringLiteralUnion(["none", "token", "password", "trusted-proxy"])),
+  /** Address the running Gateway listens on, including startup flags that config can't show. */
+  bindHost: Type.Optional(NonEmptyString),
+  /** Tailscale exposure of the running Gateway, which keeps a loopback bind. */
+  tailscaleMode: Type.Optional(stringLiteralUnion(["off", "serve", "funnel"])),
   updateAvailable: Type.Optional(UpdateAvailableSchema),
   updateSchedule: Type.Optional(UpdateScheduleStateSchema),
 });

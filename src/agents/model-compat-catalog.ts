@@ -1,7 +1,6 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
-import type { ModelCompatConfig } from "../config/types.models.js";
 
-type ModelTransportRoute = {
+export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
 };
@@ -67,45 +66,4 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
-}
-
-/** Catalogs own route defaults; operator reasoning declarations take precedence. */
-export function resolveCatalogOwnedModelCompat(params: {
-  catalogRoute?: ModelTransportRoute;
-  catalogCompat?: ModelCompatConfig;
-  configuredRoute?: ModelTransportRoute;
-  configuredCompat?: ModelCompatConfig;
-}): ModelCompatConfig | undefined {
-  if (
-    !params.catalogRoute ||
-    !modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-  ) {
-    return params.configuredCompat;
-  }
-  const configured = params.configuredCompat;
-  const efforts = configured?.supportedReasoningEfforts;
-  if (
-    efforts === undefined &&
-    configured?.supportsReasoningEffort === undefined &&
-    configured?.reasoningEffortMap === undefined
-  ) {
-    return params.catalogCompat;
-  }
-  return {
-    ...params.catalogCompat,
-    ...(efforts !== undefined
-      ? { supportedReasoningEfforts: efforts, supportsReasoningEffort: efforts.length > 0 }
-      : configured?.supportsReasoningEffort !== false &&
-          (Object.keys(configured?.reasoningEffortMap ?? {}).length > 0 ||
-            (configured?.supportsReasoningEffort === true &&
-              params.catalogCompat?.supportedReasoningEfforts?.length === 0))
-        ? { supportedReasoningEfforts: undefined, supportsReasoningEffort: true }
-        : {}),
-    ...(configured?.supportsReasoningEffort !== undefined
-      ? { supportsReasoningEffort: configured.supportsReasoningEffort }
-      : {}),
-    ...(configured?.reasoningEffortMap !== undefined
-      ? { reasoningEffortMap: configured.reasoningEffortMap }
-      : {}),
-  };
 }

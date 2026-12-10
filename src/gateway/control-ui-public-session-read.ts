@@ -44,6 +44,15 @@ type PublicSessionShareReadResult = {
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
 
+function oversizedMessageSequence(message: unknown): number | undefined {
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+  return metadata?.truncated === true &&
+    metadata.reason === "oversized" &&
+    typeof metadata.seq === "number"
+    ? metadata.seq
+    : undefined;
+}
+
 async function readPublicSessionOpening(
   scope: Parameters<typeof readSessionMessagesPageWithStatsAsync>[0],
 ) {
@@ -68,7 +77,9 @@ async function readPublicSessionOpening(
       omittedOversized ||= history.omittedOversized;
     }
     const message = history.messages[0];
-    const entry = publicSessionMessageEntry(message);
+    const oversized = oversizedMessageSequence(message) !== undefined;
+    omittedOversized ||= oversized;
+    const entry = oversized ? undefined : publicSessionMessageEntry(message);
     if (entry?.role === "user" && publicSessionMessageText(entry)) {
       return { ...history, messages: [message], olderOffset: undefined, omittedOversized };
     }
@@ -133,7 +144,7 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
   let olderOffset: number | undefined;
   let readWindow: Awaited<ReturnType<typeof readSessionMessagesPageWithStatsAsync>>["readWindow"];
   while (messages.length < PUBLIC_SESSION_SCAN_ROWS && bytes <= PUBLIC_SESSION_READ_BYTES - 1024) {
-    const page = await readSessionMessagesPageWithStatsAsync(scope, {
+    let page = await readSessionMessagesPageWithStatsAsync(scope, {
       offset: nextOffset,
       maxMessages: Math.min(100, PUBLIC_SESSION_SCAN_ROWS - messages.length),
       maxBytes: PUBLIC_SESSION_READ_BYTES - bytes,
@@ -148,6 +159,24 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
     if (!readWindow) {
       totalMessages = page.totalMessages;
       readWindow = page.readWindow;
+    }
+    const placeholderIndex = page.messages.findLastIndex(
+      (message) => oversizedMessageSequence(message) !== undefined,
+    );
+    if (placeholderIndex >= 0) {
+      const sequence = oversizedMessageSequence(page.messages[placeholderIndex]);
+      if (sequence !== undefined) {
+        // Public media needs the bounded full row to recover its image descriptor.
+        // Keep newer rows first, then reuse the single-row media read below.
+        const newerMessages = page.messages.slice(placeholderIndex + 1);
+        const boundaryOffset = totalMessages - sequence + (newerMessages.length ? 0 : 1);
+        page = {
+          ...page,
+          messages: newerMessages,
+          omittedOversized: newerMessages.length === 0,
+          olderOffset: boundaryOffset < totalMessages ? boundaryOffset : undefined,
+        };
+      }
     }
     // Retry a row that did not fit the remaining budget with a fresh page budget.
     if (page.omittedOversized && messages.length > 0) {
@@ -407,6 +436,8 @@ export async function readPublicSessionWidget(
       sessionEntry: initial.target.entry,
     },
     { kind: "canvas-widget", docId: options.docId },
+    undefined,
+    "public-session-widget",
   );
   return withReadySessionRows(projection, queries, () => {
     const current = readAuthorizedTarget(cfg, locator, projection);

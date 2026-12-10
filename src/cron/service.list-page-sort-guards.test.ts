@@ -52,6 +52,77 @@ it("keeps unscheduled jobs after the scheduled descending page", async () => {
   });
 });
 
+it("keeps canonical search membership and order across page boundaries", async () => {
+  const seed = 0x5eeda11;
+  let random = seed;
+  const pick = (size: number) => {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    return (random >>> 16) % size;
+  };
+  const fields = ["name", "description", "displayName"] as const;
+  for (const [term, nearMiss] of [
+    ["Café", "Cafe"],
+    ["Niño", "Nino"],
+    ["Việt", "Viet"],
+    ["Αθήνα", "Αθηνα"],
+    ["ガイド", "カイド"],
+    ["한글", "한강"],
+  ] as const) {
+    const count = 4 + pick(5);
+    const fieldStart = pick(fields.length);
+    // Define membership and order by construction, without using list search as the oracle.
+    const ranked = Array.from({ length: count }, (_, i) => {
+      const field = fields[(fieldStart + i) % fields.length]!;
+      const label = term.normalize(i % 2 === 0 ? "NFC" : "NFD");
+      return {
+        id: `match-${i}`,
+        name: `Report ${i}`,
+        [field]: `Report ${label} ${i}`,
+        updatedAtMs: Date.parse("2026-02-27T15:05:00.000Z") + i * 2,
+      };
+    });
+    const rows = [
+      ...ranked,
+      { id: "decoy", name: `Report ${nearMiss}`, updatedAtMs: ranked[0]!.updatedAtMs + 1 },
+    ];
+    for (let i = rows.length - 1; i > 0; i--) {
+      const j = pick(i + 1);
+      [rows[i], rows[j]] = [rows[j]!, rows[i]!];
+    }
+    const state = listState(...rows);
+    state.schedulerStarted = true;
+    const sortDir = pick(2) === 0 ? "asc" : "desc";
+    const expected = sortDir === "asc" ? ranked : ranked.toReversed();
+    const limits = [1, 2 + pick(count - 2)];
+
+    for (const form of ["NFC", "NFD"] as const) {
+      const query = term.normalize(form);
+      for (const limit of limits) {
+        for (let offset = 0; offset < count; offset += limit) {
+          const page = await listPage(state, {
+            query,
+            sortBy: "updatedAtMs",
+            sortDir,
+            offset,
+            limit,
+          });
+          const hasMore = offset + limit < count;
+          expect(
+            page,
+            `seed=${seed.toString(16)} term=${term} form=${form} sort=${sortDir} offset=${offset} limit=${limit}`,
+          ).toMatchObject({
+            jobs: expected.slice(offset, offset + limit),
+            total: count,
+            offset,
+            hasMore,
+            nextOffset: hasMore ? offset + limit : null,
+          });
+        }
+      }
+    }
+  }
+});
+
 it("preserves list revisions for large Unicode and escaped payloads", async () => {
   const state = listState({
     name: "Unicode report 🦞",
@@ -212,16 +283,16 @@ it("applies schedule, status, trigger, and cross-field phrase filters before pag
   });
   expect(page).toMatchObject({ jobs: [{ id: "job-3" }], total: 1, hasMore: false });
 });
-it("prepares search text once per row generation while rechecking visibility", async () => {
+it("caches canonical search per row generation and rechecks visibility", async () => {
   const state = listState(
-    { id: "one", name: "Alpha", description: "Report", displayName: "日本語 🦞" },
+    { id: "one", name: "A\u0308 Alpha", description: "é Report", displayName: "日本語 🦞" },
     { id: "two", name: "Beta", agentId: "ops" },
   );
   state.schedulerStarted = true;
   const normalize = vi.spyOn(stringCoerce, "normalizeLowercaseStringOrEmpty");
   let visible = true;
   const matchesJob = vi.fn(() => visible);
-  const first = await listPage(state, { query: " ALPHA " }, matchesJob);
+  const first = await listPage(state, { query: " Ä ALPHA E\u0301 " }, matchesJob);
   expect(first.jobs.map((job) => job.id)).toEqual(["one"]);
   expect((await listPage(state, { query: "日本語 🦞" }, matchesJob)).jobs[0]).toBe(first.jobs[0]);
   expect((await listPage(state, { query: "ops" })).jobs.map((job) => job.id)).toEqual(["two"]);
@@ -229,22 +300,22 @@ it("prepares search text once per row generation while rechecking visibility", a
   expect(await listPage(state, { query: "report" }, matchesJob)).toMatchObject({ total: 0 });
   expect(matchesJob).toHaveBeenCalledTimes(3);
   expect(
-    normalize.mock.calls.filter(([value]) => value === "one Alpha Report  日本語 🦞"),
+    normalize.mock.calls.filter(([value]) => value === "one A\u0308 Alpha é Report  日本語 🦞"),
   ).toHaveLength(1);
   expect(normalize.mock.calls.filter(([value]) => value === "two Beta  ops")).toHaveLength(1);
 
   await locked(state, async () => {
     const job = state.store!.jobs[0]!;
     applyCronRuntimeRowsToState(state, [
-      { ...job, name: "Renamed", description: "Changed", displayName: undefined },
+      { ...job, name: "Ä Renamed", description: "Changed", displayName: undefined },
     ]);
   });
   expect(await listPage(state, { query: "alpha" })).toMatchObject({ total: 0 });
   expect(await listPage(state, { query: "日本語" })).toMatchObject({ total: 0 });
-  const changed = await listPage(state, { query: "changed" });
+  const changed = await listPage(state, { query: "A\u0308 Renamed Changed" });
   expect(changed.jobs.map((job) => job.id)).toEqual(["one"]);
   expect(changed.snapshotRevision).not.toBe(first.snapshotRevision);
-  expect(first.jobs[0]?.name).toBe("Alpha");
+  expect(first.jobs[0]?.name).toBe("A\u0308 Alpha");
 });
 
 it("preserves callback failure and subsequent reads when the logger throws", async () => {

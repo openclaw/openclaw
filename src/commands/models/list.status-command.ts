@@ -41,6 +41,7 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
@@ -56,21 +57,22 @@ import { resolveModelCatalogIdentityKey } from "../../agents/openai-model-routes
 import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
 import { loadPreparedModelCatalogSnapshot } from "../../agents/prepared-model-catalog.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
-import { resolveUtilityModelRefForAgent } from "../../agents/utility-model.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { requestExitAfterOneShotOutput } from "../../cli/one-shot-exit.js";
 import { createConfigIO } from "../../config/config.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../../config/model-input.js";
-import { parseModelPolicyWildcardRef } from "../../config/model-policy-ref.js";
+import {
+  modelPolicyWildcardMatches,
+  parseModelPolicyWildcardRef,
+} from "../../config/model-policy-ref.js";
 import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import { getShellEnvAppliedKeys, shouldEnableShellEnvFallback } from "../../infra/shell-env.js";
 import type { ProviderModelRouteCandidate } from "../../plugin-sdk/provider-model-types.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
-import type { ProviderSyntheticAuthResult } from "../../plugins/provider-external-auth.types.js";
 import { prepareProviderSyntheticAuthWithPlugin } from "../../plugins/provider-runtime.js";
 import { resolveRuntimeSyntheticAuthProviderRefs } from "../../plugins/synthetic-auth.runtime.js";
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
@@ -78,17 +80,27 @@ import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveUserPath, shortenHomePath } from "../../utils.js";
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
-import { getModelCatalogWarnings, readModelCatalog } from "./catalog-warnings.js";
 import {
+  getModelCatalogWarnings,
+  readModelCatalog,
+  runModelCatalogReadCommand,
+} from "./catalog-warnings.js";
+import {
+  formatAuthProfileStatus,
   formatProviderAuthProfileCounts,
   resolveProviderAuthOverview,
 } from "./list.auth-overview.js";
 import { groupByProvider, isRich } from "./list.format.js";
 import type { runAuthProbes } from "./list.probe.js";
-import type { ProviderAuthOverview, StatusRuntimeAuthRoute } from "./list.types.js";
+import { formatStatusUtilityModel, resolveStatusUtilityModel } from "./list.status-utility.js";
+import type {
+  ModelsStatusOptions,
+  ProviderAuthOverview,
+  StatusRuntimeAuthRoute,
+  StatusSyntheticAuth,
+} from "./list.types.js";
 import { loadModelsConfig } from "./load-config.js";
 import {
-  DEFAULT_MODEL,
   DEFAULT_PROVIDER,
   ensureFlagCompatibility,
   formatMs,
@@ -98,14 +110,6 @@ import {
 const listProbeRuntimeLoader = createLazyImportLoader(() => import("./list.probe.js"));
 
 const DISPLAY_MODEL_PARSE_OPTIONS = { allowPluginNormalization: false } as const;
-
-type StatusSyntheticAuth = {
-  value: string;
-  source: string;
-  credential?: string;
-  mode?: ProviderSyntheticAuthResult["mode"];
-  expiresAt?: number;
-};
 
 type StatusProviderUseRef = {
   provider: string;
@@ -158,7 +162,7 @@ function parseProbeOption(
   const parsed =
     kind === "integer" ? parseStrictPositiveInteger(raw) : parseStrictFiniteNumber(raw);
   if (parsed === undefined || parsed <= 0) {
-    throw new Error(`${label} must be a positive ${kind}.`);
+    throwExpectedCliError(`${label} must be a positive ${kind}.`);
   }
   return parsed;
 }
@@ -200,24 +204,14 @@ function finishModelsStatusOutput(
   }
 }
 
-export async function modelsStatusCommand(
-  opts: {
-    json?: boolean;
-    plain?: boolean;
-    check?: boolean;
-    probe?: boolean;
-    probeProvider?: string;
-    probeProfile?: string | string[];
-    probeTimeout?: string;
-    probeConcurrency?: string;
-    probeMaxTokens?: string;
-    agent?: string;
-  },
+async function runModelsStatusCommand(
+  opts: ModelsStatusOptions,
   runtime: RuntimeEnv,
+  signal?: AbortSignal,
 ) {
   ensureFlagCompatibility(opts);
   if (opts.plain && opts.probe) {
-    throw new Error("--probe cannot be used with --plain output.");
+    throwExpectedCliError("--probe cannot be used with --plain output.");
   }
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
@@ -225,9 +219,6 @@ export async function modelsStatusCommand(
     runtime,
     skipPluginValidation: opts.probe !== true,
   });
-  for (const warning of getModelCatalogWarnings(await readModelCatalog(cfg, opts.agent?.trim()))) {
-    runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
-  }
   const explicitAgentId = opts.agent?.trim();
   const envAgentDir =
     process.env.OPENCLAW_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim();
@@ -235,6 +226,10 @@ export async function modelsStatusCommand(
     agentDirOverride: !explicitAgentId && envAgentDir ? resolveUserPath(envAgentDir) : undefined,
     kind: "read",
   });
+  const gatewayCatalog = await readModelCatalog(cfg, workspaceAgentId, signal);
+  for (const warning of getModelCatalogWarnings(gatewayCatalog)) {
+    runtime.error(terminalText`${warning.message} ${warning.fixHint}`);
+  }
   // Only an explicit --agent narrows the reported model/fallback overrides; an inferred
   // system-agent target still reports unscoped defaults, matching this command's shipped output.
   const agentId = explicitAgentId ? workspaceAgentId : undefined;
@@ -302,33 +297,19 @@ export async function modelsStatusCommand(
         cfg,
         agentId,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel: DEFAULT_MODEL,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
 
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
-      const resolvedLabel = modelKey(resolved.provider, resolved.model);
+      const resolvedLabel = resolved && modelKey(resolved.provider, resolved.model);
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
+      const textModelRefs = [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
       const imageModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel) ?? "";
       const imageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
-      // Narration/titles ride the utility model on a plain API auth path that can
-      // differ from the primary's (e.g. OAuth primary, api_key utility); show the
-      // resolved ref so a broken utility credential is inspectable here.
-      const utilitySetting = readUtilityModelSetting(cfg, workspaceAgentId);
-      const utilityModelRef = resolveUtilityModelRefForAgent({ cfg, agentId: workspaceAgentId });
-      const utilityFallbacks = utilitySetting.kind === "disabled" ? [] : utilitySetting.fallbacks;
-      const utilityModelSource =
-        utilitySetting.kind === "explicit" ||
-        utilityFallbacks.some((ref) => ref.trim() === utilityModelRef)
-          ? "config"
-          : utilitySetting.kind === "disabled"
-            ? "disabled"
-            : utilityModelRef
-              ? "provider-default"
-              : "none";
+      const utility = resolveStatusUtilityModel({ cfg, agentId: workspaceAgentId, gatewayCatalog });
       const configuredAllowRefs = [
         ...resolveConfiguredModelPolicyAllow({ cfg, agentId: workspaceAgentId }).refs,
       ];
@@ -363,7 +344,7 @@ export async function modelsStatusCommand(
           ...DISPLAY_MODEL_PARSE_OPTIONS,
         })?.ref;
       };
-      const textUsesOpenAI = [defaultLabel, ...fallbacks].some(
+      const textUsesOpenAI = textModelRefs.some(
         (raw) =>
           normalizeProviderId(resolveStatusModelRef(raw)?.provider ?? "") === OPENAI_PROVIDER_ID,
       );
@@ -392,10 +373,10 @@ export async function modelsStatusCommand(
       const modelCandidates: string[] = [];
       const providerUseRefs: StatusProviderUseRef[] = [];
       for (const [refs, routeScope, allowCodexRuntimeFallback] of [
-        [[defaultLabel, ...fallbacks], "text", true],
+        [textModelRefs, "text", true],
         [[imageModel, ...imageFallbacks], "image", false],
         // Utility completions use their own text route without the primary's runtime fallback.
-        [[utilityModelRef, ...utilityFallbacks], "text", false],
+        [[utility.ref, ...utility.fallbacks], "text", false],
         [configuredAllowRefs, undefined, false],
       ] as const) {
         for (const raw of refs) {
@@ -420,12 +401,10 @@ export async function modelsStatusCommand(
       }
       // Display the canonical provider/model: utilityModel accepts aliases, and
       // route issues/probes always report the resolved ref.
-      const resolvedUtilityRef = utilityModelRef
-        ? resolveStatusModelRef(utilityModelRef)
-        : undefined;
+      const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
         ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
-        : (utilityModelRef ?? null);
+        : (utility.ref ?? null);
 
       const providersFromEnv = new Set<string>();
       // Use the shared provider-env registry so `models status` stays aligned with
@@ -497,8 +476,8 @@ export async function modelsStatusCommand(
       const visibilityPolicy = createModelVisibilityPolicy({
         cfg,
         catalog: catalog.entries,
-        defaultProvider: resolved.provider,
-        defaultModel: resolved,
+        defaultProvider: resolved?.provider ?? DEFAULT_PROVIDER,
+        ...(resolved ? { defaultModel: resolved } : {}),
         agentId: workspaceAgentId,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
       });
@@ -508,15 +487,9 @@ export async function modelsStatusCommand(
             ...new Set([
               ...visibilityPolicy.allowedCatalog.map((entry) => modelKey(entry.provider, entry.id)),
               ...configuredAllowRefs.flatMap((raw) => {
-                const wildcard = parseModelPolicyWildcardRef(raw);
-                if (!wildcard) {
-                  return [];
-                }
-                const prefix = wildcard.key.slice(0, -1);
-                const hasCatalogMatch = catalog.entries.some((entry) =>
-                  modelKey(entry.provider, entry.id).startsWith(prefix),
-                );
-                return hasCatalogMatch ? [] : [wildcard.key];
+                const key = parseModelPolicyWildcardRef(raw)?.key;
+                const keys = catalog.entries.map((entry) => modelKey(entry.provider, entry.id));
+                return key && !keys.some((k) => modelPolicyWildcardMatches(key, k)) ? [key] : [];
               }),
             ]),
           ].toSorted();
@@ -585,7 +558,15 @@ export async function modelsStatusCommand(
             const runtimeIncompatibility =
               requestedCodexRuntimeAuth &&
               usage.provider !== OPENAI_PROVIDER_ID &&
-              usage.provider !== "codex"
+              usage.provider !== "codex" &&
+              !resolveNativeCommandAuthRoute({
+                config: cfg,
+                provider: usage.provider,
+                modelId: usage.model,
+                agentId: workspaceAgentId,
+                workspaceDir,
+                metadataSnapshot,
+              })?.supported
                 ? {
                     code: "unsupported-codex-runtime-provider",
                     message: `The Codex runtime does not support provider ${usage.provider}.`,
@@ -786,7 +767,10 @@ export async function modelsStatusCommand(
           return {
             kind: "synthetic",
             detail:
-              syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ?? "native login",
+              evaluation.selectedAuthMode === "native-command"
+                ? "native command"
+                : (syntheticAuthByProvider.get(evaluation.runtimeAuth.id)?.source ??
+                  "native login"),
           };
         }
         const candidates = Array.from(
@@ -853,8 +837,12 @@ export async function modelsStatusCommand(
         ...Array.from(groupByProvider(codexRuntimeAuthUsages)).map(([provider, usages]) => {
           const representative =
             usages.find((usage) => usage.evaluation.availability === true) ?? usages[0];
+          const authProvider =
+            representative?.evaluation.selectedAuthMode === "native-command"
+              ? provider
+              : codexProvider;
           const effective = resolveRuntimeAuthRouteEffective(
-            codexProvider,
+            authProvider,
             representative?.evaluation,
           );
           const availabilities = usages.map((usage) => usage.evaluation.availability);
@@ -867,7 +855,7 @@ export async function modelsStatusCommand(
           const base: StatusRuntimeAuthRoute = {
             provider,
             runtime: "codex",
-            authProvider: codexProvider,
+            authProvider,
             status: authStatus,
             effective,
           };
@@ -883,7 +871,7 @@ export async function modelsStatusCommand(
                   runtimePluginIds: runtimeAvailability.ownerPluginIds,
                 }
               : base;
-          return [`${provider}:codex:${codexProvider}`, route] as const;
+          return [`${provider}:codex:${authProvider}`, route] as const;
         }),
         ...cliRuntimeAuthUsages.map((usage) => {
           const evaluation = authResolver.evaluateModelAuth(usage.runtime);
@@ -973,12 +961,11 @@ export async function modelsStatusCommand(
         2,
         "integer",
       );
-      const probeMaxTokens = parseProbeOption(
-        opts.probeMaxTokens,
-        "--probe-max-tokens",
-        8,
-        "integer",
-      );
+      // No default cap: a small cap leaves reasoning models with no visible reply.
+      const probeMaxTokens =
+        opts.probeMaxTokens === undefined || opts.probeMaxTokens === null
+          ? undefined
+          : parseProbeOption(opts.probeMaxTokens, "--probe-max-tokens", 1, "integer");
 
       let probeSummary: Awaited<ReturnType<typeof runAuthProbes>> | undefined;
       if (opts.probe) {
@@ -1093,13 +1080,13 @@ export async function modelsStatusCommand(
           configPath,
           ...(agentId ? { agentId } : {}),
           agentDir,
-          defaultModel: defaultLabel,
-          resolvedDefault: resolvedLabel,
+          defaultModel: defaultLabel || null,
+          resolvedDefault: resolvedLabel ?? null,
           fallbacks,
           imageModel: imageModel || null,
           imageFallbacks,
-          utilityModel: { ref: utilityModelDisplayRef, source: utilityModelSource },
-          utilityFallbacks,
+          utilityModel: { ref: utilityModelDisplayRef, source: utility.source },
+          utilityFallbacks: utility.fallbacks,
           ...(agentId
             ? {
                 modelConfig: {
@@ -1135,7 +1122,7 @@ export async function modelsStatusCommand(
       }
 
       if (opts.plain) {
-        writeRuntimeStdout(runtime, terminalText`${resolvedLabel}`);
+        writeRuntimeStdout(runtime, terminalText`${resolvedLabel ?? ""}`);
         finishModelsStatusOutput(runtime, opts.check, checkStatus);
         return;
       }
@@ -1170,8 +1157,9 @@ export async function modelsStatusCommand(
         runtime.log("");
         runtime.log(colorize(rich, theme.heading, heading));
       };
-      const displayDefault =
-        rawModel && rawModel !== resolvedLabel
+      const displayDefault = !resolvedLabel
+        ? "not configured"
+        : rawModel && rawModel !== resolvedLabel
           ? `${resolvedLabel} (from ${rawModel})`
           : resolvedLabel;
 
@@ -1191,14 +1179,10 @@ export async function modelsStatusCommand(
       );
       logField(
         "Utility model",
-        utilityModelDisplayRef
-          ? `${utilityModelDisplayRef}${utilityModelSource === "provider-default" ? " (provider default)" : ""}`
-          : utilityModelSource === "disabled"
-            ? "off"
-            : "-",
+        formatStatusUtilityModel(utilityModelDisplayRef, utility),
         utilityModelDisplayRef ? theme.success : theme.muted,
       );
-      logList("Utility fallbacks", utilityFallbacks, theme.warn);
+      logList("Utility fallbacks", utility.fallbacks, theme.warn);
       logField(
         "Image model",
         imageModel || "-",
@@ -1297,16 +1281,19 @@ export async function modelsStatusCommand(
 
       if (dedupedModelRouteIssues.length > 0) {
         logSection("Model route issues");
-        for (const issue of dedupedModelRouteIssues) {
+        const lines = dedupedModelRouteIssues.map((issue) => {
           const modelRef = `${issue.provider}/${issue.model}`;
           const requirement =
             issue.kind === "missing-auth"
               ? `requires ${issue.authRequirement} auth:`
               : `[${issue.kind === "incompatible" ? issue.code : "indeterminate"}]`;
-          runtime.log(
+          return (
             `- ${theme.heading(terminalText`${modelRef}`)}` +
-              terminalText` ${requirement} ${issue.message}`,
+            terminalText` ${requirement} ${issue.message}`
           );
+        });
+        for (const line of new Set(lines)) {
+          runtime.log(line);
         }
       }
 
@@ -1377,13 +1364,6 @@ export async function modelsStatusCommand(
           }
         }
 
-        const statusLabels = new Map([
-          ["ok", colorize(rich, theme.success, "ok")],
-          ["static", colorize(rich, theme.muted, "static")],
-          ["expiring", colorize(rich, theme.warn, "expiring")],
-          ["missing", colorize(rich, theme.warn, "unknown")],
-        ]);
-
         for (const [provider, profiles] of groupByProvider(oauthProfiles)) {
           const usageKey = resolveUsageProviderId(provider, {
             credentialType: profiles[0]?.type,
@@ -1398,15 +1378,8 @@ export async function modelsStatusCommand(
           for (const profile of profiles) {
             const labelText = profile.label || profile.profileId;
             const labelLocal = colorize(rich, theme.accent, terminalText`${labelText}`);
-            const status =
-              statusLabels.get(profile.status) ?? colorize(rich, theme.error, "expired");
-            const expiry =
-              profile.status === "static"
-                ? ""
-                : profile.expiresAt
-                  ? ` expires in ${formatRemainingShort(profile.remainingMs)}`
-                  : " expires unknown";
-            runtime.log(`  - ${labelLocal} ${status}${expiry}`);
+            const status = await formatAuthProfileStatus(profile, healthStore, cfg, rich);
+            runtime.log(`  - ${labelLocal} ${status}`);
           }
         }
       }
@@ -1473,4 +1446,7 @@ export async function modelsStatusCommand(
     { config: cfg, workspaceDir, env: process.env },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+export async function modelsStatusCommand(opts: ModelsStatusOptions, runtime: RuntimeEnv) {
+  await runModelCatalogReadCommand((signal) => runModelsStatusCommand(opts, runtime, signal));
+}

@@ -1,5 +1,7 @@
 import { expect, it, vi, type Mock } from "vitest";
 import type { RunEmbeddedAgentInternalParams as AgentRunParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
@@ -9,7 +11,6 @@ import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveReplyOperationAgentTurn } from "./reply-operation-run-state.test-support.js";
 
 type RequiredReplyFixture = {
   createMinimalRun: (params?: {
@@ -31,6 +32,36 @@ export function registerRequiredReplyCompletionCases({
   createMinimalRun,
   state,
 }: RequiredReplyFixture): void {
+  it.each(["empty", "silent"] as const)(
+    "delivers a missing-answer card for a steered primary internal run ending %s",
+    async (ending) => {
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
+        // The person's message joins this automatic run before it ends.
+        if (params.replyOperation) {
+          markReplyOperationUserReplyAccepted(params.replyOperation, "result-required");
+        }
+        return {
+          payloads: [],
+          meta: {
+            terminalReplyExpectation: "result-required",
+            terminalReply: { disposition: ending },
+          },
+        };
+      });
+      const { run } = createMinimalRun({
+        runOverrides: {
+          inputProvenance: { kind: "internal_system", sourceTool: "session_goal_resume" },
+          terminalReplyExpectation: "optional",
+        },
+      });
+      expect(await run()).toMatchObject({
+        text: "No answer was returned. Ask again if you still need one.",
+        isError: true,
+        isStatusNotice: true,
+      });
+    },
+  );
+
   it("reports missing output after filtering silentExpected narration", async () => {
     const onPartialReply = vi.fn();
     const onBlockReply = vi.fn();
@@ -110,6 +141,30 @@ export function registerRequiredReplyCompletionCases({
       }),
     );
   });
+
+  it.each([
+    { mode: "message_tool_only", reportsEarly: true },
+    { mode: "automatic", reportsEarly: false },
+  ] as const)(
+    "reports a message-tool source reply mid-run only in $mode delivery: $reportsEarly",
+    async ({ mode, reportsEarly }) => {
+      const onObservedReplyDelivery = vi.fn();
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
+        const operation = findSessionControllerOperationByRunId(params.runId);
+        expect(operation).toBeDefined();
+        operation?.markSourceReplyDelivered();
+        // Channel progress UI must stop before later tool events of this run render.
+        expect(onObservedReplyDelivery).toHaveBeenCalledTimes(reportsEarly ? 1 : 0);
+        return { payloads: [], meta: {} };
+      });
+      const { run } = createMinimalRun({
+        opts: { sourceReplyDeliveryMode: mode, onObservedReplyDelivery },
+        runOverrides: { sourceReplyDeliveryMode: mode },
+      });
+
+      await run();
+    },
+  );
 
   it("surfaces a marked fallback for an empty message-tool-only completion", async () => {
     state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
@@ -229,7 +284,6 @@ export function registerRequiredReplyCompletionCases({
       expect(onAgentRunTerminalOutcome).toHaveBeenLastCalledWith(
         expectedStatus === "failed" ? "failed" : "completed",
       );
-      expect(resolveReplyOperationAgentTurn(runState)).toBe(expectedStatus);
     },
   );
 }

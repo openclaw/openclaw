@@ -6,6 +6,10 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -17,11 +21,17 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
     vi.fn<(request: GuardedFetchOptions) => Promise<ReturnType<typeof webhookResponse>>>(),
   sendCronAnnouncePayloadStrict: vi.fn(),
+  commitCronConversationResult:
+    vi.fn<typeof import("../cron/conversation-result.js").commitCronConversationResult>(),
+  loadGatewaySessionEntryReadOnlyInWorker: vi.fn(async () => ({
+    entry: { sessionId: "owner-session" },
+  })),
   resolveDeliveryTarget: vi.fn<typeof deliveryTarget.resolveDeliveryTarget>(
     async (_cfg, _agentId, target) => ({
       ok: true,
@@ -49,6 +59,16 @@ vi.mock("../cron/delivery.js", async (importOriginal) => {
 vi.mock("../cron/isolated-agent/delivery-target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof deliveryTarget>()),
   resolveDeliveryTarget: mocks.resolveDeliveryTarget,
+}));
+
+vi.mock("../cron/conversation-result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cron/conversation-result.js")>()),
+  commitCronConversationResult: mocks.commitCronConversationResult,
+}));
+
+vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-utils-store-worker.js")>()),
+  loadGatewaySessionEntryReadOnlyInWorker: mocks.loadGatewaySessionEntryReadOnlyInWorker,
 }));
 
 import {
@@ -181,6 +201,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     vi.clearAllMocks();
     mocks.fetchWithSsrFGuard.mockImplementation(async () => webhookResponse());
     mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
+    mocks.commitCronConversationResult.mockResolvedValue({ ok: true });
   });
 
   afterEach(() => {
@@ -190,15 +211,67 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   });
 
   it.each([
-    ["captured default", undefined, "alpha", "alpha"],
-    ["explicit job owner", "gamma", "alpha", "gamma"],
-    ["captured absence", undefined, undefined, undefined],
+    { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
+    { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
+    { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
+    {
+      name: "rescheduled job",
+      status: "skipped",
+      error: CRON_QUEUED_JOB_RESCHEDULED,
+      notice: false,
+    },
+    { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
+    { name: "busy", status: "skipped", deferred: "busy", notice: false },
+  ] as const)(
+    "keeps the $name conversation outcome separate from its completion webhook",
+    async ({ status, notice, ...admission }) => {
+      const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
+      const logger = { warn: vi.fn() };
+      const evt = {
+        jobId: job.id,
+        action: "finished" as const,
+        status,
+        completionStatus: "failed" as const,
+        runAtMs,
+        error: "error" in admission ? admission.error : "The payload did not run.",
+      };
+      dispatchCompletion(job, {
+        evt,
+        runNotStarted: true,
+        ...("deferred" in admission ? { admissionDeferredReason: admission.deferred } : admission),
+        resolveCronAgent: () => ({ agentId: "main", cfg: {} }),
+        logger,
+      });
+      await waitForFast(() => {
+        expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce();
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      });
+      expect(webhookRequestBody()).toMatchObject(evt);
+      expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
+      if (notice) {
+        expect(mocks.commitCronConversationResult).toHaveBeenCalledWith(
+          expect.objectContaining({
+            conversation: { sessionKey: "agent:main:owner", lifecycleRevision: undefined },
+            payloads: [{ text: expect.stringContaining("did not start") }],
+          }),
+        );
+      }
+      expect(logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["captured default", undefined, undefined, "alpha", "alpha"],
+    ["explicit job owner", "gamma", "agent:session-owner:main", "alpha", "gamma"],
+    ["session owner", undefined, "agent:session-owner:main", "alpha", "session-owner"],
+    ["captured absence", undefined, undefined, undefined, undefined],
   ])(
     "routes a failure alert using %s instead of the live default",
-    async (_name, jobAgentId, defaultAgentId, recipient) => {
+    async (_name, jobAgentId, sessionKey, defaultAgentId, recipient) => {
       const job = announceJob();
       job.agentId = jobAgentId;
-      job.sessionKey = "agent:session-owner:main";
+      job.sessionKey = sessionKey;
       const resolveCronAgent = vi.fn((requested?: string | null) => ({
         agentId: requested ?? "beta",
         cfg: {},
@@ -222,9 +295,17 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         routing: defaultAgentId ? { defaultAgentId } : {},
         accountId: "requested-account",
         threadId: 42,
+        target: "owner",
+        directPolicy: "block",
       });
       if (recipient) {
         await delivery;
+        expect(mocks.resolveDeliveryTarget).toHaveBeenCalledWith(
+          {},
+          recipient,
+          expect.objectContaining({ target: "owner", directPolicy: "block" }),
+          expect.anything(),
+        );
         expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledWith(
           expect.objectContaining({
             agentId: recipient,
@@ -252,6 +333,16 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     expect(mocks.sendCronAnnouncePayloadStrict).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("sends a failure alert that starts after its run's async scope closed", async () => {
+    // The owner-repair fallback starts once the failed run's scope is closing.
+    mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
+    const runScope = new AsyncWorkScope();
+    runScope.beginClose();
+    await runScope.run(() => sendGatewayCronFailureAlert({ job: announceJob() }));
+    expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledOnce();
+    expectSettlement();
   });
 
   it("settles already-admitted cron notifications while draining rejects unrelated work", async () => {

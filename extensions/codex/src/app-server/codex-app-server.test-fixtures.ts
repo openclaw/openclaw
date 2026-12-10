@@ -170,9 +170,11 @@ export function createFakeCodexAppServerClient(
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  const exitHandlers = new Set<(client: CodexAppServerClient) => void>();
   const notificationHandlerReady = createDeferred<void>();
   const requestHandlerReady = createDeferred<void>();
   let closeError: Error | undefined;
+  let exited = false;
   let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
@@ -191,6 +193,14 @@ export function createFakeCodexAppServerClient(
     addCloseHandler(handler: (client: CodexAppServerClient) => void) {
       closeHandlers.add(handler);
       return () => closeHandlers.delete(handler);
+    },
+    addTransportExitHandler(handler: (client: CodexAppServerClient) => void) {
+      if (exited) {
+        handler(client);
+        return () => {};
+      }
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
     },
     getCloseError: () => closeError,
     getModelCatalogRevision: () => modelCatalogRevision,
@@ -227,6 +237,10 @@ export function createFakeCodexAppServerClient(
     close(this: void, error?: Error) {
       closeError = error;
       for (const handler of closeHandlers) {
+        handler(client);
+      }
+      exited = true;
+      for (const handler of exitHandlers) {
         handler(client);
       }
     },

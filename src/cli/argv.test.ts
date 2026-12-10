@@ -1,4 +1,9 @@
 import { expect, it } from "vitest";
+import {
+  isHelpOrVersionInvocation,
+  normalizeGeneratedHelpCommandArgv,
+  normalizeRootHelpTargetArgv,
+} from "./argv-invocation.js";
 import * as cliArgv from "./argv.js";
 
 const cli = (args: string) => ["node", "openclaw", ...args.split(" ")];
@@ -11,7 +16,7 @@ it.each([
   ["plugins help -- list", "plugins list --help"],
   ["plugins help list -- --help"],
 ])("normalizes generated help commands: %s", (argv, expected = argv) => {
-  expect(cliArgv.normalizeGeneratedHelpCommandArgv(cli(argv))).toEqual(cli(expected));
+  expect(normalizeGeneratedHelpCommandArgv(cli(argv))).toEqual(cli(expected));
 });
 
 it.each([
@@ -20,7 +25,7 @@ it.each([
   ["help plugins -- list", "plugins list --help"],
   ["help plugins list -- --profile work"],
 ])("normalizes root help targets: %s", (argv, expected = argv) => {
-  expect(cliArgv.normalizeRootHelpTargetArgv(cli(argv))).toEqual(cli(expected));
+  expect(normalizeRootHelpTargetArgv(cli(argv))).toEqual(cli(expected));
 });
 
 it("allows final command metadata to lift no-color after boolean command flags", () => {
@@ -61,7 +66,7 @@ it.each([
   ["config -- help", true],
   ["--version", true],
 ] as const)("detects help/version invocations: %s", (argv, expected) => {
-  expect(cliArgv.isHelpOrVersionInvocation(cli(argv))).toBe(expected);
+  expect(isHelpOrVersionInvocation(cli(argv))).toBe(expected);
 });
 
 it("detects root-only version invocations with a profile", () => {

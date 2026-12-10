@@ -1,6 +1,7 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt">;
@@ -10,10 +11,7 @@ type SubagentSessionRuntimeRecord = Pick<SubagentRunRecord, "accumulatedRuntimeM
 };
 type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "pauseReason"> & {
   delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
-  execution: Pick<
-    SubagentRunRecord["execution"],
-    "status" | "endedAt" | "outcome" | "interruptionReason"
-  >;
+  execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
 
 /** Returns a recorded execution start, never the earlier admission time. */
@@ -55,36 +53,23 @@ export function resolveSubagentSessionStatus(
     }
     return entry.execution.status === "queued" ? "queued" : "running";
   }
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
-  }
-  const status = entry.execution.outcome?.status;
-  if (status === "error" && entry.execution.interruptionReason === "gateway-restart") {
-    const delivery = entry.delivery;
-    return delivery &&
-      delivery.disposition !== "intentional_non_delivery" &&
-      (delivery.status === "failed" ||
-        delivery.status === "suspended" ||
-        delivery.status === "discarded")
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  return ended === "killed" || ended === "interrupted" || ended === "timeout"
+    ? ended
+    : ended === "error"
       ? "failed"
-      : "interrupted";
-  }
-  if (status === "error") {
-    return "failed";
-  }
-  if (status === "timeout") {
-    return "timeout";
-  }
-  return "done";
+      : "done";
 }
 
 /** A yielded run waiting for a continuation: a message or its children's results. */
 export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusRecord): boolean {
-  if (entry.pauseReason !== "sessions_yield") {
+  if (!isSubagentPausedByYield(entry)) {
     return false;
   }
   const status = resolveSubagentSessionStatus(entry);
-  return status !== "killed" && status !== "failed" && status !== "timeout";
+  return (
+    status !== "killed" && status !== "failed" && status !== "timeout" && status !== "interrupted"
+  );
 }
 
 /** Formats the authoritative run status while preserving unfinished descendants. */

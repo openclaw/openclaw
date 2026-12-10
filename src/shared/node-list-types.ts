@@ -34,7 +34,7 @@ export type NodeListNode = NodeIdentityMetadata & {
   computerUse?: ComputerUseCapabilityDescriptor;
   /** Node has explicitly enabled session hosting; live slots own current capacity. */
   sessionHost?: boolean;
-  workerHost?: { deviceFolders?: true };
+  workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean };
   workerSlots?: WorkerSlotSummary;
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;
@@ -69,6 +69,7 @@ export type PendingRequest = NodeIdentityMetadata & {
 
 /** Persisted paired node entry with permission metadata. */
 export type PairedNode = NodeIdentityMetadata & {
+  commands?: string[];
   permissions?: Record<string, boolean>;
   createdAtMs?: number;
   approvedAtMs?: number;

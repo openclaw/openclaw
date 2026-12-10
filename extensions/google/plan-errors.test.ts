@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js";
+import { buildGoogleProvider } from "./provider-registration.js";
+
+const allowance = {
+  code: "google_plan_allowance_exhausted",
+  errorType: "usage_limit_reached",
+  status: 429,
+};
+
+describe("Google AI Ultra plan errors", () => {
+  it("pauses the shared allowance with its reset and no upgrade link", () => {
+    const ctx = {
+      ...allowance,
+      errorMessage: "429: Request cannot be served.; Retry-After: 1051200 seconds",
+    };
+    expect(classifyGooglePlanError(ctx)).toBe("rate_limit");
+    const copy = formatGooglePlanError(ctx);
+    expect(copy).toBe(
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours. Until then, use a Gemini API key.",
+    );
+    expect(copy).not.toContain("one.google.com");
+  });
+
+  it.each([
+    "429: Request cannot be served.",
+    "429: Request cannot be served.; Retry-After: 30 seconds",
+  ])(
+    "does not present an absent reset or short default retry as an allowance reset: %s",
+    (errorMessage) => {
+      expect(formatGooglePlanError({ ...allowance, errorMessage })).toBe(
+        "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. Until then, use a Gemini API key.",
+      );
+    },
+  );
+
+  it("leaves a matching API-key message to generic handling", () => {
+    const ctx = {
+      status: 429,
+      errorMessage: "You've reached your monthly Google AI Ultra allowance in third-party apps.",
+    };
+    expect(classifyGooglePlanError(ctx)).toBeUndefined();
+    expect(formatGooglePlanError(ctx)).toBeUndefined();
+  });
+
+  it("sends a plan refusal to Google AI plans and leaves API-key refusals alone", () => {
+    const plan = {
+      errorMessage:
+        'Google Interactions API error HTTP 403: {"error":{"code":"permission_denied","message":"Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps."}}',
+    };
+    expect(classifyGooglePlanError(plan)).toBe("billing");
+    expect(formatGooglePlanError(plan)).toContain(
+      "Upgrade to Google AI Ultra: https://one.google.com/settings",
+    );
+
+    const apiKey = {
+      errorMessage:
+        'Google Interactions API error HTTP 403: {"error":{"code":403,"message":"API key not valid.","status":"PERMISSION_DENIED"}}',
+    };
+    expect(classifyGooglePlanError(apiKey)).toBeUndefined();
+    expect(formatGooglePlanError(apiKey)).toBeUndefined();
+  });
+
+  it("treats a failed interaction as a server error", () => {
+    expect(
+      classifyGooglePlanError({
+        errorMessage: "Google Interactions API completed with status: failed",
+      }),
+    ).toBe("server_error");
+  });
+
+  it("leaves an API-key payment refusal to OpenClaw's default billing handling", () => {
+    const google = buildGoogleProvider();
+    const prepay = {
+      provider: "google",
+      status: 402,
+      errorMessage:
+        'Google Interactions API error HTTP 402: {"error":{"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing. Learn more at https://ai.google.dev/gemini-api/docs/billing#prepay. ","code":"payment_required"}}',
+    };
+    // undefined hands the error to core, which classifies a 402 as billing with its own copy.
+    expect(google.formatUserFacingError?.(prepay)).toBeUndefined();
+    expect(google.classifyFailoverReason?.(prepay)).toBeUndefined();
+
+    const plan = {
+      provider: "google",
+      status: 402,
+      errorMessage:
+        'Google Interactions API error HTTP 402: {"error":{"message":"Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps."}}',
+    };
+    expect(google.formatUserFacingError?.(plan)).toContain("no eligible Google AI Ultra plan");
+    expect(google.classifyFailoverReason?.(plan)).toBe("billing");
+  });
+
+  // Chat shows the first line as the notice title only when it fits 240 characters.
+  it("leads each plan message with a short plan sentence for the chat notice title", () => {
+    const refusal = formatGooglePlanError({
+      status: 403,
+      errorMessage: "Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps.",
+    });
+    expect(refusal?.split("\n")).toEqual([
+      "This Google account has no eligible Google AI Ultra plan.",
+      expect.stringMatching(
+        /^Upgrade to Google AI Ultra: https:\/\/one\.google\.com\/settings\S+$/,
+      ),
+      "Or use a Gemini API key.",
+    ]);
+
+    const longestLimit = formatGooglePlanError({
+      ...allowance,
+      errorMessage: "Your allowance refreshes in 12 days, 23 hours, 59 minutes and 59 seconds.",
+    });
+    const title = longestLimit?.split("\n")[0] ?? "";
+    expect(title).toMatch(
+      /^You've used your Google AI Ultra plan allowance for Gemini in OpenClaw\./,
+    );
+    expect(title.length).toBeLessThanOrEqual(240);
+  });
+});

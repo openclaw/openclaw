@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { stateSchemaHealthCheck } from "../flows/doctor-lint-flow.js";
@@ -13,6 +14,8 @@ import {
 } from "../state/agent-deletion-journal-recovery.kernel.js";
 import type { HeldAgentDatabase } from "../state/agent-deletion-journal.types.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
+import { OPENCLAW_AGENT_SCHEMA_V24_SQL } from "../state/openclaw-agent-schema-v24.test-support.js";
+import { OPENCLAW_AGENT_SCHEMA_V26_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -52,7 +55,7 @@ async function withFixture(
     sharedPath: string;
   }) => Promise<void>,
   agentId = "main",
-  schemaVersion = 24,
+  schemaVersion: 24 | 26 = 24,
 ) {
   const root = fs.realpathSync.native(dirs.make("doctor-published-journal-"));
   const env = {
@@ -73,13 +76,7 @@ async function withFixture(
     fs.mkdirSync(path.dirname(agentPath), { recursive: true });
     using agent = new DatabaseSync(agentPath);
     agent.exec(
-      fs.readFileSync(
-        new URL(
-          `../../test/fixtures/sqlite/openclaw-agent-schema-v${schemaVersion}.sql`,
-          import.meta.url,
-        ),
-        "utf8",
-      ),
+      schemaVersion === 24 ? OPENCLAW_AGENT_SCHEMA_V24_SQL : OPENCLAW_AGENT_SCHEMA_V26_SQL,
     );
     agent.exec(`PRAGMA user_version = ${schemaVersion}`);
     agent
@@ -218,7 +215,7 @@ it.each(["openclaw", "crestodian"])(
       );
       expect(preservedValue(migrated)).toBe(preservedBytes);
       migrated.close();
-      expect(fs.readFileSync(ordinaryPath)).toEqual(ordinaryBytes);
+      expectBytesEqual(fs.readFileSync(ordinaryPath), ordinaryBytes, ordinaryPath);
       expect((await repair(env)).changes).toEqual([]);
       expect(recoveryHolds(env)).toEqual([held[1]]);
     }, agentId),
@@ -242,18 +239,38 @@ it.each(["different-agent", "noncanonical-path"])(
         { changes: [], warnings: [], restored: [] },
       );
       expect(recoveryHolds(env)).toEqual(held);
-      expect(fs.readFileSync(pathname)).toEqual(bytes);
+      expectBytesEqual(fs.readFileSync(pathname), bytes, pathname);
     }, "openclaw"),
 );
 
-it.each(["first-upgrade", "already-held", "upgraded-producer"])(
-  "restores a populated published store with verified backups on %s",
-  (phase) =>
+it.each([
+  ...["first-upgrade", "already-held"].map((phase) => ({
+    phase,
+    schemaVersion: 24 as const,
+    appVersion: "2026.10.4",
+    updatedAt: 1000,
+  })),
+  ...([24, 26] as const).flatMap((schemaVersion) =>
+    ["2026.10.4", "2026.10.6"].flatMap((appVersion) =>
+      [1000, 2000].map((updatedAt) => ({
+        phase: "upgraded-producer",
+        schemaVersion,
+        appVersion,
+        updatedAt,
+      })),
+    ),
+  ),
+])(
+  "restores a populated published store on $phase schema=$schemaVersion version=$appVersion updated=$updatedAt",
+  ({ phase, schemaVersion, appVersion, updatedAt }) =>
     withFixture(
       async ({ env, agentPath, sharedPath, root, configPath }) => {
         exec(sharedPath, "DROP TABLE agent_deletion_journal");
         if (phase === "upgraded-producer") {
-          exec(agentPath, "UPDATE schema_meta SET app_version = '2026.10.6', updated_at = 2000");
+          using database = new DatabaseSync(agentPath);
+          database
+            .prepare("UPDATE schema_meta SET app_version = ?, updated_at = ?")
+            .run(appVersion, updatedAt);
         }
         const agentPaths = [agentPath];
         if (phase === "first-upgrade") {
@@ -290,7 +307,6 @@ it.each(["first-upgrade", "already-held", "upgraded-producer"])(
           expect(preview.warnings.join("\n")).toContain("automatically after verified backups");
           expect(preview.warnings.join("\n")).not.toContain("without activating held stores");
         }
-        const bytes = agentPaths.map((pathname) => fs.readFileSync(pathname));
         if (phase === "already-held") {
           // The old Doctor owner produces a real reconstruction receipt; remove only
           // the new optional observation field to exercise the published format.
@@ -316,15 +332,41 @@ it.each(["first-upgrade", "already-held", "upgraded-producer"])(
           expect(result.warnings.join("\n")).toContain("Automatically restored agent ayudante");
         }
         expect(recoveryHolds(env)).toEqual([]);
-        expect(agentPaths.map((pathname) => fs.readFileSync(pathname))).toEqual(bytes);
-        verifyBackups(result.changes, agentPaths, (database) => {
-          expect(sourceReport(database, reconstructionKey)).toContain('"agentId":"main"');
-          expect(row(database, "SELECT count(*) AS n FROM migration_runs")?.n).toBeGreaterThan(0);
-        });
+        for (const pathname of agentPaths) {
+          using database = new DatabaseSync(pathname, { readOnly: true });
+          expect(row(database, "PRAGMA user_version")?.user_version).toBe(
+            OPENCLAW_AGENT_SCHEMA_VERSION,
+          );
+          expect(preservedValue(database)).toBe(preservedBytes);
+        }
+        verifyBackups(
+          result.changes,
+          agentPaths,
+          (database) => {
+            expect(sourceReport(database, reconstructionKey)).toContain('"agentId":"main"');
+            expect(row(database, "SELECT count(*) AS n FROM migration_runs")?.n).toBeGreaterThan(0);
+          },
+          (database) => {
+            expect(row(database, "PRAGMA user_version")?.user_version).toBe(schemaVersion);
+            expect(
+              (phase === "first-upgrade" ? ["main", "contador", "ayudante"] : ["main"]).map(
+                (agentId) => ({
+                  meta_key: "primary",
+                  role: "agent",
+                  schema_version: schemaVersion,
+                  agent_id: agentId,
+                  app_version: appVersion,
+                  created_at: 1000,
+                  updated_at: updatedAt,
+                }),
+              ),
+            ).toContainEqual(row(database, "SELECT * FROM schema_meta WHERE meta_key = 'primary'"));
+          },
+        );
         expect(await repair(env)).toEqual({ changes: [], warnings: [] });
       },
       "main",
-      phase === "upgraded-producer" ? 26 : 24,
+      schemaVersion,
     ),
 );
 
@@ -406,7 +448,7 @@ it.each(["present-incomplete", "different-owner", "unconfigured"])("keeps %s sto
       agentId: "main",
       path: agentPath,
     });
-    expect(fs.readFileSync(agentPath)).toEqual(bytes);
+    expectBytesEqual(fs.readFileSync(agentPath), bytes, agentPath);
     await expect(
       assertOpenClawDatabasesReady({
         env,
@@ -449,7 +491,7 @@ it.each(["root", "included"])(
         expect(mutation).toHaveBeenCalledOnce();
         expect(fs.readFileSync(changedPath, "utf8")).toBe(newerConfig);
         expect(fs.existsSync(path.join(root, "workspace"))).toBe(false);
-        expect(fs.readFileSync(agentPath)).toEqual(bytes);
+        expectBytesEqual(fs.readFileSync(agentPath), bytes, agentPath);
         expect(recoveryHolds(env)).toContainEqual({
           agentId: "main",
           path: agentPath,

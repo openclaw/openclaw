@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
-  loadReleaseNotesForTag,
+  loadPublicationReleaseNotes,
+  regularStableVersionFromReleaseBody,
   renderGithubReleaseNotes,
   verifyGithubReleaseNotes,
 } from "../render-github-release-notes.mts";
@@ -13,29 +14,68 @@ import {
   requirePreflightRecord,
   type PublishPreflightGh,
 } from "./release-publish-preflight-evidence.mts";
+import { classifyReleaseTrain, parseReleaseVersion } from "./release-version.mjs";
 import { verifyStableMainCloseout } from "./stable-release-closeout.mjs";
 
 export function inspectPublishReleasePage(input: {
   repo: string;
   tag: string;
   sourceSha: string;
+  toolingSha: string;
+  toolingRoot?: string;
+  retiredLineReason?: string;
+  dependencyEvidenceRequired?: boolean;
   runGh: PublishPreflightGh;
 }) {
-  // Initial publication always renders the frozen notes, including when no
-  // release page exists yet. Check this before the expensive child dispatches.
-  const notes = loadReleaseNotesForTag({
+  // Check the exact notes the pinned publisher will render before child dispatch.
+  const notes = loadPublicationReleaseNotes({
     rootDir: process.cwd(),
-    ref: input.sourceSha,
+    toolingRoot: input.toolingRoot,
+    targetSha: input.sourceSha,
     tag: input.tag,
   });
-  renderGithubReleaseNotes({
+  const version = parseReleaseVersion(notes.version);
+  let regularStableVersion: unknown;
+  let mainPackageVersion: unknown;
+  let lookup: ReturnType<typeof readPublishPreflightRelease> | undefined;
+  if (version && classifyReleaseTrain(version) === "extended-stable") {
+    // Retirement remains bound to the publisher main context, not Latest.
+    mainPackageVersion = requirePreflightRecord(
+      JSON.parse(
+        execFileSync("git", ["show", `${input.toolingSha}:package.json`], { encoding: "utf8" }),
+      ),
+      "publisher package.json",
+    ).version;
+    lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);
+    // A public page retains the version observed when it was first rendered.
+    // Drafts can be replaced and must use the currently published regular stable.
+    if (
+      lookup.state === "found" &&
+      !lookup.release.draft &&
+      typeof lookup.release.body === "string"
+    ) {
+      regularStableVersion = regularStableVersionFromReleaseBody(lookup.release.body);
+    } else {
+      const latest = requirePreflightRecord(
+        preflightApi(input.runGh, input.repo, "releases/latest"),
+        "Latest release",
+      );
+      regularStableVersion = trimString(latest.tag_name).replace(/^v/u, "");
+    }
+  }
+  const target = {
     changelog: notes.section,
     version: notes.version,
     tag: input.tag,
     repository: input.repo,
     contributionRecordPath: notes.recordPath ?? undefined,
-  });
-  const lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);
+    contributionRecordCommit: notes.contributionRecordCommit,
+    regularStableVersion,
+    mainPackageVersion,
+    retiredLineReason: input.retiredLineReason,
+  };
+  renderGithubReleaseNotes(target);
+  lookup ??= readPublishPreflightRelease(input.runGh, input.repo, input.tag);
   if (lookup.state !== "found") {
     return undefined;
   }
@@ -53,18 +93,18 @@ export function inspectPublishReleasePage(input: {
   if (!release.draft) {
     const canonical = verifyGithubReleaseNotes({
       body,
-      changelog: notes.section,
-      version: notes.version,
-      tag: input.tag,
-      repository: input.repo,
-      contributionRecordPath: notes.recordPath ?? undefined,
+      ...target,
     });
     const assets = Array.isArray(release.assets) ? release.assets.filter(isRecord) : [];
     const hasAsset = assets.some(
       (asset) => asset.name === `openclaw-${input.tag.slice(1)}-dependency-evidence.zip`,
     );
     const hasProof = body.includes("### Release verification");
-    if (!canonical.matches || !hasAsset || (hasProof && !body.includes(input.sourceSha))) {
+    if (
+      !canonical.matches ||
+      (input.dependencyEvidenceRequired !== false && !hasAsset) ||
+      (hasProof && !body.includes(input.sourceSha))
+    ) {
       throw new Error(
         "Public release has incomplete or noncanonical postpublish evidence for this exact source. Reconcile that release before retrying the initial publisher.",
       );
@@ -78,6 +118,7 @@ export function inspectStableCloseoutPreflight(input: {
   tag: string;
   sourceSha: string;
   attempt: string;
+  toolingRoot?: string;
   runId: string;
   runGh: PublishPreflightGh;
 }): ReleasePublishGate[] {
@@ -147,9 +188,11 @@ export function inspectStableCloseoutPreflight(input: {
     );
     const version = String(tagPackageJson.version);
     const mainRelease = loadReleaseChangelog({ rootDir: process.cwd(), ref: mainSha, version });
-    const tagRelease = loadReleaseChangelog({
+    const tagRelease = loadPublicationReleaseNotes({
       rootDir: process.cwd(),
-      ref: input.sourceSha,
+      toolingRoot: input.toolingRoot,
+      targetSha: input.sourceSha,
+      tag: input.tag,
       version,
     });
     const lookup = readPublishPreflightRelease(input.runGh, input.repo, input.tag);

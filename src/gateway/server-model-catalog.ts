@@ -6,6 +6,7 @@ import type {
   ResolvedPublishedModelCatalogOwner,
 } from "../agents/prepared-model-catalog.types.js";
 import {
+  copyPreparedModelFullCatalogAuth,
   getPreparedModelRuntimeAuthMaterializations,
   loadPreparedModelRuntimeAuth,
   type PreparedModelRuntimeAuthScope,
@@ -21,7 +22,7 @@ import type {
   PreparedGatewayModelCatalogReadResult,
 } from "./server-model-catalog.types.js";
 
-export type GatewayModelChoice = import("../agents/model-catalog.js").ModelCatalogEntry;
+export type GatewayModelChoice = import("../agents/model-catalog.types.js").ModelCatalogEntry;
 export type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
 
 type GatewayModelCatalogConfig = ReturnType<typeof getRuntimeConfig>;
@@ -92,7 +93,7 @@ function projectPreparedGatewayModelCatalogSnapshot(
   authMaterializations: PreparedGatewayModelCatalogSnapshot["authMaterializations"],
   refreshedAuth?: Awaited<ReturnType<typeof loadPreparedModelRuntimeAuth>>,
 ): PreparedGatewayModelCatalogSnapshot {
-  return {
+  const snapshot: PreparedGatewayModelCatalogSnapshot = {
     ...owner.modelCatalog,
     agentId: owner.agentId,
     agentDir: owner.agentDir,
@@ -108,6 +109,8 @@ function projectPreparedGatewayModelCatalogSnapshot(
     observationConfig: owner.observationConfig,
     accountCatalog: owner.accountCatalog,
   };
+  copyPreparedModelFullCatalogAuth(owner.modelCatalog, snapshot);
+  return snapshot;
 }
 
 export async function loadPreparedGatewayModelCatalogSnapshot(

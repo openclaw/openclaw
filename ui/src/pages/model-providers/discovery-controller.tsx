@@ -1,5 +1,6 @@
 import { createSignal, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
@@ -13,7 +14,7 @@ type DiscoveryOptions = {
   canOpen: () => boolean;
   getOwner: () => DiscoveryOwner;
   onClose: () => void;
-  onError: (error: unknown) => void;
+  onError: (error: unknown, phase: "loading" | "setup") => void;
 };
 
 export function createModelProviderDiscovery(options: DiscoveryOptions) {
@@ -86,8 +87,9 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
               fallback={(error) => {
                 onSettled(() => {
                   if (owner === target) {
+                    const phase = loading ? "loading" : "setup";
                     reset();
-                    options.onError(error());
+                    options.onError(error(), phase);
                   }
                 });
                 return undefined;
@@ -99,22 +101,27 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
                     label={t("modelSetup.discovery.title")}
                     onModal-cancel={() => close()}
                   >
-                    <div class="model-setup-wizard">
-                      <div class="model-setup-wizard__body" role="status">
+                    <div class="oc-dialog model-setup-wizard">
+                      <div class="oc-dialog__header">
+                        <h2 class="oc-dialog__title">{t("modelSetup.discovery.title")}</h2>
+                        <IconButton
+                          size={28}
+                          class="oc-dialog__close"
+                          icon="x"
+                          label={t("common.cancel")}
+                          tooltip={false}
+                          onClick={() => close()}
+                        />
+                      </div>
+                      <div class="oc-dialog__body model-setup-wizard__body" role="status">
                         {t("common.loading")}
                       </div>
-                      <openclaw-modal-actions class="model-setup-wizard__footer">
-                        <button class="btn" onClick={() => close()}>
-                          {t("common.cancel")}
-                        </button>
-                      </openclaw-modal-actions>
                     </div>
                   </openclaw-modal-dialog>
                 }
               >
                 <ModelSetup
                   routeData={{ firstRun: false }}
-                  embedded
                   credentialChoices={getData().credentialChoices}
                   agentLabel={getData().agentLabel}
                   onClose={() => close(true)}

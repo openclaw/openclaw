@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { findSnapshotModelDisplayName } from "../agents/model-catalog-manifest.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -119,6 +120,12 @@ export function finalizePluginMetadataSnapshot(
 export function restorePluginMetadataSnapshot(
   snapshot: Omit<PluginMetadataSnapshot, "normalizePluginId">,
 ): PluginMetadataSnapshot {
+  // Worker cloning thaws data; restore the new scalar payload's isolation before hooks see it.
+  for (const plugin of snapshot.manifestRegistry.plugins) {
+    if (plugin.manifestModelDefaults) {
+      freezeTrustedJsonSnapshot(plugin.manifestModelDefaults);
+    }
+  }
   return finalizePluginMetadataSnapshot({
     ...snapshot,
     normalizePluginId: createPluginRegistryIdNormalizer(snapshot.index, {
@@ -671,6 +678,7 @@ export function buildPluginMetadataSnapshot(
 // instance whenever the metadata system is loaded; the require fallback only
 // covers cold processes.
 registerPluginMetadataSnapshotReaders({
+  findSnapshotModelDisplayName,
   resolvePluginMetadataSnapshot,
   loadPluginMetadataSnapshot,
 });

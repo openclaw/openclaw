@@ -6,9 +6,14 @@ import {
   resolveAuthStatePathForDisplay,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
+import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import {
+  captureBillingRoutesBeforeAuthStoreWrite,
+  reportCommittedBillingRouteChanges,
+} from "../../config/mutate.billing-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
@@ -29,17 +34,9 @@ function describeOrder(store: AuthProfileStore, provider: string, cfg: OpenClawC
   );
 }
 
-function describeOrderFallback(cfg: OpenClawConfig, provider: string): string {
-  const authProvider = resolveProviderIdForAuth(provider, { config: cfg });
-  const configuredOrder =
-    findNormalizedProviderValue(cfg.auth?.order, authProvider) ??
-    findNormalizedProviderValue(cfg.auth?.order, provider);
-  if (configuredOrder === undefined) {
-    return "selecting automatically";
-  }
-  return configuredOrder.length > 0
-    ? `using order from config: ${configuredOrder.join(", ")}`
-    : "config selects no profiles";
+function describeEffectiveOrder(store: AuthProfileStore, cfg: OpenClawConfig, provider: string) {
+  const order = resolveAuthProfileOrder({ cfg, store, provider, readinessMode: "read-only" });
+  return `effective order: ${order.length > 0 ? order.join(", ") : "none"}`;
 }
 
 async function resolveAuthOrderContext(
@@ -86,8 +83,30 @@ export async function modelsAuthOrderGetCommand(
   runtime.log(
     order.length > 0
       ? `Auth profile order override: ${order.join(", ")}`
-      : `Auth profile order override: none (${describeOrderFallback(cfg, provider)})`,
+      : `Auth profile order override: none (${describeEffectiveOrder(store, cfg, provider)})`,
   );
+}
+
+export async function saveModelAuthProfileOrder(params: {
+  cfg: OpenClawConfig;
+  agentDir: string;
+  provider: string;
+  order: string[] | null;
+}): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
+  const { cfg, agentDir, provider, order } = params;
+  const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg);
+  const store = await setAuthProfileOrder({ agentDir, provider, order });
+  if (!store) {
+    return null;
+  }
+  const billingRouteWarnings = previousRoutes?.size
+    ? await reportCommittedBillingRouteChanges({
+        before: cfg,
+        after: cfg,
+        authStoreChange: { before: previousRoutes },
+      })
+    : [];
+  return { store, billingRouteWarnings };
 }
 
 export async function modelsAuthOrderUpdateCommand(
@@ -126,7 +145,8 @@ export async function modelsAuthOrderUpdateCommand(
     }
   }
 
-  const updated = await setAuthProfileOrder({
+  const updated = await saveModelAuthProfileOrder({
+    cfg,
     agentDir,
     provider: providerKey,
     order: requested,
@@ -142,10 +162,15 @@ export async function modelsAuthOrderUpdateCommand(
 
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Provider: ${provider}`);
+  const effectiveStore = requested
+    ? updated.store
+    : await ensureAuthProfileStoreAsync(agentDir, {
+        externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
+      });
   runtime.log(
     requested
-      ? `Auth profile order override: ${describeOrder(updated, provider, cfg).join(", ")}`
-      : `Auth profile order override cleared; ${describeOrderFallback(cfg, provider)}.`,
+      ? `Auth profile order override: ${describeOrder(updated.store, provider, cfg).join(", ")}`
+      : `Auth profile order override cleared; ${describeEffectiveOrder(effectiveStore, cfg, provider)}.`,
   );
   await refreshRunningGatewayAuthState(agentId, "update", runtime);
 }

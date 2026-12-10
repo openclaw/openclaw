@@ -12,9 +12,8 @@ import {
   collectSessionControllerTargets,
   consumeSessionEffectHandoff as consumeHandoff,
   getSessionControllerWorkCount,
-  getCompetingSessionWorkAdmissionRelease as getCompetingRelease,
   captureSessionControllerSettlement as getRelease,
-  interruptSessionControllerEffects as interrupt,
+  waitForSessionControllerSettlement,
   isCompetingSessionControllerWorkActive as competingActive,
   isSessionControllerWorkActive as workActive,
   observeSessionControllerProtectionReleases,
@@ -96,7 +95,7 @@ it.each(["completed", "cancelled", "cancelled-then-restart", "restart", "timeout
       outcome === "restart"
         ? createAgentRunRestartAbortError()
         : outcome.startsWith("cancelled")
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : outcome === "timeout"
             ? Object.assign(new Error("timed out"), { name: "TimeoutError" })
             : undefined;
@@ -157,12 +156,12 @@ it.each(["released", "interrupted", "undeclared", "caller", "wrong receipt"] as 
         startInterruption(target);
         onInterrupt.mockClear();
       }
-      expect(captured[0]!.interrupt(createAgentRunDirectAbortError())).toBe(false);
+      expect(captured[0]!.interrupt(createAgentRunDirectAbortError("rpc"))).toBe(false);
       expect(onInterrupt).toHaveBeenCalledTimes(state === "wrong receipt" ? 1 : 0);
       const remaining = capture();
       if (state === "interrupted" || state === "wrong receipt") {
         expect(remaining).toHaveLength(1);
-        expect(remaining[0]!.interrupt(createAgentRunDirectAbortError())).toBe(false);
+        expect(remaining[0]!.interrupt(createAgentRunDirectAbortError("rpc"))).toBe(false);
         const released = vi.fn();
         const completion = remaining[0]!.released.then(released);
         await Promise.resolve();
@@ -293,7 +292,7 @@ it.for(["caller abort", "Stop", "targeted Stop"])(
     const owned = ownedTarget(`cancel-owner-${cancellation}.sqlite`, "cancel-owner-session");
     const { scope, identities } = owned;
     const controller = new AbortController();
-    const reason = createAgentRunDirectAbortError();
+    const reason = createAgentRunDirectAbortError("rpc");
     const predecessorInterrupt = vi.fn();
     const predecessor = await admit({ ...owned, onInterrupt: predecessorInterrupt });
     const validate = vi.fn();
@@ -340,7 +339,7 @@ it("rejects arrivals during awaited cleanup and its final microtask, then reopen
   const scope = "hostile-await.sqlite";
   const identities: [string, string] = ["agent:main:fence", "fence-session"];
   const barrier = gate();
-  const reason = createAgentRunDirectAbortError();
+  const reason = createAgentRunDirectAbortError("rpc");
   const onInterrupt = vi.fn();
   let lateResult: unknown;
   const late = () => admissionOutcome(admit({ scope, identities, onInterrupt }));
@@ -403,14 +402,13 @@ it("interrupts a preexisting non-chat pending attempt without classifying it as 
     ).toBe(false);
     expect(competingActive(scope, identities)).toBe(false);
     expect(getRelease({ scope, identities })).toBeUndefined();
-    const competingRelease = getCompetingRelease({ scope, identities });
-    expect(competingRelease).toBeDefined();
     expect(collectSessionControllerTargets().get(scope)).toBeUndefined();
     expect(getSessionControllerWorkCount()).toBe(0);
-    const reason = createAgentRunDirectAbortError();
-    expect(await interrupt({ scope, identities, reason, timeoutMs: 1000 })).toBe(true);
+    const reason = createAgentRunDirectAbortError("rpc");
+    const { released } = startInterruption({ scope, identities, reason });
+    expect(await waitForSessionControllerSettlement(released, 1000)).toBe(true);
     expect(await pending).toBe(reason);
-    await expect(competingRelease).resolves.toBeUndefined();
+    await expect(released).resolves.toBeUndefined();
     expect(interrupted).toHaveBeenCalledExactlyOnceWith(reason);
     expect(validate).not.toHaveBeenCalled();
   } finally {
@@ -467,7 +465,7 @@ it("an initial validator finishing after pending cancellation cannot enter the w
   const writer = vi.fn();
   const released = vi.fn();
   const unsubscribe = observeSessionControllerProtectionReleases(owner.scope, released);
-  const reason = createAgentRunDirectAbortError();
+  const reason = createAgentRunDirectAbortError("rpc");
   const pending = admissionOutcome(
     admit({ ...owner, assertAllowed: barrier.wait, revalidateAllowed: writer }),
   );

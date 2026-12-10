@@ -6,6 +6,7 @@ import {
   readStringArrayParam,
   readStringParam,
 } from "openclaw/plugin-sdk/channel-actions";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isDiscordThreadChannelType } from "../channel-type.js";
@@ -226,7 +227,20 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         return jsonResult({
           ok: true,
           thread,
-          ...(initialMessageDelivery ? { threadSnapshot: "creation", initialMessageDelivery } : {}),
+          ...(initialMessageDelivery
+            ? {
+                threadSnapshot: "creation",
+                initialMessageDelivery,
+                messageId: initialMessageDelivery.deliveredMessageIds[0],
+                receipt: createMessageReceiptFromOutboundResults({
+                  results: initialMessageDelivery.deliveredMessageIds.map((initialMessageId) => ({
+                    messageId: initialMessageId,
+                    channelId: thread.id,
+                  })),
+                  threadId: thread.id,
+                }),
+              }
+            : {}),
         });
       } catch (error) {
         if (error instanceof DiscordThreadInitialMessageError) {

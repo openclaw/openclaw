@@ -9,6 +9,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
+import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 // Preserve module setup before modules that consume it.
@@ -68,6 +69,12 @@ function accountHandler(cfg: OpenClawConfig, listenerAccount: string, peer: stri
       agentId: "main",
       accountId,
     }),
+  });
+  fixture.deps.accountPolicyCfg = cfg;
+  fixture.deps.cfg = withAccountScopedMSTeamsConfig({
+    cfg,
+    accountId: listenerAccount,
+    accountConfig: resolveMSTeamsAccountConfig(cfg, listenerAccount),
   });
   return { ...fixture, handler: createMSTeamsMessageHandler(fixture.deps) };
 }
@@ -232,6 +239,11 @@ describe("msteams message authorization and supplemental context", () => {
       setRuntimeConfigSnapshot(cfg);
       const support = accountHandler(cfg, "support", `channel:${channelId}`);
       const { handler: salesHandler } = accountHandler(cfg, "sales", `channel:${channelId}`);
+      // Retain startup allowlists after an unrelated reload, then revoke during preparation.
+      setRuntimeConfigSnapshot({
+        ...structuredClone(cfg),
+        agents: { defaults: { userTimezone: "UTC" } },
+      });
       const started = createDeferred<void>();
       const replies = createDeferred<GraphThreadMessage[]>();
       graph.fetchThreadReplies.mockImplementationOnce(() => {
@@ -563,10 +575,18 @@ describe("msteams message authorization and supplemental context", () => {
       expect.any(Object),
     );
     expect(context().BodyForAgent).toBe("please check the build");
-    expect(dispatch.mock.calls[0]![0].cfg).not.toBe(deps.cfg);
-    expect(dispatch.mock.calls[0]![0].cfg.agents).toEqual({
-      defaults: { userTimezone: "America/New_York" },
+    expect(context().SenderTimeZone).toBe("America/New_York");
+    expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {
+    const { handle } = setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await handle({
+      conversation: { id: "a:personal-chat", conversationType: "personal" },
+      entities: [{ type: "clientInfo", timezone: "America/Los_Angeles" }],
     });
+    expect(context().ChatType).toBe("direct");
+    expect(context().SenderTimeZone).toBeUndefined();
   });
 
   it("filters thread senders while keeping supplemental history out of command text", async () => {

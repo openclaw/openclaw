@@ -27,7 +27,7 @@ async function createNavigationHarness(
   const chromeApi = {
     extension: { isAllowedFileSchemeAccess: async () => fileAccessAllowed },
     storage: {
-      session: {
+      local: {
         get: async () => ({}),
         set: async () => {},
         remove: async () => {},
@@ -253,7 +253,7 @@ describe("Chrome navigation event access", () => {
         navigationEvents.map((event) => ({ type: "cdpEvent", tabId: 7, ...event })),
       );
       await expect(harness.policy.requireTab(7, harness.attachmentEpoch)).rejects.toThrow(
-        "access was revoked",
+        "document changed while the command was in flight",
       );
 
       harness.send.mockClear();

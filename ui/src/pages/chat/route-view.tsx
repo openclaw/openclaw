@@ -1,13 +1,16 @@
 import type { RouteMatch } from "@openclaw/uirouter";
-import { For, Match, Switch } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
+import { bootComposerElement, retireBootComposer } from "../../app/boot-composer.ts";
 import { HomeSessionUnavailable } from "../../components/home-session-unavailable.tsx";
 import { PanelErrorState } from "../../components/solid/lazy-view-error.tsx";
+import { LoadingSkeleton } from "../../components/solid/loading-skeleton.tsx";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import "./chat-page.tsx";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type { ChatPageProps } from "./chat-page-types.ts";
 import type { ChatRouteData } from "./route-loader.ts";
+import { SessionRouteChoices } from "./session-route-choices.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
@@ -41,7 +44,18 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     const value = routeData();
     return value?.kind === "session" ? value : undefined;
   };
-  return (
+  const terminalDraft = () => {
+    const textarea = routeData() && !session() ? bootComposerElement() : null;
+    if (textarea?.value) {
+      return textarea;
+    }
+    // A terminal route has no chat pane to take the early composer; empty, it has nothing to keep.
+    if (textarea) {
+      retireBootComposer();
+    }
+    return null;
+  };
+  const renderRoute = () => (
     <Switch>
       <Match when={ambiguous()}>
         {(data) => (
@@ -52,17 +66,7 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
                 ? t("chat.sessionRoute.multipleMatches", { shortId: data().shortId })
                 : t("chat.sessionRoute.additionalMatches")}
             </p>
-            <For each={data().candidates}>
-              {(candidate) => (
-                <p>
-                  <a href={candidate.href}>{candidate.displayName}</a>
-                  <br />
-                  <small>
-                    {candidate.agentId} · {candidate.idPrefix}
-                  </small>
-                </p>
-              )}
-            </For>
+            <SessionRouteChoices candidates={data().candidates} />
             {data().truncated && data().candidates.length > 1 ? (
               <p>
                 <small>{t("chat.sessionRoute.additionalMatches")}</small>
@@ -111,6 +115,23 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
         )}
       </Match>
     </Switch>
+  );
+  return (
+    <Show when={terminalDraft()} fallback={renderRoute()}>
+      {/* A terminal route result has no chat pane to take the early input. */}
+      <div class="lazy-view-state lazy-view-state--loading lazy-view-state--route" data-chat="">
+        <LoadingSkeleton
+          composer
+          header={false}
+          renderContent={() => (
+            <>
+              {renderRoute()}
+              <p class="muted">{t("chat.sessionRoute.bootDraftRecovery")}</p>
+            </>
+          )}
+        />
+      </div>
+    </Show>
   );
 }
 

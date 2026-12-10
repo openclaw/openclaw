@@ -1,7 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  prepareProfileOwnedThinkingRow,
+  prepareThinkingProfileFixture,
+} from "../agents/model-profile-thinking.test-support.js";
+import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
+import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import type { ThinkingCatalogEntry, ThinkLevel } from "./thinking.shared.js";
 
 const mocks = vi.hoisted(() => ({ profile: vi.fn() }));
+vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/catalog-default",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "medium",
+    },
+  ],
+}));
 vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: mocks.profile,
 }));
@@ -32,6 +52,245 @@ function thinkingModel(entry: Omit<ThinkingCatalogEntry, "provider" | "id"> = {}
   };
 }
 const baseLevels = ["off", "minimal", "low", "medium", "high"];
+
+describe("profile-owned catalog defaults", () => {
+  function input(row = prepareProfileOwnedThinkingRow()) {
+    return {
+      provider: row.provider,
+      model: row.id,
+      catalog: [row],
+      agentRuntime: "openclaw",
+      preparedModelProfile: prepareThinkingProfileFixture({
+        provider: row.provider,
+        modelId: row.id,
+        wireModelId: row.id,
+        level: "high",
+      }),
+    };
+  }
+
+  it.each(["openclaw", "fixture-native"])(
+    "uses genuine row provenance with the matching %s profile without changing its offer",
+    (agentRuntime) => {
+      const row = prepareProfileOwnedThinkingRow();
+      row.compat = {
+        ...row.compat,
+        thinkingLevels: ["low", "medium", "high"],
+        thinkingLevelLabels: { medium: "balanced" },
+      };
+      const params = {
+        ...input(row),
+        agentRuntime,
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider: row.provider,
+          modelId: row.id,
+          wireModelId: row.id,
+          level: "high",
+          runtime: agentRuntime === "openclaw" ? "embedded" : agentRuntime,
+        }),
+      };
+      expect(resolveThinkingProfile(params)).toMatchObject({
+        defaultLevel: "medium",
+        requestedDefaultLevel: "high",
+        levels: [
+          { id: "low" },
+          { id: "medium", label: "balanced" },
+          { id: "high" },
+          ...(agentRuntime === "openclaw" ? [{ id: "ultra" }] : []),
+        ],
+      });
+      expect(resolveThinkingSelectionForModel(params)).toMatchObject({
+        requestedLevel: "high",
+        level: "high",
+        requestedProfileDefault: true,
+      });
+      expect(resolveThinkingSelectionForModel({ ...params, level: "low" })).toEqual({
+        requestedLevel: "low",
+        level: "low",
+        supported: true,
+      });
+      expect(mocks.profile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains intent while the actual row clamps execution, and rejects an equal unmarked copy", () => {
+    const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    expect(resolveThinkingSelectionForModel(input(row))).toEqual({
+      requestedLevel: "high",
+      level: "medium",
+      supported: false,
+      requestedProfileDefault: true,
+    });
+    expect(resolveThinkingSelectionForModel(input(structuredClone(row)))).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { defaultThinkingLevel: "medium" },
+    { thinkingLevels: ["low", "medium"] },
+    { supportedReasoningEfforts: ["medium"] },
+    { supportedReasoningEfforts: [] },
+  ])("keeps an explicit catalog declaration authoritative: %j", (configuredCompat) => {
+    const row = prepareProfileOwnedThinkingRow();
+    row.compat = resolveCatalogOwnedModelCompat({
+      catalogRoute: row,
+      catalogCompat: row.compat,
+      configuredRoute: row,
+      configuredCompat,
+    });
+    const selection = resolveThinkingSelectionForModel(input(row));
+    expect(selection).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+  });
+
+  it.each([
+    { provider: "other" },
+    { modelId: "other" },
+    { wireModelId: "other" },
+    { catalogCanonicalModelId: "other" },
+    { runtime: "other" },
+  ])("rejects a prepared identity mismatch: %j", (mismatch) => {
+    const params = input();
+    params.preparedModelProfile = prepareThinkingProfileFixture({
+      provider: "fixture",
+      modelId: "model",
+      wireModelId: "model",
+      level: "high",
+      ...mismatch,
+    });
+    expect(resolveThinkingSelectionForModel(params)).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+  });
+
+  it("rejects harness Ultra at the raw profile validation boundary", () => {
+    expect(() =>
+      prepareOpenClawModelProfiles(
+        {
+          schemaVersion: 2,
+          profiles: [
+            {
+              apiVersion: "agentprofiles.io/v2",
+              kind: "AgentProfile",
+              metadata: { namespace: "fixture", name: "ultra" },
+              spec: {
+                common: { behavior: { chat: { defaults: { reasoning: { level: "ultra" } } } } },
+              },
+            },
+          ],
+          bindings: [],
+        },
+        { fallbackProfileId: "fixture/ultra" },
+      ),
+    ).toThrow(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.stringContaining("/profiles/0/spec/common/behavior/chat/defaults/reasoning/level"),
+        ]),
+      }),
+    );
+  });
+
+  it("keeps absent profiles and disabled reasoning out of the default", () => {
+    const params = input();
+    expect(
+      resolveThinkingSelectionForModel({ ...params, preparedModelProfile: undefined }),
+    ).toEqual({
+      requestedLevel: "medium",
+      level: "medium",
+      supported: true,
+    });
+    expect(
+      resolveThinkingSelectionForModel(input(prepareProfileOwnedThinkingRow({ reasoning: false }))),
+    ).toEqual({
+      requestedLevel: "off",
+      level: "off",
+      supported: true,
+    });
+  });
+});
+
+it("offers only an exact prepared profile default through the selected owner's ladder", () => {
+  const backing = " backing-model ";
+  const model = thinkingModel({ params: { canonicalModelId: backing }, reasoning: true });
+  const preparedModelProfile = prepareThinkingProfileFixture({
+    provider: model.provider,
+    modelId: model.model,
+    wireModelId: model.model,
+    catalogCanonicalModelId: backing,
+    level: "high",
+  });
+  const input = { ...model, agentRuntime: "openclaw", preparedModelProfile };
+  mocks.profile.mockImplementation(
+    ({ context }: { context: ProviderDefaultThinkingPolicyContext }) => ({
+      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+      defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+      requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+    }),
+  );
+  expect(resolveThinkingSelectionForModel(input)).toMatchObject({
+    level: "high",
+    requestedLevel: "high",
+  });
+  expect(resolveThinkingSelectionForModel({ ...input, level: "low" }).level).toBe("low");
+  expect(
+    resolveThinkingSelectionForModel({
+      ...input,
+      ...thinkingModel({ params: { canonicalModelId: "" }, reasoning: true }),
+    }).level,
+  ).toBe("low");
+  expect(
+    resolveThinkingSelectionForModel({
+      ...input,
+      ...thinkingModel({
+        params: { canonicalModelId: backing },
+        reasoning: true,
+        compat: { defaultThinkingLevel: "medium" },
+      }),
+    }).level,
+  ).toBe("medium");
+  const disabledHigh = {
+    ...input,
+    ...thinkingModel({
+      params: { canonicalModelId: backing },
+      thinkingLevelMap: { high: null },
+      reasoning: true,
+    }),
+  };
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toMatchObject({
+    requestedLevel: "high",
+    level: "medium",
+    supported: false,
+  });
+  mocks.profile.mockReturnValueOnce({
+    levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    defaultLevel: "high",
+  });
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toMatchObject({
+    requestedLevel: "medium",
+    level: "medium",
+    supported: true,
+  });
+  mocks.profile.mockReturnValueOnce({
+    levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    defaultLevel: "low",
+    requestedDefaultLevel: "ultra",
+  });
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toEqual({
+    requestedLevel: "low",
+    level: "low",
+    supported: true,
+  });
+});
 
 describe("thinking normalization", () => {
   it("normalizes streaming reasoning visibility", () => {
@@ -220,6 +479,56 @@ describe("provider profiles", () => {
       "ultra",
     ]);
     expect(resolveThinkingDefaultForModel(params)).toBe("high");
+  });
+
+  it("lets a row with a default thinking level own the profile over the provider hook", () => {
+    mocks.profile.mockReturnValue({ levels: [{ id: "low" }], defaultLevel: "low" });
+    const params = thinkingModel({
+      reasoning: false,
+      thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, xhigh: "max" },
+      compat: {
+        defaultThinkingLevel: "high",
+        adaptiveThinking: true,
+        thinkingRequired: true,
+        thinkingLevelLabels: { low: "light" },
+      },
+    });
+    expect(resolveThinkingProfile({ ...params, agentRuntime: "openclaw" })).toEqual({
+      levels: [
+        { id: "low", label: "light", rank: expect.any(Number) },
+        { id: "adaptive", label: "adaptive", rank: expect.any(Number) },
+        { id: "high", label: "high", rank: expect.any(Number) },
+        { id: "xhigh", label: "xhigh", rank: expect.any(Number) },
+        { id: "ultra", label: "ultra", rank: expect.any(Number) },
+      ],
+      defaultLevel: "high",
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
+
+  it("keeps a row without a default thinking level on the provider hook", () => {
+    mocks.profile.mockReturnValue({ levels: [{ id: "low", label: "on" }], defaultLevel: "low" });
+    const params = thinkingModel({ reasoning: true, compat: { adaptiveThinking: true } });
+    expect(listThinkingLevels(params.provider, params.model, params.catalog, "codex")).toEqual([
+      "low",
+      "ultra",
+    ]);
+  });
+
+  it("lets a stated ladder own the profile without a default", () => {
+    mocks.profile.mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
+    // A mapped wire alias (xhigh -> high) stays hidden on the OpenClaw runtime too.
+    const params = thinkingModel({
+      api: "openai-responses",
+      reasoning: true,
+      compat: { thinkingLevels: ["low", "medium", "high"], reasoningEffortMap: { xhigh: "high" } },
+    });
+    expect(resolveThinkingProfile({ ...params, agentRuntime: "openclaw" })).toMatchObject({
+      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "ultra" }],
+      defaultLevel: undefined,
+    });
+    expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("high");
+    expect(mocks.profile).not.toHaveBeenCalled();
   });
 
   it("preserves catalog-advertised advanced levels on other runtimes", () => {

@@ -13,8 +13,10 @@ import {
 import {
   assertMatrixQaCliBackupRestoreFailed,
   assertMatrixQaCliBackupRestoreSucceeded,
+  assertMatrixQaCliCorruptSnapshotRefused,
   createMatrixQaRecoveryCliRuntime,
   isMatrixQaDeletedDeviceStatus,
+  isMatrixQaRepairableBackupBootstrapError,
   isMatrixQaVerifyStatusHealthy,
   loginMatrixQaRecoveryDevice,
   requireMatrixQaGatewayConfigPath,
@@ -106,18 +108,6 @@ async function ensureMatrixQaOwnerReady(client: MatrixQaE2eeScenarioClient) {
     encodedRecoveryKey,
     recoveryKeyId: recoveryKey?.keyId ?? null,
   };
-}
-
-function isMatrixQaRepairableBackupBootstrapError(error: string | undefined) {
-  const normalized = error?.toLowerCase() ?? "";
-  return (
-    normalized.includes("room key backup is not usable") ||
-    normalized.includes("room key backup is missing") ||
-    normalized.includes("no current key backup") ||
-    normalized.includes("m.megolm_backup.v1") ||
-    normalized.includes("backup decryption key could not be loaded") ||
-    normalized.includes("bad mac")
-  );
 }
 
 async function prepareMatrixQaDestructiveSetup(
@@ -582,18 +572,20 @@ export async function runMatrixQaE2eeCorruptCryptoIdbSnapshotScenario(
       });
       const initial = await restore("initial-restore-before-corruption", setup.encodedRecoveryKey);
       assertMatrixQaCliBackupRestoreSucceeded(initial.payload, "corrupt-idb initial restore");
-      const corruptedPath = await corruptMatrixQaCliIdbSnapshot({
+      const corrupted = await corruptMatrixQaCliIdbSnapshot({
         deviceId: device.deviceId,
         runtime: cli,
         userId: device.userId,
       });
-      const repaired = await restore("restore-after-idb-corruption", setup.encodedRecoveryKey);
-      assertMatrixQaCliBackupRestoreSucceeded(repaired.payload, "corrupt-idb recovery");
+      const refused = await restore("restore-after-idb-corruption", setup.encodedRecoveryKey, {
+        allowNonZero: true,
+      });
+      assertMatrixQaCliCorruptSnapshotRefused(refused, corrupted);
       return {
         details: [
-          "corrupted Matrix IDB snapshot state was repaired by explicit backup restore",
-          `corrupted state: ${corruptedPath}`,
-          `restore imported/total: ${repaired.payload.imported ?? 0}/${repaired.payload.total ?? 0}`,
+          "corrupted Matrix IDB snapshot failed closed and was preserved for inspection",
+          `corrupted state: ${corrupted.path}`,
+          `restore error: ${refused.payload.error}`,
         ].join("\n"),
       };
     },
@@ -772,23 +764,11 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
     startupVerification: "off",
     userId: account.userId,
   };
+  const setupStartedAt = Date.now() - 1;
+  await replaceMatrixQaGatewayMatrixAccount({ accountConfig, accountId, configPath });
   let driver: MatrixQaE2eeScenarioClient | undefined;
-  let gatewayAccountReplaced = false;
   try {
-    await context.restartGatewayAfterStateMutation(
-      async () => {
-        await replaceMatrixQaGatewayMatrixAccount({
-          accountConfig,
-          accountId,
-          configPath,
-        });
-        gatewayAccountReplaced = true;
-      },
-      {
-        timeoutMs: context.timeoutMs,
-        waitAccountId: accountId,
-      },
-    );
+    await context.waitGatewayAccountReady(accountId, { afterStartAt: setupStartedAt });
     const syncStore = await waitForMatrixSyncStoreWithCursor({
       accountId,
       context,
@@ -858,21 +838,13 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
     };
   } finally {
     await driver?.stop().catch(() => undefined);
-    if (gatewayAccountReplaced) {
-      await context.restartGatewayAfterStateMutation(
-        async () => {
-          await replaceMatrixQaGatewayMatrixAccount({
-            accountConfig: originalAccountConfig,
-            accountId: restoreAccountId,
-            configPath,
-          });
-        },
-        {
-          timeoutMs: context.timeoutMs,
-          waitAccountId: restoreAccountId,
-        },
-      );
-    }
+    const restoreStartedAt = Date.now() - 1;
+    await replaceMatrixQaGatewayMatrixAccount({
+      accountConfig: originalAccountConfig,
+      accountId: restoreAccountId,
+      configPath,
+    });
+    await context.waitGatewayAccountReady(restoreAccountId, { afterStartAt: restoreStartedAt });
   }
 }
 
@@ -971,5 +943,3 @@ export async function runMatrixQaE2eeHistoryExistsBackupEmptyScenario(
     },
   );
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

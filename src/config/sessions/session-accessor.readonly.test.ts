@@ -35,7 +35,6 @@ import {
   upsertSessionEntryCore as upsertEntry,
   withSessionEntryReadOnlyScope,
 } from "./session-accessor.js";
-import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
 import { readSessionStoreSummaryReadOnly as readSummary } from "./session-accessor.sqlite-summary.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { promptReport } from "./system-prompt-report.test-support.js";
@@ -380,9 +379,9 @@ describe("session accessor readonly listing", () => {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-session-summary-batch-") };
     const storePath = path.join(env.OPENCLAW_STATE_DIR, "shared.sqlite");
     const database = openOpenClawAgentDatabase({ agentId: "main", env, path: storePath });
-    const agentIds = Array.from({ length: 8 }, (_, index) => `worker-${index}`);
+    const agentIds = Array.from({ length: 3 }, (_, index) => `worker-${index}`);
     for (const agentId of agentIds) {
-      for (let index = 0; index < 6; index += 1) {
+      for (let index = 0; index < 3; index += 1) {
         const sessionKey = `agent:${agentId}:session-${index}`;
         const sessionId = `${agentId}-${index}`;
         writeEntry(
@@ -399,17 +398,17 @@ describe("session accessor readonly listing", () => {
       }
     }
     const scope = { agentId: "main", env, storePath };
-    const options = { recentLimit: 5, agentIds };
+    const options = { recentLimit: 2, agentIds };
     const summary = readSummary(scope, options);
-    expect(summary.count).toBe(48);
+    expect(summary.count).toBe(9);
     expect(summary.recent.map(({ sessionKey }) => sessionKey)).toEqual(
-      agentIds.slice(0, 5).map((agentId) => `agent:${agentId}:session-5`),
+      agentIds.slice(0, 2).map((agentId) => `agent:${agentId}:session-2`),
     );
     for (const agentId of agentIds) {
       const agent = expectDefined(summary.byAgent.get(agentId), "shared-store agent");
-      expect(agent.count).toBe(6);
+      expect(agent.count).toBe(3);
       expect(agent.recent.map(({ entry }) => entry.sessionId)).toEqual(
-        [5, 4, 3, 2, 1].map((index) => `${agentId}-${index}`),
+        [2, 1].map((index) => `${agentId}-${index}`),
       );
       for (const { entry } of agent.recent) {
         expect(entry.sessionDiffBaseline).toEqual({
@@ -479,6 +478,14 @@ describe("session accessor readonly listing", () => {
       ]),
     ).toEqual([current(sessionKey), current(invalidSessionKey)]);
     updateNode(database.db, invalidSessionKey, "entry_valid = 0");
+    expect(
+      readEvidence([
+        probe,
+        { ...probe, sessionId: "invalid-session", sessionKey: invalidSessionKey },
+        { ...probe, sessionId: "invalid-session", sessionKey: "agent:worker-1:old-invalid-key" },
+      ]),
+    ).toEqual([current(sessionKey), rowInvalid, rowInvalid]);
+    updateNode(database.db, invalidSessionKey, "entry_json = '{'");
     const migration = {
       agentId: "migration-invalid",
       env,
@@ -505,6 +512,7 @@ describe("session accessor readonly listing", () => {
         { ...probe, sessionKey: "agent:worker-1:old-key" },
         { ...probe, sessionId: "missing-session" },
         { ...probe, sessionId: "invalid-session", sessionKey: invalidSessionKey },
+        { ...probe, sessionId: "invalid-session", sessionKey: "agent:worker-1:old-invalid-key" },
         foreignProbe("missing"),
         { ...foreignProbe("migration-invalid"), storePath: invalidStorePath },
         unreadable,
@@ -513,6 +521,7 @@ describe("session accessor readonly listing", () => {
       current(sessionKey),
       current(sessionKey),
       absent,
+      rowInvalid,
       rowInvalid,
       absent,
       readFailed,
@@ -534,47 +543,6 @@ describe("session accessor readonly listing", () => {
       readEvidence([probe, { ...probe, sessionKey: mainKey }, { ...probe, sessionKey: otherKey }]),
     ).toEqual([ambiguous, current(mainKey), current(otherKey)]);
   });
-
-  it.each([
-    ["identity", "entry_json", '{"sessionId":"mismatched-session","updatedAt":1}', false],
-    ["timestamp", "entry_json", '{"sessionId":"session-1","updatedAt":2}', false],
-    ["json", "entry_json", "{", false],
-    ["nul", "entry_json", '{"sessionId":"session-1","updatedAt":1}\0', false],
-    ["participant", "identity_namespace", "{}", true],
-    ["participant-integer", "contribution_count", 9007199254740992n, true],
-  ] as const)(
-    "rejects stale valid %s evidence without relying on a fallback read",
-    async (_corruption, column, value, participant) => {
-      const { scope, database, probe, sessionKey } = await seedIdentity(
-        "readonly-stale-valid-evidence",
-      );
-      const readableSessionId = "session-2";
-      const readableSessionKey = "agent:worker-1:readable";
-      await seedEntry(scope, readableSessionKey, readableSessionId);
-      expect(readEvidence([probe])).toEqual([current(sessionKey)]);
-      if (participant) {
-        recordSessionParticipant(
-          { ...scope, sessionKey },
-          { identity: { type: "agent", id: "peer" }, promptedAt: 1 },
-        );
-      }
-      const table = participant ? "session_participants" : "session_nodes";
-      database.db
-        .prepare(`UPDATE ${table} SET ${column} = ? WHERE session_key = ?`)
-        .run(value, sessionKey);
-      updateNode(database.db, sessionKey, "entry_valid = 1");
-
-      expect(readEvidence([probe])).toEqual([rowInvalid]);
-
-      expect(
-        readEvidence([
-          probe,
-          { ...probe, sessionKey: "agent:worker-1:old-key" },
-          { ...probe, sessionId: readableSessionId, sessionKey: readableSessionKey },
-        ]),
-      ).toEqual([rowInvalid, rowInvalid, current(readableSessionKey)]);
-    },
-  );
 
   it("keeps retained identity ambiguity even when the exact key is present", async () => {
     const scope = makeScope("retained-evidence");
@@ -599,7 +567,7 @@ describe("session accessor readonly listing", () => {
     ).toEqual([ambiguous, current(currentKey), ambiguous]);
   });
 
-  it("validates a later required fallback row after another connection commits", async () => {
+  it("uses the later validity fact when an identity-only probe requires a fallback", async () => {
     const {
       database,
       sessionId,
@@ -639,7 +607,7 @@ describe("session accessor readonly listing", () => {
               JSON.stringify({ sessionId, updatedAt: 2 }),
               3,
             );
-            updateNode(external, sessionKey, "entry_valid = 1");
+            updateNode(external, sessionKey, "entry_valid = 0");
           });
           events.push("external-commit");
         }

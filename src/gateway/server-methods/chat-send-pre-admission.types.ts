@@ -1,4 +1,3 @@
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession, PreparedChatSendSession } from "./chat-send-session.js";
@@ -13,10 +12,12 @@ export type ChatSendPreAdmissionParams = {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
+  /** The request's admitted session authority; a typed /stop authorizes against it like chat.abort. */
+  sessionMutationAuthorization?: SessionMutationAuthorization;
 };
 
 export type ChatSendAdmissionParams = ChatSendPreAdmissionParams & {
-  controllerInput?: SessionControllerInput;
+  sessionCreate?: boolean;
   diagnostics?: ChatSendDiagnostics;
   session: PreparedChatSendSession;
   withPreparedCurrent?: SessionMutationAuthorization["withPreparedCurrent"];

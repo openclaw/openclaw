@@ -18,7 +18,10 @@ const queueSubmission = {
   response_url: "https://queue.fal.run/fal-ai/minimax/requests/req-123",
 };
 const videoUrl = "https://fal.run/files/video.mp4";
+const rawVideoUrl = "https://fal.run/files/raw-output.mp4";
 const referenceModel = "bytedance/seedance-2.0/fast/reference-to-video";
+const heygenImageError =
+  "HeyGen Video Agent does not support reference images. Remove the image or choose a video model that supports images.";
 const mediaCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
 const references = (kind: string, count: number) =>
   Array.from({ length: count }, (_, index) => ({ url: `https://example.com/${kind}-${index}` }));
@@ -43,7 +46,63 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
   await expect(generateVideo(request)).rejects.toThrow(message);
 }
 
+function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGenerationProvider>) {
+  return {
+    getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
+    listProviders: () => [provider],
+    getProviderEnvVars: () => [],
+    log: { debug: vi.fn(), warn: vi.fn() },
+  };
+}
+
 describe("fal video generation provider", () => {
+  it.each(["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"])(
+    "lists prompt controls and honors reference-image support for %s",
+    async (model) => {
+      const provider = buildFalVideoGenerationProvider();
+      expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          supportsResolution: false,
+          supportsAspectRatio: false,
+          supportsSize: false,
+          supportsAudio: false,
+        },
+      });
+
+      mockCompletedFalVideoJob();
+      const image = "https://example.com/frame.png";
+      const generation = generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          inputImages: [{ url: image }],
+        },
+        runtimeWithProvider(provider),
+      );
+      if (model === "fal-ai/heygen/v2/video-agent") {
+        await expect(generation).rejects.toMatchObject({ message: heygenImageError });
+        expect(fetchGuardMock).not.toHaveBeenCalled();
+        return;
+      }
+      await generation;
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
+    },
+  );
+
+  it("rejects HeyGen reference images before direct provider submission", async () => {
+    mockCompletedFalVideoJob();
+    await expect(
+      generateVideo({
+        model: "fal-ai/heygen/v2/video-agent",
+        inputImages: [{ url: "https://example.com/frame.png" }],
+      }),
+    ).rejects.toMatchObject({ message: heygenImageError });
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
     await expect(
@@ -69,12 +128,7 @@ describe("fal video generation provider", () => {
         resolution: "1080P",
         audio: true,
       },
-      {
-        getProvider: (id) => (id === provider.id ? provider : undefined),
-        listProviders: () => [provider],
-        getProviderEnvVars: () => [],
-        log: { debug: vi.fn(), warn: vi.fn() },
-      },
+      runtimeWithProvider(provider),
     );
     expect(result.ignoredOverrides.map((override) => override.key)).toEqual(ignored);
     const body = getSubmitBody();
@@ -151,22 +205,46 @@ describe("fal video generation provider", () => {
     fetchGuardMock.mockReset();
   });
 
-  it("parses raw fal queue result payloads with top-level video output", async () => {
-    const prompt = "A calm harbor at sunrise";
-    mockQueueResult({
-      video: { url: "https://fal.run/files/raw-output.mp4" },
-      prompt,
-      seed: 443600358,
-    });
+  it.each([
+    {
+      shape: "top-level video",
+      payload: { video: { url: rawVideoUrl }, prompt: "A calm harbor at sunrise", seed: 443600358 },
+    },
+    {
+      shape: "top-level videos",
+      payload: {
+        video: {},
+        videos: [{}, { url: rawVideoUrl }],
+        prompt: "A calm harbor at sunrise",
+        seed: 443600358,
+      },
+    },
+    {
+      shape: "response envelope with competing top-level output",
+      payload: {
+        video: { url: "https://fal.run/files/ignored-raw.mp4" },
+        prompt: "Ignored outer prompt",
+        seed: 1,
+        response: {
+          video: { url: rawVideoUrl },
+          videos: [{ url: "https://fal.run/files/ignored-list.mp4" }],
+          prompt: "A calm harbor at sunrise",
+          seed: 443600358,
+        },
+      },
+    },
+  ])("parses completed fal queue results with $shape", async ({ payload }) => {
+    mockQueueResult(payload);
     fetchGuardMock.mockResolvedValueOnce(releasedVideo());
 
-    const result = await generateVideo({
-      model: "fal-ai/wan/v2.2-a14b/image-to-video",
-      prompt,
-    });
+    const result = await generateVideo({ model: "fal-ai/wan/v2.2-a14b/image-to-video" });
 
-    expect(result.videos[0]?.url).toBe("https://fal.run/files/raw-output.mp4");
-    expect(result.metadata).toEqual({ requestId: "req-123", prompt, seed: 443600358 });
+    expect(result.videos[0]?.url).toBe(rawVideoUrl);
+    expect(result.metadata).toEqual({
+      requestId: "req-123",
+      prompt: "A calm harbor at sunrise",
+      seed: 443600358,
+    });
   });
 
   it("returns URL-only videos when generated video downloads exceed the configured media cap", async () => {
@@ -244,10 +322,17 @@ describe("fal video generation provider", () => {
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects malformed fal completed result payloads", async () => {
-    mockQueueResult({ status: "COMPLETED", response: [] });
+  it.each([
+    [{ status: "COMPLETED", response: [], video: { url: videoUrl } }, "malformed"],
+    [{ videos: [null] }, "malformed"],
+    [{ error: "invalid queue error" }, "malformed"],
+    [{}, "missing output URL"],
+    [{ response: {} }, "missing output URL"],
+  ])("rejects unusable fal completed results %j", async (payload, detail) => {
+    mockQueueResult(payload);
 
-    await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
+    await expect(generateVideo()).rejects.toThrow(`fal video generation response ${detail}`);
+    expect(fetchGuardMock).toHaveBeenCalledTimes(3);
   });
 
   it("drops unsupported Seedance 2 duration values before queue submission", async () => {

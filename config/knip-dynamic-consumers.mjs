@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parse } from "@babel/parser";
+import traverse from "@babel/traverse";
 
 function relativeSpecifier(fromFile, targetFile) {
   const relative = path
@@ -120,7 +122,7 @@ function lazyRuntimeModuleMemberEdges(source, consumerFile, targetSpecifier) {
         /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*createLazyRuntimeModule\(\s*\(\s*\)\s*=>\s*import\(\s*["']([^"'\r\n]+)["']\s*\)\s*,?\s*\)\s*;/gu,
       ),
     ]
-      .filter(([, , specifier]) => specifier === targetSpecifier)
+      .filter((match) => match[2] === targetSpecifier)
       .map(([, loader, specifier]) => [loader, specifier]),
   );
   const edges = new Map();
@@ -145,6 +147,30 @@ function lazyRuntimeModuleMemberEdges(source, consumerFile, targetSpecifier) {
     }
   }
 
+  const specifiersByBinder = new Map(
+    [
+      ...source.matchAll(
+        /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*createLazyRuntimeMethodBinder\(\s*([A-Za-z_$][\w$]*)\s*\)\s*;/gmu,
+      ),
+    ].flatMap(([, binder, loader]) => {
+      const specifier = specifiersByLoader.get(loader);
+      return specifier ? [[binder, specifier]] : [];
+    }),
+  );
+  // The binder forwards only the method selected from its supplying module.
+  for (const match of source.matchAll(
+    /^[ \t]*[A-Za-z_$][\w$]*:\s*([A-Za-z_$][\w$]*)\(\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>\s*\2\.([A-Za-z_$][\w$]*)\s*\)[ \t]*,?[ \t]*$/gmu,
+  )) {
+    const specifier = specifiersByBinder.get(match[1]);
+    if (!specifier) {
+      continue;
+    }
+    const targetFile = path.resolve(path.dirname(consumerFile), specifier);
+    const names = edges.get(targetFile) ?? new Set();
+    names.add(match[3]);
+    edges.set(targetFile, names);
+  }
+
   return edges;
 }
 
@@ -155,10 +181,7 @@ function computedCheckoutNamespaceMemberEdges(source) {
         /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*join\(\s*source\s*,\s*["']([^"'\r\n]+)["']\s*\)\s*;/gu,
       ),
     ]
-      .filter(
-        ([, , directory]) =>
-          !path.isAbsolute(directory) && !directory.split(/[\\/]/u).includes(".."),
-      )
+      .filter((match) => !path.isAbsolute(match[2]) && !match[2].split(/[\\/]/u).includes(".."))
       .map(([, binding, directory]) => [binding, directory]),
   );
   const edges = new Map();
@@ -266,11 +289,188 @@ function emittedSelfNamedImportNames(source) {
   );
 }
 
+function prToolingNamedImportEdges(source) {
+  // The wrapper supplies quoted argv to these stdin modules. Keep each
+  // import and its path argument attached to the same live heredoc launch.
+  const edges = new Map();
+  for (const [, suppliedArgs, , body] of source.matchAll(
+    /^[ \t]*node[ \t]+--input-type=module[ \t]+-[ \t]+((?:"[^"\r\n]*"[ \t]+)+)<<'(EOF_(?:TOOLING|CACHE_RECOVERY))'\r?\n([\s\S]*?)^\2$/gmu,
+  )) {
+    const args = [...suppliedArgs.matchAll(/"([^"\r\n]*)"/gu)].map((match) => match[1]);
+    const hasUrlImport =
+      /^[ \t]*import\s*\{\s*pathToFileURL\s*\}\s*from\s*["']node:url["']\s*;/mu.test(body);
+    for (const match of body.matchAll(
+      /^[ \t]*const\s*\{([^{}]+)\}\s*=\s*await\s+import\(\s*(\(\s*await\s+import\(["']node:url["']\)\s*\)\.)?pathToFileURL\(\s*process\.argv\[(\d+)\]\s*\)\s*\)\s*;/gmu,
+    )) {
+      if (!match[2] && !hasUrlImport) {
+        continue;
+      }
+      const modulePath = args[Number(match[3]) - 2]?.match(
+        /^\$(?:pr_bootstrap_root\/scripts|script_parent_dir)\/(pr-lib\/[^"\r\n]+\.mjs)$/u,
+      )?.[1];
+      if (!modulePath) {
+        continue;
+      }
+      const target = path.resolve("scripts", modulePath);
+      const names = edges.get(target) ?? new Set();
+      for (const binding of match[1].split(",")) {
+        const name = binding.trim().split(/\s*:\s*/u)[0];
+        if (/^[A-Za-z_$][\w$]*$/u.test(name)) {
+          names.add(name);
+        }
+      }
+      edges.set(target, names);
+    }
+  }
+  return edges;
+}
+
 function namedImport(names, targetFile, consumerFile, index) {
   const bindings = names.map(
     (name, bindingIndex) => `${name} as __dynamic${index}_${bindingIndex}`,
   );
   return `import { ${bindings.join(", ")} } from ${JSON.stringify(relativeSpecifier(consumerFile, targetFile))};`;
+}
+
+function optionalImportMemberEdges(source, consumerFile) {
+  const edges = new Map();
+  const ast = parse(source, {
+    sourceType: "module",
+    plugins: ["typescript"],
+    createImportExpressions: true,
+  });
+  const addBindingMembers = (binding, specifier, callsOnly) => {
+    if (!binding) {
+      return;
+    }
+    const targetFile = path.resolve(path.dirname(consumerFile), specifier);
+    const names = edges.get(targetFile) ?? new Set();
+    for (const reference of binding.referencePaths) {
+      const member = reference.parentPath;
+      if (
+        member.isMemberExpression() &&
+        !member.node.computed &&
+        member.node.object === reference.node &&
+        member.node.property.type === "Identifier" &&
+        (!callsOnly ||
+          (member.parentPath.isCallExpression() && member.parentPath.node.callee === member.node))
+      ) {
+        names.add(member.node.property.name);
+      }
+    }
+    if (names.size > 0) {
+      edges.set(targetFile, names);
+    }
+  };
+  // Syntax and binding identity exclude types, text and shadowed namespaces.
+  traverse(ast, {
+    VariableDeclarator(declaration) {
+      const { id, init } = declaration.node;
+      const call = init?.type === "AwaitExpression" ? init.argument : undefined;
+      if (
+        id.type !== "ArrayPattern" ||
+        call?.type !== "CallExpression" ||
+        call.callee.type !== "MemberExpression" ||
+        call.callee.computed ||
+        call.callee.object.type !== "Identifier" ||
+        call.callee.object.name !== "Promise" ||
+        call.callee.property.type !== "Identifier" ||
+        call.callee.property.name !== "all" ||
+        call.arguments[0]?.type !== "ArrayExpression"
+      ) {
+        return;
+      }
+      for (const [index, identifier] of id.elements.entries()) {
+        const imported = call.arguments[0].elements[index];
+        if (
+          identifier?.type === "Identifier" &&
+          imported?.type === "ImportExpression" &&
+          imported.source.type === "StringLiteral" &&
+          imported.source.value.startsWith(".")
+        ) {
+          addBindingMembers(
+            declaration.scope.getBinding(identifier.name),
+            imported.source.value,
+            false,
+          );
+        }
+      }
+    },
+    AssignmentExpression(assignment) {
+      const { left, right, operator } = assignment.node;
+      if (
+        operator !== "=" ||
+        left.type !== "Identifier" ||
+        right.type !== "ConditionalExpression"
+      ) {
+        return;
+      }
+      const awaited = right.consequent;
+      if (awaited.type !== "AwaitExpression" || awaited.argument.type !== "CallExpression") {
+        return;
+      }
+      const caught = awaited.argument.callee;
+      if (
+        caught.type !== "MemberExpression" ||
+        caught.computed ||
+        caught.property.type !== "Identifier" ||
+        caught.property.name !== "catch" ||
+        caught.object.type !== "ImportExpression" ||
+        caught.object.source.type !== "StringLiteral" ||
+        !caught.object.source.value.startsWith(".")
+      ) {
+        return;
+      }
+      addBindingMembers(assignment.scope.getBinding(left.name), caught.object.source.value, true);
+    },
+  });
+  return edges;
+}
+
+function typedCheckoutImportEdges(source, consumerFile) {
+  const edges = new Map();
+  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  traverse(ast, {
+    VariableDeclarator(declaration) {
+      const { id, init } = declaration.node;
+      const query = id.typeAnnotation?.typeAnnotation;
+      if (
+        id.type !== "ObjectPattern" ||
+        query?.type !== "TSTypeQuery" ||
+        query.exprName.type !== "TSImportType" ||
+        !query.exprName.source.value.startsWith(".") ||
+        init?.type !== "AwaitExpression" ||
+        init.argument.type !== "ImportExpression"
+      ) {
+        return;
+      }
+      // The type names the current checkout; the runtime selects the same module in a measured checkout.
+      const runtime = init.argument.source;
+      const selected = source
+        .slice(runtime.start, runtime.end)
+        .match(
+          /^pathToFileURL\(\s*path\.join\(\s*[A-Za-z_$][\w$]*\s*,\s*(["'])([^"'\r\n]+)\1\s*\)\s*\)\.href$/u,
+        )?.[2];
+      const targetFile = path.resolve(path.dirname(consumerFile), query.exprName.source.value);
+      const withoutExtension = (file) => file.replace(/\.[cm]?[jt]s$/u, "");
+      if (!selected || withoutExtension(path.resolve(selected)) !== withoutExtension(targetFile)) {
+        return;
+      }
+      const names = id.properties.flatMap((property) =>
+        property.type === "ObjectProperty" &&
+        !property.computed &&
+        property.key.type === "Identifier" &&
+        property.value.type === "Identifier" &&
+        declaration.scope.getBinding(property.value.name)?.referenced
+          ? [property.key.name]
+          : [],
+      );
+      if (names.length) {
+        edges.set(targetFile, names);
+      }
+    },
+  });
+  return edges;
 }
 
 function sideEffectImport(targetFile, consumerFile) {
@@ -398,7 +598,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   const archiveChurnSource = fs.readFileSync(archiveChurnPath, "utf8");
   const archiveChurnLaunch =
     archiveChurnSource.match(
-      /^if \(values\.allocations\) \{([\s\S]*?)^\}\nconst inspector = new Session\(\);/mu,
+      /^if \(values\.allocations(?: \|\| values\.entry)?\) \{([\s\S]*?)^\}\nconst inspector = new Session\(\);/mu,
     )?.[1] ?? "";
   if (
     /^\s*const\s+preload\s*=\s*pathToFileURL\(\s*path\.join\(\s*path\.dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)\s*,\s*["']archive-worker-churn-preload\.mjs["']\s*\)\s*,\s*\)\.href\s*;/mu.test(
@@ -447,11 +647,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     .match(
       /\bbroker\.open(?:<[^>]+>)?\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*self\s*\)/u,
     )?.[1];
-  const creationFactory = fs
+  const workerFactories = fs
     .readFileSync("src/infra/sqlite-store.worker.ts", "utf8")
     .match(
-      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["'][^"'\r\n]+["']\s*:\s*["']([^"'\r\n]+)["']/u,
-    )?.[1];
+      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["']([^"'\r\n]+)["']\s*:\s*["']([^"'\r\n]+)["']/u,
+    );
+  const creationFactory = workerFactories?.[2];
   if (poolFixtureSpecifier && creationFactory) {
     imports.push(
       namedImport(
@@ -463,6 +664,59 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     );
   }
 
+  const admissionBenchmarkPath = "scripts/perf/session-entry-patch-admission-measure.mjs";
+  const admissionFixtureSpecifier = fs
+    .readFileSync(admissionBenchmarkPath, "utf8")
+    .match(
+      /\bopenSqliteWorkerStore\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*import\.meta\.url\s*\)\s*,\s*databasePath:\s*[^,\r\n]+,\s*existingOnly:\s*true\s*,/u,
+    )?.[1];
+  const existingFactory = workerFactories?.[1];
+  if (admissionFixtureSpecifier && existingFactory) {
+    addNamedImport(
+      [existingFactory],
+      path.resolve(path.dirname(admissionBenchmarkPath), admissionFixtureSpecifier),
+    );
+  }
+
+  const directTestSeams = [
+    [
+      "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+      "./request-boundary-compaction.js",
+      "createEngineRequestedCompactionBoundary",
+    ],
+    [
+      "src/gateway/session-row-projection.list-page.test.ts",
+      "./session-projection-work.js",
+      "yieldSessionListBackgroundWork",
+    ],
+    [
+      "src/gateway/session-row-transcript-backfill.test.ts",
+      "./session-row-transcript-backfill.js",
+      "backfillSessionRowTranscriptFields",
+    ],
+  ];
+  for (const [testFile, specifier, symbol] of directTestSeams) {
+    if (importedNames(fs.readFileSync(testFile, "utf8"), specifier).includes(symbol)) {
+      addNamedImport([symbol], path.resolve(path.dirname(testFile), specifier));
+    }
+  }
+
+  const workerFrameBenchmark = fs.readFileSync(
+    "scripts/perf/worker-frame-receive-measure.mjs",
+    "utf8",
+  );
+  const workerFrameProtocol = workerFrameBenchmark.match(
+    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
+  );
+  if (workerFrameProtocol) {
+    const [, namespace, target] = workerFrameProtocol;
+    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
+    const members = [...workerFrameBenchmark.matchAll(calls)]
+      .filter((match) => match[1] === namespace)
+      .map((match) => match[2]);
+    addNamedImport([...new Set(members)], target);
+  }
+
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");
@@ -472,7 +726,8 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     imports.push(namedImport([...names], targetFile, filePath, imports.length));
   }
 
-  const codexLazyConsumers = [
+  /** @type {Array<[string, string, string[]?]>} */
+  const lazyRuntimeConsumers = [
     ["extensions/codex/src/native-plugin-tool.ts", "./app-server/binding-connection.js"],
     ["extensions/codex/src/native-thread-tool.ts", "./app-server/binding-connection.js"],
     [
@@ -480,24 +735,110 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
       "./session-catalog-node-adoption.js",
     ],
     ["extensions/codex/src/session-catalog-control.ts", "./app-server/shared-client.js"],
+    ["src/plugins/runtime/index.ts", "../../tts/tts.js"],
+    ["src/plugins/runtime/index.ts", "../../tts/tts-request.js"],
+    [
+      "src/infra/outbound/message-gateway-options.ts",
+      "./message.gateway.runtime.js",
+      ["src/infra/outbound/message-action-execution.ts", "src/infra/outbound/message.ts"],
+    ],
   ];
-  const codexLazyEdges = new Map();
-  for (const [consumerPath, targetSpecifier] of codexLazyConsumers) {
-    const consumerSource = fs.readFileSync(consumerPath, "utf8");
+  const lazyRuntimeEdges = new Map();
+  for (const [consumerPath, targetSpecifier, additionalConsumers = []] of lazyRuntimeConsumers) {
+    const consumerSource = [consumerPath, ...additionalConsumers]
+      .map((consumer) => fs.readFileSync(consumer, "utf8"))
+      .join("\n");
     for (const [targetFile, memberNames] of lazyRuntimeModuleMemberEdges(
       consumerSource,
       consumerPath,
       targetSpecifier,
     )) {
-      const names = codexLazyEdges.get(targetFile) ?? new Set();
+      const names = lazyRuntimeEdges.get(targetFile) ?? new Set();
       for (const name of memberNames) {
         names.add(name);
       }
-      codexLazyEdges.set(targetFile, names);
+      lazyRuntimeEdges.set(targetFile, names);
     }
   }
-  for (const [targetFile, names] of codexLazyEdges) {
+  for (const [targetFile, names] of lazyRuntimeEdges) {
     imports.push(namedImport([...names], targetFile, filePath, imports.length));
+  }
+
+  const broadcastPath = "scripts/perf/transcript-broadcast-measure.ts";
+  const broadcastSource = fs.readFileSync(broadcastPath, "utf8");
+  for (const [, bindings, specifier] of broadcastSource.matchAll(
+    /(?:\\n|\b)import\s*\{([^}]+)\}\s*from\s*\$\{JSON\.stringify\(new URL\("([^"\r\n]+)", import\.meta\.url\)\.href\)\}/gu,
+  )) {
+    addNamedImport(
+      importedNames(`import {${bindings}} from "${specifier}"`, specifier),
+      path.resolve(path.dirname(broadcastPath), specifier),
+    );
+  }
+
+  const telemetryTestPath = "test/scripts/team-shape-stress.test.ts";
+  const telemetryTestSource = fs.readFileSync(telemetryTestPath, "utf8");
+  const telemetryUrls = new Map(
+    [
+      ...telemetryTestSource.matchAll(
+        /^[ \t]*const\s+([A-Za-z_$][\w$]*)\s*=\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*import\.meta\.url\s*,?\s*\)/gmu,
+      ),
+    ].map(([, binding, specifier]) => [binding, specifier]),
+  );
+  // The native child consumes the helper through an interpolated file URL.
+  for (const [, bindings, binding] of telemetryTestSource.matchAll(
+    /^[ \t]*const\s*\{([^}]+)\}\s*=\s*await\s+import\(\s*\$\{JSON\.stringify\(([A-Za-z_$][\w$]*)\.href\)\}\s*\)/gmu,
+  )) {
+    const specifier = telemetryUrls.get(binding);
+    if (specifier) {
+      addNamedImport(
+        importedNames(`import {${bindings}} from "${specifier}"`, specifier),
+        path.resolve(path.dirname(telemetryTestPath), specifier),
+      );
+    }
+  }
+
+  for (const [targetFile, names] of prToolingNamedImportEdges(
+    fs.readFileSync("scripts/pr", "utf8"),
+  )) {
+    addNamedImport([...names], targetFile);
+  }
+
+  for (const consumerPath of [
+    "src/process/supervisor/service-child-group-anchor.ts",
+    "scripts/lib/live-gateway-dist-fence.mts",
+  ]) {
+    for (const [targetFile, names] of optionalImportMemberEdges(
+      fs.readFileSync(consumerPath, "utf8"),
+      consumerPath,
+    )) {
+      addNamedImport([...names], targetFile);
+    }
+  }
+
+  const generationBenchmarkPath = "scripts/perf/update-doctor-generation-measure.ts";
+  for (const [targetFile, names] of typedCheckoutImportEdges(
+    fs.readFileSync(generationBenchmarkPath, "utf8"),
+    generationBenchmarkPath,
+  )) {
+    addNamedImport(names, targetFile);
+  }
+
+  const nativeSystemdPath = "scripts/e2e/lib/upgrade-survivor/native-systemd.mjs";
+  const nativeSystemdSource = fs.readFileSync(nativeSystemdPath, "utf8");
+  const inspectorCopyRoot = nativeSystemdSource.match(
+    /fs\.copyFileSync\(\s*path\.resolve\(\s*harness\s*,\s*["']([^"'\r\n]+)["']\s*,\s*relative\s*\)\s*,\s*destination\s*\)/u,
+  )?.[1];
+  // The service-account child imports the copied module; map it back through
+  // the live copy root without exempting the module's other exports.
+  if (inspectorCopyRoot) {
+    for (const [, bindings, copiedPath] of nativeSystemdSource.matchAll(
+      /\bimport\s*\{([^}]+)\}\s*from\s*\$\{JSON\.stringify\(\s*pathToFileURL\(\s*path\.join\(\s*inspectorRoot\s*,\s*["']([^"'\r\n]+)["']\s*,?\s*\)\s*,?\s*\)\.href\s*,?\s*\)\}/gu,
+    )) {
+      addNamedImport(
+        importedNames(`import {${bindings}} from "${copiedPath}"`, copiedPath),
+        path.resolve(path.dirname(nativeSystemdPath), inspectorCopyRoot, copiedPath),
+      );
+    }
   }
 
   return `${source}\n${imports.join("\n")}`;

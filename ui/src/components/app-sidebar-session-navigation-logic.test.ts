@@ -10,16 +10,95 @@ import { createActiveSessionPlacement } from "../test-helpers/session-placement.
 import { collectKnownSessionRows, fetchSessionLineage } from "./app-sidebar-child-session-data.ts";
 import {
   buildReconciledSidebarZone,
-  buildSidebarSessionNavigationState,
   collectSidebarSessionRowsByKey,
   createSidebarSessionRowsComparator,
+  findSidebarSessionRow,
   resolveSidebarMainSessionKey,
 } from "./app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import { projectSessionTree } from "./app-sidebar-session-tree.ts";
-import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
-import { SidebarSessionRowProjection } from "./sidebar-projection-cache.ts";
+import {
+  SIDEBAR_SESSION_NO_ATTENTION,
+  type SidebarRecentSession,
+  type SidebarSessionAttention,
+} from "./app-sidebar-session-types.ts";
 import { TeamSessionSlots } from "./solid/session-presentation.tsx";
+
+it("indexes held pin backing rows once while preserving route and source precedence", () => {
+  const key = vi.fn(() => "agent:main:pin");
+  const held: GatewaySessionRow = {
+    get key() {
+      return key();
+    },
+    kind: "direct",
+    updatedAt: 1,
+  };
+  const duplicate = { key: "agent:main:pin", kind: "direct" as const, updatedAt: 2 };
+  const placeholder = { ...duplicate, titlePending: true };
+  const result: SessionsListResult = {
+    ts: 1,
+    path: "",
+    count: 2,
+    defaults: { modelProvider: null, model: null, contextTokens: null },
+    sessions: [held, duplicate],
+  };
+  const input = {
+    sessionKey: duplicate.key,
+    navigationState: { visibleSessionRows: [placeholder], routeOnlyRow: placeholder },
+    sessionResultsByAgent: { main: result },
+    backingOnly: true,
+  };
+  expect(findSidebarSessionRow(input)).toBe(held);
+  key.mockClear();
+  expect(findSidebarSessionRow({ ...input, sessionKey: "agent:main:missing" })).toBeUndefined();
+  expect(findSidebarSessionRow(input)).toBe(held);
+  expect(key).not.toHaveBeenCalled();
+  expect(findSidebarSessionRow({ ...input, backingOnly: false })).toBe(placeholder);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      sessionResultsByAgent: { main: { ...result, sessions: [duplicate] } },
+    }),
+  ).toBe(duplicate);
+  expect(
+    findSidebarSessionRow({
+      ...input,
+      navigationState: { ...input.navigationState, visibleSessionRows: [placeholder, duplicate] },
+    }),
+  ).toBe(duplicate);
+});
+
+it("does not collect an unrelated child graph for an archived tree root", () => {
+  const links = vi.fn(() => ["agent:main:subagent:worker"]);
+  const archived: GatewaySessionRow = {
+    key: "agent:main:archived",
+    kind: "direct",
+    updatedAt: 1,
+    archived: true,
+  };
+  const unrelated: GatewaySessionRow = {
+    key: "agent:main:unrelated",
+    kind: "direct",
+    updatedAt: 1,
+    get childSessions() {
+      return links();
+    },
+  };
+  const projected = projectSessionTree({
+    roots: [archived],
+    rowsByKey: new Map([
+      [archived.key, archived],
+      [unrelated.key, unrelated],
+    ]),
+    loadingChildKeys: new Set(),
+    resolveAttention: () => ({ kind: "none" }),
+    toSidebarSession: (row) => projectSidebarSession(row),
+  });
+  expect(projected[0]?.key).toBe(archived.key);
+  expect(projected[0]?.children).toEqual([]);
+  expect(projected[0]?.childSessionKeys).toEqual([]);
+  expect(links).not.toHaveBeenCalled();
+});
 
 it("does not manufacture personal pins from plugin defaults", () => {
   const pluginNavigation = [
@@ -162,6 +241,55 @@ describe("sidebar session sort modes", () => {
       "updated-new",
       "created-new",
     ]);
+  });
+
+  it("orders Updated mode by activity, ignoring metadata writes and stored pins", () => {
+    const rows = [
+      // Renamed, pinned/unpinned, or marked unread after its last message.
+      { ...row("metadata-touched", 100, 900), lastActivityAt: 200, pinned: true, pinnedAt: 900 },
+      { ...row("replied", 100, 500), lastActivityAt: 400, pinned: true, pinnedAt: 100 },
+      { ...row("tied", 100, 700), lastActivityAt: 400, pinned: true, pinnedAt: 1_000 },
+      // A just-sent message counts before the reply lands.
+      { ...row("sent", 100, 600), lastActivityAt: 100, lastInteractionAt: 600 },
+      // Rows without activity clocks keep their recorded updatedAt.
+      { ...row("legacy", 100, 300), pinned: false, pinnedAt: 2_000 },
+    ];
+    const observed = new Map(rows.map((entry, index) => [entry.key, index]));
+
+    expect(sortSidebarRows(rows, "updated", observed).map((entry) => entry.key)).toEqual([
+      "sent",
+      "replied",
+      "tied",
+      "legacy",
+      "metadata-touched",
+    ]);
+  });
+
+  it("keeps Updated activity ordering within each nested sibling boundary", () => {
+    const parent = { ...row("parent", 100, 1), childSessions: ["older-child", "newer-child"] };
+    const children = [
+      {
+        ...row("older-child", 100, 900),
+        parentSessionKey: "parent",
+        lastActivityAt: 200,
+        pinnedAt: 999,
+      },
+      { ...row("newer-child", 100, 500), parentSessionKey: "parent", lastActivityAt: 400 },
+    ];
+    const tree = projectSessionTree({
+      roots: [parent],
+      rowsByKey: new Map([parent, ...children].map((entry) => [entry.key, entry])),
+      loadingChildKeys: new Set(),
+      compareSessions: createSidebarSessionRowsComparator(() => ({
+        sortMode: "updated",
+        createdOrder: new Map(),
+        owners: [],
+      })),
+      resolveAttention: () => SIDEBAR_SESSION_NO_ATTENTION,
+      toSidebarSession: (entry) => projectSidebarSession(entry),
+    });
+    expect(tree.map((entry) => entry.key)).toEqual(["parent"]);
+    expect(tree[0]?.children.map((entry) => entry.key)).toEqual(["newer-child", "older-child"]);
   });
 
   it("keeps first-facet precedence and row label fallbacks across People projections", () => {
@@ -320,7 +448,7 @@ describe("sidebar navigation lineage ownership", () => {
         sessions: { describe: request },
         client: createTestGatewayClient(request),
         sessionKey: cached.key,
-        knownRows: known,
+        knownRows: () => known,
         isCurrent: () => true,
       });
       expect(lineage?.topmostRow).toBe(canonical);
@@ -381,47 +509,20 @@ describe("sidebar navigation lineage ownership", () => {
     expect(tree?.runningChildCount).toBe(1);
   });
 
-  it("promotes an explicitly categorized dashboard child to a sidebar section root", () => {
-    const categorizedChild = {
-      ...child,
-      key: "agent:main:dashboard:child",
-      category: "P1 issues from beta feedback",
-    };
+  it("keeps a categorized dashboard child under its visible navigation parent", () => {
+    const categorized = { ...child, category: "Research" };
+    const rows = [categorized, navigationParent];
     const projected = projectSessionTree({
-      roots: [navigationParent, categorizedChild],
-      rowsByKey: collectSidebarSessionRowsByKey({
-        rows: [navigationParent, categorizedChild],
-        childRowsByParent: {},
-      }),
+      grouping: "none",
+      roots: rows,
+      rowsByKey: collectSidebarSessionRowsByKey({ rows, childRowsByParent: {} }),
       loadingChildKeys: new Set(),
       resolveAttention: () => ({ kind: "none" }),
-      toSidebarSession: (row, isChild) =>
-        ({
-          key: row.key,
-          category: row.category,
-          isChild,
-          attention: { kind: "none" },
-          runningChildCount: 0,
-          failedChildCount: 0,
-        }) as SidebarRecentSession,
+      toSidebarSession: (row) => projectSidebarSession(row),
     });
 
-    expect(
-      projected.map((row) => ({
-        key: row.key,
-        category: row.category,
-        isChild: row.isChild,
-        children: row.children.map((entry) => entry.key),
-      })),
-    ).toEqual([
-      { key: navigationParent.key, category: undefined, isChild: false, children: [] },
-      {
-        key: categorizedChild.key,
-        category: categorizedChild.category,
-        isChild: false,
-        children: [],
-      },
-    ]);
+    expect(projected.map((row) => row.key)).toEqual([navigationParent.key]);
+    expect(projected[0]?.children.map((row) => row.key)).toEqual([categorized.key]);
   });
 
   it.each([
@@ -429,29 +530,25 @@ describe("sidebar navigation lineage ownership", () => {
       "archived subagent",
       { status: "running", hasActiveRun: true, hasActiveSubagentRun: true, archived: true },
       0,
-      0,
     ],
-  ] as const)(
-    "counts normalized live runs for a %s",
-    (_name, runState, runningChildCount, failedChildCount) => {
-      const childRow = { ...child, ...runState };
-      const projected = projectSessionTree({
-        roots: [navigationParent],
-        rowsByKey: collectSidebarSessionRowsByKey({
-          rows: [navigationParent, childRow],
-          childRowsByParent: {},
-        }),
-        loadingChildKeys: new Set(),
-        resolveAttention: () => ({ kind: "none" }),
-        toSidebarSession: (row, isChild) => ({
-          ...projectSidebarSession(row),
-          isChild: isChild === true,
-        }),
-      });
+  ] as const)("counts normalized live runs for a %s", (_name, runState, runningChildCount) => {
+    const childRow = { ...child, ...runState };
+    const projected = projectSessionTree({
+      roots: [navigationParent],
+      rowsByKey: collectSidebarSessionRowsByKey({
+        rows: [navigationParent, childRow],
+        childRowsByParent: {},
+      }),
+      loadingChildKeys: new Set(),
+      resolveAttention: () => ({ kind: "none" }),
+      toSidebarSession: (row, isChild) => ({
+        ...projectSidebarSession(row),
+        isChild: isChild === true,
+      }),
+    });
 
-      expect(projected[0]).toMatchObject({ runningChildCount, failedChildCount });
-    },
-  );
+    expect(projected[0]).toMatchObject({ runningChildCount });
+  });
 
   it.each([
     ["unloaded before children", "none", true, "approval", 1, 4_503_599_627_370_497],
@@ -535,16 +632,13 @@ describe("sidebar navigation lineage ownership", () => {
       expect(trees[0]).toMatchObject({
         attention: { kind: expected },
         runningChildCount: 1,
-        failedChildCount: 2,
         containsActiveDescendant: true,
         workspaceConflictCount: expectedConflicts,
       });
       expect(trees[0]?.childSessionKeys).toStrictEqual(["first", "second", "missing"]);
-      expect(
-        trees[0]?.children.map((row) => [row.key, row.runningChildCount, row.failedChildCount]),
-      ).toStrictEqual([
-        ["first", 1, 0],
-        ["second", 0, 0],
+      expect(trees[0]?.children.map((row) => [row.key, row.runningChildCount])).toStrictEqual([
+        ["first", 1],
+        ["second", 0],
       ]);
     },
   );
@@ -607,7 +701,6 @@ describe("sidebar navigation lineage ownership", () => {
       ownAttention: attention.root,
       runningChildCount: 1,
       queuedChildCount: 1,
-      failedChildCount: 1,
       attention: { kind: "approval", requests: [shared, question, later] },
     });
     const container = document.createElement("div");
@@ -641,7 +734,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows,
+      knownRows: () => knownRows,
       isCurrent: () => true,
     });
 
@@ -668,7 +761,6 @@ describe("sidebar navigation lineage ownership", () => {
           isChild,
           attention: { kind: "none" },
           runningChildCount: 0,
-          failedChildCount: 0,
         }) as SidebarRecentSession,
     });
 
@@ -679,7 +771,7 @@ describe("sidebar navigation lineage ownership", () => {
       sessions: { describe: vi.fn() },
       client: {} as Parameters<typeof fetchSessionLineage>[0]["client"],
       sessionKey: child.key,
-      knownRows: new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
+      knownRows: () => new Map([controlParent, childWithBlankParent].map((row) => [row.key, row])),
       isCurrent: () => true,
     });
 
@@ -692,42 +784,16 @@ describe("sidebar navigation lineage ownership", () => {
 });
 
 it("keeps a prepared worktree session in Coding before canonical metadata arrives", () => {
-  const key = "agent:main:new-worktree";
-  const context = {
-    basePath: "",
-    agents: { state: { agentsList: { mainKey: "main" } } },
-    agentSelection: { state: { selectedId: "main" } },
-    gateway: { snapshot: { assistantAgentId: "main", hello: null } },
-    sessions: {
-      isPreparedWorkSession: (candidate: string) => candidate === key,
-      pullRequestSummary: () => undefined,
-      isRunVisuallyActive: () => false,
-    },
-  } as unknown as Parameters<typeof buildSidebarSessionNavigationState>[0]["context"];
-  const navigation = buildSidebarSessionNavigationState({
-    context,
-    routeSessionKey: key,
-    sessionsResult: {
-      ts: 1,
-      path: "(multiple)",
-      count: 1,
-      defaults: { modelProvider: null, model: null, contextTokens: null },
-      sessions: [{ key, kind: "direct", updatedAt: 1 }],
-    },
-    sessionsAgentId: null,
-    showCron: false,
-    showSystem: false,
-    statusFilter: "active",
-    compareSessions: () => 0,
-    highlightCurrentSession: true,
-    rowProjection: new SidebarSessionRowProjection(),
-    loadingChildSessionKeys: new Set(),
-    outboxAttentionCountForSessionKey: () => 0,
-    hasSessionDraft: () => false,
-    resolveAttention: () => ({ kind: "none" }),
-    resolveAgentStatusNote: () => undefined,
-  });
+  expect(projectSidebarSession({}, undefined, { preparedWorkSession: true }).workSession).toBe(
+    true,
+  );
+});
 
-  expect(navigation.visibleSessionRows).toHaveLength(1);
-  expect(navigation.toSidebarSession(navigation.visibleSessionRows[0]!).workSession).toBe(true);
+it("hides a main-session alias draft only while viewing that conversation", () => {
+  const options = { highlightCurrentSession: true, hasComposerDraft: true };
+  const project = (extra: Partial<typeof options> & { routeSessionKey?: string } = {}) =>
+    projectSidebarSession({ key: "main" }, undefined, { ...options, ...extra }).hasComposerDraft;
+  expect(project()).toBe(false);
+  expect(project({ routeSessionKey: "agent:main:other" })).toBe(true);
+  expect(project({ highlightCurrentSession: false })).toBe(true);
 });

@@ -1,24 +1,24 @@
+import type { ProviderStateScope } from "@openclaw/ai/internal/runtime";
 import type { ReasoningStreamPayload } from "../../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
 import type { SessionDeliveryState } from "../../../config/sessions/types.js";
 import type { CronRuntimeAuthority } from "../../../cron/runtime-authority.js";
 import type { CronScheduledToolCallerOrigin } from "../../../cron/scheduled-tool-policy.js";
+import type { CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type { MemoryFlushToolRunContext } from "../../agent-tools.memory-flush.types.js";
 import type { AssistantErrorTranscript } from "../../assistant-error-transcript.js";
 import type { ExecApprovalContinuationPromptRange } from "../../bash-tools.exec-approval-output.js";
 import type { ExecElevatedDefaults, ExecToolDefaults } from "../../bash-tools.exec-types.js";
-import type { QueuedAgentRunParams } from "../../command/queued-run-params.types.js";
 import type {
   AgentRunExecutionContext,
   AgentRunMessageContext,
   AgentRunChannelContext,
-  AgentStreamParams,
-  ClientToolDefinition,
-} from "../../command/shared-types.js";
+} from "../../command/execution-context.types.js";
+import type { QueuedAgentRunParams } from "../../command/queued-run-params.types.js";
+import type { AgentStreamParams, ClientToolDefinition } from "../../command/shared-types.js";
 import type { ConversationRecallContext } from "../../conversation-recall.types.js";
-import type { CronCreatorAuthorityCapability } from "../../cron-creator-authority-context.js";
 import type {
   BlockReplyChunking,
   EmbeddedAgentEvent,
@@ -37,9 +37,9 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { PromptMode } from "../../system-prompt.types.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "../execution-phase.js";
+import type { SessionForkRequest } from "../session-fork-request.js";
 import type { BlockReplyFlushContext } from "../types.js";
 import type { AuthProfileFailurePolicy } from "./auth-profile-failure-policy.types.js";
-export type { ClientToolDefinition } from "../../command/shared-types.js";
 export type { CurrentInboundPromptContext } from "../../internal-runtime-context.js";
 
 export type RunEmbeddedAgentParams = Pick<
@@ -70,6 +70,10 @@ export type RunEmbeddedAgentParams = Pick<
   memoryAudience?: import("../../../plugins/memory-provider-types.js").MemoryAudience;
   /** Detached runs may read session identity but never write its durable transcript or metadata. */
   sessionPersistence?: "durable" | "detached";
+  /** The session's last cache prewarm, which its cache-TTL clock counts; a fork passes its source's. */
+  promptCacheKeepWarm?: import("../../../config/sessions/types.js").SessionEntry["promptCacheKeepWarm"];
+  /** Set only by the writer claim at lane admission; owns the conversation's provider state. */
+  providerStateScope?: ProviderStateScope;
   /** Storage-neutral transcript/session target. Defaults to sessionId/sessionKey/agentId. */
   sessionTarget?: AgentRunSessionTarget;
   /** Provider prompt-cache affinity key; distinct from transcript/session identity. */
@@ -106,10 +110,6 @@ export type RunEmbeddedAgentParams = Pick<
   disableMessageTool?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
-  /** Restrict this reconstructed run to restart-safe tools. */
-  forceRestartSafeTools?: boolean;
-  /** Preserve Code Mode controls for a replay-safe restart recovery turn. */
-  forceCodeModeTools?: boolean;
   /** Invocation-owned Code Mode activation; limits still come from config. */
   codeModeOverride?: boolean | "auto";
   /** Internal one-shot model probe mode: no tools, no workspace/chat prompt policy. */
@@ -120,11 +120,6 @@ export type RunEmbeddedAgentParams = Pick<
   retryTransientErrors?: boolean;
   /** Disable trajectory persistence for auxiliary runs with no durable session owner. */
   disableTrajectory?: boolean;
-  /**
-   * Background Workshop review of this conversation: edits of existing skills require a prior
-   * view, and changes credit "review" with this originating session key as their provenance.
-   */
-  skillWorkshopReviewOf?: string;
   /** Explicit system prompt mode override for trusted callers. */
   promptMode?: PromptMode;
   /** Keep the message tool available even when a narrow profile would omit it. */
@@ -158,13 +153,6 @@ export type RunEmbeddedAgentParams = Pick<
   agentHarnessRuntimeOverride?: string;
   /** Verified setup continuation: pin both the harness and its local implementation. */
   expectedAgentHarnessRuntimeArtifact?: ExpectedAgentHarnessRuntimeArtifact;
-  /** Caller-owned credential lifetime; independent of interactive pin provenance. */
-  authProfileBinding?: {
-    profileId: string;
-    authRequirement: import("../../../plugin-sdk/provider-model-types.js").ProviderModelRouteAuthRequirement;
-    assertCurrent(): void;
-    revalidate(): Promise<void>;
-  };
   /** Disable fallback from the user-selected auth profile for a verification run. */
   allowAuthProfileFallback?: boolean;
   toolResultFormat?: ToolResultFormat;
@@ -175,6 +163,8 @@ export type RunEmbeddedAgentParams = Pick<
   toolsAllow?: string[];
   /** Preserve the visible tool schemas while allowing execution only for these names. */
   toolExecutionAllow?: readonly string[];
+  /** Set only by `runSessionFork`: each request replays the source session's request first. */
+  sessionForkRequest?: SessionForkRequest;
   /** Host-stamped exact-run capability for late Codex creator-authority capture. */
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   /** Ephemeral reason fresh local-operator cron authority cannot survive this queued turn. */
@@ -213,7 +203,12 @@ export type RunEmbeddedAgentParams = Pick<
   onSessionIdChanged?: (sessionId: string) => void;
   shouldEmitToolResult?: () => boolean;
   shouldEmitToolOutput?: () => boolean;
-  onAssistantMessageStart?: () => void | Promise<void>;
+  onAssistantMessageStart?: (assistantMessageIndex?: number) => void | Promise<void>;
+  /**
+   * Completed visible text that an assistant message wrote before its tool calls, for
+   * providers without explicit text phases. Run-local: live surfaces already show it inline.
+   */
+  onCommentaryText?: (payload: { itemId: string; text: string }) => void | Promise<void>;
   onBlockReplyFlush?: (context: BlockReplyFlushContext) => void | Promise<void>;
   /** Source-owned final receipt/custody for this input, never mere callback or preview acceptance. */
   resolveReplyDelivery?: ReplyDeliveryObserver;
