@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCodes,
   type EnvironmentSummary,
@@ -16,6 +16,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import {
   bindDeviceWorkerAvailability,
@@ -139,6 +140,22 @@ function deviceEnvironments(
 }
 
 describe("sessions.dispatch device targets", () => {
+  beforeAll(async () => {
+    const state = await createOpenClawTestState({
+      layout: "state-only",
+      label: "sessions-dispatch-device",
+    });
+    try {
+      // These handlers bypass Gateway startup. Complete shared schema creation before
+      // session fixture writes can race dispatch and maintenance readers.
+      openOpenClawStateDatabase();
+    } catch (error) {
+      await state.cleanup();
+      throw error;
+    }
+    return state.cleanup;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     dispatchTestMocks.resolveTarget.mockReturnValue(makeSessionTarget());
