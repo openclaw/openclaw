@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
+import { beginActivitySummaryCompletion } from "../config/sessions/activity-summary-completion.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 import type { SessionActorHotState } from "../config/sessions/session-actor-contract.js";
 import type { TranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
-import { beginActivitySummaryCompletion } from "./session-activity-summary-completion.js";
 
 it("binds accepted first turns and compaction successors while retaining omission provenance", async () => {
   const storePath = "/recap/agent.sqlite";

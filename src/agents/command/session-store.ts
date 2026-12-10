@@ -8,15 +8,17 @@ import {
   setSessionRuntimeModel,
   type SessionEntry,
 } from "../../config/sessions.js";
+import {
+  persistActivitySummaryCompletion,
+  type SessionActivitySummaryCompletion,
+} from "../../config/sessions/activity-summary-completion.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { withSessionActor } from "../../config/sessions/session-actor-scope.js";
 import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { projectSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import { resolveMaintenanceConfigFromInput } from "../../config/sessions/store-maintenance.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { readVisibleSessionActivityAt } from "../../gateway/session-row-transcript-backfill.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { normalizeActivityRecap } from "../../shared/text/activity-recap.js";
@@ -259,44 +261,16 @@ export async function finalizeSessionActivitySummary(params: {
   }
   completion.offer(activityRecap);
   const assertCurrent = () => params.assertSourceCurrent?.();
-  const summary = await withSessionActor(
-    { agentId, storePath, sessionKey },
-    { assertCurrent, assertReadable: assertCurrent },
-    async (actor) => {
-      const authority = { assertCurrent, authorize: assertCurrent };
-      const snapshot = actor.snapshot(authority) ?? (await actor.read(authority));
-      return completion.take(
-        snapshot,
-        params.compactionAccounting ? [params.compactionAccounting] : [],
-      );
+  await persistActivitySummaryCompletion({
+    target: { agentId, storePath, sessionKey },
+    expected: expectedSession,
+    completion,
+    compactions: params.compactionAccounting ? [params.compactionAccounting] : [],
+    assertCurrent,
+    onCommitted: (committed) => {
+      sessionStore[sessionKey] = committed;
     },
-  );
-  if (!summary) {
-    return;
-  }
-  await patchSessionEntryCore(
-    { agentId, storePath, sessionKey },
-    (currentEntry, context) => {
-      if (
-        !context.existingEntry ||
-        !isSameSessionLifecycleOwner(currentEntry, expectedSession) ||
-        currentEntry.sessionId !== summary.sessionId ||
-        currentEntry.lifecycleRevision !== summary.lifecycleRevision
-      ) {
-        return null;
-      }
-      return { activitySummary: summary };
-    },
-    {
-      workerGuard: { assertCurrent },
-      preserveActivity: true,
-      skipMaintenance: true,
-      onCommitted: (committed) => {
-        sessionStore[sessionKey] = committed;
-        completion.committed();
-      },
-    },
-  );
+  });
 }
 
 function isSameSessionLifecycleOwner(

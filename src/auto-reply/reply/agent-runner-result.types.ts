@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
+import type { SessionActivitySummaryCompletion } from "../../config/sessions/activity-summary-completion.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";

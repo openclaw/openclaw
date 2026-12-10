@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import type { SessionActivitySummaryCompletion } from "../../config/sessions/activity-summary-completion.js";
 import type {
   SessionActorAuthority,
   SessionActorReceipt,
@@ -12,7 +13,6 @@ import {
 } from "../../config/sessions/session-actor-scope.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
-import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { logVerbose } from "../../globals.js";
 import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";

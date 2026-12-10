@@ -46,8 +46,8 @@ export function activityPolishFixture(now = Date.now()) {
     updatedAt: now - (index + 1) * 3_600_000,
     createdActor: { type: "human", id: "alex-example", label: "Alex Morgan" },
     activitySummary: {
-      state: name === "initial" ? "updating" : name,
-      canEnsure: true,
+      state: name === "current" ? "current" : name === "initial" ? "unavailable" : "stale",
+      canEnsure: false,
       text,
       updatedAt: now - 3_600_000,
     },

@@ -125,7 +125,7 @@ it.each([
   const { client, request, controller } = fixture;
   await controller.load(client, query);
   const stale = pendingRefresh(query);
-  void controller.load(client, query, "query", false, false);
+  void controller.load(client, query, "query", false);
   expectRows([active], { loading: false });
   stale.resolve(listing([]));
   await vi.advanceTimersByTimeAsync(0);

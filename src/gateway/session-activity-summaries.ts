@@ -1,4 +1,8 @@
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
+import {
+  beginActivitySummaryCompletion,
+  type SessionActivitySummaryCompletion,
+} from "../config/sessions/activity-summary-completion.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionActorTranscriptStateFromReplica } from "../config/sessions/session-actor-replica.js";
@@ -8,10 +12,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import {
-  beginActivitySummaryCompletion,
-  type SessionActivitySummaryCompletion,
-} from "./session-activity-summary-completion.js";
 import { buildActivityRecapContext } from "./session-activity-summary-prompt.js";
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {

@@ -12,12 +12,12 @@ import { LruCache } from "../infra/lru-cache.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 
-export const sessionUtilityConfigRevision = (cfg: OpenClawConfig) => {
+const sessionUtilityConfigRevision = (cfg: OpenClawConfig) => {
   const published = runtimeConfigPublication.current;
   return published?.config === cfg ? published.revision : undefined;
 };
 
-export const inPublishedSessionUtilityScope = <T>(run: () => T) =>
+const inPublishedSessionUtilityScope = <T>(run: () => T) =>
   runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(run),
   );
@@ -117,16 +117,6 @@ export function prepareSessionUtilityRoute(
   }
   return route;
 }
-
-export const sessionUtilityRouteIsCurrent = (
-  route: PreparedSessionUtilityRoute,
-  agentId: string,
-  entry: SessionSelection,
-  original: SessionSelection,
-) =>
-  (route.catalog === undefined || route.catalog === getPreparedModelFactsRevision()) &&
-  route.metadata === getProcessGatewayPluginMetadataSnapshot() &&
-  (entry === original || routeKey(agentId, entry) === route.key);
 
 export function resolveSessionUtilityPrimary(
   cfg: OpenClawConfig,

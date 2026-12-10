@@ -8,6 +8,7 @@ import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../../config/sessions/activity
 import {
   loadSessionEntryReadOnly,
   persistSessionTranscriptTurn,
+  readSessionTranscriptWatermark,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { withSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
@@ -539,20 +540,33 @@ it("prepares board membership and recap freshness from the physical target and r
     const storePath = openOpenClawAgentDatabase({ agentId: "main" }).path;
     const otherPath = openOpenClawAgentDatabase({ agentId: "other" }).path;
     const scope = { agentId: "main", sessionKey: "global", sessionId: "row-recap", storePath };
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    await persistSessionTranscriptTurn(scope, {
+      messages: [
+        {
+          eventId: "recap-basis",
+          parentId: null,
+          message: { role: "assistant", content: "Prepared recap.", timestamp: 1 },
+        },
+      ],
+      touchSessionEntry: false,
+    });
+    const watermark = readSessionTranscriptWatermark(scope);
+    const preparedEntry = loadSessionEntryReadOnly(scope)!;
     replaceSessionEntrySync(scope, {
-      sessionId: scope.sessionId,
-      updatedAt: 1,
+      ...preparedEntry,
       activitySummary: {
         version: 1,
         formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
         text: "Prepared recap.",
         updatedAt: 1,
         sessionId: scope.sessionId,
-        generation: null,
-        maxSeq: null,
-        leafEntryId: null,
-        coveredMessages: 0,
-        totalMessages: 0,
+        lifecycleRevision: preparedEntry.lifecycleRevision,
+        generation: watermark.generation,
+        maxSeq: watermark.maxSeq,
+        leafEntryId: "recap-basis",
+        coveredMessages: 1,
+        totalMessages: 1,
         omittedContent: false,
       },
     });
@@ -601,7 +615,7 @@ it("prepares board membership and recap freshness from the physical target and r
       messages: [
         {
           eventId: "new-message",
-          parentId: null,
+          parentId: "recap-basis",
           message: { role: "user", content: "New activity", timestamp: Date.now() },
         },
       ],
