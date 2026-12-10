@@ -137,6 +137,11 @@ function makePolicy() {
   return {
     account: { accountId: "default", authDir: "/tmp/wa-test-auth", groups: {} },
     groupPolicy: "allowlist",
+    resolveConversationGroupSenderPolicy: () => ({
+      groupPolicy: "allowlist",
+      groupAllowFrom: [],
+      contextAllowFrom: [],
+    }),
     configuredAllowFrom: [],
     groupAllowFrom: [],
     isSelfChat: false,

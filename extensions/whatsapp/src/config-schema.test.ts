@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { WhatsAppConfigSchema } from "../config-api.js";
 
 describe("whatsapp config schema", () => {
+  it("accepts group sender overrides, including empty lists, at root and account scope", () => {
+    const groups = {
+      "*": { allowFrom: ["+15550001111"] },
+      "120363000001@g.us": { allowFrom: [] },
+    };
+    const config = WhatsAppConfigSchema.parse({ groups, accounts: { work: { groups } } });
+    expect(config.groups).toEqual(groups);
+    expect(config.accounts?.work?.groups).toEqual(groups);
+  });
+
   it('rejects dmPolicy="open" without allowFrom "*"', () => {
     const res = WhatsAppConfigSchema.safeParse({
       dmPolicy: "open",
