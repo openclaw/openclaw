@@ -11,10 +11,10 @@
     "commit": "eff307fab400f14a0021b55edf63401d748cd5a7",
     "buildId": "2026.10.35-release-eff307fab400-2026-12-04T17-58-06.917Z"
   },
-  "2026.12.5": {
-    "sha256": "c993b480402ee25ce5cb0e6a9a426216b4f13f98ee90faf8a6b35bf984ecf5c3",
-    "integrity": "sha512-r6rvwp671JYaM61j1x00OnFmsrEVTCJHnMKD73QP6ysyTKAQ/o5wpY3gqyqlUxtgYtv0pbbTE7CwIwjzTQGZXw==",
-    "commit": "7dea2a3e6a26f18ffb892546843155b42ca26fb5",
-    "buildId": "2026.12.5-release-7dea2a3e6a26-2026-12-08T01-33-31.769Z"
+  "2026.12.7": {
+    "sha256": "5fd2b33b080d8dcc62c8ea2ede3937becff02390e1e4eb8d2da33ae20d3c2cdc",
+    "integrity": "sha512-2PIeN4XoEa9xzHh+mg2XX54uxaLUzpnbSysDePqxVC1Cipr+T3/lRWMNNlmlQDjZEhKHbHtrU7l3NBMo4i6CVQ==",
+    "commit": "717efdcffbbea0a66b5c6113889e1d0562550e3c",
+    "buildId": "2026.12.7-release-717efdcffbbe-2026-12-09T21-38-30.896Z"
   }
 }

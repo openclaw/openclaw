@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('2026.9.37','2026.10.35','2026.12.5')][string]$Baseline,
+    [Parameter(Mandatory=$true)][ValidateSet('2026.9.37','2026.10.35','2026.12.7')][string]$Baseline,
     [Parameter(Mandatory=$true)][string]$CandidateInput,
     [Parameter(Mandatory=$true)][string]$Installer,
     [Parameter(Mandatory=$true)][string]$PackageIdentityTool,
@@ -7,6 +7,8 @@ param(
     [switch]$CleanupOnly
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows-proof-environment.ps1')
+$pathSnapshot = Read-NativeProofPath
 $utf8 = New-Object Text.UTF8Encoding($false)
 $profile = 'windows-upgrade-' + $Baseline.Replace('.','-')
 $root = Join-Path $env:USERPROFILE "native-old-updater-$Baseline"
@@ -23,8 +25,6 @@ $token = "native-upgrade-fixture-$Baseline-token"
 $marker = "native-upgrade-preserved-$Baseline"
 $sessionKey = 'agent:main:native-upgrade'
 $originalPath = $env:PATH
-$userPath = [Environment]::GetEnvironmentVariable('PATH','User')
-$machinePath = [Environment]::GetEnvironmentVariable('PATH','Machine')
 $originalTmp = $env:TMP
 $originalTemp = $env:TEMP
 $owned = $false
@@ -225,7 +225,8 @@ try {
     $inputRecord = Get-Content -LiteralPath $CandidateInput -Raw | ConvertFrom-Json
     $pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-old-updater-baselines.json') -Raw | ConvertFrom-Json
     $pin = $pins.$Baseline
-    Require ($inputRecord.head -cmatch '^[0-9a-f]{40}$' -and $inputRecord.candidate.packageSourceSha -ceq $inputRecord.head -and $inputRecord.binding.sourceSha -ceq $inputRecord.head -and $inputRecord.candidate.sha256 -ceq $inputRecord.binding.packageSha256) 'Missing final-head canonical package binding'
+    Require ($inputRecord.head -cmatch '^[0-9a-f]{40}$' -and $inputRecord.candidate.packageSourceSha -ceq $inputRecord.head -and $inputRecord.binding.sourceSha -ceq $inputRecord.head -and $inputRecord.candidate.sha256 -ceq $inputRecord.binding.packageSha256) 'Missing self-built package binding'
+    Require ($inputRecord.binding.route -ceq 'task-owned-native-self-build' -and $inputRecord.binding.sizeBudgetException -eq $true) 'Wrong proof route'
     $result.head = $inputRecord.head
     $result.binding = $inputRecord.binding
     $os = Get-CimInstance Win32_OperatingSystem
@@ -250,7 +251,7 @@ try {
     Require ([IO.File]::ReadAllText((Join-Path $Evidence 'npm-root.stdout.txt')).Trim() -ieq (Join-Path $prefix 'node_modules')) 'npm root -g differs from independent prefix'
     $latest = Invoke-RestMethod -Uri 'https://registry.npmjs.org/openclaw/latest' -TimeoutSec 30
     Save 'latest.json' (@{version=$latest.version;integrity=$latest.dist.integrity} | ConvertTo-Json)
-    Require ($latest.version -ceq '2026.12.5') 'Stable moved; review baseline matrix instead of silently testing a stale latest'
+    Require ($latest.version -ceq '2026.12.7') 'Stable moved; review baseline matrix instead of silently testing a stale latest'
     $registry = Invoke-RestMethod -Uri "https://registry.npmjs.org/openclaw/$Baseline" -TimeoutSec 30
     $url = "https://registry.npmjs.org/openclaw/-/openclaw-$Baseline.tgz"
     Require ($registry.name -ceq 'openclaw' -and $registry.version -ceq $Baseline -and $registry.dist.tarball -ceq $url -and $registry.dist.integrity -ceq $pin.integrity) 'Published baseline metadata differs'
@@ -358,8 +359,9 @@ try {
         try { Capture 'terminal' } catch { Save 'capture-error.txt' ($_ | Out-String) }
         Cleanup
     }
+    Restore-NativeProofPath $pathSnapshot
     $env:PATH = $originalPath
-    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(OwnedProcesses).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);buildProfilePresent=(Test-Path $buildState);rootPresent=(Test-Path $root);pathUnchanged=([Environment]::GetEnvironmentVariable('PATH','User') -eq $userPath -and [Environment]::GetEnvironmentVariable('PATH','Machine') -eq $machinePath);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
+    $clean = @{taskPresent=($null -ne (NativeTask));processCount=@(OwnedProcesses).Count;listenerCount=@(Listeners).Count;profilePresent=(Test-Path $state);buildProfilePresent=(Test-Path $buildState);rootPresent=(Test-Path $root);pathUnchanged=(Test-NativeProofPath $pathSnapshot);tempUnchanged=($env:TMP -eq $originalTmp -and $env:TEMP -eq $originalTemp)}
     $clean.passed = $owned -and -not $clean.taskPresent -and $clean.processCount -eq 0 -and $clean.listenerCount -eq 0 -and -not $clean.profilePresent -and -not $clean.buildProfilePresent -and -not $clean.rootPresent -and $clean.pathUnchanged -and $clean.tempUnchanged
     $result.cleanup = $clean
     if (-not $clean.passed) { $result.status = 'failed'; $exitCode = 4 }
