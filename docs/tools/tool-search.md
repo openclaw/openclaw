@@ -244,6 +244,23 @@ Those tools keep their full schemas in the model request in both Tool Search
 modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
 without it are deferred as before.
 
+This also applies to tools from a plugin's `mcpServers`. Use the raw,
+case-sensitive MCP tool name in `toolMetadata`, not its generated server-prefixed
+name. List it in `contracts.tools` to set its priority. For example, an MCP tool named
+`search` exposed as `notion__search` uses:
+
+```json
+{
+  "contracts": { "tools": ["search"] },
+  "toolMetadata": { "search": { "loading": "always" } }
+}
+```
+
+The declaration applies to matching tools on that plugin's own MCP servers.
+An operator-configured server that replaces the plugin's server does not
+inherit it. Server instructions use the existing per-server guidance in the
+system prompt, without repeating them in each tool description.
+
 All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
@@ -251,8 +268,10 @@ one plugin with large tools cannot take the whole budget. Inside its share, a
 plugin's marked tools load in the order its manifest lists them in
 `contracts.tools`. A tool that does not fit stays deferred and searchable, and a
 smaller tool later in the order can still fit. The Gateway log names the tools
-left deferred. Core tools,
-MCP tools, and client tools do not count against the budget.
+left deferred. A plugin's registered tools and MCP tools use the same share.
+Core tools, client tools, and MCP tools without a plugin loading declaration do
+not count against this budget. The existing direct-loading behavior for small
+MCP catalogs is unchanged.
 
 When `tools.toolSearch` sets `include` or `exclude`, those selectors decide
 placement and plugin requests are ignored. The Codex and Claude CLI harnesses

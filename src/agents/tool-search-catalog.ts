@@ -269,9 +269,12 @@ export function isDirectVisibleCatalogTool(
 ): boolean {
   const classified = classifyAgentToolSource(tool);
   return (
-    classified.source === "openclaw" &&
-    (directToolNames.has(tool.name) ||
-      (isCoreCodingSurfaceToolName(tool.name) && classified.sourceName === "core"))
+    (classified.source === "openclaw" &&
+      (directToolNames.has(tool.name) ||
+        (isCoreCodingSurfaceToolName(tool.name) && classified.sourceName === "core"))) ||
+    (classified.source === "mcp" &&
+      directToolNames.has(tool.name) &&
+      getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)
   );
 }
 

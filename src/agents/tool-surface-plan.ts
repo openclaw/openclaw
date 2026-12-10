@@ -72,7 +72,8 @@ function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): stri
       const { name, description, parameters } = tool;
       const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
       const request = { name, bytes, rank: meta.alwaysLoadedRank };
-      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
+      const pluginId = meta.alwaysLoadedPluginId ?? meta.pluginId;
+      requests.set(pluginId, [...(requests.get(pluginId) ?? []), request]);
     }
   }
   const queues = [...requests]

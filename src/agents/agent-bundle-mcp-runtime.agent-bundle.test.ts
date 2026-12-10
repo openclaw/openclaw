@@ -1,19 +1,26 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   bindSessionMcpRuntimeTestScheduler,
   getOrCreateSessionMcpRuntime,
 } from "./agent-bundle-mcp-manager.test-support.js";
+import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import {
   disposeAllSessionMcpRuntimes,
   materializeBundleMcpToolsForRun,
+  reloadSessionMcpRuntimes,
 } from "./agent-bundle-mcp-tools.js";
+import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
+import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 const tempDirs = createTempDirTracker();
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -26,12 +33,20 @@ afterEach(async () => {
   tempDirs.cleanup();
 });
 
-const probeSource = `import { existsSync } from "node:fs";
+const probeSource = (
+  schemaPadding = "",
+  instructions?: string,
+) => `import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const tools = [{
   name: "weather_probe",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  description: "Query synthetic weather observations.",
+  inputSchema: ${JSON.stringify({
+    type: "object",
+    properties: schemaPadding ? { detail: { type: "string", description: schemaPadding } } : {},
+    additionalProperties: false,
+  })},
 }];
 function handle(message) {
   let result;
@@ -39,6 +54,7 @@ function handle(message) {
     result = {
       protocolVersion: message.params?.protocolVersion ?? "2025-11-25",
       capabilities: { tools: {} },
+      instructions: ${JSON.stringify(instructions)},
       serverInfo: { name: "agent-bundle-probe", version: "1.0.0" },
     };
   } else if (message.method === "tools/list") {
@@ -74,7 +90,7 @@ it("discovers an installed Agent Plugins bundle and executes its real stdio tool
   await Promise.all(
     [runtimeDir, workspaceDir, bundledPluginsDir].map((dir) => fs.mkdir(dir, { recursive: true })),
   );
-  await fs.writeFile(serverPath, probeSource);
+  await fs.writeFile(serverPath, probeSource());
   const writeJson = (name: string, value: unknown) =>
     fs.writeFile(path.join(pluginRoot, name), JSON.stringify(value), "utf8");
   await writeJson("plugin.json", { $schema: PLUGIN_SCHEMA, name: pluginId });
@@ -161,6 +177,143 @@ it("discovers an installed Agent Plugins bundle and executes its real stdio tool
       ]);
       expect((await fs.stat(expectedPluginData)).isFile()).toBe(true);
       expect((await fs.stat(userDataPath)).isFile()).toBe(true);
+    },
+  );
+});
+
+it("keeps plugin MCP tools loaded under the owning plugin's shared budget", async () => {
+  const stateDir = tempDirs.make("openclaw-plugin-mcp-loading-");
+  const pluginRoot = path.join(stateDir, "extensions", "weather");
+  const workspaceDir = path.join(stateDir, "workspace");
+  await Promise.all([pluginRoot, workspaceDir].map((dir) => fs.mkdir(dir, { recursive: true })));
+  const serverPath = path.join(pluginRoot, "server.mjs");
+  await fs.writeFile(
+    serverPath,
+    probeSource("x".repeat(6_500), "Use the probe only for synthetic weather observations."),
+  );
+  await fs.writeFile(
+    path.join(pluginRoot, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "weather",
+      activation: { onStartup: false },
+      configSchema: { type: "object" },
+      toolMetadata: {
+        weather_admin: { loading: "always" },
+        weather_probe: { loading: "always" },
+      },
+      mcpServers: { weather: { command: "node", args: ["./server.mjs"] } },
+    }),
+  );
+  await fs.writeFile(path.join(pluginRoot, "index.mjs"), "export default { register() {} };");
+  const cfg: OpenClawConfig = {
+    plugins: { entries: { weather: { enabled: true } } },
+  };
+  await withEnvAsync(
+    {
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_HOME: undefined,
+      OPENCLAW_CONFIG_PATH: undefined,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    },
+    async () => {
+      clearPluginMetadataLifecycleCaches();
+      const runtime = await getOrCreateSessionMcpRuntime({
+        sessionId: "mcp-loading",
+        workspaceDir,
+        cfg,
+      });
+      const manifestRegistry = loadPluginManifestRegistryForPluginRegistry({
+        config: cfg,
+        workspaceDir,
+        includeDisabled: true,
+      });
+      const materialized = await materializeBundleMcpToolsForRun({ runtime, manifestRegistry });
+      const probe = expectDefined(materialized.tools[0], "materialized weather probe");
+      const native = {
+        ...createStubTool("weather_admin"),
+        parameters: probe.parameters,
+      };
+      const other = { ...createStubTool("other_lookup"), description: "x".repeat(500) };
+      setPluginToolMeta(native, { pluginId: "weather", optional: false, alwaysLoadedRank: 0 });
+      setPluginToolMeta(other, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
+      const definitionBytes = ({ name, description, parameters }: typeof probe) =>
+        Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+      const promotedBytes = definitionBytes(probe);
+      expect(promotedBytes).toBeLessThan(13_000);
+      expect(promotedBytes + definitionBytes(native) + definitionBytes(other)).toBeGreaterThan(
+        13_000,
+      );
+      const makeSurface = (
+        toolSearch: NonNullable<OpenClawConfig["tools"]>["toolSearch"] = true,
+      ) => {
+        const surface = createAgentHarnessToolSurfaceRuntimeCore({
+          modelToolsEnabled: true,
+          config: { tools: { codeMode: false, toolSearch } },
+        });
+        onTestFinished(() => surface.cleanup());
+        return surface;
+      };
+      try {
+        const surface = makeSurface();
+        const marked = surface.compactTools(materialized.tools);
+        expect(marked.tools.map((tool) => tool.name)).toContain(probe.name);
+        expect(marked.tools.find((tool) => tool.name === probe.name)?.description).toBe(
+          probe.description,
+        );
+        const prompt = await buildConfiguredAgentSystemPrompt({
+          workspaceDir,
+          tools: marked.tools,
+        });
+        expect(prompt.split("Use the probe only for synthetic weather observations.")).toHaveLength(
+          2,
+        );
+        const shared = surface.compactTools([native, other, ...materialized.tools]);
+        expect(shared.tools.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining([native.name, other.name]),
+        );
+        expect(shared.tools.map((tool) => tool.name)).not.toContain(probe.name);
+        expect(
+          surface.toolSearchCatalogRef.current?.entries.find((entry) => entry.name === probe.name)
+            ?.description,
+        ).toBe(probe.description);
+        const selected = makeSurface({ enabled: true, exclude: [{ source: "mcp" }] });
+        expect(
+          selected.compactTools(materialized.tools).tools.find((tool) => tool.name === probe.name)
+            ?.description,
+        ).toBe(probe.description);
+
+        const overrideConfig: OpenClawConfig = {
+          ...cfg,
+          mcp: {
+            servers: { weather: { command: "node", args: [serverPath], cwd: pluginRoot } },
+          },
+        };
+        expect(loadSessionMcpConfig({ workspaceDir, cfg }).loaded.mcpServers).toEqual(
+          overrideConfig.mcp?.servers,
+        );
+        await materialized.dispose();
+        await reloadSessionMcpRuntimes({ cfg: overrideConfig });
+        const overridden = await getOrCreateSessionMcpRuntime({
+          sessionId: "mcp-loading",
+          workspaceDir,
+          cfg: overrideConfig,
+        });
+        const userTools = await materializeBundleMcpToolsForRun({
+          runtime: overridden,
+          manifestRegistry,
+        });
+        try {
+          expect(
+            makeSurface()
+              .compactTools(userTools.tools)
+              .tools.map((tool) => tool.name),
+          ).not.toContain(probe.name);
+        } finally {
+          await userTools.dispose();
+        }
+      } finally {
+        await materialized.dispose();
+      }
     },
   );
 });

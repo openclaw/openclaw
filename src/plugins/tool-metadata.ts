@@ -43,6 +43,7 @@ type PluginToolMeta = {
   sideEffecting?: boolean;
   /** Position in the manifest's `contracts.tools` for a tool marked `loading: "always"`. */
   alwaysLoadedRank?: number;
+  alwaysLoadedPluginId?: string;
   trustedLocalMedia?: boolean;
   /** Node-claimed plugin ids can match denies, but cannot grant plugin-scoped access. */
   ownerUnverified?: true;
