@@ -75,6 +75,7 @@ export type EmbeddedAgentMeta = {
    * actual context size.
    */
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   contextBudgetStatus?: SessionContextBudgetStatus;
   /**
    * True when code mode owned the model tool surface for this run. Config

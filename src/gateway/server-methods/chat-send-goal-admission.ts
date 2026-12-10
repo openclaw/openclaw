@@ -56,7 +56,7 @@ export function resolveRuntimeGoalAdmission(
     !isDirectGatewayUserClient(client) ||
     !isDirectChatGoalSession({
       entry: current.entry,
-      allowAborted: request.goalOperation.action === "resume",
+      allowAborted: true,
       allowVisibleSpawn: true,
       acpMeta,
       requestedSessionId: session.requestedSessionId,
@@ -149,7 +149,7 @@ export function isLocalChatInputAdmission(
       acpMeta,
       sessionKey: current.canonicalKey,
       requestedSessionId: session.requestedSessionId,
-      allowAborted: request.goalOperation?.action === "resume",
+      allowAborted: Boolean(request.goalOperation),
       allowVisibleSpawn: Boolean(request.goalOperation),
     }) ||
     (entry.agentHarnessId !== undefined && entry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID)

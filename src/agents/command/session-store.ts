@@ -122,6 +122,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
     sessionStartedAt: entry.sessionStartedAt ?? now,
     lastInteractionAt: touchInteraction ? now : entry.lastInteractionAt,
     lastActivityAt: touchActivity ? visibleActivityAt : entry.lastActivityAt,
+    promptCacheExpiresAt: result.meta.agentMeta?.promptCacheExpiresAt,
     ...(preserveRuntimeModel
       ? {}
       : {
