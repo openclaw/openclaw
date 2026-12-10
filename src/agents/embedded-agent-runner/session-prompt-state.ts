@@ -34,7 +34,11 @@ import {
   type ToolDefinition,
   type ToolSurface,
 } from "./session-tool-checkpoint.js";
-import { describeSessionToolDefinition, sameToolParameters } from "./session-tool-definition.js";
+import {
+  describeSessionToolDefinition,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+} from "./session-tool-definition.js";
 
 export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
   /** Null means an uncertain append requires a checkpoint, including for empty state. */
@@ -325,7 +329,7 @@ export function prepareSessionPublicationToolListing(
       publicationListing: listing,
     };
   }
-  const { scope: _scope, ...pin } = listing;
+  const { scope: _scope, mcpIdentity: _mcpIdentity, ...pin } = listing;
   if (
     pin.description === current.description &&
     pin.label === current.label &&
@@ -424,13 +428,17 @@ export function prepareSessionToolSurface(
   const built = new Map(params.tools.map((tool) => [tool.name, tool]));
   return pinned.map((pin) => {
     const tool = built.get(pin.name);
-    return tool ? copyAgentToolMetadata(tool, { ...tool, ...pin }) : refusePinnedTool(pin);
+    const { mcpIdentity, ...definition } = pin;
+    return tool && mcpIdentity === sessionToolMcpIdentity(tool)
+      ? copyAgentToolMetadata(tool, { ...tool, ...definition })
+      : refusePinnedTool(pin);
   });
 }
 
 function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
+  const { mcpIdentity: _mcpIdentity, ...definition } = tool;
   return gateAgentToolExecution(
-    { ...tool, label: tool.name, execute: async () => ({ content: [], details: {} }) },
+    { ...definition, label: tool.name, execute: async () => ({ content: [], details: {} }) },
     `${tool.name} is not available in this turn. Do not retry ${tool.name}.`,
   );
 }

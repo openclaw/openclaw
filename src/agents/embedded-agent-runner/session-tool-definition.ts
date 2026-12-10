@@ -3,24 +3,43 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
+export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | "parameters"> & {
+  mcpIdentity?: string | null;
+};
+
+export function hasSessionToolIdentities(tools: readonly SessionToolDefinition[]): boolean {
+  return tools.every((tool) => tool.mcpIdentity !== undefined);
+}
+
+export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
+  const mcp = getPluginToolMeta(tool)?.mcp;
+  return mcp
+    ? JSON.stringify([mcp.serverName, mcp.node?.id ?? null, mcp.operation, mcp.toolName])
+    : null;
+}
+
 // One current descriptor per live schema publication; retired schemas release their slot.
-const publishedToolDefinitions = new WeakMap<
-  object,
-  Pick<AnyAgentTool, "name" | "description" | "parameters">
->();
+const publishedToolDefinitions = new WeakMap<object, SessionToolDefinition>();
 
 export function describeSessionToolDefinition(
   tool: Pick<AnyAgentTool, "name" | "description" | "parameters">,
-): Pick<AnyAgentTool, "name" | "description" | "parameters"> {
+): SessionToolDefinition {
   const { name, description, parameters } = tool;
+  const mcpIdentity = sessionToolMcpIdentity(tool);
   const published = getPublishedRuntimeToolInputSchema(parameters);
   const previous = published && publishedToolDefinitions.get(published);
-  if (previous && previous.name === name && previous.description === description) {
+  if (
+    previous &&
+    previous.name === name &&
+    previous.description === description &&
+    previous.mcpIdentity === mcpIdentity
+  ) {
     return previous;
   }
-  const definition = { name, description, parameters };
+  const definition = { name, description, parameters, mcpIdentity };
   if (published) {
     retainOwnedTranscriptPayload(parameters);
     // Detach name/description backing once and seal the descriptor at the transcript boundary.

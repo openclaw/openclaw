@@ -6,7 +6,11 @@ import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import {
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
 // A tool-free fork sets tool_choice none, which also stops provider-hosted tools (for example
@@ -196,7 +200,7 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 /** The source session's last checkpointed system prompt, tool definitions, and cache identity. */
 export type SessionForkPin = {
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  tools: SessionToolDefinition[];
   personalProfile?: string;
   /** Source session ID whose OpenAI prompt_cache_key this pin belongs to. */
   sessionId?: string;
@@ -230,9 +234,9 @@ export function listSessionForkTools(
   const tools = cachePrewarm ? [] : builtTools;
   const built = new Map(tools.map((tool) => [tool.name, tool]));
   return [
-    ...pin.tools.map((definition) => {
+    ...pin.tools.map(({ mcpIdentity, ...definition }) => {
       const tool = built.get(definition.name);
-      if (!tool) {
+      if (!tool || mcpIdentity !== sessionToolMcpIdentity(tool)) {
         return gateAgentToolExecution(
           {
             ...definition,

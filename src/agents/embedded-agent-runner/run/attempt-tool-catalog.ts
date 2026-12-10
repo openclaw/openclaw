@@ -4,7 +4,7 @@ import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
-import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -29,7 +29,6 @@ import {
   withRuntimeToolSchemaQuarantine,
   type RuntimeToolSchemaQuarantineRecorder,
 } from "../../tool-schema-quarantine.js";
-import { selectDirectMcpToolNames } from "../../tool-search-catalog.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { createToolSearchSelectionMatcher } from "../../tool-search-selection.js";
 import {
@@ -39,6 +38,7 @@ import {
   TOOL_SEARCH_RAW_TOOL_NAME,
   type ToolSearchCatalogToolExecutor,
 } from "../../tool-search.js";
+import { selectAgentToolSurfaceDirectToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
 import { collectAllowedToolNames } from "../tool-name-allowlist.js";
@@ -59,6 +59,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
+  const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
+  if (
+    catalogRef &&
+    !input.attempt.modelRun &&
+    input.attempt.promptMode !== "none" &&
+    input.attempt.operation !== "settled-tool-finalization"
+  ) {
+    catalogRef.sessionPinnedToolNames ??= new Set();
+  }
   let pinToolListing: ((tools: AnyAgentTool[], refresh: boolean) => AnyAgentTool[]) | undefined;
   const buildCatalog = (
     recordQuarantine: RuntimeToolSchemaQuarantineRecorder,
@@ -377,28 +386,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     ) => {
       pinToolListing = pin;
       const tools = input.bundleTools.uncompactedEffectiveTools;
-      const catalogRef = input.preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef;
-      const hasMcp = tools.some((tool) => classifyAgentToolSource(tool).source === "mcp");
-      const pinnedNames = catalogRef?.current ? readPinnedToolNames?.() : undefined;
-      const retainedPin = pinnedNames?.size
-        ? tools.some(
-            (tool) =>
-              pinnedNames.has(tool.name) &&
-              !current.effectiveTools.some((visible) => visible.name === tool.name),
-          )
-        : false;
-      let mcpChanged = false;
-      if (catalogRef?.current && (hasMcp || pinnedNames)) {
+      if (catalogRef?.current) {
         catalogRef.sessionPinnedToolNames =
-          pinnedNames ?? selectDirectMcpToolNames(tools, undefined);
-        const pinnedMcp = selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames);
-        const builtMcp = current.effectiveTools.filter(
-          (tool) => classifyAgentToolSource(tool).source === "mcp",
-        );
-        mcpChanged =
-          pinnedMcp.size !== builtMcp.length || builtMcp.some((tool) => !pinnedMcp.has(tool.name));
-      }
-      if (!retainedPin && !mcpChanged && pin(tools, false) === tools) {
+          readPinnedToolNames?.() ??
+          new Set(
+            selectAgentToolSurfaceDirectToolNames({
+              ...input.preparedToolBase.toolSurfaceRuntime.plan,
+              config: input.attempt.config,
+              model: input.attempt.model,
+              tools,
+              establishingPin: true,
+            }),
+          );
+      } else if (pin(tools, false) === tools) {
         return false;
       }
       await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));

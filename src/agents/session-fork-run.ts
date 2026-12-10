@@ -47,6 +47,7 @@ import {
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
+import { hasSessionToolIdentities } from "./embedded-agent-runner/session-tool-definition.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
@@ -336,6 +337,9 @@ export async function readSessionForkPin(
   }
   // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
   const tools = data.tools as SessionForkPin["tools"];
+  if (!hasSessionToolIdentities(tools)) {
+    return undefined;
+  }
   return {
     prefix: data.prefix,
     tools,

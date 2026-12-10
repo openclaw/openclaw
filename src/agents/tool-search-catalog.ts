@@ -293,8 +293,7 @@ const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
  * catalog's schema bytes, for a series' first request; with them it keeps exactly the MCP tools
  * the session pin already sends, so the provider tool list stays fixed while server inventory
  * changes reach the directory. A name another tool also uses stays deferred: a lookalike never
- * shadows a trusted direct tool. A server with instructions stays deferred too: tool_describe is
- * where the model reads them.
+ * shadows a trusted direct tool.
  */
 export function selectDirectMcpToolNames(
   tools: readonly AnyAgentTool[],
@@ -306,7 +305,11 @@ export function selectDirectMcpToolNames(
   }
   const mcpTools = tools.filter((tool) => {
     const { source, mcp } = classifyAgentToolSource(tool);
-    return source === "mcp" && !mcp?.instructions && nameCounts.get(tool.name) === 1;
+    return (
+      source === "mcp" &&
+      (!mcp?.instructions || pinnedToolNames?.has(tool.name)) &&
+      nameCounts.get(tool.name) === 1
+    );
   });
   if (pinnedToolNames) {
     return new Set(
@@ -705,6 +708,10 @@ export function applyToolCatalogCompaction(
     };
   }
 
+  const pinnedMcpToolNames =
+    catalogRef.sessionPinnedToolNames && !params.selection?.include && !params.selection?.exclude
+      ? selectDirectMcpToolNames(tools, catalogRef.sessionPinnedToolNames)
+      : new Set<string>();
   const visible: AnyAgentTool[] = [];
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
@@ -731,12 +738,11 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      // MCP visibility follows the configured selectors in applyToolSearchCatalog.
       const directVisible =
         isDirectVisible(tool) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
           !controlToolNames.has(tool.name) &&
-          classifyAgentToolSource(tool).source !== "mcp");
+          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         // Availability owners can mutate the catalog view. Keep it independent

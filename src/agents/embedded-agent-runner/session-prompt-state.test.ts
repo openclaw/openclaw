@@ -1,14 +1,19 @@
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
-import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
+import {
+  normalizeToolParameterSchema,
+  publishRuntimeToolInputSchema,
+} from "@openclaw/ai/internal/tool-schema";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { bindAgentToolListingScope } from "../agent-tool-metadata.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
@@ -24,6 +29,7 @@ import {
   persistSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
   readSessionSentTools,
+  readSessionPinnedToolNames,
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "./session-prompt-update.js";
@@ -31,53 +37,64 @@ import {
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
 } from "./session-tool-checkpoint.js";
+import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const sessionIds = new Set<string>();
 const entryMetadata = { parentId: null, timestamp: "2026-10-01T00:00:00Z" };
 const updateHeading =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n";
 
-it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-change"] as const)(
-  "keeps pure checkpoint definitions aligned with host restoration (%s)",
-  (shape) => {
-    const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
-    const marker = (id: string, data: unknown): SessionEntry => ({
+it.each([
+  "absent",
+  "restored",
+  "legacy",
+  "empty",
+  "missing-tools",
+  "malformed",
+  "model-change",
+] as const)("keeps pure checkpoint definitions aligned with host restoration (%s)", (shape) => {
+  const definition = {
+    name: "read",
+    description: "Read a file",
+    parameters: { type: "object" },
+    ...(shape === "legacy" ? {} : { mcpIdentity: null }),
+  };
+  const marker = (id: string, data: unknown): SessionEntry => ({
+    ...entryMetadata,
+    type: "custom",
+    id,
+    customType: "openclaw.system-prompt",
+    data,
+  });
+  const entries: SessionEntry[] =
+    shape === "absent" ? [] : [marker("old-pin", { tools: [definition] })];
+  if (shape === "empty") {
+    entries.push(marker("empty-pin", { tools: [] }));
+  }
+  if (shape === "missing-tools") {
+    entries.push(marker("retired-pin", { restart: true }));
+  }
+  if (shape === "malformed") {
+    entries.push(marker("bad-pin", { tools: "not an array" }));
+  }
+  if (shape === "model-change") {
+    entries.push({
       ...entryMetadata,
-      type: "custom",
-      id,
-      customType: "openclaw.system-prompt",
-      data,
+      type: "model_change",
+      id: "changed",
+      provider: "fixture",
+      modelId: "replacement",
     });
-    const entries: SessionEntry[] =
-      shape === "absent" ? [] : [marker("old-pin", { tools: [definition] })];
-    if (shape === "empty") {
-      entries.push(marker("empty-pin", { tools: [] }));
-    }
-    if (shape === "missing-tools") {
-      entries.push(marker("retired-pin", { restart: true }));
-    }
-    if (shape === "malformed") {
-      entries.push(marker("bad-pin", { tools: "not an array" }));
-    }
-    if (shape === "model-change") {
-      entries.push({
-        ...entryMetadata,
-        type: "model_change",
-        id: "changed",
-        provider: "fixture",
-        modelId: "replacement",
-      });
-    }
-    const expected = shape === "restored" ? [definition] : shape === "empty" ? [] : undefined;
-    const definitions = readToolSurfaceCheckpoint(entries)?.tools;
-    expect(definitions).toEqual(expected);
-    const host = readSessionSentTools(entries)?.map(projectAgentToolDefinition);
-    const worker = definitions?.map((tool) =>
-      projectAgentToolDefinition({ ...tool, label: tool.name }),
-    );
-    expect(worker).toEqual(host);
-  },
-);
+  }
+  const expected = shape === "restored" ? [definition] : shape === "empty" ? [] : undefined;
+  const definitions = readToolSurfaceCheckpoint(entries)?.tools;
+  expect(definitions).toEqual(expected);
+  const host = readSessionSentTools(entries)?.map(projectAgentToolDefinition);
+  const worker = definitions?.map((tool) =>
+    projectAgentToolDefinition({ ...tool, label: tool.name }),
+  );
+  expect(worker).toEqual(host);
+});
 
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"
@@ -713,11 +730,12 @@ describe("session tool surface", () => {
       }
       listing(undefined, [alice]);
       const previous = fixture.state.toolSurface!;
+      const previousTools = structuredClone(previous.tools);
       const changed = listing("bob", [bob]);
       expect(definitions(changed)).toEqual(definitions([bob]));
       expect(changed[0]!.execute).toBe(bob.execute);
       expect(fixture.state.pendingToolSurface).not.toBe(previous);
-      expect(previous.tools).toEqual(definitions([alice]));
+      expect(previous.tools).toEqual(previousTools);
       expect(fixture.prepare("Base.", entries).restart).toBe(false);
       await persist(entries);
       fixture.reload();
@@ -1095,4 +1113,71 @@ it("retires user-row prompt deltas sent before the newest rebuild", () => {
   const rebuilding = retireUserRowPromptUpdates(messages, [], true);
   expect(rebuilding).toHaveLength(3);
   expect(rebuilding[2]).not.toHaveProperty("__openclaw.modelPromptProjection");
+});
+
+describe("saved MCP operation identity", () => {
+  const fixture = promptFixture("legacy-mcp-pin", "route");
+  it("refreshes a legacy tool list once without removing conversation history", async () => {
+    const old = describeSessionToolDefinition(createStubTool("old_tool"));
+    delete old.mcpIdentity;
+    const entries: SessionEntry[] = [
+      {
+        type: "message",
+        id: "conversation",
+        ...entryMetadata,
+        message: { role: "user", content: "Keep this conversation", timestamp: 1 },
+      },
+      {
+        type: "custom",
+        id: "legacy",
+        ...entryMetadata,
+        customType: "openclaw.system-prompt",
+        data: { routeKey: "route", historyId: null, toolPolicy: "policy", tools: [old] },
+      },
+    ];
+    const originalHistory = JSON.stringify(entries);
+    const input = () => ({
+      state: fixture.state,
+      routeKey: "route",
+      toolPolicy: "policy",
+      entries,
+    });
+    expect(readSessionPinnedToolNames(input())).toBeUndefined();
+    const current = createStubTool("current_tool");
+    const refreshed = prepareSessionToolSurface({ ...input(), tools: [current] });
+    expect(refreshed.map((tool) => tool.name)).toEqual(["current_tool"]);
+    expect(refreshed[0]!.execute).toBe(current.execute);
+    fixture.prepare("System", entries).commit();
+    await fixture.persist(entries);
+    expect(JSON.stringify(entries.slice(0, 2))).toBe(originalHistory);
+    fixture.reload();
+    expect([...readSessionPinnedToolNames(input())!]).toEqual(["current_tool"]);
+    const restored = prepareSessionToolSurface({
+      ...input(),
+      tools: [current, createStubTool("new_tool")],
+    });
+    expect(restored.map((tool) => tool.name)).toEqual(["current_tool"]);
+    fixture.prepare("System", entries).commit();
+    await fixture.persist(entries);
+    expect(entries).toHaveLength(3);
+  });
+
+  it("does not reuse a schema descriptor for a different raw MCP operation", () => {
+    const schema = normalizeToolParameterSchema(
+      publishRuntimeToolInputSchema({ type: "object", properties: {} }).schema,
+    );
+    const describeOperation = (toolName: string) => {
+      const tool = { ...createStubTool("same_name"), parameters: schema };
+      setPluginToolMeta(tool, {
+        pluginId: "bundle-mcp",
+        optional: false,
+        mcp: { serverName: "server", safeServerName: "server", operation: "tool", toolName },
+      });
+      return describeSessionToolDefinition(tool);
+    };
+    const first = describeOperation("read-file");
+    const next = describeOperation("read.file");
+    expect(next.mcpIdentity).not.toEqual(first.mcpIdentity);
+    expect(describeOperation("read.file")).toBe(next);
+  });
 });

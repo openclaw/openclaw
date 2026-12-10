@@ -7,6 +7,7 @@ import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
+import { isDirectVisibleCatalogTool, selectDirectMcpToolNames } from "./tool-search-catalog.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -64,30 +65,52 @@ let lastOverBudgetWarning: string | undefined;
  * them in `contracts.tools`. A tool that does not fit what is left of its plugin's share loads only if
  * bytes are still free after every plugin had its turn; otherwise it stays deferred.
  */
-function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
-  const requests = new Map<string, { name: string; bytes: number; rank: number }[]>();
+function selectAlwaysLoadedPluginToolNames(
+  tools: readonly AnyAgentTool[],
+  directToolNames: ReadonlySet<string>,
+): string[] {
+  let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
+  let unassignedReservedBytes = 0;
+  const requests = new Map<
+    string,
+    { queue: { name: string; bytes: number; rank: number }[]; reservedBytes: number }
+  >();
   for (const tool of tools) {
     const meta = getPluginToolMeta(tool);
     if (meta?.alwaysLoadedRank !== undefined) {
       const { name, description, parameters } = tool;
       const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
-      const request = { name, bytes, rank: meta.alwaysLoadedRank };
       const pluginId = meta.alwaysLoadedPluginId ?? meta.pluginId;
-      requests.set(pluginId, [...(requests.get(pluginId) ?? []), request]);
+      let request = requests.get(pluginId);
+      if (!request) {
+        request = { queue: [], reservedBytes: 0 };
+        requests.set(pluginId, request);
+      }
+      if (tool.catalogMode === "direct-only" || isDirectVisibleCatalogTool(tool, directToolNames)) {
+        request.reservedBytes += bytes;
+        unassignedReservedBytes += bytes;
+        remaining -= bytes;
+      } else {
+        request.queue.push({ name, bytes, rank: meta.alwaysLoadedRank });
+      }
     }
   }
   const queues = [...requests]
-    .map(([pluginId, queue]) => ({
+    .map(([pluginId, { queue, reservedBytes }]) => ({
       pluginId,
       queue: queue.toSorted((a, b) => a.rank - b.rank),
-      bytes: queue.reduce((sum, request) => sum + request.bytes, 0),
+      reservedBytes,
+      bytes: reservedBytes + queue.reduce((sum, request) => sum + request.bytes, 0),
     }))
     .toSorted((a, b) => a.bytes - b.bytes || (a.pluginId < b.pluginId ? -1 : 1));
   const loaded: string[] = [];
   const skipped: { name: string; bytes: number }[] = [];
-  let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
-  for (const [index, { queue }] of queues.entries()) {
-    let share = remaining / (queues.length - index);
+  for (const [index, { queue, reservedBytes }] of queues.entries()) {
+    let share = Math.min(
+      remaining,
+      (remaining + unassignedReservedBytes) / (queues.length - index) - reservedBytes,
+    );
+    unassignedReservedBytes -= reservedBytes;
     for (const request of queue) {
       if (request.bytes <= share) {
         share -= request.bytes;
@@ -124,6 +147,55 @@ type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToo
   toolSearchConfig: ToolSearchConfig;
 };
 
+export function selectAgentToolSurfaceDirectToolNames({
+  codeModeControlsEnabled,
+  toolSearchConfig,
+  model,
+  config,
+  tools,
+  catalogRef,
+  establishingPin = false,
+}: Pick<
+  ApplyAgentToolSurfaceCatalogParams,
+  "codeModeControlsEnabled" | "toolSearchConfig" | "model" | "config" | "tools" | "catalogRef"
+> & { establishingPin?: boolean }): string[] {
+  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
+  let smallMcpToolNames: ReadonlySet<string> = new Set();
+  if (!codeModeControlsEnabled && config?.tools?.toolSearch === undefined) {
+    if (tools.some((tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool))) {
+      directToolNames.push("web_search");
+    }
+    if (model?.api === "ollama" && model.toolSearchMode === "tools") {
+      directToolNames.push("web_fetch", "memory_search", "memory_get");
+    }
+  }
+  if (
+    codeModeControlsEnabled ||
+    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
+  ) {
+    if (establishingPin && !codeModeControlsEnabled && toolSearchConfig.mode === "tools") {
+      smallMcpToolNames = selectDirectMcpToolNames(tools, undefined);
+      directToolNames.push(...smallMcpToolNames);
+    }
+    directToolNames.push(
+      ...(catalogRef?.sessionPinnedToolNames ??
+        selectAlwaysLoadedPluginToolNames(tools, new Set(directToolNames))),
+    );
+  }
+  if (establishingPin) {
+    const selected = new Set(directToolNames);
+    return tools
+      .filter(
+        (tool) =>
+          tool.catalogMode === "direct-only" ||
+          (selected.has(tool.name) && isDirectVisibleCatalogTool(tool, selected)) ||
+          smallMcpToolNames.has(tool.name),
+      )
+      .map((tool) => tool.name);
+  }
+  return directToolNames;
+}
+
 export function applyAgentToolSurfaceCatalog({
   codeModeControlsEnabled,
   toolSearchConfig,
@@ -131,36 +203,17 @@ export function applyAgentToolSurfaceCatalog({
   model,
   ...catalogParams
 }: ApplyAgentToolSurfaceCatalogParams) {
-  // Reply delivery changes per turn; keep an authorized message tool visible
-  // throughout the conversation instead of changing the provider's tool prefix.
   const applyCatalog = codeModeControlsEnabled
     ? applyCodeModeCatalog
     : toolSearchConfig.mode === "directory"
       ? applyToolSchemaDirectoryCatalog
       : applyToolSearchCatalog;
-  // Code Mode updates the card from the same exec cell that does the work; a separate
-  // top-level progress_card call costs a whole model request.
-  const directToolNames = codeModeControlsEnabled ? ["message"] : ["message", "progress_card"];
-  if (!codeModeControlsEnabled && catalogParams.config?.tools?.toolSearch === undefined) {
-    // A fixed session inventory can include a refused executor. Do not promote its schema.
-    if (
-      catalogParams.tools.some(
-        (tool) => tool.name === "web_search" && isAgentToolExecutionAvailable(tool),
-      )
-    ) {
-      directToolNames.push("web_search");
-    }
-    if (model?.api === "ollama" && model.toolSearchMode === "tools") {
-      directToolNames.push("web_fetch", "memory_search", "memory_get");
-    }
-  }
-  // Operator include/exclude selectors already decide placement; Code Mode ignores them.
-  if (
-    codeModeControlsEnabled ||
-    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
-  ) {
-    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
-  }
+  const directToolNames = selectAgentToolSurfaceDirectToolNames({
+    ...catalogParams,
+    codeModeControlsEnabled,
+    toolSearchConfig,
+    model,
+  });
   return applyCatalog({
     ...catalogParams,
     config: codeModeControlsEnabled ? catalogParams.config : toolSearchRuntimeConfig,

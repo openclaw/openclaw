@@ -10,7 +10,10 @@ import {
   type ParticipationCeiling,
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
-import type { describeSessionToolDefinition } from "./session-tool-definition.js";
+import {
+  hasSessionToolIdentities,
+  type describeSessionToolDefinition,
+} from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
 type PublicationListing = ToolDefinition &
@@ -35,7 +38,7 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
     (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
   );
   const data = entry?.type === "custom" ? entry.data : undefined;
-  return isRecord(data) && Array.isArray(data.tools)
+  return isRecord(data) && Array.isArray(data.tools) && hasSessionToolIdentities(data.tools)
     ? {
         prefix: data.prefix,
         routeKey: data.routeKey,
