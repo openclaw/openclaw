@@ -10,7 +10,6 @@ export type NativeHistoryState = {
 
 type NativeWebChromeWindow = Window & {
   __OPENCLAW_NATIVE_EMBED__?: unknown;
-  __OPENCLAW_NATIVE_APPEARANCE__?: NativeAppearance;
   __OPENCLAW_NATIVE_WEB_CHROME__?: boolean;
   __OPENCLAW_NATIVE_HISTORY__?: NativeHistoryState;
 };
@@ -93,12 +92,17 @@ export type NativeAppearance = {
   variables: Record<string, string>;
 };
 
+declare global {
+  interface Window {
+    // Optional document-start projection supplied by the iOS palette owner.
+    __OPENCLAW_NATIVE_APPEARANCE__?: NativeAppearance;
+  }
+}
+
 /** Native supplies its resolved built-in palette; saved web preferences stay untouched. */
 export function nativeAppearance(): NativeAppearance | null {
   if (typeof window === "undefined" || nativeEmbedHost()?.platform !== "ios") {
     return null;
   }
-  // This is the typed projection emitted by the native built-in palette owner,
-  // not page/user supplied CSS or a second theme catalog.
-  return (window as NativeWebChromeWindow)["__OPENCLAW_NATIVE_APPEARANCE__"] ?? null;
+  return window.__OPENCLAW_NATIVE_APPEARANCE__ ?? null;
 }
