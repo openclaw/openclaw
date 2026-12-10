@@ -57,7 +57,7 @@ export function withEvidenceFile<T>(
   }
 }
 
-export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
+export function inspectEvidence(root: string, e: Evidence, previewChars = 0, copyTo?: number) {
   const ranged = e.start_line !== undefined || e.end_line !== undefined;
   if (
     ranged &&
@@ -124,6 +124,9 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0) {
       }
       const chunk = buffer.subarray(0, n);
       hash.update(chunk);
+      if (copyTo !== undefined) {
+        fs.writeFileSync(copyTo, chunk);
+      }
       used += n;
       if (textual && validText) {
         try {

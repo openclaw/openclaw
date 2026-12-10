@@ -536,6 +536,22 @@ it("recovers literal claims by source after interruption and regrouping", async 
     literalClaim(f, title, `Archive ${index}`, body),
   );
   const access = f.access();
+  const originalText = (claim: (typeof inputs)[number]) => `${claim.attribution}\n${body}`;
+  const uploads = new KnowledgeStorage(f.config, f.store);
+  for (const claim of inputs) {
+    const original = await uploads.attach(
+      {
+        requestId: claim.requestId,
+        filename: "register.txt",
+        attribution: claim.attribution,
+        offset: 0,
+        final: true,
+        data: Buffer.from(originalText(claim)).toString("base64"),
+      },
+      access,
+    );
+    claim.evidence = [original.evidence!];
+  }
   const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
     if (stage === "after-displace:vault.json") {
       throw new Error("interrupted");
@@ -554,15 +570,17 @@ it("recovers literal claims by source after interruption and regrouping", async 
   });
   expect(() => settled.resume(access, second)).toThrow("Git drain interrupted");
   expect(writer.mutation(access, inputs[0]!.requestId).receipt?.git?.state).toBe("pending");
-  expect(writer.mutation(access, second).receipt?.state).toBe("accepted");
+  expect(writer.mutation(access, second).receipt?.state).toBe("published");
+  const catalog = await settled.run(access, (vault) => vault.scan());
+  for (const claim of inputs.slice(0, 2)) {
+    const receipt = writer.mutation(access, claim.requestId).receipt!;
+    const record = catalog.records.find((r) => r.id === receipt.id)!;
+    expect(record.metadata.attribution).toBe(claim.attribution);
+    expect(record.metadata.evidence?.[0]?.path).toBe(claim.evidence[0]!.path);
+  }
   const retry = await writer.createClaims(inputs.slice(0, 2).toReversed(), access, "agent");
   expect(retry.map((receipt) => receipt.git?.state)).toEqual(["committed", "committed"]);
   expect(retry[0]!.git?.commit).toBe(retry[1]!.git?.commit);
-  expect(
-    f.store.withDatabase(
-      (db) => db.prepare("SELECT count(*) AS n FROM claim_publication_queue_v1").get()?.n,
-    ),
-  ).toBe(0);
   const reordered = [inputs[2]!, inputs[1]!, inputs[0]!];
   const client = new StorageClient(f.config);
   onTestFinished(async () => {
@@ -578,6 +596,12 @@ it("recovers literal claims by source after interruption and regrouping", async 
     expect(receipt).toEqual(saved[i]);
     expect(receipt.git?.state).toBe("committed");
     const raw = await readFile(path.join(f.root, "private", receipt.path), "utf8");
+    expect(
+      execFileSync("git", ["show", `${receipt.git!.commit}:private/${claim.evidence[0]!.path}`], {
+        cwd: f.root,
+        encoding: "utf8",
+      }),
+    ).toBe(originalText(claim));
     expect(raw.split("\n---\n").at(-1)).toBe(body);
     expect(
       execFileSync("git", ["show", `${receipt.git!.commit}:private/${receipt.path}`], {
@@ -591,6 +615,17 @@ it("recovers literal claims by source after interruption and regrouping", async 
     writer.createClaim({ ...reordered[0]!, body: "changed" }, access, "agent"),
   ).rejects.toThrow(/different payload/);
   expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toBe(manifest);
+  const edited = catalog.records.find((r) => r.id === retry[0]!.id)!;
+  await writeFile(
+    path.join(f.root, "private", edited.path),
+    edited.raw.replace(body, "Edited by the archivist."),
+  );
+  await writeFile(path.join(f.root, "private", inputs[0]!.evidence[0]!.path), "Changed original");
+  const refreshed = await settled.run(access, (vault) => vault.scan());
+  expect(refreshed.records.find((r) => r.id === edited.id)?.body).toBe("Edited by the archivist.");
+  expect(refreshed.issues).toContainEqual(
+    expect.objectContaining({ path: retry[1]!.path, code: "invalid-evidence" }),
+  );
 });
 
 it.each(["created", "deleted"])(
@@ -604,7 +639,7 @@ it.each(["created", "deleted"])(
       if (action === "created" && stage === "before-install:private/claims/second.md") {
         writeFileSync(file, "External edit", { flag: "wx" });
       }
-      if (action === "deleted" && stage === "after-settlement" && !removed) {
+      if (action === "deleted" && stage === "before-receipt" && !removed) {
         unlinkSync(file);
         removed = true;
       }

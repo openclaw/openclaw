@@ -187,29 +187,31 @@ export class StorageIngestion extends StorageLifecycle {
     // can finish it using any member's ID, regardless of its position.
     const pending = this.store.withDatabase((db) => {
       const root = db
-        .prepare(
-          "SELECT request,intent FROM mutations WHERE scope=? AND state!='published' LIMIT 1",
-        )
+        .prepare("SELECT request,plan FROM mutations WHERE scope=? AND state!='published' LIMIT 1")
         .get(scope);
       if (!root) {
         return undefined;
       }
-      const members = db
-        .prepare(
-          `SELECT request,intent FROM claim_publication_queue_v1 WHERE scope=? AND publication=(
-             SELECT publication FROM claim_publication_queue_v1 WHERE scope=? AND request=?)`,
-        )
-        .all(scope, scope, root.request!);
-      return { request: String(root.request), members: members.length ? members : [root] };
+      const plan: Plan | { bulk: true } = JSON.parse(String(root.plan));
+      const scopeRequest = String(root.request);
+      const owner = "bulk" in plan ? this.claimOwner(db, scope, scopeRequest) : scopeRequest;
+      const members = "bulk" in plan ? this.claimMembers(db, scope, owner) : [owner];
+      const lookup = db.prepare("SELECT intent FROM mutations WHERE scope=? AND request=?");
+      let overlaps = false;
+      for (const request of members) {
+        const claim = claims.get(request);
+        if (!claim) {
+          continue;
+        }
+        if (lookup.get(scope, request)?.intent !== claim.intent) {
+          throw new Error("Request ID already belongs to a different payload.");
+        }
+        overlaps = true;
+      }
+      return overlaps ? owner : undefined;
     });
-    if (pending) {
-      const overlap = pending.members.filter((member) => claims.has(String(member.request)));
-      if (overlap.some((m) => claims.get(String(m.request))!.intent !== m.intent)) {
-        throw new Error("Request ID already belongs to a different payload.");
-      }
-      if (overlap.length && this.resume(access, pending.request).state !== "published") {
-        throw blocked();
-      }
+    if (pending && this.resume(access, pending).state !== "published") {
+      throw blocked();
     }
     this.assertReadable();
     const read = () =>
@@ -255,9 +257,7 @@ export class StorageIngestion extends StorageLifecycle {
         access,
         actor,
       );
-      if (fresh.length > 1) {
-        prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
-      }
+      prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
       const first = fresh[0]!;
       if (
         this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==
@@ -271,6 +271,7 @@ export class StorageIngestion extends StorageLifecycle {
     ) {
       this.flushGit(access);
       saved = read();
+      this.store.withDatabase((db) => this.reconcileClaimCheckpoints(db, scope, saved.values()));
     }
     access.assertCurrent();
     return inputs.map((input) => saved.get(input.requestId)!);

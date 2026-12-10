@@ -1,7 +1,7 @@
 import { lifecycleImpact } from "./lifecycle.js";
 import type { LoadedRecord } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
-import type { Plan, Prepared } from "./storage-types.js";
+import { encodeClaimPlan, type Plan, type Prepared } from "./storage-types.js";
 
 /** Describe the accepted operation from the same prepared records written to its journal. */
 export function publicationReceipt(
@@ -64,49 +64,56 @@ export function publicationReceipt(
   return receipt;
 }
 
-/** Stage the ordinary single-claim plans and identity fields for atomic receipt settlement. */
-export function claimPublicationMembers(
+/** Each source keeps its own identity and inherits the group's publication and checkpoint. */
+export function claimReceipt(receipt: Receipt, requestId: string, record: LoadedRecord): Receipt {
+  const { id, path, revision, hash } = record;
+  return { ...receipt, requestId, id, path, revision, hash };
+}
+
+/** Prepare the single file plan and the ordinary receipts that remain readable after a downgrade. */
+export function claimPublication(
   plan: Plan,
   receipt: Receipt,
-  records: LoadedRecord[],
-  claims: { request: string; intent: string; descriptors: string[] }[],
-  checkpoint: string,
+  claims: NonNullable<Prepared["claims"]>,
+  memberFiles: string[][],
 ) {
-  const changes = new Map(plan.changes.map((change) => [change.path, change]));
-  const manifest = changes.get("vault.json")!;
-  return claims.map((claim, ordinal) => {
-    const record = records[ordinal]!;
-    const descriptors = Object.fromEntries(
-      claim.descriptors.map((p) => [p, plan.descriptors![p]!]),
-    );
-    const files = [...claim.descriptors, record.path].flatMap((p) => {
-      const change = changes.get(`${plan.scope}/${p}`);
-      return change ? [change] : [];
+  const indices = new Map(plan.changes.map((change, i) => [change.path, i]));
+  const pending = {
+    ...receipt,
+    message:
+      "This group is waiting to be saved. Resume any source request using the OpenClaw version that started it or a newer version.",
+  };
+  const members = claims.map((claim, index) => {
+    const record = plan.records![index]!;
+    const files = memberFiles[index]!.flatMap((p) => {
+      const i = indices.get(`${plan.scope}/${p}`);
+      return i === undefined ? [] : [i];
     });
-    // The first request installs all files and advances the manifest once.
-    // Following members verify their own exact bytes against that published generation.
-    const member: Plan = {
-      ...plan,
-      before: ordinal ? plan.after : plan.before,
-      parentCheckpoint: ordinal ? checkpoint : undefined,
-      descriptors,
-      record,
-      records: undefined,
-      changes: [...files, ordinal ? { ...manifest, before: null } : manifest],
+    // The manifest and record summary support the released journal and activity readers.
+    // Only the group plan can install claim files.
+    const stub = {
+      bulk: true,
+      scope: plan.scope,
+      files,
+      before: plan.before,
+      after: plan.after,
+      rootIdentity: plan.rootIdentity,
+      actor: plan.actor,
+      record: {
+        id: record.id,
+        hash: record.hash,
+        revision: record.revision,
+        kind: record.kind,
+        title: record.title,
+        metadata: { claim_kind: record.metadata.claim_kind },
+      },
+      changes: [plan.changes.at(-1)!],
     };
     return {
-      ordinal,
-      request: claim.request,
-      intent: claim.intent,
-      plan: JSON.stringify(member),
-      receipt: JSON.stringify({
-        ...receipt,
-        requestId: claim.request,
-        id: record.id,
-        path: record.path,
-        revision: record.revision,
-        hash: record.hash,
-      }),
+      ...claim,
+      plan: JSON.stringify(stub),
+      receipt: JSON.stringify(claimReceipt(pending, claim.request, record)),
     };
   });
+  return { plan: encodeClaimPlan(plan, indices), members };
 }

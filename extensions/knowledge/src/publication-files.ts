@@ -202,7 +202,7 @@ export class PublicationFiles {
       this.sync(path.dirname(this.guard(change.path)));
     }
   }
-  publish(change: FileChange, checkpoint: (stage: string) => void) {
+  publish(change: FileChange, checkpoint: (stage: string) => void, protectCreate = false) {
     this.repairStageLink(change);
     let current = this.read(change.path),
       retained = this.read(change.backup, true, publicationRole(change.path));
@@ -249,6 +249,13 @@ export class PublicationFiles {
       throw new Error("conflict");
     }
     checkpoint("before-install");
+    if (protectCreate && change.before === null) {
+      // A missing destination after this point can be an editor's deletion. The
+      // ordinary recovery protocol, including released writers, preserves it
+      // when the create has retained material in its backup slot.
+      this.exclusive(change.backup, "", publicationRole(change.path));
+      this.sync(path.dirname(this.guard(change.backup)));
+    }
     try {
       fs.linkSync(this.guard(change.stage), this.guard(change.path, true));
     } catch (e) {

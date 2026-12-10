@@ -45,10 +45,17 @@ a retry control. `knowledge_resume` retries a publication's checkpoint, and
 ordinary authorized scans retry waiting batches. If Git is installed later, queued
 versions are committed in order. There is no background retry timer.
 
+If you switch to a release that predates bulk publication while a group is still
+being saved, that release keeps it pending. Switch back to a version that
+supports bulk publication and resume using any source request ID. A group whose
+files were already published stays readable. If the older release finishes its
+Git checkpoint, resuming the group in the newer release updates the source receipts.
+
 ## What gets committed
 
 - Each successful publication gets one commit with exactly its records and
-  evidence.
+  evidence. A bulk claim publication puts the whole group in one commit. Each
+  source receipt names its own claim and points to that shared commit.
 - The first scan of a partition commits a baseline of its Markdown and YAML.
   Later scans group observed external edits, renames, and deletions into one
   checkpoint. Edits made between two scans cannot be reconstructed.

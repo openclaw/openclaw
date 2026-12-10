@@ -10,6 +10,7 @@ import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
 import { claimDateWrite } from "./claim-date-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
+import { checkpointOriginal } from "./git-history.js";
 import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, lifecycleImpact, assertLifecycleTarget } from "./lifecycle.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
@@ -27,7 +28,7 @@ import {
 } from "./mutation-contract.js";
 import { DEFAULT_HUB_PERCENTILE, pageBudgetRejection } from "./page-budget.js";
 import { PublicationFiles, type FileChange } from "./publication-files.js";
-import { claimPublicationMembers, publicationReceipt } from "./publication-receipt.js";
+import { claimPublication, publicationReceipt } from "./publication-receipt.js";
 import { recordPath } from "./record-path.js";
 import { applyClaimOccurrence } from "./remember.js";
 import { withdrawnIds, eligible } from "./retrieval.js";
@@ -536,6 +537,7 @@ export class StoragePublication extends StorageJournal {
         }
       }
       // Batches cite the same retained transcript many times; read each file once.
+      const originals: Record<string, string> = {};
       const cited = new EvidenceInspector(path.join(this.config.root, scope));
       const records =
         prepared.annotation ||
@@ -549,7 +551,14 @@ export class StoragePublication extends StorageJournal {
       for (const record of records) {
         for (const evidence of record.metadata.evidence ?? []) {
           if (!(evidence.path in prepared.artifacts)) {
-            cited.inspect(evidence);
+            const { size } = cited.inspect(evidence);
+            if (
+              prepared.claims &&
+              evidence.path.startsWith("artifacts/") &&
+              checkpointOriginal(evidence, size)
+            ) {
+              originals[evidence.path] = evidence.sha256;
+            }
           }
         }
       }
@@ -575,19 +584,17 @@ export class StoragePublication extends StorageJournal {
       // Bind every descriptor of every resulting record. New sidecars are
       // journaled; reused sidecars remain explicit replay dependencies.
       const descriptors: Record<string, string> = {};
-      const claims: { request: string; intent: string; descriptors: string[] }[] = [];
-      for (const [i, record] of [
-        prepared.record,
-        ...(prepared.additional ?? []).map((c) => c.after),
-      ].entries()) {
-        const dependencies = recordSourceDependencies(
+      const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
+      const memberFiles: string[][] = [];
+      for (const record of changed) {
+        const sources = recordSourceDependencies(
           record,
           (p) =>
             prepared.artifacts[p] ?? readSourceDescriptor(path.join(this.config.root, scope), p),
         );
-        Object.assign(descriptors, dependencies);
+        Object.assign(descriptors, sources);
         if (prepared.claims) {
-          claims.push({ ...prepared.claims[i]!, descriptors: Object.keys(dependencies) });
+          memberFiles.push([record.path, ...Object.keys(sources)]);
         }
       }
       const after = { ...before, generation: before.generation + 1, publicationId: randomUUID() };
@@ -624,9 +631,9 @@ export class StoragePublication extends StorageJournal {
           throw new Error("Edit conflict: destination changed or already exists.");
         }
       }
-      const changed = [prepared.record, ...(prepared.additional ?? []).map((c) => c.after)];
       const receipt = publicationReceipt(requestId, prepared, changed);
       const plan: Plan = {
+        originals: prepared.claims ? originals : undefined,
         descriptors,
         activity: access.activity,
         rootIdentity: files.identity(),
@@ -640,22 +647,14 @@ export class StoragePublication extends StorageJournal {
         conversationWindow: prepared.batch?.conversationWindow,
         rememberPlan: prepared.batch?.rememberPlan,
         record: prepared.record,
-        records: claims.length ? undefined : changed,
+        records: changed,
         ...(prepared.supersede?.operation === "unsupersede"
           ? { restored: changed.map((r) => r.id) }
           : {}),
       };
-      const serializedPlan = JSON.stringify(plan),
-        serializedReceipt = JSON.stringify(receipt);
-      const members = claims.length
-        ? claimPublicationMembers(
-            plan,
-            receipt,
-            changed,
-            claims,
-            this.publicationToken(scope, requestId),
-          )
-        : [];
+      const bulk = prepared.claims && claimPublication(plan, receipt, prepared.claims, memberFiles);
+      const storedPlan = bulk?.plan ?? JSON.stringify(plan);
+      const members = bulk?.members;
       this.hook("before-accept-commit");
       access.assertCurrent();
       runSqliteImmediateTransactionSync(
@@ -673,7 +672,7 @@ export class StoragePublication extends StorageJournal {
             throw blocked();
           }
           this.assertCheckpoint(db, before);
-          if (members.length) {
+          if (members) {
             const prior = db.prepare("SELECT 1 FROM mutations WHERE scope=? AND request=?");
             if (members.some((c) => prior.get(scope, c.request))) {
               throw new Error("Claims changed during validation; retry the publication.");
@@ -685,28 +684,15 @@ export class StoragePublication extends StorageJournal {
               throw new Error("Source changed during validation; no batch accepted.");
             }
           }
-          db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)").run(
-            scope,
-            requestId,
-            intent,
-            "accepted",
-            serializedPlan,
-            serializedReceipt,
-          );
-          if (members.length) {
-            const insert = db.prepare(`INSERT INTO claim_publication_queue_v1
-              (scope,publication,ordinal,request,intent,plan,receipt) VALUES (?,?,?,?,?,?,?)`);
-            for (const member of members) {
-              insert.run(
-                scope,
-                requestId,
-                member.ordinal,
-                member.request,
-                member.intent,
-                member.plan,
-                member.receipt,
-              );
+          const insert = db.prepare("INSERT INTO mutations VALUES (?,?,?,?,?,?)");
+          if (members) {
+            const bind = db.prepare("INSERT INTO claim_publications_v1 VALUES(?,?,?,?,?)");
+            for (const [i, member] of members.entries()) {
+              bind.run(scope, member.request, requestId, i, i === 0 ? storedPlan : null);
+              insert.run(scope, member.request, member.intent, "bulk", member.plan, member.receipt);
             }
+          } else {
+            insert.run(scope, requestId, intent, "accepted", storedPlan, JSON.stringify(receipt));
           }
         },
         { operationLabel: "knowledge.accept" },

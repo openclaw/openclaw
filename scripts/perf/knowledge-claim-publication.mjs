@@ -33,7 +33,7 @@ async function measure() {
   const { KnowledgeStorage } = await load("storage");
   const { VaultScanner } = await load("vault-scan");
   const { PublicationFiles } = await load("publication-files");
-  const { GitUnavailable } = await load("git-history");
+  const { GitUnavailable, GitHistory } = await load("git-history");
   const { count, mode, git } = workerData;
   const work = {
     catalogs: 0,
@@ -43,9 +43,49 @@ async function measure() {
     snapshots: 0,
     snapshotEntries: 0,
   };
+  let observing = false;
+  let checkpointOriginals = 0;
+  const phases = () => ({
+    scanMs: 0,
+    checkpointMs: 0,
+    originalFiles: 0,
+    hashMs: 0,
+    hashCommands: 0,
+  });
+  const publication = phases(),
+    firstRead = phases();
+  const checkpoint = GitHistory.prototype.checkpoint;
+  GitHistory.prototype.checkpoint = function (batch, ...args) {
+    const phase = observing ? firstRead : publication;
+    checkpointOriginals = batch.changes.filter((change) => change.fileHash).length;
+    phase.originalFiles += checkpointOriginals;
+    const start = performance.now();
+    try {
+      return checkpoint.call(this, batch, ...args);
+    } finally {
+      phase.checkpointMs += performance.now() - start;
+      checkpointOriginals = 0;
+    }
+  };
+  const command = GitHistory.prototype.git;
+  GitHistory.prototype.git = function (args, ...rest) {
+    if (!checkpointOriginals || args[0] !== "hash-object") {
+      return command.call(this, args, ...rest);
+    }
+    const phase = observing ? firstRead : publication;
+    const start = performance.now();
+    try {
+      return command.call(this, args, ...rest);
+    } finally {
+      phase.hashMs += performance.now() - start;
+      phase.hashCommands++;
+    }
+  };
   const scan = VaultScanner.prototype.scan;
   VaultScanner.prototype.scan = async function (overlay) {
+    const start = performance.now();
     const data = await scan.call(this, overlay);
+    (observing ? firstRead : publication).scanMs += performance.now() - start;
     if (overlay) {
       work.overlays++;
       work.overlayRecords += data.records.length;
@@ -161,9 +201,14 @@ async function measure() {
       report(count);
     }
     // Exclude independent receipt and byte verification from the publication time.
+    observing = true;
     const observed = await storage.run(access, (vault) => vault.scan());
+    observing = false;
     console.log(
       JSON.stringify({
+        scanExcludingGitMs: Math.round(firstRead.scanMs - firstRead.checkpointMs),
+        publicationPhases: publication,
+        firstReadPhases: firstRead,
         withFinalObservationMs: Math.round(performance.now() - start),
         ...work,
         count,

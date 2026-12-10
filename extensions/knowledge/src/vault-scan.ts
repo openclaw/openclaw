@@ -40,6 +40,7 @@ import type { ScanResult } from "./scan-result.js";
 import {
   hydrateMetadata,
   readSourceDescriptor,
+  recordSourceDependencies,
   sourceDescriptorStamper,
 } from "./source-records.js";
 import { temporalProblems } from "./temporal.js";
@@ -61,6 +62,7 @@ function sameScope(a: unknown, b: Scope): boolean {
 export type { ScanResult };
 /** A null stamp retains link ownership but never admits a cached record read. */
 type ParsedFile = {
+  validated?: boolean;
   stamp: string | null;
   descriptors: Map<string, string>;
   record?: LoadedRecord;
@@ -83,6 +85,37 @@ export type ScanCache = {
   files?: Map<string, ParsedFile>;
   evidence?: VerifiedEvidence;
 };
+/** Seed only the record parses whose installed document and descriptor bytes the journal verified. */
+export function cachePublishedRecords(
+  cache: ScanCache,
+  records: LoadedRecord[],
+  verified: Map<string, string>,
+  descriptorBytes: Record<string, string>,
+) {
+  const files = (cache.files ??= new Map());
+  for (const record of records) {
+    const stamp = verified.get(record.path);
+    if (!stamp) {
+      continue;
+    }
+    const sources = recordSourceDependencies(record, (p) => descriptorBytes[p]!);
+    const descriptors = new Map<string, string>();
+    for (const p of Object.keys(sources)) {
+      const sourceStamp = verified.get(p);
+      if (sourceStamp) {
+        descriptors.set(p, sourceStamp);
+      }
+    }
+    if (descriptors.size === Object.keys(sources).length) {
+      files.set(record.path, {
+        validated: record.valid,
+        stamp,
+        descriptors,
+        record: { ...record, metadata: freeze(record.metadata) },
+      });
+    }
+  }
+}
 export type Overlay = {
   record?: LoadedRecord;
   records?: LoadedRecord[];
@@ -496,7 +529,10 @@ export class VaultScanner {
     }
     for (const r of records) {
       const m = r.metadata;
-      const metadataValidated = validatedMetadata.has(m);
+      const previouslyValidated = validatedMetadata.has(m);
+      const installed = parsed?.get(r.path);
+      const metadataValidated =
+        previouslyValidated || (installed?.validated && installed.record?.metadata === m);
       const problem = (code: string, message: string) => {
         r.valid = false;
         add(r.path, code, message);
@@ -611,7 +647,7 @@ export class VaultScanner {
       for (const message of annotationProblems(m, (id) => byId.get(id) ?? [])) {
         problem("invalid-annotation", message);
       }
-      const approval = metadataValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
+      const approval = previouslyValidated ? previous?.recall.get(r.id) : approvedRecall(m.recall);
       if (approval) {
         recall.set(r.id, approval);
       } else if (m.recall !== undefined) {
