@@ -268,6 +268,7 @@ export async function resumeCodexCliSessionOnNode(params: {
       timeoutMs: params.timeoutMs,
     },
     timeoutMs: (params.timeoutMs ?? DEFAULT_RESUME_TIMEOUT_MS) + 5_000,
+    sessionKey: params.sessionKey,
     scopes: ["operator.write"],
   });
   const payload = unwrapNodeInvokePayload(
@@ -347,6 +348,18 @@ async function resumeLocalCodexCliSession(
   if (!prompt) {
     throw new Error("Missing Codex CLI prompt.");
   }
+  if (!context?.prepareExecAuthorization) {
+    throw new Error("Codex CLI continuation requires node-local execution authority.");
+  }
+  let assertExecAuthorized: () => void;
+  try {
+    assertExecAuthorized = context.prepareExecAuthorization("session-full");
+  } catch (cause) {
+    throw new Error(
+      "Codex CLI continuation requires Full access on the device. Ask an administrator to allow this session, or use an execution workflow that supports command approvals.",
+      { cause },
+    );
+  }
   let codexHome = resolveCodexAppServerUserHomeDir();
   let sourceHomeId: string;
   let assertCurrent: (() => void) | undefined;
@@ -381,6 +394,7 @@ async function resumeLocalCodexCliSession(
       timeoutMs: normalizeTimeoutMs(params.timeoutMs),
       codexHome,
       assertCurrent,
+      assertExecAuthorized,
       signal: context?.signal,
     });
     return JSON.stringify({
@@ -400,6 +414,7 @@ async function runCodexExecResume(params: {
   timeoutMs: number;
   codexHome: string;
   assertCurrent?: () => void;
+  assertExecAuthorized: () => void;
   signal?: AbortSignal;
 }): Promise<string> {
   const outputPath = path.join(
@@ -429,6 +444,7 @@ async function runCodexExecResume(params: {
     );
     const result = await withCommandProcessScope(() => {
       params.assertCurrent?.();
+      params.assertExecAuthorized();
       return runCommandBuffered([invocation.command, ...invocation.argv], {
         cwd: params.cwd || process.cwd(),
         input: params.prompt,
