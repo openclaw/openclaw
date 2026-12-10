@@ -64,9 +64,27 @@ describe("image generation after a message-tool send", () => {
       timeout: 90_000,
       interval: 100,
     });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20_000);
-    });
+    const listed = (await gateway.call("sessions.list", { agentId: "qa", limit: 20 })) as {
+      sessions?: Array<{ key?: string }>;
+    };
+    const sessionKey = listed.sessions?.find((session) =>
+      session.key?.includes(CONVERSATION.id),
+    )?.key;
+    expect(sessionKey, JSON.stringify(listed)).toEqual(expect.any(String));
+    // Activity clears only after the completion wake and any fallback delivery settle.
+    await vi.waitFor(
+      async () =>
+        expect(
+          JSON.stringify(
+            await gateway.call("tools.invoke", {
+              name: "image_generate",
+              args: { action: "status" },
+              sessionKey,
+            }),
+          ),
+        ).toContain("No active image generation task is currently running"),
+      { timeout: 120_000, interval: 500 },
+    );
     const logs = gateway.readLogsSince(logMark);
     expect(media(), `${summary()}\n${logs.slice(-4000)}`).toHaveLength(1);
     expect(media()[0]?.text ?? "", summary()).toContain(CAPTION);
