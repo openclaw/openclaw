@@ -68,8 +68,6 @@ type ValidateNetworkModeOptions = {
   backend?: string;
   allowContainerNamespaceJoin?: boolean;
   allowDangerousNetworkMode?: boolean;
-  recreateHint?: string;
-  configuredNetwork?: string;
 };
 
 type BlockedBindReason =
@@ -333,9 +331,7 @@ export function validateNetworkMode(
   }
 
   if (blockedReason === "podman_host_loopback") {
-    throw new Error(
-      formatPodmanNetworkBlockedMessage(network, options?.recreateHint, options?.configuredNetwork),
-    );
+    throw new Error(formatPodmanNetworkBlockedMessage(network));
   }
 
   if (blockedReason === "container_namespace_join") {
@@ -376,7 +372,6 @@ export function validateSandboxSecurity(
     apparmorProfile?: string;
     dangerouslyAllowContainerNamespaceJoin?: boolean;
     dangerous_network_mode?: boolean;
-    recreateHint?: string;
   } & ValidateBindMountsOptions,
 ): void {
   validateBindMounts(cfg.binds, cfg);
@@ -384,7 +379,6 @@ export function validateSandboxSecurity(
     backend: cfg.backend,
     allowContainerNamespaceJoin: cfg.dangerouslyAllowContainerNamespaceJoin === true,
     allowDangerousNetworkMode: cfg.dangerous_network_mode === true,
-    recreateHint: cfg.recreateHint,
   });
   validateSeccompProfile(cfg.seccompProfile);
   validateApparmorProfile(cfg.apparmorProfile);

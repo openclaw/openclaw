@@ -137,19 +137,11 @@ export function isDangerousNetworkMode(network: string | undefined, backend?: st
   return getBlockedNetworkModeReason({ network, backend }) !== null;
 }
 
-export function formatPodmanNetworkBlockedMessage(
-  network: string | undefined,
-  recreateHint = "openclaw sandbox recreate --session <scope-key>",
-  configuredNetwork?: string,
-): string {
-  const restoreNetwork =
-    configuredNetwork !== undefined && configuredNetwork !== network
-      ? `restore sandbox.docker.network="${network}" and `
-      : "";
+export function formatPodmanNetworkBlockedMessage(network: string | undefined): string {
   return (
-    `Podman network mode "${network}" is blocked because it can reach services on the host. ` +
-    `To allow it, ${restoreNetwork}set sandbox.dangerous_network_mode=true for this agent or in agents.defaults. ` +
-    'Otherwise choose a safe sandbox.docker.network such as "none" or "bridge", preserve any needed container data, ' +
-    `stop the Gateway through its service owner, then run ${recreateHint}.`
+    `Creating a Podman sandbox with network mode "${network}" is blocked because it can reach services on the host. ` +
+    "To allow new sandboxes, set sandbox.dangerous_network_mode=true for this agent or in agents.defaults. " +
+    'Otherwise choose a safe sandbox.docker.network such as "none" or "bridge" and retry. ' +
+    "Existing sandboxes keep running until they are removed or recreated."
   );
 }

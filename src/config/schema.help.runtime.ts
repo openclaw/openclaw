@@ -217,9 +217,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "DANGEROUS break-glass override that allows sandbox Docker network mode container:<id>. This joins another container namespace and weakens sandbox isolation.",
   "agents.defaults.sandbox.dangerous_network_mode":
-    "Allow explicit Podman gateway/host-loopback mappings and container-to-host TCP forwarding. These modes expose services on the host and remain visible in security audit.",
+    "Allow new Podman sandboxes with explicit gateway/host-loopback mappings or container-to-host TCP forwarding. Existing sandboxes keep running; these modes remain visible in security audit.",
   "agents.entries.*.sandbox.dangerous_network_mode":
-    "Per-agent permission for Podman gateway/host-loopback mappings and container-to-host TCP forwarding. Shared sandboxes use the default setting.",
+    "Per-agent permission for creating Podman sandboxes with gateway/host-loopback mappings or container-to-host TCP forwarding. Existing sandboxes keep running. Shared sandboxes use the default setting.",
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Per-agent DANGEROUS override for container namespace joins in sandbox Docker network mode.",
   "agents.defaults.sandbox.docker.gpus":

@@ -8,15 +8,16 @@ import { IncognitoSessionEndedError } from "../state/incognito-session-error.js"
 import { errorShapeFromError } from "./error-shape.js";
 
 it("preserves actionable sandbox recovery instead of its log summary", () => {
-  const recovery = "openclaw sandbox recreate --session agent:main:shared:workspace:0123456789";
-  const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw", recovery, "none");
+  const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
   const error = toSandboxProvisioningError(new Error(message), "podman");
   const packet = JSON.stringify(
     errorShapeFromError(ErrorCodes.UNAVAILABLE, error, { message: "shortened log summary" }),
   );
   const wire: unknown = JSON.parse(packet);
   expect(wire).toMatchObject({ message: expect.stringContaining(message) });
-  expect(wire).toMatchObject({ message: expect.stringContaining(recovery) });
+  expect(wire).toMatchObject({
+    message: expect.stringContaining("Existing sandboxes keep running"),
+  });
   expect(wire).not.toHaveProperty("cause");
 });
 

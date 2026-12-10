@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
@@ -95,7 +96,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "pasta:--map-gw",
     "pasta:--map-host-loopback=10.0.2.2",
     "pasta:-T,8080",
-  ])("blocks unsafe Podman network %s before container creation", async (network) => {
+  ])("requires consent only when creating Podman network %s", async (network) => {
     cfg.backend = "podman";
     cfg.docker.network = network;
     cfg.docker.dangerouslyAllowContainerNamespaceJoin = true;
@@ -105,30 +106,66 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg.dangerous_network_mode = true;
     const call = await createPodman();
     expect(call.args).toContain(network);
+    const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    const originalHash = spawnState.labelHash;
+    cfg.dangerous_network_mode = undefined;
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({
+      containerId: "c".repeat(64),
+      configHash: originalHash,
+      currentConfig: true,
+    });
+    expect(calls("create")).toHaveLength(1);
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("start")).toHaveLength(2);
+    prepareCreation(true);
+    await expect(ensure(podmanParams())).rejects.toThrow("sandbox.dangerous_network_mode=true");
+    expect(calls("create")).toHaveLength(1);
   });
 
-  it.each(["--network", "--net", "--network=", "--net="])(
-    "refuses to reuse a Podman container that still has host access through %s",
-    async (flag) => {
-      cfg.backend = "podman";
-      cfg.scope = "session";
-      const network = "slirp4netns:allow_host_loopback=true";
-      spawnState.networkMode = "slirp4netns";
-      spawnState.createCommand = [
-        "podman",
-        "create",
-        ...(flag.endsWith("=") ? [flag + network] : [flag, network]),
-      ];
-      await expect(
-        ensure({ ...podmanParams(), scopeKey: "agent:main:network-proof" }),
-      ).rejects.toThrow("openclaw sandbox recreate --session agent:main:network-proof");
-      cfg.dangerous_network_mode = true;
-      await expect(ensure(podmanParams())).rejects.toThrow(
-        `restore sandbox.docker.network="${network}"`,
-      );
-      expectNoMutation();
-    },
-  );
+  it("preserves a cold runtime instead of deleting it for a forbidden replacement", async () => {
+    cfg.backend = "podman";
+    cfg.docker.network = "pasta:--map-gw";
+    cfg.dangerous_network_mode = true;
+    prepareCreation(true);
+    const created = await createPodman();
+    spawnState.mounts = JSON.stringify(
+      collectDockerFlagValues(created.args, "-v").map((bind) => {
+        const parsed = splitSandboxBindSpec(bind);
+        if (!parsed) {
+          throw new Error(`Invalid created bind: ${bind}`);
+        }
+        return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
+      }),
+    );
+    const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    const originalHash = spawnState.labelHash;
+    cfg.dangerous_network_mode = undefined;
+    cfg.docker.image = "fixture:replacement";
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({
+      containerId: "c".repeat(64),
+      configHash: originalHash,
+      currentConfig: false,
+    });
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("create")).toHaveLength(1);
+    await expect(ensure({ ...podmanParams(), requireCurrentConfig: true })).rejects.toThrow(
+      "restricted dispatch requires the current container config",
+    );
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.binds = [`${workspaceDir}:/extra:rw`];
+    await expect(ensure(podmanParams())).rejects.toThrow("Sandbox mounts changed");
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.binds = [];
+    cfg.docker.network = "none";
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({ currentConfig: true });
+    expect(calls("rm")).toHaveLength(1);
+    expect(calls("create")).toHaveLength(2);
+  });
 
   it("propagates a blocked Podman network through backend preparation", async () => {
     const { createSandboxBackend } = await import("./backend.js");
@@ -137,7 +174,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     prepareCreation(true);
     await expect(
       createSandboxBackend({ ...containerParams(), sessionKey: "shared" }),
-    ).rejects.toThrow("openclaw sandbox recreate --session shared");
+    ).rejects.toThrow("sandbox.dangerous_network_mode=true");
     expectNoMutation();
     expect(spawnState.calls.some((call) => call.command === "docker")).toBe(false);
   });
