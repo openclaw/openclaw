@@ -18,6 +18,13 @@ import { canonical, scopeKey, type Plan } from "./storage-types.js";
 import { digest } from "./vault.js";
 
 const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
+const checkpointShardLimit = 10_000;
+const checkpointPartPrefix = conversationCheckpointTitle + " · Part ";
+
+function checkpointTitle(part: number) {
+  return part === 1 ? conversationCheckpointTitle : `${checkpointPartPrefix}${part}`;
+}
+
 function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
   const found = exactLookup(data, { query: conversationCheckpointTitle, kind: "page" }, withdrawn);
   const checkpoint = data.records.find((r) => r.id === found.hits[0]?.record.id);
@@ -28,6 +35,35 @@ function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdra
     throw new Error("The conversation checkpoint does not resolve to one exact note.");
   }
   return checkpoint;
+}
+
+function conversationCheckpoints(data: Parameters<typeof eligible>[0], withdrawn: Set<string>) {
+  const shards = new Map<number, (typeof data.records)[number]>();
+  const root = conversationCheckpoint(data, withdrawn);
+  if (root) {
+    shards.set(1, root);
+  }
+  for (const record of eligible(data, withdrawn, false)) {
+    const title = record.title;
+    if (!title.startsWith(checkpointPartPrefix)) {
+      continue;
+    }
+    const part = Number(title.slice(checkpointPartPrefix.length));
+    if (!Number.isSafeInteger(part) || part < 2 || checkpointTitle(part) !== title) {
+      continue;
+    }
+    if (shards.has(part) || record.type !== "note") {
+      throw new Error("The conversation checkpoint shard does not resolve to one exact note.");
+    }
+    shards.set(part, record);
+  }
+  return [...shards]
+    .toSorted(([a], [b]) => a - b)
+    .map(([part, record]) => ({
+      part,
+      record,
+      lines: record.body.split("\n"),
+    }));
 }
 
 type ConversationCursor = {
@@ -71,12 +107,12 @@ function checkpointCursor(lines: string[], key: string): ConversationCursor | un
       if (!tokens.some(matchesKey)) {
         continue;
       }
-      mentioned = true;
-      if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
-        continue;
-      }
       const remaining = line.replaceAll(key, "");
       if (/\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(remaining)) {
+        continue;
+      }
+      mentioned = true;
+      if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
         continue;
       }
       let dates = remaining.match(checkpointStamp);
@@ -123,6 +159,28 @@ function checkpointCursor(lines: string[], key: string): ConversationCursor | un
   return cursor;
 }
 
+function findCursor(shards: ReturnType<typeof conversationCheckpoints>, key: string) {
+  let found: { shard: (typeof shards)[number]; cursor: ConversationCursor } | undefined;
+  for (const shard of shards) {
+    const cursor = checkpointCursor(shard.lines, key);
+    if (!cursor) {
+      continue;
+    }
+    if (
+      !found ||
+      cursor.through > found.cursor.through ||
+      (cursor.through === found.cursor.through && (cursor.requestId || !found.cursor.requestId))
+    ) {
+      found = { shard, cursor };
+    }
+  }
+  return found;
+}
+
+function appendRow(body: string, row: string) {
+  return body + (body && !body.endsWith("\n") ? "\n" : "") + row + "\n";
+}
+
 export class StorageConversations extends StorageIngestion {
   async planConversations(input: ConversationPlanInput, access: VaultAccess) {
     if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
@@ -133,8 +191,7 @@ export class StorageConversations extends StorageIngestion {
       const withdrawn = this.store.withDatabase((db) =>
         withdrawnIds(db, this.retrievalBinding(access)),
       );
-      const note = conversationCheckpoint(data, withdrawn);
-      const lines = note?.body.split("\n") ?? [];
+      const shards = conversationCheckpoints(data, withdrawn);
       const previousCursors: { sessionKey: string; through: number }[] = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -145,7 +202,7 @@ export class StorageConversations extends StorageIngestion {
         ) {
           throw new Error("A selected source belongs to another agent.");
         }
-        const cursor = checkpointCursor(lines, sessionKey);
+        const cursor = findCursor(shards, sessionKey)?.cursor;
         if (
           cursor &&
           (cursor.listedAt === undefined
@@ -235,7 +292,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
+    const { shards, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
@@ -263,7 +320,7 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          checkpoint: conversationCheckpoint(data, withdrawn),
+          shards: conversationCheckpoints(data, withdrawn),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
@@ -272,9 +329,8 @@ export class StorageConversations extends StorageIngestion {
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
-    const previous = checkpoint?.body ?? "";
-    const lines = previous.split("\n");
-    const cursor = checkpointCursor(lines, input.sessionKey);
+    const found = findCursor(shards, input.sessionKey);
+    const cursor = found?.cursor;
     if (
       published &&
       (cursor?.through !== input.through ||
@@ -287,21 +343,36 @@ export class StorageConversations extends StorageIngestion {
       throw new Error("The checkpoint already covers a newer source window.");
     }
     const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
-    if (cursor) {
-      for (const index of cursor.rows.slice(1).toReversed()) {
+    const last = shards.at(-1);
+    let target = found?.shard ?? last;
+    let body = appendRow(target?.record.body ?? "", row);
+    if (found) {
+      const lines = [...found.shard.lines];
+      for (const index of found.cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);
       }
-      lines[cursor.rows[0]!] = row;
+      lines[found.cursor.rows[0]!] = row;
+      body = lines.join("\n");
     }
-    const body = cursor
-      ? lines.join("\n")
-      : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+    if (
+      body.length > checkpointShardLimit &&
+      (!found || body.length > found.shard.record.body.length)
+    ) {
+      target = last && !checkpointCursor(last.lines, input.sessionKey) ? last : undefined;
+      body = appendRow(target?.record.body ?? "", row);
+      if (body.length > checkpointShardLimit) {
+        target = undefined;
+        body = appendRow("", row);
+      }
+    }
+    const checkpoint = target?.record;
+    const title = checkpointTitle(target?.part ?? (last?.part ?? 0) + 1);
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
         kind: "page",
         input: {
-          title: conversationCheckpointTitle,
+          title,
           type: "note",
           body,
           ...(checkpoint
