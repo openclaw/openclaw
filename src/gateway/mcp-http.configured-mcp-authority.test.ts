@@ -365,6 +365,7 @@ async function prepareTurn(
   return {
     rpc,
     call,
+    preparedToolNames: context.params.cliToolAvailability?.openClaw,
     // The real grant store revokes the minted token.
     revoke: async () => {
       expect(revokeMcpLoopbackClientGrant(token)).toBe(true);
@@ -440,15 +441,14 @@ it("skips unrelated plugin factories when the CLI mints an empty MCP grant", asy
   expect((await allowed.call("skill_workshop", { action: "list" })).isError).toBe(true);
   expect(factory).toHaveBeenCalled();
 
-  const controls = await prepareTurn("search-controls", false, signal, {
-    toolsAllow: ["tool_describe", "dispatch_action"],
-  });
+  const emptyGrant = await prepareTurn("empty-grant", false, signal, { toolsAllow: [] });
+  expect(emptyGrant.preparedToolNames).toEqual([]);
   factory.mockClear();
   const upstreamCalls = probe.counts["tools/call"];
-  const empty = await controls.rpc("tools/list");
+  const empty = await emptyGrant.rpc("tools/list");
   expect(empty.status).toBe(200);
   expect(empty.body.result?.tools).toEqual([]);
-  expect(await controls.call("probe__echo", { word: "denied" })).toEqual({
+  expect(await emptyGrant.call("probe__echo", { word: "denied" })).toEqual({
     isError: true,
     text: "Tool not available: probe__echo",
   });
