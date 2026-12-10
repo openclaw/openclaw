@@ -181,7 +181,7 @@ describe("openHarnessToolLoopback", () => {
       excludedTools: ["sessions_yield"],
     });
     expect(next.loopback.bearer).toBe(bearer);
-    expect(state.grantToolsAllow).toEqual(["message", "exec"]);
+    expect(state.grantToolsAllow).toEqual(["message", "exec", "web_fetch"]);
     expect(state.transfers).toEqual([
       expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
       expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
@@ -354,10 +354,10 @@ describe("openHarnessToolLoopback", () => {
   });
 
   it.each([
-    ["a network tool's result", "web_fetch", { content: [] }, true],
-    ["an untrusted-memory result", "memory_get", untrustedMemoryResult(), true],
-    ["a local tool's result", "message", { content: [] }, false],
-  ])("marks the turn tainted after %s", async (_case, toolName, result, tainted) => {
+    ["a network tool's result", true, "web_fetch", { content: [] }],
+    ["an untrusted-memory result", true, "memory_get", untrustedMemoryResult()],
+    ["a local tool's result", false, "message", { content: [] }],
+  ])("%s taints the turn: %s", async (_case, tainted, toolName, result) => {
     const taint = createAgentTurnTaintState();
     const { loopback, capture } = await open({}, { onToolOutcome: taint.observe });
     capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result });
