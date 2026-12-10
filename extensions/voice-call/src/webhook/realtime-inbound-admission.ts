@@ -19,6 +19,16 @@ export function getRealtimeTwimlParams(ctx: WebhookContext): URLSearchParams | n
     : null;
 }
 
+// Plivo fetches the answer XML once per call leg; status and transfer flows stay on the classic path.
+export function getRealtimePlivoParams(ctx: WebhookContext): URLSearchParams | null {
+  if (ctx.query?.flow !== "answer") {
+    return null;
+  }
+  const form = new URLSearchParams(ctx.rawBody);
+  const callStatus = form.get("CallStatus");
+  return callStatus && isProviderStatusTerminal(callStatus) ? null : form;
+}
+
 export async function acceptRealtimeInboundRequest(params: {
   request: WebhookContext;
   form: URLSearchParams;
@@ -48,6 +58,6 @@ export async function acceptRealtimeInboundRequest(params: {
     verifiedRequestKey: params.verifiedRequestKey,
   });
   await params.processEvents(parsed.events);
-  const providerCallId = params.form.get("CallSid");
+  const providerCallId = params.form.get("CallSid") ?? params.form.get("CallUUID");
   return Boolean(providerCallId && params.manager.getCallByProviderCallId(providerCallId));
 }

@@ -39,6 +39,7 @@ import type { WebhookResponsePayload } from "./webhook.types.js";
 import type { RealtimeCallHandler } from "./webhook/realtime-handler.js";
 import {
   acceptRealtimeInboundRequest,
+  getRealtimePlivoParams,
   getRealtimeTwimlParams,
 } from "./webhook/realtime-inbound-admission.js";
 import { startStaleCallReaper } from "./webhook/stale-call-reaper.js";
@@ -691,6 +692,50 @@ export class VoiceCallWebhookServer {
             `Serving realtime TwiML for Twilio call ${realtimeParams.get("CallSid") ?? "unknown"} (direction=${direction ?? "unknown"})`,
           );
           return this.realtimeHandler!.buildTwiMLPayload(req, realtimeParams, callSid);
+        }
+
+        const plivoRealtimeParams =
+          this.realtimeHandler && this.provider.name === "plivo"
+            ? getRealtimePlivoParams(ctx)
+            : null;
+        if (plivoRealtimeParams) {
+          const plivoHangup = (reason: string): WebhookResponsePayload => ({
+            statusCode: 200,
+            headers: { "Content-Type": "text/xml" },
+            body: `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Hangup reason="${reason}" /></Response>`,
+          });
+          const callUuid = plivoRealtimeParams.get("CallUUID")?.trim();
+          if (!callUuid) {
+            return plivoHangup("rejected");
+          }
+          const direction = plivoRealtimeParams.get("Direction");
+          if (direction === "outbound") {
+            // Map the dial request to its CallUUID and mark the call answered
+            // before the stream token is bound to that CallUUID.
+            const parsed = this.provider.parseWebhookEvent(ctx, {
+              verifiedRequestKey: verification.verifiedRequestKey,
+            });
+            if (!isReplay) {
+              await this.processParsedEvents(parsed.events);
+            }
+          } else if (
+            !(await acceptRealtimeInboundRequest({
+              request: ctx,
+              form: plivoRealtimeParams,
+              verifiedRequestKey: verification.verifiedRequestKey,
+              config: this.config,
+              manager: this.manager,
+              provider: this.provider,
+              processEvents: (events) => this.processParsedEvents(events),
+            }))
+          ) {
+            this.logger.info("Realtime inbound Plivo call rejected before stream setup");
+            return plivoHangup("rejected");
+          }
+          this.logger.info(
+            `Serving realtime stream XML for Plivo call ${callUuid} (direction=${direction ?? "unknown"})`,
+          );
+          return this.realtimeHandler!.buildPlivoStreamPayload(req, plivoRealtimeParams, callUuid);
         }
 
         const parsed = this.provider.parseWebhookEvent(ctx, {
