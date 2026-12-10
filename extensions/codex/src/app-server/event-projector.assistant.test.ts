@@ -14,6 +14,7 @@ import {
   expectUsageFields,
   turnWithStatus,
 } from "./event-projector.test-harness.js";
+import { takeCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 
 registerCodexEventProjectorTestLifecycle();
 
@@ -219,6 +220,79 @@ describe("CodexAppServerEventProjector assistant projection", () => {
       );
     },
   );
+
+  it.each([
+    { delivery: "live", revised: true },
+    { delivery: "live", revised: false },
+    { delivery: "snapshot-only", revised: true },
+    { delivery: "snapshot-only", revised: false },
+  ])(
+    "drops the draft a Stop hook sent back for revision ($delivery, revised: $revised)",
+    async ({ delivery, revised }) => {
+      const projector = await createProjector();
+      const draft = finalItem("draft", "Long rejected draft.");
+      const revisePrompt = {
+        id: "revise",
+        type: "hookPrompt",
+        fragments: [{ text: "Rewrite the answer in one short sentence.", hookRunId: "stop-1" }],
+      };
+      const revision = finalItem("revision", "Short revision.");
+      const items = revised ? [draft, revisePrompt, revision] : [draft, revisePrompt];
+      if (delivery === "live") {
+        await streamFinalAnswer(projector, "draft", draft.text);
+        await fixture.start(projector, revisePrompt);
+        await fixture.complete(projector, revisePrompt);
+        if (revised) {
+          await streamFinalAnswer(projector, "revision", revision.text);
+        }
+      }
+      await fixture.finish(projector, items);
+
+      const result = fixture.result(projector);
+      const expected = revised ? [revision.text] : [];
+      expect(result.assistantTexts).toEqual(expected);
+      expect(result.preparedTerminalReply?.text).toBe(expected.join("\n\n"));
+      expect(JSON.stringify(result.messagesSnapshot)).not.toContain(draft.text);
+    },
+  );
+
+  it("keeps both finals when no hook prompt separates them", async () => {
+    const projector = await createProjector();
+    await streamFinalAnswer(projector, "first", "First answer.");
+    await streamFinalAnswer(projector, "second", "Second answer.");
+    await fixture.finish(projector, [
+      finalItem("first", "First answer."),
+      finalItem("second", "Second answer."),
+    ]);
+    expect(fixture.result(projector).assistantTexts).toEqual(["First answer.", "Second answer."]);
+  });
+
+  it("retires rejected Stop hook draft occurrences with the revised answer", async () => {
+    const { projector, onAgentEvent } = await fixture.observe();
+    await streamFinalAnswer(projector, "draft", "Rejected draft.");
+    await fixture.complete(projector, {
+      type: "hookPrompt",
+      id: "hook",
+      fragments: [{ text: "Revise the answer.", hookRunId: "stop" }],
+    });
+    await streamFinalAnswer(projector, "answer", "Corrected answer.");
+    await fixture.finish(projector, [finalItem("answer", "Corrected answer.")]);
+
+    const result = fixture.result(projector);
+    const occurrences = (itemId: string) =>
+      fixture
+        .events(onAgentEvent, "assistant")
+        .filter((event) => event.data.itemId === itemId)
+        .map((event) => event.data.occurrenceId);
+    const lastAssistant = result.messagesSnapshot.findLast(
+      (message) => message.role === "assistant",
+    );
+    expect(result.assistantTexts).toEqual(["Corrected answer."]);
+    expect(lastAssistant && takeCodexAssistantItemIds(lastAssistant)).toEqual(
+      expect.arrayContaining([...occurrences("draft"), ...occurrences("answer")]),
+    );
+    expect(occurrences("draft")).not.toHaveLength(0);
+  });
 
   it("bounds combined terminal snapshots without truncating either delivered answer", async () => {
     const projector = await createProjector();

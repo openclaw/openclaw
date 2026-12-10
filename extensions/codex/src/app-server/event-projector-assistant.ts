@@ -63,7 +63,6 @@ export class CodexAssistantProjection {
   private responseModel: string | undefined;
   // Native handoffs retire earlier finals; terminal summaries contain only the last answer.
   private persistableAssistantBarrier = 0;
-  // A revision rejects drafts even when the turn ends without a replacement.
   private readonly rejectedDraftIds = new Set<string>();
   // Stable partial answers survive native work, but not a completed transcript mirror.
   private persistedAssistantBarrier = 0;
@@ -357,7 +356,9 @@ export class CodexAssistantProjection {
   collectTerminalAssistantItemIds(): string[] {
     // A settled terminal row supersedes orphan previews as well as selected items.
     return this.steeringSegments.collectOccurrenceIds(
-      this.assistantItemOrder.filter((itemId) => !this.isNonTerminalAssistantItem(itemId)),
+      this.assistantItemOrder.filter(
+        (itemId) => !this.isCommentaryAssistantItem(itemId) && !this.isAsyncAssistantItem(itemId),
+      ),
     );
   }
 
@@ -425,12 +426,9 @@ export class CodexAssistantProjection {
   }
 
   finalizeAnswerCandidate(turn: { status?: string; items?: CodexThreadItem[] }): void {
-    // A snapshot can supply a missed hook after the revision has already streamed.
-    // Use snapshot order here, not the order in which we first saw the messages.
     const turnItems = turn.items ?? [];
     const lastHook = turnItems.findLastIndex((item) => item.type === "hookPrompt");
-    for (let i = 0; i < lastHook; i++) {
-      const item = turnItems[i];
+    for (const item of turnItems.slice(0, Math.max(lastHook, 0))) {
       if (item.type === "agentMessage") {
         this.rejectDraft(item.id);
       }
