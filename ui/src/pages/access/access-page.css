@@ -83,6 +83,10 @@
   line-height: 1.5;
 }
 
+.ocid-access__member-role {
+  overflow-wrap: anywhere;
+}
+
 .ocid-access > .ocid-access__empty {
   padding: var(--space-5);
   background: var(--card);
