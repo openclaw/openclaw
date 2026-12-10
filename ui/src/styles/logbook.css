@@ -19,7 +19,7 @@
   gap: 6px;
 }
 
-.logbook__analysis-spinner--idle {
+.logbook__idle {
   visibility: hidden;
   animation-play-state: paused;
 }

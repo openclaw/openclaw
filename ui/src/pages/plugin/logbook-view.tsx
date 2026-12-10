@@ -432,10 +432,7 @@ export function Logbook(props: LogbookProps) {
           >
             {t("logbook.actions.analyzeNow")}
             <span
-              class={[
-                "btn__spinner",
-                { "logbook__analysis-spinner--idle": !state().analysisPending },
-              ]}
+              class={["btn__spinner", { logbook__idle: !state().analysisPending }]}
               aria-hidden="true"
             />
           </ActionButton>
