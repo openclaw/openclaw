@@ -405,14 +405,19 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
   return sweep;
 }
 
-function mkdirCapturePayload(directory: string): void {
+function mkdirCapturePayload(directory: string, retryMissing = true): void {
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
   } catch (error) {
     if (!hasErrnoCode(error, "EEXIST")) {
       throw error;
     }
-    const existing = fs.lstatSync(directory);
+    const existing = retryMissing
+      ? fs.lstatSync(directory, { throwIfNoEntry: false })
+      : fs.lstatSync(directory);
+    if (!existing) {
+      return mkdirCapturePayload(directory, false);
+    }
     if (
       !existing.isDirectory() ||
       (process.getuid && existing.uid !== process.getuid()) ||
