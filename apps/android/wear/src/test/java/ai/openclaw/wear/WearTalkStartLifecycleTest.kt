@@ -2,6 +2,8 @@ package ai.openclaw.wear
 
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioRecord
 import android.os.Looper
@@ -16,6 +18,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -147,6 +151,151 @@ class WearTalkStartLifecycleTest {
         client.shutdown()
       }
     }
+
+  @Test
+  fun settingOffNeverStartsTheMicrophoneService() =
+    withLiveTalk(backgroundTalk = false) { _, _, _, _ ->
+      assertNull(shadowOf(app).peekNextStartedService())
+    }
+
+  @Test
+  fun backgroundTalkKeepsACompletedStartRunningThroughStopAndReturn() =
+    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
+      val service = deliverMicrophoneServiceStart()
+      val notification = shadowOf(service.get()).lastForegroundNotification
+      assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+      assertEquals(listOf("End Live"), notification.actions.map { it.title.toString() })
+      controller.pause()
+      controller.stop()
+      idle()
+      assertTrue("the opted-in call keeps the microphone while hidden", client.isCapturing.value)
+      assertTrue(vm.state.value.realtimeTalk.active)
+      assertEquals(0, fixture.input.closes.get())
+      assertFalse("no Stop reaches the phone", fixture.rpcEntered.isCompleted)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .visible()
+      idle()
+      assertTrue(client.isCapturing.value)
+      assertEquals("return is not new recording intent", 1, CountingTalkStartAudioRecord.starts)
+      vm.stopRealtimeTalk()
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertEquals("the service ends with the call", serviceName, shadowOf(app).nextStoppedService?.component?.className)
+    }
+
+  @Test
+  fun endLiveFromTheNotificationStopsHiddenTalk() =
+    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
+      val service = deliverMicrophoneServiceStart()
+      controller.pause()
+      controller.stop()
+      idle()
+      assertTrue(client.isCapturing.value)
+      val endLive =
+        shadowOf(service.get())
+          .lastForegroundNotification
+          .actions
+          .single()
+          .actionIntent
+      assertTrue(shadowOf(endLive).isService)
+      service.get().onStartCommand(shadowOf(endLive).savedIntent, 0, 2)
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertFalse(vm.state.value.realtimeTalk.active)
+      assertEquals(1, fixture.input.closes.get())
+      assertTrue("the phone attempt is stopped too", fixture.rpcEntered.isCompleted)
+      assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
+    }
+
+  @Test
+  fun backgroundTalkWithoutAVisibleNotificationStillStopsOnStop() =
+    withLiveTalk(backgroundTalk = true, notificationsEnabled = false) { controller, _, client, fixture ->
+      val service = deliverMicrophoneServiceStart()
+      assertTrue("never hold the microphone without the End Live surface", shadowOf(service.get()).isStoppedBySelf)
+      assertNull(shadowOf(service.get()).lastForegroundNotification)
+      service.destroy()
+      idle()
+      assertTrue("a visible call is unaffected", client.isCapturing.value)
+      controller.pause()
+      controller.stop()
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertEquals(1, fixture.input.closes.get())
+    }
+
+  @Test
+  fun losingTheMicrophoneServiceWhileHiddenEndsTalk() =
+    withLiveTalk(backgroundTalk = true) { controller, vm, client, fixture ->
+      val service = deliverMicrophoneServiceStart()
+      controller.pause()
+      controller.stop()
+      idle()
+      assertTrue(client.isCapturing.value)
+      service.destroy()
+      idle()
+      assertFalse(client.isCapturing.value)
+      assertFalse(vm.state.value.realtimeTalk.active)
+      assertEquals(1, fixture.input.closes.get())
+      assertTrue(fixture.rpcEntered.isCompleted)
+    }
+
+  @Test
+  fun turningTheSettingOnDuringACallTakesTheServiceAndOffReleasesIt() =
+    withLiveTalk(backgroundTalk = false) { controller, vm, client, _ ->
+      WearSettingsStore(app).writeBackgroundTalk(true)
+      vm.backgroundTalkChanged(true)
+      val service = deliverMicrophoneServiceStart()
+      WearSettingsStore(app).writeBackgroundTalk(false)
+      vm.backgroundTalkChanged(false)
+      assertEquals(serviceName, shadowOf(app).nextStoppedService?.component?.className)
+      service.destroy()
+      idle()
+      assertTrue("releasing the service does not end a visible call", client.isCapturing.value)
+      controller.pause()
+      controller.stop()
+      idle()
+      assertFalse(client.isCapturing.value)
+    }
+
+  private val app: WearApplication
+    get() = RuntimeEnvironment.getApplication() as WearApplication
+  private val serviceName = WearTalkForegroundService::class.java.name
+
+  private fun deliverMicrophoneServiceStart(): ServiceController<WearTalkForegroundService> {
+    val started = shadowOf(app).nextStartedService
+    assertEquals(serviceName, started?.component?.className)
+    return Robolectric
+      .buildService(WearTalkForegroundService::class.java, started)
+      .create()
+      .startCommand(0, 1)
+      .also { idle() }
+  }
+
+  private fun withLiveTalk(
+    backgroundTalk: Boolean,
+    notificationsEnabled: Boolean = true,
+    test: (ActivityController<MainActivity>, WearViewModel, WearRealtimeTalkClient, WearTalkTestFixture) -> Unit,
+  ) = withActivity { controller, vm ->
+    WearSettingsStore(app).writeBackgroundTalk(backgroundTalk)
+    shadowOf(app.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(notificationsEnabled)
+    val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+    val fixture =
+      WearTalkTestFixture(controller.get(), client) { id ->
+        WearRealtimeTalkSnapshot(attemptId = id, active = true)
+      }
+    fixture.rpcReply.complete(Unit)
+    try {
+      vm.startRealtimeTalk()
+      idle()
+      assertTrue(client.isCapturing.value)
+      test(controller, vm, client, fixture)
+    } finally {
+      client.shutdown()
+    }
+  }
 
   private fun withActivity(test: (ActivityController<MainActivity>, WearViewModel) -> Unit) {
     val app = RuntimeEnvironment.getApplication() as WearApplication
