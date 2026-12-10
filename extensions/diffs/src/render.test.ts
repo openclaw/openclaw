@@ -1,4 +1,5 @@
 import { disposeHighlighter } from "@pierre/diffs";
+import { parseHTML } from "linkedom";
 import { afterEach, expect, it } from "vitest";
 import { resolveDiffImageRenderOptions, resolveDiffsPluginDefaults } from "./config.js";
 import { renderDiffDocument } from "./render.js";
@@ -44,6 +45,35 @@ it("renders before/after input into a complete viewer document", async () => {
     "--diffs-font-size: 16px;",
   ]);
   expect(rendered.html).not.toContain("fonts.googleapis.com");
+});
+
+it("highlights C++ module files like .cpp unless plain text is requested", async () => {
+  async function renderTokens(path: string, lang?: string) {
+    const rendered = await renderDiffDocument(
+      {
+        kind: "before_after",
+        path,
+        lang,
+        before: "export int square(int n) { return n + n; }\n",
+        after: "export int square(int n) { return n * n; }\n",
+      },
+      renderOptions,
+      "viewer",
+    );
+    expect.assert(rendered.html);
+    const { document } = parseHTML(rendered.html);
+    const template = document.querySelector("template");
+    expect.assert(template);
+    return Array.from(template.content.querySelectorAll("[data-line] span[style]"), (token) => [
+      token.textContent,
+      token.getAttribute("style"),
+    ]);
+  }
+
+  const cpp = await renderTokens("math.cpp");
+  expect(cpp.length).toBeGreaterThan(0);
+  expect(await renderTokens("math.cppm", "text")).toEqual([]);
+  expect(await renderTokens("math.cppm")).toEqual(cpp);
 });
 
 it("renders multi-file navigation with counts, change labels, and escaped names", async () => {
