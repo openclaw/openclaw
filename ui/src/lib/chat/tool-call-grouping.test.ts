@@ -35,7 +35,7 @@ describe("summarizeToolGroup", () => {
       toolCallId: "refused",
       status: "failed",
     });
-    expect(summarizeToolGroup([...launches, refused])).toBe("Tool calls, launched subagents");
+    expect(summarizeToolGroup([...launches, refused])).toBe("Launched subagents");
   });
 
   it("replaces running state with the same operation's outcome without counting suppressed siblings", () => {
@@ -58,17 +58,18 @@ describe("summarizeToolGroup", () => {
     ).toBe("Read files, ran commands");
   });
 
-  it("keeps approval and unknown outcomes but leaves failed and skipped steps to their rows", () => {
+  it("gives a block the summary slot ahead of an unknown outcome", () => {
     expect(
       summarizeToolGroup([
         prepared("quiet", "Wait", { hideFromChannelProgress: true }),
         prepared("failure", "Check process", { status: "failed" }),
-        prepared("approval", "Write report", { status: "blocked" }),
+        prepared("approval", "Write report", { name: "write", status: "blocked" }),
+        prepared("executed", "Run build", { name: "exec" }),
         prepared("steering", "Read context", { status: "skipped" }),
         prepared("unknown", "Outcome unknown", { status: undefined }),
         prepared("unpaired", "Run build", { status: undefined, unpairedCall: true }),
       ]),
-    ).toBe("Tool calls · Blocked · Outcome unknown");
+    ).toBe("File changes · Blocked");
   });
 
   it("names a recorded command execution independently of success", () => {
@@ -82,7 +83,7 @@ describe("summarizeToolGroup", () => {
     );
   });
 
-  it("combines skill exploration with reads and searches beside commands", () => {
+  it("keeps a mixed summary to two phrases and makes room for a result", () => {
     expect(
       summarizeToolGroup([
         prepared("command", "Exec", { name: "exec" }),
@@ -90,20 +91,27 @@ describe("summarizeToolGroup", () => {
         prepared("read", "Skill Read", { name: "skills_read" }),
         prepared("wait", "Wait for Agents", { name: "agents_wait" }),
         prepared("question", "Ask User", { name: "ask_user" }),
+        prepared("send", "Send to chat", { name: "sessions_send" }),
       ]),
-    ).toBe("Read files, ran commands, waited for agents, asked questions");
+    ).toBe("Read files, sent messages");
+  });
+
+  it("leaves a support script in the details but can name a separate shell command", () => {
+    const items = [
+      prepared("chats", "List chats", { name: "sessions_list" }),
+      prepared("exec", "Exec", { name: "exec" }),
+    ];
+    expect(summarizeToolGroup(items, { actions: new Map([["exec", "script"]]) })).toBe(
+      "Checked chats",
+    );
+    expect(summarizeToolGroup(items)).toBe("Checked chats, ran commands");
   });
 
   it.each([
     ["completed", "completed", "Changed files", "Read and changed files"],
-    ["completed", "running", "Changing files", "Read files, changing files"],
+    ["completed", "running", "Changing files", "Changing files"],
     ["failed", "failed", "File changes", "Read files, file changes"],
-    [
-      undefined,
-      undefined,
-      "File changes · Outcome unknown",
-      "Read files, file changes · Outcome unknown",
-    ],
+    [undefined, undefined, "File changes · Outcome unknown", "File changes · Outcome unknown"],
   ] as const)(
     "combines edit and write work without losing its state (%s, %s)",
     (editStatus, writeStatus, expected, withRead) => {
@@ -151,7 +159,7 @@ describe("summarizeToolGroup", () => {
     ]);
     expect(
       summarizeToolGroup([...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })]),
-    ).toBe("Read and updated memory, sent messages, tool calls");
+    ).toBe("Read and updated memory, sent messages");
     expect(
       summarizeToolGroup([
         prepared("read", "Memory Get", { name: "memory_get" }),
@@ -174,7 +182,7 @@ describe("summarizeToolGroup", () => {
 
   it.each([
     ["skills_search", "completed", "Searched", "Read files"],
-    ["skills_search", "running", "Searching", "Read files, searching"],
+    ["skills_search", "running", "Searching", "Searching"],
     ["skills_search", "failed", "Searches", "Read files, searches"],
     ["memory_get", "completed", "Read memory", "Read files"],
     ["knowledge_edit_body", "completed", "Updated memory", "Read files, updated memory"],

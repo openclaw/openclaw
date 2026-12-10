@@ -298,7 +298,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
-  expect(label()).toBe("Running commands, searching");
+  expect(label()).toBe("Searching");
   expect(icon()?.getAttribute("aria-hidden")).toBe("true");
   expect(icon()?.getAttribute("aria-label")).toBeNull();
 });
@@ -464,9 +464,7 @@ it("uses the newest group's live card label without inheriting an earlier failur
   expect(label()).toBe("Editing a.ts");
 
   await renderActivityFixture(groups, { ...opts, runActive: false });
-  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe(
-    "File reads, changing files",
-  );
+  expect(activitySummary.textContent?.replace(/\s+/gu, " ").trim()).toBe("Changing files");
 });
 
 it.each(["failed", "blocked"] as const)(

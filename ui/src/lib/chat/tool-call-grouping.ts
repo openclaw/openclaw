@@ -7,10 +7,13 @@ export { readPreparedActivity, hasVisiblePreparedActivity } from "./prepared-act
 
 registerChatToolLabelsEnglish();
 
+export type ToolGroupAction = "chatChecks" | "subagentLists" | "script";
+
 type ToolGroupOptions = {
   /** Calls of launches that opened a session in its own right, not a subagent. */
   ownSessionLaunches?: ReadonlySet<string>;
   activityKeys?: ReadonlyMap<AgentActivityItem, string>;
+  actions?: ReadonlyMap<string, ToolGroupAction>;
   /** Exit codes or code-mode bridge dispatch receipts prove execution, not success. */
   executedCommands?: ReadonlySet<string>;
   /** Visible operations whose enclosing execution is still producing children. */
@@ -44,7 +47,10 @@ const SUMMARY_TOOL_KINDS = new Map([
   ["conversations_send", "messages"],
   ["agents_wait", "waits"],
   ["ask_user", "questions"],
+  ["sessions_list", "chatChecks"],
 ]);
+
+const RESULT_GROUPS = new Set(["changes", "messages", "cancellations", "subagents"]);
 
 export function describeToolGroup(
   items: readonly AgentActivityItem[],
@@ -79,6 +85,8 @@ export function describeToolGroup(
     [
       "reads",
       "changes",
+      "chatChecks",
+      "subagentLists",
       "commands",
       "searches",
       "fetches",
@@ -107,11 +115,13 @@ export function describeToolGroup(
       continue;
     }
     const name = item.name?.trim().toLowerCase() ?? "";
+    const action = options.actions?.get(key);
     const kind = options.subagentCancellations?.has(key)
       ? "cancellations"
-      : item.commandBearing
+      : action === "script" || item.commandBearing
         ? "commands"
-        : (SUMMARY_TOOL_KINDS.get(name) ??
+        : (action ??
+          SUMMARY_TOOL_KINDS.get(name) ??
           Object.entries(summarizeAgentActivity([item], options).counts).find(
             ([, count]) => count > 0,
           )![0]);
@@ -126,23 +136,45 @@ export function describeToolGroup(
       options.executedCommands?.has(item.toolCallId ?? item.itemId));
   const phaseOf = (actions: AgentActivityItem[]) =>
     actions.some(isRunning) ? "Running" : actions.some(isCompleted) ? "Summary" : "Pending";
+  const visible = all.filter((item) => !item.hideFromChannelProgress);
+  const blocked = visible.findLast((item) => item.status === "blocked");
+  const running = blocked ? undefined : visible.findLast(isRunning);
+  const unknown =
+    blocked || running ? undefined : visible.findLast((item) => !item.status && !item.unpairedCall);
+  const focus = blocked ?? running ?? unknown;
   const fileReads = groups.get("reads")!;
   const fileChanges = groups.get("changes")!;
   const hasFileWork = fileReads.length > 0 || fileChanges.length > 0;
   // Combine the same kind of work only when both verbs describe the recorded state.
   const combineFiles =
-    fileReads.length > 0 && fileChanges.length > 0 && phaseOf(fileReads) === phaseOf(fileChanges);
+    !focus &&
+    fileReads.length > 0 &&
+    fileChanges.length > 0 &&
+    phaseOf(fileReads) === phaseOf(fileChanges);
   const meaningfulWork = [...groups].some(([kind, actions]) => kind !== "other" && actions.length);
-  const label = [...groups]
+  const inspectedChats = ["chatChecks", "subagentLists"].some((kind) =>
+    groups.get(kind)!.some(isCompleted),
+  );
+  const candidates = [...groups]
     .filter(([kind, actions]) => actions.length > 0 && !(combineFiles && kind === "changes"))
     .filter(([kind, actions]) => {
+      if (focus && actions.includes(focus)) {
+        return true;
+      }
+      if (kind === "other") {
+        return !meaningfulWork;
+      }
       // Completed discovery supports file work; active, uncertain and write operations
       // retain their own labels. Every operation remains in the expanded group.
       if (!actions.every((item) => isCompleted(item) && !isRunning(item))) {
         return true;
       }
-      if (kind === "other") {
-        return !meaningfulWork;
+      if (
+        kind === "commands" &&
+        inspectedChats &&
+        actions.every((item) => options.actions?.get(item.toolCallId ?? item.itemId) === "script")
+      ) {
+        return false;
       }
       return (
         !hasFileWork ||
@@ -150,7 +182,43 @@ export function describeToolGroup(
           (kind !== "memory" ||
             actions.some((item) => MEMORY_UPDATE_TOOLS.has(item.name?.trim().toLowerCase() ?? ""))))
       );
-    })
+    });
+  const focusedGroup = focus && candidates.find(([, actions]) => actions.includes(focus));
+  let selected = candidates;
+  if (focus && focusedGroup) {
+    selected = [[focusedGroup[0], [focus]]];
+  } else if (candidates.length > 2) {
+    const reportsResult = ([kind, actions]: (typeof candidates)[number]) =>
+      kind === "interrupted" ||
+      (kind === "reads" && combineFiles && phaseOf(fileChanges) === "Summary") ||
+      (RESULT_GROUPS.has(kind) && actions.some(isCompleted)) ||
+      (kind === "memory" &&
+        actions.some(
+          (item) =>
+            isCompleted(item) && MEMORY_UPDATE_TOOLS.has(item.name?.trim().toLowerCase() ?? ""),
+        ));
+    const chosen = new Set(
+      [
+        ...candidates.filter(reportsResult),
+        ...candidates.filter((group) => !reportsResult(group)),
+      ].slice(0, 2),
+    );
+    selected = candidates.filter((group) => chosen.has(group));
+  }
+  if (
+    !focus &&
+    selected.length === 2 &&
+    selected[0]?.[0] === "chatChecks" &&
+    selected[1]?.[0] === "subagentLists" &&
+    selected.every(([, actions]) => phaseOf(actions) === "Summary")
+  ) {
+    return {
+      total: summary.total,
+      label: t("chat.toolCards.activity.checkedChatsAndListedSubagents"),
+      outcomes: [],
+    };
+  }
+  const label = selected
     .map(([kind, actions], index) => {
       const continuation = index > 0 ? "Continuation" : "";
       if (kind === "interrupted") {
@@ -196,14 +264,10 @@ export function describeToolGroup(
       return t(`chat.toolCards.activity.${labelKind}${phase}${continuation}`);
     })
     .join(", ");
-  // Attempt outcomes remain on their rows. They do not establish the result
-  // of a whole group, nor whether another call recovered from an earlier one.
-  const outcomes = Object.entries(summary.outcomes)
-    .filter(([kind, count]) => count > 0 && kind !== "failed" && kind !== "skipped")
-    .map(([kind]) => ({
-      kind,
-      label: t(`chat.toolCards.activity.${kind}Summary`),
-    }));
+  const outcome = blocked ? "blocked" : unknown ? "unknown" : undefined;
+  const outcomes = outcome
+    ? [{ kind: outcome, label: t(`chat.toolCards.activity.${outcome}Summary`) }]
+    : [];
   return { total: summary.total, label, outcomes };
 }
 

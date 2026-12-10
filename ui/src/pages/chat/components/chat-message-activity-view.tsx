@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
@@ -14,6 +15,7 @@ import {
   summarizeToolGroup,
   readPreparedActivity,
   describeToolGroup,
+  type ToolGroupAction,
 } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
@@ -145,6 +147,7 @@ function prepareActivityGroup(
     opts.subagents?.recordedStopNames,
   );
   const executedCommands = new Set<string>();
+  const actions = new Map<string, ToolGroupAction>();
   const subagentCancellations = new Map<string, boolean>();
   const interruptedCalls = new Set<string>();
   for (const card of cards) {
@@ -153,7 +156,20 @@ function prepareActivityGroup(
       continue;
     }
     const call = unwrapToolCallForDisplay(card);
+    const name = call.name.trim().toLowerCase();
+    const args = asNullableRecord(call.args);
     const key = activityKeys.get(item)!;
+    if (name === "session_status" && args && !normalizeOptionalString(args.model)) {
+      actions.set(key, "chatChecks");
+    } else if (name === "subagents" && args?.action === "list") {
+      actions.set(key, "subagentLists");
+    } else if (
+      name === "exec" &&
+      normalizeOptionalString(args?.code) &&
+      !normalizeOptionalString(args?.command)
+    ) {
+      actions.set(key, "script");
+    }
     const runId = toolContexts.get(card)?.runId;
     if (
       runId &&
@@ -166,10 +182,7 @@ function prepareActivityGroup(
     if (cancellation) {
       subagentCancellations.set(key, cancellation.stopped);
     }
-    if (
-      resolveToolCallInput(call.name, asNullableRecord(call.args)).kind === "command" &&
-      isExecutedCommandCard(card)
-    ) {
+    if (resolveToolCallInput(call.name, args).kind === "command" && isExecutedCommandCard(card)) {
       executedCommands.add(key);
     }
   }
@@ -216,6 +229,7 @@ function prepareActivityGroup(
           .map((item) => activityKeys.get(item)!),
       ),
       activityKeys,
+      actions,
       executedCommands,
       continuingExecutions,
       subagentCancellations,
