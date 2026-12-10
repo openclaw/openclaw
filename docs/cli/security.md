@@ -136,7 +136,7 @@ If remediation fails unexpectedly, the command exits with status 1 before runnin
 
 Applies safe, fixed repairs:
 
-- flips common `groupPolicy="open"` to `groupPolicy="allowlist"` (including account variants in supported channels)
+- flips audited `groupPolicy="open"` settings to `groupPolicy="allowlist"`, including nested account, group, and topic settings; paths it cannot fix are reported as errors
 - when WhatsApp group policy flips to `allowlist`, seeds `groupAllowFrom` from the stored `allowFrom` file when that list exists and config does not already define `allowFrom`
 - tightens permissions for state/config and common sensitive files (`credentials/*.json`, legacy `auth-profiles.json`, `openclaw-agent.sqlite`, and legacy session artifacts)
 - also tightens config include files referenced from `openclaw.json`
