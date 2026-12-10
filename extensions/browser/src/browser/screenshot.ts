@@ -23,6 +23,7 @@ export function readScreenshotViewport(value: unknown): ScreenshotCapture["viewp
   if (!Array.isArray(value)) {
     return undefined;
   }
+  // SAFETY: Array.isArray narrowed the page value; elements stay unknown until checked below.
   const [width, height] = value as unknown[];
   return typeof width === "number" &&
     typeof height === "number" &&

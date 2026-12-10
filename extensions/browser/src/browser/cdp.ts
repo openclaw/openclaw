@@ -130,6 +130,7 @@ export async function captureScreenshot(
                 (await send("Runtime.evaluate", {
                   expression: SCREENSHOT_VIEWPORT_EXPRESSION,
                   returnByValue: true,
+                  // SAFETY: Runtime.evaluate returns a RemoteObject; its by-value payload stays unknown until validated.
                 })) as { result?: { value?: unknown } }
               ).result?.value,
             );
