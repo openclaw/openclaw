@@ -18,6 +18,7 @@ import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
+import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
@@ -330,11 +331,33 @@ async function updateLoadedJob(params: {
         clearRetargetedCronDeliveryAccount(
           nextJob.delivery,
           patch.delivery,
-          resolveCronDeliveryPlan(previousJob),
+          hasCanonicalCronDeliveryMode(previousJob.delivery)
+            ? resolveCronDeliveryPlan(previousJob)
+            : null,
           resolveCronDeliveryPlan(nextJob),
         )
       ) {
         mutation.patch = { ...mutation.patch, delivery: { ...patch.delivery, accountId: null } };
+      }
+      const failureDestination = nextJob.delivery?.failureDestination;
+      if (
+        failureDestination &&
+        patch.delivery?.failureDestination &&
+        clearRetargetedCronDeliveryAccount(
+          failureDestination,
+          patch.delivery.failureDestination,
+          resolveFailureAlert({ deps: state.deps }, { ...previousJob, failureAlert: {} }),
+          resolveFailureAlert({ deps: state.deps }, { ...nextJob, failureAlert: {} }),
+        )
+      ) {
+        failureDestination.accountId = undefined;
+        mutation.patch = {
+          ...mutation.patch,
+          delivery: {
+            ...mutation.patch.delivery,
+            failureDestination: { ...patch.delivery.failureDestination, accountId: null },
+          },
+        };
       }
       if (
         patch.failureAlert &&

@@ -52,7 +52,7 @@ interface SessionPanelToggleOptions {
   current: () => ActivePanelOwner | null;
   pending: { requests: Map<SessionPanelToggleSlot, PendingSessionPanelToggle> };
   updateSidebarLayout: (layout: ChatPageHost["sidebarLayout"]) => void;
-  onOpenPanel?: (slot: SidebarSlotId) => void;
+  onOpenPanel?: (slot: SidebarSlotId, source?: HTMLElement) => void;
 }
 
 const panelToggleEvents = [
@@ -186,6 +186,10 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       options.onOpenPanel?.(slot);
       return;
     }
+    const source =
+      slot === "link-reader" && detail?.trigger instanceof HTMLAnchorElement
+        ? detail.trigger
+        : undefined;
     const existing = options.pending.requests.get(slot);
     if (
       slot === "link-reader" &&
@@ -194,7 +198,7 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     ) {
       existing.events.push(event);
       options.updateSidebarLayout(layout);
-      options.onOpenPanel?.(slot);
+      options.onOpenPanel?.(slot, source);
       return;
     }
     const queue: PendingSessionPanelToggle = {
@@ -204,7 +208,7 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     };
     options.pending.requests = new Map(options.pending.requests).set(slot, queue);
     options.updateSidebarLayout(layout);
-    options.onOpenPanel?.(slot);
+    options.onOpenPanel?.(slot, source);
     deliverPending(slot);
   }
 

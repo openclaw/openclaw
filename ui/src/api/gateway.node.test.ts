@@ -1147,9 +1147,11 @@ describe("GatewayBrowserClient", () => {
 
   it.each([
     { code: "AUTH_DEVICE_TOKEN_MISMATCH", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_STALE", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_LEGACY", clear: true },
     { code: "AUTH_SCOPE_MISMATCH", clear: false },
   ])(
-    "stops reconnecting on $code and clears the token only when revoked",
+    "stops reconnecting on $code and clears credentials that need replacing",
     async ({ code, clear }) => {
       useNodeFakeTimers();
       const { ws, connectFrame } = await startConnect(createClient());

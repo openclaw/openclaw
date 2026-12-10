@@ -57,7 +57,7 @@ Global model defaults apply to every agent. Switching the Settings agent while s
 
 In **Models**, thinking choices follow the primary model's reported reasoning levels, including provider-specific levels. Fast-mode choices follow its reported speed capabilities, with **Ultrafast** shown separately from **On**. A saved preference that is no longer supported stays visible but cannot be selected anew. A saved account-pinned model does not borrow speed capabilities from another account's catalog; unverified speed preferences remain visible but unavailable for new selections. Switching models does not rewrite a saved preference; choose another supported value or **Default** to return to model policy. **Auto** is a timed fast-mode preference, not inheritance.
 
-Configuration edits, including reverting a value while a save is pending, survive configuration refreshes and reconnects. If a save's outcome is unknown, the UI keeps your draft and pauses unrelated settings writes until a refresh confirms the saved revision or you explicitly retry the save or discard the draft. Even when a reverted draft looks unchanged, the save indicator keeps **Retry** available and prevents managed UI reloads from losing the unresolved draft. **Retry** repeats the failed Save or Apply operation. Seeing the old saved value after reconnect does not confirm that an earlier write has stopped; the UI keeps the uncertainty visible so a later commit cannot erase your revert. Changes from another writer retain the original draft and report a conflict instead of silently replacing your edits. Raw-editor drafts remain manual-save-only. Unsaved configuration edits live only in the open page: while an edit is unsaved or a save is still in flight, the browser asks for confirmation before an ordinary reload or tab close. Cancel keeps the draft; confirming discards it without saving.
+Configuration edits, including reverting a value while a save is pending, survive configuration refreshes and reconnects. If a save's outcome is unknown, the UI keeps your draft and pauses unrelated settings writes until a refresh confirms the saved revision or you explicitly retry the save or discard the draft. Even when a reverted draft looks unchanged, managed UI reloads cannot lose the unresolved draft. The save indicator normally offers **Retry**, which repeats the failed Save or Apply operation. Plugin credential fields can report an unconfirmed save directly; in that case the indicator offers **Reload** to check what was saved without resubmitting. Seeing the old saved value after reconnect does not confirm that an earlier write has stopped; the UI keeps the uncertainty visible so a later commit cannot erase your revert. Changes from another writer retain the original draft and report a conflict instead of silently replacing your edits. Raw-editor drafts remain manual-save-only. Unsaved configuration edits live only in the open page: while an edit is unsaved or a save is still in flight, the browser asks for confirmation before an ordinary reload or tab close. Cancel keeps the draft; confirming discards it without saving.
 
 An unsettled Save or Apply stays bound to its original Gateway. Switching Gateways does not transfer that pending change: reconnect to the original Gateway to retry it, or discard the retained draft before editing the new Gateway.
 
@@ -354,7 +354,7 @@ Opening a plugin shows its description, publisher when available, skills, tools,
 MCP servers, and full README on one overview. Installed tools use their display
 names when available. Tools with the same name also show their identifiers so
 you can tell them apart. Select a tool with details to see its identifier and full
-description. Expand an MCP server to see its published endpoint, transport,
+description. Select an MCP server to open a dialog with its published endpoint, transport,
 authentication method, requested permissions, and setup notes when available.
 These describe the connection; account connection status is shown separately.
 Plugins can bundle multiple MCP servers. The metadata rail shows available release details, categories, repository, and
@@ -373,7 +373,10 @@ only after the Gateway returns the final result.
 Ready new plugins become enabled; missing required configuration or an existing
 disabled choice keeps them disabled. **Settings** opens an addressable
 editor with plugin configuration and editable **Permissions** controls; Back returns
-to the overview.
+to the overview. If those settings can't load, **Retry** below the editor search
+loads the configuration and its schema again without saving anything. If a change
+to an ordinary plugin setting fails to save, check the Settings save indicator for
+the reason and recovery actions. Your unsaved changes stay in the editor.
 Existing `#configuration` links still open the editor. Local controls and the
 installed README remain available when optional ClawHub metadata cannot load.
 The **Featured** shelf and its **View all** list keep ClawHub’s curated order.
@@ -431,13 +434,19 @@ source (`env`, `file`, `exec`, or `store`), provider alias, and identifier. The
 Gateway returns that metadata only for the selected field and current config
 revision, without resolving the secret. **Cancel** removes this field's unsaved
 reference change, including after a rejected save, while preserving other edits.
-If Cancel cannot reload the saved configuration, the dialog keeps the draft and
-shows that read's error; background refreshes cannot replace the pending Cancel read.
+If Cancel cannot confirm the discard, the dialog keeps the draft and shows a brief
+notification; background refreshes cannot replace the pending Cancel read.
 **Save** waits for the existing Settings write to be acknowledged; the dialog
-cannot be dismissed while that write is pending. If the saved value cannot be
-confirmed, the dialog keeps the draft and displays the recovery error. Failed
-writes retain the draft, and stale revisions require a fresh read. Read-only config
-permits inspection but disables changes. Environment fallback is inspect-only:
+cannot be dismissed while that write is pending. If OpenClaw cannot confirm a
+credential save, it keeps the draft and shows one notification. **Reload** in the
+save indicator checks the saved configuration without resending the draft.
+**Discard changes** remains available for intentionally removing all unsaved
+configuration edits. If Settings recovery blocks saving or discarding the
+reference, **Close** keeps the configuration draft and returns you to the
+recovery instructions in Settings. An invalid stored credential is explained
+beside its field, and stale revisions require a fresh read. Read-only config
+permits inspection but disables changes.
+Environment fallback is inspect-only:
 change the variable at its source. Saving a reference does not rotate a secret or
 verify a provider connection. Fields without declared credential metadata retain
 the ordinary schema editor.
@@ -451,8 +460,10 @@ in the default hybrid reload mode. See
 for application failures, cleanup warnings, and source-edit reloads.
 Plugins that declare OAuth-backed MCP servers list them under **Accounts** on
 the plugin's page; an administrator selects **Sign in** to sign in once after
-the plugin is added. Until then, the plugin page and the chat install card show
-**Sign in** where the Install button was. `openclaw mcp login <name>` signs in only to servers
+the plugin is added. Until then, the plugin page, the plugin's catalog card, and
+the chat install card show **Sign in** where the Install button was. The catalog
+card shows it instead of its installed status, and the plugin page shows it instead
+of the **Enabled** switch; both return after sign-in. `openclaw mcp login <name>` signs in only to servers
 defined under `mcp.servers`, not to servers a plugin declares.
 
 The page intentionally focuses on inventory, discovery, install, enablement,
@@ -474,6 +485,8 @@ version and restart the Gateway.
 Update notices in **Notifications** and the account menu appear only for the
 `stable` and `beta` channels. The `dev` channel can still check and start updates
 here manually, and active update progress and recovery messages remain visible.
+Update toasts show the outcome and any recovery guidance. Open **Settings → Updates**
+for the full report.
 Expand a recorded update in **Notifications → System** and choose **View update details**
 to open its report without starting another update.
 
@@ -902,6 +915,8 @@ when those filters are active. Provider, account, and agent IDs match
 exactly. Date filters use UTC session start times, with an inclusive lower bound
 and exclusive upper bound. **Next page** continues the ordered results;
 **First page**, a filter change, or **Refresh** starts a new pagination pass.
+When results span multiple pages, returning from a meeting you opened after
+scrolling takes you back to that meeting if it is still on the same page.
 The reader opens **Summary** for both active and completed meetings. Select
 **Transcript** to read timestamped speech. An explicitly selected tab stays selected,
 including when capture ends. A URL with a transcript search and no explicit tab

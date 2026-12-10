@@ -105,7 +105,7 @@ ${controlUiStatusSidebarStyles}
 .content{position:relative;display:flex;flex-direction:column;flex:1;min-width:0}
 .topbar{display:none}
 .wordmark{display:block;width:105px;height:32px;color:var(--text-strong)}
-main{position:relative;flex:1;min-height:100svh}
+main{flex:1;min-height:100svh}
 /* Every status page shares one anatomy: the mascot stands above a centred title, which holds a fixed height a little above centre. */
 .body{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
 h1{position:relative;margin:0;color:var(--text-strong);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}

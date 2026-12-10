@@ -121,6 +121,7 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
   const previous = mocks.runCommand.getMockImplementation()!;
   let onRead: ((endpoint: string) => Promise<void>) | undefined;
   let permission = "write";
+  let protectedHead = false;
   let loseEditResponse = false;
   let loseReviewResponse = false;
   let assignmentIgnored = false;
@@ -139,7 +140,7 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
           : endpoint === `repos/${head.full_name}`
             ? head
             : endpoint.endsWith("/branches/topic")
-              ? { name: "topic", commit: { sha: state.head.sha }, protected: false }
+              ? { name: "topic", commit: { sha: state.head.sha }, protected: protectedHead }
               : endpoint.endsWith("/pulls/7")
                 ? state
                 : endpoint === "user/101"
@@ -151,6 +152,13 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     }
     const input = JSON.parse(options!.input!);
     writes.push({ endpoint, input });
+    if (endpoint === "graphql" && String(input.query).includes("updatePullRequestBranch")) {
+      return commandResult(
+        JSON.stringify({
+          data: { updatePullRequestBranch: { pullRequest: { id: state.node_id } } },
+        }),
+      );
+    }
     if (endpoint === "graphql") {
       state.draft = false;
     } else if (endpoint.endsWith("/merge")) {
@@ -214,6 +222,9 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     ignoreAssignment() {
       assignmentIgnored = true;
     },
+    protectHead() {
+      protectedHead = true;
+    },
     setPermission(value: string) {
       permission = value;
     },
@@ -225,6 +236,51 @@ describe("actions on the imported original PR", () => {
     creatorEmail: "publication-guest@example.test",
     sandbox: "required",
     realWorktree: true,
+  });
+
+  it("rebases a shared PR branch only for a linked writer and the expected head", async () => {
+    const f = await fixture(false, false, false);
+    const args = { action: "rebase", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    await expect(
+      f.invoke("guest", { ...args, expectedHeadCommit: "d".repeat(40) }),
+    ).rejects.toThrow(/head changed/i);
+    f.state.user = { id: 999, login: "unrelated" };
+    f.setPermission("read");
+    await expect(f.invoke("guest", args)).rejects.toThrow(/write access/i);
+    expect(f.writes).toEqual([]);
+    f.setPermission("write");
+    expect(
+      (await f.invoke("guest", { action: "rebase", pullRequestUrl: url })).details,
+    ).toMatchObject({ status: "inspected", headCommit, url });
+    expect(f.writes).toEqual([]);
+    expect((await f.invoke("guest", args)).details).toMatchObject({ status: "requested", url });
+    expect(f.writes).toEqual([
+      {
+        endpoint: "graphql",
+        input: {
+          query: expect.stringContaining("updateMethod: REBASE"),
+          variables: { id: "PR_original", head: headCommit },
+        },
+      },
+    ]);
+  });
+
+  it("lets the verified personal fork owner rebase with maintainer edits, not just the bot's access", async () => {
+    const f = await fixture(false, false, false);
+    Object.assign(f.head.owner, { id: 101 });
+    f.setPermission("read");
+    const args = { action: "rebase", pullRequestUrl: url, expectedHeadCommit: headCommit };
+    f.state.maintainer_can_modify = false;
+    await expect(f.invoke("guest", args)).rejects.toThrow(
+      /publisher has no observed write permission/i,
+    );
+    expect(f.writes).toEqual([]);
+    f.state.maintainer_can_modify = true;
+    expect((await f.invoke("guest", args)).details).toMatchObject({ status: "requested", url });
+    expect(f.writes).toHaveLength(1);
+    f.protectHead();
+    await expect(f.invoke("guest", args)).rejects.toThrow(/head branch is protected/i);
+    expect(f.writes).toHaveLength(1);
   });
 
   it("adds a PR assignee without replacing others, even when GitHub loses the write response", async () => {

@@ -80,6 +80,15 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
+the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
+Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`
+within the conversation. Host-attested aliases can resolve to their canonical
+capabilities during capture; a tool's name alone does not establish that authority.
+The captured Gateway target and approval restrictions still apply to scheduled
+execution. Naming `exec` cannot widen the creator's tool access or turn a
+Gateway-pinned grant into an unrestricted shell grant.
+
 Earlier releases saved a copy of the creating turn's tool list on agent-created agent turns.
 That copy could miss tools the creator had, such as the native shell. Those jobs now run with
 their owner conversation's tools, like a `*` job; the stored copy is left as it is. Jobs whose
@@ -426,6 +435,12 @@ On `automations edit`, `--command-env` replaces all stored environment overrides
 Delivered text is derived from process output: non-empty stdout wins; if stdout is empty and stderr is non-empty, stderr is delivered; if both are present, the scheduler sends a small `stdout:` / `stderr:` block. Exit code `0` records the run `ok`; non-zero exit, signal, timeout, or no-output timeout records `error` and can trigger failure alerts. A command that prints only `NO_REPLY` uses the normal automation silent-token suppression and posts nothing back to chat.
 
 When the run deadline stops a command, run history retains its captured output and command timeout reason after bounded process cleanup. Completion delivery does not start after that deadline.
+
+If a Linux Gateway crashes during a command, its native process owner stops the command and its descendants. For ordinary jobs using a spawn broker or a build that lacks the native owner, cleanup covers the command’s original process group. The next Gateway records the interrupted run without replaying it.
+
+On Linux, the command starts as the leader of its own process group. After an ordinary command exits successfully and its output pipes close, the Gateway stops children that remain in that group. A service started in a new session with `setsid` can keep running.
+
+Scheduled backups on Linux require a native process owner that can confirm every descendant has stopped. If only process-group cleanup is available, the backup fails before its command starts. [Install and start the full OpenClaw Gateway on Linux](/platforms/linux#cli-and-ssh-alternative), then retry the backup there. Once a backup starts, maintenance waits for confirmed cleanup, including when the backup is canceled during startup.
 
 ### Script payloads
 

@@ -179,7 +179,7 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   const retry = vi.fn();
   const { container } = publishedComposer({
     placementStartup: {
-      ...failedPlacement("Recovery needs a reload. Unsaved starts will be lost."),
+      ...failedPlacement("Page not reloaded. Reloading would discard an unsaved session start."),
       discardAndReload,
     },
     onRetrySessionPlacementStartup: retry,
@@ -187,7 +187,13 @@ it("offers an explicit discard action with the full warning when unsaved starts 
   await waitForSolid(() => expect(container.querySelector('[role="alert"]')).not.toBeNull());
   const alert = container.querySelector('[role="alert"]');
   expect(alert?.querySelector("details")).toBeNull();
-  expect(alert?.textContent).toContain("Recovery needs a reload. Unsaved starts will be lost.");
+  expect(alert?.querySelector(".app-toast__message")?.textContent).toBe("Page not reloaded.");
+  expect(alert?.querySelector(".app-toast__description")?.textContent).toBe(
+    "Reloading would discard an unsaved session start.",
+  );
+  expect(
+    Array.from(alert?.querySelectorAll("button") ?? [], (button) => button.textContent?.trim()),
+  ).toEqual(["Discard unsaved starts and reload"]);
   const action = container.querySelector<HTMLButtonElement>(".chat-error__discard");
   expect(action?.textContent?.trim()).toBe("Discard unsaved starts and reload");
   expect(discardAndReload).not.toHaveBeenCalled();
@@ -237,6 +243,20 @@ it.each([
   }
 });
 
+it.each([
+  "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.",
+  "OpenClaw couldn’t confirm whether device setup finished. Your message hasn’t been sent. Retry checks setup first.",
+])("does not present an unresolved startup as a confirmed failure: %s", async (diagnostic) => {
+  const { container } = publishedComposer({ placementStartup: failedPlacement(diagnostic) });
+  await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
+  const notice = container.querySelector(".chat-error");
+  expect(notice?.querySelector(".app-toast__message")?.textContent).toContain(
+    "Session setup needs attention.",
+  );
+  expect(notice?.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
+  expect(notice?.textContent).not.toContain("Couldn’t start this session");
+});
+
 it("preserves expanded startup diagnostics and focus", async () => {
   const diagnostic = "Synthetic failure\n  at workspace/session.ts:42";
   const initial: ComposerProps = {
@@ -254,9 +274,7 @@ it("preserves expanded startup diagnostics and focus", async () => {
     expect(container.querySelector("details")).toBe(details);
     expect(details.open).toBe(true);
     expect(document.activeElement).toBe(summary);
-    expect(details.querySelector(".lazy-view-error__detail")?.textContent).toBe(
-      t("newSession.placementStartFailed", { error: diagnostic }),
-    );
+    expect(details.querySelector(".lazy-view-error__detail")?.textContent).toBe(diagnostic);
   });
 });
 
@@ -396,7 +414,7 @@ describe("chat view notice integration", () => {
       },
     );
 
-    it("keeps request errors in the shared toast with raw diagnostic copy", async () => {
+    it("keeps diagnostic disclosure and copy in the persistent request error", async () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
       const diagnostic =
@@ -412,6 +430,7 @@ describe("chat view notice integration", () => {
       });
       const alert = await waitForElement(container, ".chat-error.app-toast");
       expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.classList.contains("app-toast--single-row")).toBe(false);
       const details = requireElement(alert, "details", "request disclosure");
       expect(details.hasAttribute("open")).toBe(false);
       const fullDiagnostic = requireElement(
@@ -465,9 +484,7 @@ describe("chat view notice integration", () => {
       const alert = await waitForElement(container, ".chat-error", "startup error");
       expect(
         requireElement(alert, ".lazy-view-error__detail", "startup diagnostic").textContent,
-      ).toBe(
-        "Couldn’t start this session. Retry setup.  Provisioning failed\n  Final diagnostic line  ",
-      );
+      ).toBe(" Provisioning failed\n  Final diagnostic line  ");
       expect(alert.textContent).not.toContain("⚠");
       const details = requireElement(alert, "details", "startup disclosure");
       expect(requireElement(details, "summary", "startup header").textContent).toContain(
@@ -482,9 +499,7 @@ describe("chat view notice integration", () => {
       expect(copy).not.toBeNull();
       copy?.click();
       await waitForFast(() =>
-        expect(writeText).toHaveBeenCalledWith(
-          "Couldn’t start this session. Retry setup. ⚠️ Provisioning failed\n  Final diagnostic line  ",
-        ),
+        expect(writeText).toHaveBeenCalledWith("⚠️ Provisioning failed\n  Final diagnostic line  "),
       );
       expect(details.hasAttribute("open")).toBe(false);
       alert.querySelector<HTMLElement>("summary")?.click();

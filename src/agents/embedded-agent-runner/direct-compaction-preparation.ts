@@ -35,7 +35,11 @@ import { resolveSandboxContext } from "../sandbox/context.js";
 import { withSandboxRuntimeStatusInWorker } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import type { CompactionAppendPersistenceAsync } from "../sessions/session-compaction-persistence.js";
-import { classifyCompactionReason, describeCompactionFailure } from "./compact-reasons.js";
+import {
+  classifyCompactionReason,
+  describeCompactionFailure,
+  resolveCompactionFailure,
+} from "./compact-reasons.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
 import { resolveEmbeddedCompactionThinkingLevel } from "./compaction-runtime-context.js";
 import {
@@ -162,7 +166,12 @@ export async function prepareDirectCompactionAttempt(
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
     const failure = err ? describeCompactionFailure(err) : undefined;
-    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason, failure?.status);
+    const failureReason =
+      explicitReasonClass ?? classifyCompactionReason(reason, failure?.status, err);
+    const displayReason =
+      failureReason === "transcript_mutation_conflict"
+        ? resolveCompactionFailure({ error: err }).reason
+        : reason;
     log.warn(
       `[compaction-diag] end runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
         `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +
@@ -172,7 +181,7 @@ export async function prepareDirectCompactionAttempt(
     return {
       ok: false,
       compacted: false,
-      reason,
+      reason: displayReason,
       failure: failure
         ? {
             reason: failure.reason,

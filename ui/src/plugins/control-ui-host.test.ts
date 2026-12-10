@@ -144,6 +144,18 @@ async function observeGlobal(
   return { sessionKey: session.key, agentId: session.agentId };
 }
 
+it("retires retained toast calls with their native view and plugin activation", () => {
+  const { host, dispose } = createRosterHost(vi.fn());
+  const view = scopedHost(host);
+  const notifyView = view.host.ui.showToast;
+  const notifyPlugin = host.ui.showToast;
+  const receipt = { message: "Update failed", severity: "error", placement: "action" } as const;
+  view.view.abort();
+  expect(() => notifyView(receipt)).toThrow("This plugin UI view has ended.");
+  dispose();
+  expect(() => notifyPlugin(receipt)).toThrow("This plugin UI activation has ended.");
+});
+
 describe("native UI roster refresh", () => {
   it("forwards dock conversation creation through the host to the Gateway", async () => {
     const key = "agent:main:board-agent";
