@@ -358,6 +358,7 @@
     "!dist/extensions/line/**",
     "!dist/extensions/lobster/**",
     "!dist/extensions/longcat/**",
+    "!dist/extensions/malibu/**",
     "!dist/extensions/mattermost/**",
     "!dist/extensions/memory-lancedb/**",
     "!dist/extensions/meta/**",

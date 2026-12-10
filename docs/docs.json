@@ -2272,6 +2272,7 @@
                       "providers/huggingface",
                       "providers/levanto",
                       "providers/longcat",
+                      "providers/malibu",
                       "providers/meta",
                       "providers/minimax",
                       "providers/mistral",

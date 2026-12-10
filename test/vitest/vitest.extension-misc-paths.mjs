@@ -13,6 +13,7 @@ export const miscExtensionTestRoots = [
   "extensions/litellm",
   "extensions/llm-task",
   "extensions/lobster",
+  "extensions/malibu",
   "extensions/opencode",
   "extensions/opencode-go",
   "extensions/openshell",

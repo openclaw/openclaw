@@ -1733,6 +1733,7 @@ const config = {
       // gmail-read.mjs reads Gmail through the Composio CLI.
       ignoreBinaries: ["composio", "discrawl"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/malibu`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/matrix`]: bundledPluginWorkspace([
       // The monitor lazy-loads outbound behavior on inbound-only processes.
       "src/matrix/send.ts!",
