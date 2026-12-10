@@ -693,6 +693,14 @@ describe("chat pane composer controls", () => {
 
 describe("chat pane model controls", () => {
   it("uses the retained runtime's availability to switch a failed chat to its default", async () => {
+    const htmlStyle = document.documentElement.getAttribute("style");
+    onTestFinished(() => {
+      if (htmlStyle === null) {
+        document.documentElement.removeAttribute("style");
+      } else {
+        document.documentElement.setAttribute("style", htmlStyle);
+      }
+    });
     const request = createGatewayRequestMock((method) =>
       method === "sessions.patch"
         ? { ok: true, key: "agent:main:current", entry: { sessionId: "current-session" } }
