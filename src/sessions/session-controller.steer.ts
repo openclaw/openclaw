@@ -312,8 +312,14 @@ export async function sendSessionControllerSteer(
   }
   input.steerOutcome = undefined;
   let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
+  let admitted = false;
   steer.result = (async (): Promise<ChatSteerResult> => {
-    const attempt = await steer.retry(target, assertCurrent);
+    // The request authorizes admission only; a later withdrawal belongs to the input's own source.
+    const attempt = await steer.retry(target, () => {
+      if (!admitted) {
+        assertCurrent();
+      }
+    });
     if (!attempt) {
       return queued("unavailable");
     }
@@ -322,6 +328,7 @@ export async function sendSessionControllerSteer(
     }
     settlement = attempt.outcome;
     if (await attempt.acceptance) {
+      admitted = true;
       return { status: "accepted" };
     }
     const outcome = await settlement;
