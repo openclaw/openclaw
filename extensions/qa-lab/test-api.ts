@@ -28,6 +28,7 @@ export { qaProfileEvidencePlan } from "./src/profile-evidence-plan.js";
 export type { QaProviderMode } from "./src/providers/index.js";
 export {
   buildQaCacheContinuity,
+  captureQaCacheContinuity,
   cacheEvidenceHash,
   qaCacheObservationSchema,
   stageQaCacheObserver,

@@ -982,7 +982,10 @@ async function readRuntimeParitySessionEntries(params: {
   gateway: QaGatewayLike;
   agentId: string;
   preferredSessionKeys?: ReadonlySet<string>;
-}): Promise<RuntimeParitySessionCandidate[]> {
+}): Promise<{
+  sessionEntries: RuntimeParitySessionCandidate[];
+  incompleteSelectedTranscript: boolean;
+}> {
   // This feeds release evidence: after bounded FTS-settle retries, a persistent
   // store failure must fail capture instead of becoming an empty false green.
   const store = await readRawQaSessionStore(
@@ -1001,11 +1004,23 @@ async function readRuntimeParitySessionEntries(params: {
     : entries;
   const rootEntries = selectedEntries.filter(({ entry }) => isRuntimeParityRootSession(entry));
   const candidates = rootEntries.length > 0 ? rootEntries : selectedEntries;
-  return candidates.toSorted((left, right) => {
-    const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
-    const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
-    return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+  const incompleteSelectedTranscript = [...(params.preferredSessionKeys ?? [])].some((key) => {
+    const entry = store[key];
+    return (
+      !entry ||
+      (!readNonEmptyString(entry.sessionId) &&
+        (rootEntries.length === 0 || isRuntimeParityRootSession(entry)) &&
+        !readNonEmptyString(entry.heartbeatIsolatedBaseSessionKey))
+    );
   });
+  return {
+    incompleteSelectedTranscript,
+    sessionEntries: candidates.toSorted((left, right) => {
+      const leftCreatedAt = left.entry.createdAt ?? left.entry.updatedAt ?? 0;
+      const rightCreatedAt = right.entry.createdAt ?? right.entry.updatedAt ?? 0;
+      return leftCreatedAt - rightCreatedAt || left.sessionKey.localeCompare(right.sessionKey);
+    }),
+  };
 }
 
 async function loadRuntimeParityCaptureSources(params: {
@@ -1015,15 +1030,16 @@ async function loadRuntimeParityCaptureSources(params: {
 }): Promise<RuntimeParityCaptureSources> {
   const env = { ...process.env, OPENCLAW_STATE_DIR: `${params.gateway.tempRoot}/state` };
   const storePath = resolveStorePath(undefined, { agentId: params.agentId, env });
-  const sessionEntries = await readRuntimeParitySessionEntries({
-    gateway: params.gateway,
-    agentId: params.agentId,
-    ...(params.preferredSessionKeys?.length
-      ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
-      : {}),
-  });
+  const { sessionEntries, incompleteSelectedTranscript: unresolvedSelectedTranscript } =
+    await readRuntimeParitySessionEntries({
+      gateway: params.gateway,
+      agentId: params.agentId,
+      ...(params.preferredSessionKeys?.length
+        ? { preferredSessionKeys: new Set(params.preferredSessionKeys) }
+        : {}),
+    });
   const sessions: RuntimeParityCaptureSources["sessions"] = [];
-  let incompleteSelectedTranscript = false;
+  let incompleteSelectedTranscript = unresolvedSelectedTranscript;
   for (const { entry, sessionKey } of sessionEntries) {
     const sessionId = readNonEmptyString(entry.sessionId);
     if (!sessionId) {
@@ -1048,9 +1064,7 @@ async function loadRuntimeParityCaptureSources(params: {
       // Ignore missing transcript files so failed cells still render.
     }
     incompleteSelectedTranscript ||=
-      !transcriptBytes &&
-      params.preferredSessionKeys?.includes(sessionKey) === true &&
-      isRuntimeParityRootSession(entry);
+      !transcriptBytes && params.preferredSessionKeys?.includes(sessionKey) === true;
     let trajectoryToolCalls: RuntimeParityObservedToolCall[] = [];
     try {
       const trajectoryEvents = await loadSqliteTrajectoryRuntimeEvents({

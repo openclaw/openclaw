@@ -509,23 +509,7 @@ function createResponsesTransportExecutor(config: {
               }
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
-                observationId
-                  ? observeAsyncIterator({
-                      iterator: () => trackedResponseStream[Symbol.asyncIterator](),
-                      onEvent(event) {
-                        if (
-                          responsesObservationChannel.hasSubscribers &&
-                          isResponsesTerminalEventType(adaptResponsesStreamEvent(event).type)
-                        ) {
-                          responsesObservationChannel.publish({
-                            kind: "response",
-                            id: observationId,
-                            body: JSON.stringify(event),
-                          });
-                        }
-                      },
-                    })
-                  : trackedResponseStream,
+                trackedResponseStream,
                 model,
                 requestStartedAt,
                 attempt.request,
@@ -547,7 +531,23 @@ function createResponsesTransportExecutor(config: {
               return observedResponseStream;
             },
           });
-          return responseStream;
+          return observationId
+            ? observeAsyncIterator({
+                iterator: () => responseStream[Symbol.asyncIterator](),
+                onEvent(event) {
+                  if (
+                    responsesObservationChannel.hasSubscribers &&
+                    isResponsesTerminalEventType(adaptResponsesStreamEvent(event).type)
+                  ) {
+                    responsesObservationChannel.publish({
+                      kind: "response",
+                      id: observationId,
+                      body: JSON.stringify(event),
+                    });
+                  }
+                },
+              })
+            : responseStream;
         };
 
         let responseStream: AsyncIterable<unknown>;

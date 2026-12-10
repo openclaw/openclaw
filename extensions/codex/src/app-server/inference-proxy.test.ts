@@ -2,6 +2,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
+import nodePath from "node:path";
 import { buffer as readBody } from "node:stream/consumers";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -11,6 +12,11 @@ import {
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  captureQaCacheContinuity,
+  createTempDirHarness,
+  stageQaCacheObserver,
+} from "../../../qa-lab/test-api.js";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { withCacheRoute } from "./inference-cache-route.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -885,7 +891,7 @@ const nativeTerminal = JSON.stringify({
   },
 });
 
-it.each(["previous-response", "unknown-500", "images", "guardian"])(
+it.each(["previous-response", "unknown-500", "images", "guardian", "streamed-history"])(
   "captures final native evidence without changing transport settlement: %s",
   async (kind) => {
     const observer = channel("openclaw.provider.responses");
@@ -897,7 +903,63 @@ it.each(["previous-response", "unknown-500", "images", "guardian"])(
     };
     observer.subscribe(receive);
     cleanups.push(() => observer.unsubscribe(receive));
-    const { proxy, body } = await fixture();
+    const { proxy, body, registration } = await fixture();
+    if (kind === "streamed-history") {
+      const dirs = createTempDirHarness();
+      const dir = await dirs.makeTempDir("native-stream-history-");
+      const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
+        await stageQaCacheObserver(dir)
+      );
+      const file = nodePath.join(dir, "wire.jsonl");
+      const stop = recorder.startQaCacheObserver(file);
+      cleanups.push(() => dirs.cleanup(), stop);
+      observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
+      const item = {
+        type: "reasoning",
+        id: "reasoning",
+        encrypted_content: "retained-ciphertext",
+        summary: [],
+      };
+      let calls = 0;
+      transport.fetch.mockImplementation(async (args) => {
+        args.beforeRequest();
+        calls++;
+        const terminal = JSON.parse(nativeTerminal);
+        terminal.response.id = "native-" + calls;
+        delete terminal.response.output;
+        const frames =
+          calls <= 2
+            ? [{ type: "response.output_item.done", output_index: 0, item }, terminal]
+            : [terminal];
+        const bytes = frames.map((event) => "data: " + JSON.stringify(event) + "\n\n").join("");
+        return { response: new Response(bytes), release: async () => {} };
+      });
+      const sendHistory = (input: unknown[]) =>
+        post(proxy.baseUrl + "/responses", { ...body, model: "fixture-model", input });
+      for (const input of [[], [item]]) {
+        expect((await sendHistory(input)).status).toBe(200);
+      }
+      const proof = () =>
+        captureQaCacheContinuity({
+          evidencePath: file,
+          runtime: "codex",
+          sessionIds: ["session"],
+          expectedUsage: {
+            inputTokens: 20,
+            outputTokens: 10,
+            totalTokens: 210,
+            cacheRead: 180,
+            cacheWrite: 0,
+          },
+        });
+      expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
+      expect((await sendHistory([item, item])).status).toBe(200);
+      expect(await proof()).toMatchObject({
+        evidenceComplete: false,
+        failures: ["Provider request or receipt observation was incomplete."],
+      });
+      return;
+    }
     const reply =
       kind === "previous-response"
         ? JSON.stringify({

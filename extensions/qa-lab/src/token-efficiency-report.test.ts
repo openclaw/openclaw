@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once, on } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
+import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
@@ -472,6 +474,29 @@ async function captureCache(runtime = "openclaw") {
   return { dir, publish, request, response, read, inspect, stop };
 }
 
+it.skipIf(process.platform === "win32")(
+  "creates cache evidence with owner-only permissions",
+  async () => {
+    const c = await captureCache();
+    try {
+      execFileSync(process.execPath, [
+        "--input-type=module",
+        "--eval",
+        `
+      process.umask(0o022);
+      const { startQaCacheObserver } = await import(${JSON.stringify(await stageQaCacheObserver(c.dir))});
+      const stop = startQaCacheObserver(${JSON.stringify(path.join(c.dir, "wire.jsonl"))});
+      (await import("node:diagnostics_channel")).channel("openclaw.provider.responses").publish({ kind: "binding", id: "generation", sessionId: "session" });
+      stop();
+    `,
+      ]);
+      expect((await fs.stat(path.join(c.dir, "wire.jsonl"))).mode & 0o777).toBe(0o600);
+    } finally {
+      c.stop();
+    }
+  },
+);
+
 it("joins native generations and refuses rejection after accepted output", async () => {
   for (const accepted of [false, true]) {
     const c = await captureCache("codex");
@@ -894,6 +919,7 @@ it("keeps explicitly selected missing transcripts incomplete while rendering cel
       messages: [],
     };
     await seedRuntimeParityTranscript(missing);
+    await seedRuntimeParityTranscript({ ...missing, sessionId: "", sessionKey: "agent:qa:no-id" });
     const capture = (keys: string[], status: "pass" | "fail" = "pass") =>
       captureRuntimeParityCell({
         runtime: "openclaw",
@@ -912,8 +938,12 @@ it("keeps explicitly selected missing transcripts incomplete while rendering cel
     expect((await capture([])).cacheDiagnostics?.continuity).toEqual(
       healthy.cacheDiagnostics?.continuity,
     );
-    for (const status of ["pass", "fail"] as const) {
-      const incomplete = await capture(["agent:qa:healthy", missing.sessionKey], status);
+    for (const [key, status] of [
+      [missing.sessionKey, "fail"],
+      ["agent:qa:absent", "pass"],
+      ["agent:qa:no-id", "pass"],
+    ] as const) {
+      const incomplete = await capture(["agent:qa:healthy", key], status);
       expect(incomplete.usage).toEqual(healthy.usage);
       expect(incomplete.finalText).toBe("done");
       expect(incomplete.cacheDiagnostics?.continuity).toEqual({
@@ -926,6 +956,23 @@ it("keeps explicitly selected missing transcripts incomplete while rendering cel
     const readable = await capture(["agent:qa:healthy", missing.sessionKey]);
     expect(readable.usage).toEqual(healthy.usage);
     expect(readable.cacheDiagnostics?.continuity).toEqual(healthy.cacheDiagnostics?.continuity);
+    const env = { ...process.env, OPENCLAW_STATE_DIR: `${c.dir}/state` };
+    for (const [sessionKey, sessionId, evidenceComplete] of [
+      ["agent:qa:no-id", "", true],
+      ["agent:qa:healthy", "session", false],
+    ] as const) {
+      await upsertSessionEntry({
+        agentId: "qa",
+        env,
+        storePath: resolveStorePath(undefined, { agentId: "qa", env }),
+        sessionKey,
+        entry: { sessionId, updatedAt: 100, parentSessionKey: missing.sessionKey },
+      });
+      const fallback = await capture(["agent:qa:healthy", "agent:qa:no-id"]);
+      expect(fallback.usage).toEqual(healthy.usage);
+      expect(fallback.finalText).toBe("done");
+      expect(fallback.cacheDiagnostics?.continuity?.evidenceComplete).toBe(evidenceComplete);
+    }
   } finally {
     c.stop();
     await closeQaRuntimeStores(c.dir);

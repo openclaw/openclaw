@@ -109,7 +109,7 @@ export function startQaCacheObserver(file) {
   const pending = new Map();
   const attempts = new Map();
   const rejected = new Set();
-  const record = (value) => appendFileSync(file, JSON.stringify(value) + "\n");
+  const record = (value) => appendFileSync(file, JSON.stringify(value) + "\n", { mode: 0o600 });
   const response = (id, value) => {
     const event = asOptionalRecord(value);
     const error = asOptionalRecord(event?.error);
@@ -127,9 +127,14 @@ export function startQaCacheObserver(file) {
       record({ kind: "rejected", id, reason: "http_401" });
       return;
     }
+    if (event?.type === "response.output_item.done") {
+      if (!attempt || !asOptionalRecord(event.item)) throw new Error("missing completed output item");
+      (attempt.output ??= []).push(event.item);
+    }
     if (event?.type && !["response.completed", "response.incomplete", "response.failed"].includes(event.type)) return;
     const body = asOptionalRecord(event?.response) ?? event;
-    if (!body || typeof body.id !== "string" || !Array.isArray(body.output)) {
+    const outputItems = attempt?.output ?? body?.output;
+    if (!body || typeof body.id !== "string" || !Array.isArray(outputItems)) {
       throw new Error("missing terminal response");
     }
     const terminalStatus =
@@ -164,8 +169,8 @@ export function startQaCacheObserver(file) {
       kind: "response",
       id,
       responseId: cacheEvidenceHash(body.id),
-      output: body.output.map(cacheEvidenceHash),
-      compaction: compactionHashes(body.output),
+      output: outputItems.map(cacheEvidenceHash),
+      compaction: compactionHashes(outputItems),
       status: typeof status === "string" ? status : "unknown",
       ...(measured
         ? {

@@ -356,17 +356,19 @@ it.each(["tier", "empty-hosted", "query"] as const)(
   "qualifies real SDK retry, replay and requested-route evidence (%s)",
   async (kind) => {
     const c = await capture((n) =>
-      kind === "tier" && n === 1
-        ? Response.json(
-            {
-              error: {
-                type: "invalid_request_error",
-                param: "service_tier",
-                message: "Invalid service_tier argument",
-              },
-            },
-            { status: 400 },
-          )
+      kind === "tier" && n <= 2
+        ? (() => {
+            const error = {
+              type: "invalid_request_error",
+              param: "service_tier",
+              message: "Invalid service_tier argument",
+            };
+            return n === 1
+              ? Response.json({ error }, { status: 400 })
+              : fixtures.sseResponse([
+                  { type: "response.failed", response: { id: "rejected", error, output: [] } },
+                ]);
+          })()
         : fixtures.sseResponse([
             fixtures.completedResponse(
               "r" + n,
@@ -403,7 +405,7 @@ it.each(["tier", "empty-hosted", "query"] as const)(
                 if (!isRecord(payload)) {
                   throw new Error("Missing payload");
                 }
-                return { ...payload, service_tier: c.sent.length ? "default" : "priority" };
+                return { ...payload, service_tier: c.sent.length ? "default" : "ultrafast" };
               },
             }
           : {},
@@ -418,8 +420,13 @@ it.each(["tier", "empty-hosted", "query"] as const)(
       failures: kind === "query" ? ["Cache affinity changed."] : [],
     });
     if (kind === "tier") {
-      expect(c.sent.map((body) => body.service_tier)).toEqual(["priority", "default", "default"]);
-      expect(captured.filter((e) => e.kind === "rejected")).toHaveLength(1);
+      expect(c.sent.map((body) => body.service_tier)).toEqual([
+        "ultrafast",
+        "priority",
+        "default",
+        "default",
+      ]);
+      expect(captured.filter((e) => e.kind === "rejected")).toHaveLength(2);
     }
     if (kind === "query") {
       expect(c.urls.map((url) => new URL(url).searchParams.get("api-version"))).toEqual([
