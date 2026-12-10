@@ -23,7 +23,12 @@ type MockManifestPlugin = Pick<PluginManifestRecord, "id" | "origin"> &
   Partial<
     Pick<
       PluginManifestRecord,
-      "kind" | "providers" | "providerUsageAuthEnvVars" | "providerAuthAliases" | "setup"
+      | "kind"
+      | "providers"
+      | "providerUsageAuthEnvVars"
+      | "providerAuthAliases"
+      | "providerAuthChoices"
+      | "setup"
     >
   > & {
     enabled?: boolean;
@@ -177,6 +182,162 @@ describe("provider env vars dynamic manifest metadata", () => {
     pluginRegistryMocks.loadPluginRegistrySnapshot.mockReset().mockReturnValue({ plugins: [] });
     pluginRegistryMocks.getCurrentPluginMetadataSnapshot.mockReset().mockReturnValue(undefined);
     pluginRegistryMocks.loadPluginMetadataSnapshot.mockClear();
+  });
+
+  it.each(["__proto__", "constructor", "toString", "prototype"])(
+    "preserves manifest env vars for provider %s",
+    (id) => {
+      const envVars = ["ACME_PROVIDER_ENV_VAR", "ACME_PROVIDER_ALT_ENV_VAR"];
+      useInstalledSetupPlugin("acme-provider", { id, envVars });
+
+      expect(listKnownSecretEnvVarNames({ config: {} })).toEqual(expect.arrayContaining(envVars));
+      expect(listKnownProviderAuthEnvVarNamesCore({ config: {} })).toEqual(
+        expect.arrayContaining(envVars),
+      );
+      expect(getProviderEnvVarsCore(id, { config: {} })).toEqual(envVars);
+    },
+  );
+
+  it.each(["__proto__", "constructor"])(
+    "preserves manifest auth evidence for provider %s",
+    (id) => {
+      const authEvidence = localEvidence("acme-local-credentials", "ACME_CREDENTIALS_FILE");
+      useInstalledSetupPlugin("acme-provider", { id, authEvidence });
+
+      const { authEvidenceMap } = resolveProviderAuthLookupMaps({ config: {} });
+      expect(Object.getPrototypeOf(authEvidenceMap)).toBeNull();
+      expect(authEvidenceMap[id]).toEqual(authEvidence);
+    },
+  );
+
+  it("retains a dangling alias without adding env vars or auth evidence", () => {
+    useInstalledSetupPlugin(
+      "acme-normal",
+      { envVars: ["ACME_PROVIDER_ENV_VAR"] },
+      { providerAuthAliases: { "acme-dangling": "constructor" } },
+    );
+
+    const { aliasMap, envCandidateMap, authEvidenceMap } = resolveProviderAuthLookupMaps({
+      config: {},
+    });
+    expect(aliasMap["acme-dangling"]).toBe("constructor");
+    expect(envCandidateMap["acme-dangling"]).toBeUndefined();
+    expect(authEvidenceMap["acme-dangling"]).toBeUndefined();
+  });
+
+  describe.each(["constructor", "__proto__"])("deprecated auth choice ID %s", (alias) => {
+    const providerAuthChoices: MockManifestPlugin["providerAuthChoices"] = [
+      {
+        provider: "acme-normal",
+        method: "api-key",
+        choiceId: "acme-key",
+        deprecatedChoiceIds: [alias],
+      },
+    ];
+
+    it("inherits env vars from the target provider", () => {
+      const envVars = ["ACME_PROVIDER_ENV_VAR"];
+      useInstalledSetupPlugin("acme-normal", { envVars }, { providerAuthChoices });
+
+      const { aliasMap, envCandidateMap } = resolveProviderAuthLookupMaps({ config: {} });
+      expect(aliasMap[alias]).toBe("acme-normal");
+      expect(envCandidateMap[alias]).toEqual(envVars);
+    });
+
+    it("inherits auth evidence from the target provider", () => {
+      const authEvidence = localEvidence("acme-local-credentials", "ACME_CREDENTIALS_FILE");
+      useInstalledSetupPlugin("acme-normal", { authEvidence }, { providerAuthChoices });
+
+      const { authEvidenceMap } = resolveProviderAuthLookupMaps({ config: {} });
+      expect(authEvidenceMap[alias]).toEqual(authEvidence);
+    });
+  });
+
+  it.each(["__proto__", "constructor"])(
+    "inherits env vars and auth evidence through an alias to %s",
+    (id) => {
+      const envVars = ["ACME_PROVIDER_ENV_VAR"];
+      const authEvidence = localEvidence("acme-local-credentials", "ACME_CREDENTIALS_FILE");
+      useInstalledSetupPlugin(
+        "acme-provider",
+        { id, envVars, authEvidence },
+        { providerAuthAliases: { "acme-alias": id } },
+      );
+
+      const { aliasMap, envCandidateMap, authEvidenceMap } = resolveProviderAuthLookupMaps({
+        config: {},
+      });
+      expect(aliasMap["acme-alias"]).toBe(id);
+      expect(envCandidateMap["acme-alias"]).toEqual(envVars);
+      expect(authEvidenceMap["acme-alias"]).toEqual(authEvidence);
+    },
+  );
+
+  it("keeps undeclared prototype keys out of the auth lookup maps", () => {
+    const { envCandidateMap, authEvidenceMap } = resolveProviderAuthLookupMaps({ config: {} });
+
+    expect(Object.getPrototypeOf(envCandidateMap)).toBeNull();
+    expect(Object.getPrototypeOf(authEvidenceMap)).toBeNull();
+    for (const id of ["constructor", "__proto__", "toString"]) {
+      expect(envCandidateMap[id]).toBeUndefined();
+      expect(authEvidenceMap[id]).toBeUndefined();
+    }
+  });
+
+  it("returns no auth evidence for an undeclared constructor provider", async () => {
+    const { resolveProviderEnvAuthEvidence } = await import("../agents/model-auth-env.js");
+
+    expect(resolveProviderEnvAuthEvidence("constructor", {})).toBeNull();
+  });
+
+  it("reports declared local auth evidence for the constructor provider", async () => {
+    const { resolveProviderEnvAuthEvidence } = await import("../agents/model-auth-env.js");
+    const credentialPath = "/fixture/acme-local-credentials.json";
+    useInstalledSetupPlugin("acme-provider", {
+      id: "constructor",
+      authEvidence: cloudEvidence([credentialPath], { source: "Acme local credentials" }),
+    });
+    const existsSync = mockExistingPaths(credentialPath);
+
+    expect(resolveProviderEnvAuthEvidence("constructor", {})).toEqual({
+      mode: "api-key",
+      source: "Acme local credentials",
+    });
+    expect(existsSync).toHaveBeenCalledWith(credentialPath);
+  });
+
+  it("scrubs a custom env var declared by a provider named __proto__", () => {
+    const env = { ACME_PROTO_CUSTOM_VAR: "synthetic-val", SAFE_PUBLIC_VAR: "ok" };
+    expect(sanitizeEnvVars(env)).toEqual({ allowed: env, blocked: [], warnings: [] });
+
+    pluginRegistryMocks.getCurrentPluginMetadataSnapshot.mockReturnValue(
+      metadataSnapshot(
+        setupPlugin("acme-provider", { id: "__proto__", envVars: ["ACME_PROTO_CUSTOM_VAR"] }),
+      ),
+    );
+
+    expect(sanitizeEnvVars(env)).toEqual({
+      allowed: { SAFE_PUBLIC_VAR: "ok" },
+      blocked: ["ACME_PROTO_CUSTOM_VAR"],
+      warnings: [],
+    });
+  });
+
+  it("applies core auth and setup overrides after manifest env vars", () => {
+    useInstalledPlugins(
+      setupPlugin("acme-openai", { id: "openai", envVars: ["ACME_OPENAI_VAR"] }),
+      setupPlugin("acme-minimax", { id: "minimax", envVars: ["ACME_MINIMAX_VAR"] }),
+    );
+    const params = { config: {} };
+    const authCandidates = resolveProviderAuthEnvVarCandidatesCore(params);
+
+    expect(authCandidates.openai).toEqual(["CODEX_API_KEY", "OPENAI_API_KEY"]);
+    expect(resolveProviderAuthLookupMaps(params).envCandidateMap.openai).toEqual([
+      "CODEX_API_KEY",
+      "OPENAI_API_KEY",
+    ]);
+    expect(authCandidates.minimax).toEqual(["ACME_MINIMAX_VAR"]);
+    expect(getProviderEnvVarsCore("minimax", params)).toEqual(["MINIMAX_API_KEY"]);
   });
 
   it("scrubs provider usage credentials without making them inference auth candidates", () => {
@@ -379,6 +540,8 @@ describe("provider env vars dynamic manifest metadata", () => {
         ],
       },
     });
+
+    expect(listKnownSecretEnvVarNames({ config: {} })).toContain("WORKSPACE_SETUP_SECRET");
 
     const options = { config: { plugins: {} }, includeUntrustedWorkspacePlugins: false };
     expect(getProviderEnvVarsCore("whisperx", options)).toStrictEqual([]);

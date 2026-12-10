@@ -186,7 +186,7 @@ function resolveManifestProviderAuthEnvVarCandidates(
   snapshot: PluginMetadataSnapshot,
   sortedAliases: readonly (readonly [string, string])[],
 ): Record<string, string[]> {
-  const candidates: Record<string, string[]> = {};
+  const candidates: Record<string, string[]> = Object.create(null);
   for (const { plugin, envProviders } of snapshot.owners.providerAuthContributions) {
     if (envProviders.length === 0 || !shouldUsePluginProviderMetadata(plugin, params, "env")) {
       continue;
@@ -210,7 +210,7 @@ function resolveManifestRuntimeAuthFacts(
   aliasEntries: readonly (readonly [string, string])[],
   sortedAliases: readonly (readonly [string, string])[],
 ) {
-  const evidenceByProvider: Record<string, ProviderAuthEvidence[]> = {};
+  const evidenceByProvider: Record<string, ProviderAuthEvidence[]> = Object.create(null);
   const refs = new Set<string>();
   const isEnabled = createInstalledPluginEnabledPredicate(
     snapshot.index.plugins,
@@ -323,10 +323,10 @@ function computeProviderAuthLookupMaps(
   const sortedAliases = aliasEntries.toSorted(([left], [right]) => left.localeCompare(right));
   return {
     aliasMap,
-    envCandidateMap: {
-      ...resolveManifestProviderAuthEnvVarCandidates(params, snapshot, sortedAliases),
-      ...CORE_PROVIDER_AUTH_ENV_VAR_CANDIDATES,
-    },
+    envCandidateMap: Object.assign(
+      resolveManifestProviderAuthEnvVarCandidates(params, snapshot, sortedAliases),
+      CORE_PROVIDER_AUTH_ENV_VAR_CANDIDATES,
+    ),
     ...resolveManifestRuntimeAuthFacts(params, snapshot, aliasEntries, sortedAliases),
   };
 }

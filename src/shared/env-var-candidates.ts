@@ -8,6 +8,14 @@ export function appendUniqueEnvVarCandidates(
   if (!normalizedOwnerId || keys.length === 0) {
     return;
   }
+  if (!Object.hasOwn(target, normalizedOwnerId)) {
+    Object.defineProperty(target, normalizedOwnerId, {
+      value: [],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
   const bucket = (target[normalizedOwnerId] ??= []);
   const seen = new Set(bucket);
   for (const key of keys) {

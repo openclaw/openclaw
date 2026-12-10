@@ -7,7 +7,7 @@ type MockSnapshot = {
     origin: string;
     packageChannel: {
       id: string;
-      configuredState: { env: { anyOf: string[] } };
+      configuredState: { env: { anyOf?: string[]; allOf?: string[] } };
     };
   }>;
   manifestRegistry: { plugins: unknown[]; diagnostics: unknown[] };
@@ -29,6 +29,28 @@ describe("channel env vars dynamic package metadata", () => {
     pluginRegistryMocks.loadPluginMetadataSnapshot.mockReset();
     pluginRegistryMocks.resolvePluginMetadataSnapshot.mockReset();
   });
+
+  it.each(["__proto__", "constructor", "toString", "prototype"])(
+    "preserves declared env vars for channel %s",
+    async (id) => {
+      const allOf = ["ACME_CHANNEL_REQUIRED_VAR"];
+      const anyOf = ["ACME_CHANNEL_ALTERNATE_VAR"];
+      pluginRegistryMocks.resolvePluginMetadataSnapshot.mockReturnValue({
+        plugins: [
+          {
+            id: "acme-channel-plugin",
+            origin: "global",
+            packageChannel: { id, configuredState: { env: { allOf, anyOf } } },
+          },
+        ],
+        manifestRegistry: { plugins: [], diagnostics: [] },
+      });
+      const mod = await import("./channel-env-vars.js");
+
+      expect(mod.getChannelEnvVars(id)).toEqual([...allOf, ...anyOf]);
+      expect(mod.listKnownChannelEnvVarNames()).toEqual([...allOf, ...anyOf]);
+    },
+  );
 
   it("reuses published channel metadata without rescanning manifests", async () => {
     pluginRegistryMocks.resolvePluginMetadataSnapshot.mockReturnValue({
