@@ -115,6 +115,24 @@ type EnglishCatalog = TranslationMap & {
       detailPanel: TranslationMap;
       welcome: TranslationMap & { suggestions: TranslationMap & { whatCanYouDo: string } };
       goals: TranslationMap;
+      forward: TranslationMap &
+        Record<
+          | "title"
+          | "description"
+          | "filterLabel"
+          | "filterPlaceholder"
+          | "noSessions"
+          | "noteLabel"
+          | "notePlaceholder"
+          | "send"
+          | "sending"
+          | "sent"
+          | "sendFailed"
+          | "loadFailed"
+          | "pickSession"
+          | "emptyMessage",
+          string
+        >;
       messages: TranslationMap &
         Record<
           | "copySelection"
@@ -125,7 +143,8 @@ type EnglishCatalog = TranslationMap & {
           | "tooLargeToDisplay"
           | "unattributedSender"
           | "toolSender"
-          | "errorSender",
+          | "errorSender"
+          | "forwardTo",
           string
         >;
       pullRequests: TranslationMap & Record<"open" | "draft" | "merged" | "closed", string>;
@@ -1785,6 +1804,23 @@ const startupEnglish = {
       toolSender: "Tool",
       errorSender: "Error",
       agentName: "Agent",
+      forwardTo: "Forward to…",
+    },
+    forward: {
+      title: "Forward this message",
+      description: "Sends a quoted copy to another conversation, attributed to this one.",
+      filterLabel: "Conversation",
+      filterPlaceholder: "Filter conversations",
+      noSessions: "No other conversations match.",
+      noteLabel: "Note (optional)",
+      notePlaceholder: "Add context for the reader",
+      send: "Forward",
+      sending: "Forwarding…",
+      sent: "Message forwarded.",
+      sendFailed: "Could not forward the message. Try again.",
+      loadFailed: "Could not load your conversations.",
+      pickSession: "Pick a conversation to forward to.",
+      emptyMessage: "This message has no text to forward.",
     },
     mediaPlayer: {},
     youtube: {},

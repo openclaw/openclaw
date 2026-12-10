@@ -52,6 +52,7 @@ import {
   isConfirmedActionPopoverFocused,
   openChatRewindConfirmation,
 } from "./chat-message-confirmation-view.tsx";
+import { openMessageForwardDialog } from "./chat-message-forward.tsx";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
@@ -250,6 +251,8 @@ export type ChatThreadProps = Omit<
 type TranscriptInteractionProps = Pick<
   ChatThreadProps,
   | "paneId"
+  | "sessionKey"
+  | "gatewayClient"
   | "runActive"
   | "runWorking"
   | "onSetReply"
@@ -642,7 +645,18 @@ export function handleTranscriptContextMenu(
   const copyMarkdown = bubble?.messageActions?.copyMarkdown;
   const canCopy = Boolean(copyButton || copyMarkdown);
   const canFork = isUserMessage && typeof props.onForkMessage === "function";
-  if (!canReply && !canRewind && !canCopy && !canFork && !selectedText && !contentCopy?.text) {
+  // Forwarding ships the message verbatim; bubbles without readable text stay out.
+  const forwardText = (bubble?.dataset.messageText ?? replyTarget?.text ?? "").trim();
+  const canForward = Boolean(forwardText && props.gatewayClient) && !ownsRunFrame;
+  if (
+    !canReply &&
+    !canRewind &&
+    !canCopy &&
+    !canFork &&
+    !canForward &&
+    !selectedText &&
+    !contentCopy?.text
+  ) {
     return;
   }
 
@@ -730,6 +744,27 @@ export function handleTranscriptContextMenu(
       onClick: () => {
         removeReplyContextMenu();
         void props.onForkMessage?.(entryId);
+      },
+    });
+  }
+  if (canForward) {
+    actions.push({
+      label: t("chat.messages.forwardTo"),
+      ariaLabel: t("chat.forward.title"),
+      onClick: () => {
+        removeReplyContextMenu();
+        const client = props.gatewayClient;
+        if (!client) {
+          return;
+        }
+        const forwardedAt = Number(bubble?.dataset.messageTimestamp);
+        openMessageForwardDialog({
+          client,
+          sessionKey: props.sessionKey,
+          messageId,
+          messageText: forwardText,
+          sentAt: Number.isFinite(forwardedAt) && forwardedAt > 0 ? forwardedAt : Date.now(),
+        });
       },
     });
   }
