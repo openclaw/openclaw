@@ -62,6 +62,71 @@ function firstInboundPayload(onMessage: ReturnType<typeof vi.fn>) {
 describe("web monitor inbox", () => {
   installWebMonitorInboxUnitTestHooks();
 
+  it("admits a group-local collaborator without expanding other groups or DMs", async () => {
+    const config = {
+      channels: {
+        whatsapp: {
+          dmPolicy: "allowlist",
+          allowFrom: ["+111"],
+          groupPolicy: "allowlist",
+          groups: {
+            "11111@g.us": { allowFrom: ["+999"] },
+            "22222@g.us": {},
+          },
+        },
+      },
+    };
+    const { onMessage, listener, sock } = await startWebInboxMonitor({ config });
+    try {
+      for (const [id, remoteJid, participant] of [
+        ["local-collaborator", "11111@g.us", "999@s.whatsapp.net"],
+        ["unrelated-group", "22222@g.us", "999@s.whatsapp.net"],
+        ["unrelated-dm", "999@s.whatsapp.net", undefined],
+        ["owner-not-in-local-list", "11111@g.us", "111@s.whatsapp.net"],
+      ] as const) {
+        emitMessage(sock, {
+          id,
+          remoteJid,
+          participant,
+          conversation: id === "owner-not-in-local-list" ? "/activation always" : "@123 help",
+        });
+        await waitForInboundWorkDrained();
+      }
+      expect(onMessage.mock.calls.map(([msg]) => msg.event.id)).toEqual(["local-collaborator"]);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it.each([{ allowFrom: [] }, { allowFrom: ["", " "] }])(
+    "denies an explicitly empty group sender list under open policy: $allowFrom",
+    async ({ allowFrom }) => {
+      const { onMessage, listener, sock } = await startWebInboxMonitor({
+        config: {
+          channels: {
+            whatsapp: {
+              allowFrom: ["+123"],
+              groupPolicy: "open",
+              groups: { "11111@g.us": { allowFrom } },
+            },
+          },
+        },
+      });
+      try {
+        emitMessage(sock, {
+          id: "owner",
+          participant: "123@s.whatsapp.net",
+          conversation: "@123 help",
+        });
+        await waitForInboundWorkDrained();
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(sock.readMessages).not.toHaveBeenCalled();
+      } finally {
+        await listener.close();
+      }
+    },
+  );
+
   it("delivery coordinator blocks unauthorized senders outside allowFrom", async () => {
     const config = {
       channels: { whatsapp: { allowFrom: ["+111"] } },

@@ -12,6 +12,7 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
+import { normalizeWhatsAppIngressPhone } from "../../inbound-policy.js";
 import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
@@ -116,6 +117,7 @@ type ContextVisibilityOptions = {
   mode: ContextVisibilityMode;
   groupPolicy: "open" | "allowlist" | "disabled";
   groupAllowFrom: string[];
+  hasScopedAllowFrom?: boolean;
 };
 
 function isWhatsAppContextSenderAllowed(
@@ -131,7 +133,14 @@ function isWhatsAppContextSenderAllowed(
       if (allowFrom.includes("*")) {
         return true;
       }
-      const senderValues = new Set(senderIds());
+      const normalizePhone = params.hasScopedAllowFrom
+        ? normalizeWhatsAppIngressPhone
+        : normalizeE164;
+      const senderValues = new Set(
+        senderIds().map((id) =>
+          params.hasScopedAllowFrom && id.startsWith("+") ? normalizePhone(id) : id,
+        ),
+      );
       if (senderValues.size === 0) {
         return false;
       }
@@ -140,7 +149,7 @@ function isWhatsAppContextSenderAllowed(
         if (!rawEntry) {
           continue;
         }
-        const normalizedEntry = normalizeE164(rawEntry);
+        const normalizedEntry = normalizePhone(rawEntry);
         if ((normalizedEntry && senderValues.has(normalizedEntry)) || senderValues.has(rawEntry)) {
           return true;
         }

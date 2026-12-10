@@ -445,7 +445,8 @@ export async function monitorWebChannel(
         groupScope = "groups disabled by groupPolicy";
       } else if (
         inboundPolicy.groupPolicy === "allowlist" &&
-        !inboundPolicy.groupAllowFrom.length
+        !inboundPolicy.groupAllowFrom.length &&
+        !Object.values(inboundPolicy.account.groups ?? {}).some((group) => group?.allowFrom?.length)
       ) {
         groupScope = "group inbound blocked by empty groupPolicy allowlist";
       } else {

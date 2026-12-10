@@ -306,6 +306,80 @@ describe("WhatsApp approval reactions", () => {
     );
   });
 
+  it.each([
+    {
+      name: "scoped collaborator is not promoted",
+      allowFrom: ["+15551230000"],
+      scoped: ["+15551230001"],
+      policy: "open",
+      allowed: false,
+    },
+    {
+      name: "explicit approver and scoped exception",
+      allowFrom: ["+15551230000", "+15551230001"],
+      scoped: ["+15551230001"],
+      policy: "allowlist",
+      allowed: true,
+    },
+    {
+      name: "explicit approver excluded by scope",
+      allowFrom: ["+15551230001"],
+      scoped: ["+15551230000"],
+      policy: "open",
+      allowed: false,
+    },
+    {
+      name: "empty scope excludes wildcard approvers",
+      allowFrom: ["*"],
+      scoped: [],
+      policy: "open",
+      allowed: false,
+    },
+    {
+      name: "disabled defeats scoped wildcard",
+      allowFrom: ["*"],
+      scoped: ["*"],
+      policy: "disabled",
+      allowed: false,
+    },
+    {
+      name: "intentional approval wildcard remains",
+      allowFrom: ["*"],
+      scoped: ["+15551230001"],
+      policy: "allowlist",
+      allowed: true,
+    },
+  ] as const)("settles scoped group approvals only when authorized: $name", async (scenario) => {
+    const remoteJid = "120363401234567890@g.us";
+    await registerExecApprovalTarget({ remoteJid });
+    const cfg = {
+      channels: {
+        whatsapp: {
+          allowFrom: [...scenario.allowFrom],
+          groupAllowFrom: ["+15551230000"],
+          groupPolicy: scenario.policy,
+          groups: { [remoteJid]: { allowFrom: [...scenario.scoped] } },
+        },
+      },
+    };
+    await expect(
+      maybeResolveWhatsAppApprovalReaction({
+        cfg,
+        accountId: "default",
+        msg: buildReactionMessage({ remoteJid, participant: "15551230001@s.whatsapp.net" }),
+        resolveInboundJid: resolveJidToE164,
+      }),
+    ).resolves.toBe(true);
+    expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledTimes(scenario.allowed ? 1 : 0);
+    const retained = await resolveWhatsAppApprovalReactionTargetWithPersistence({
+      accountId: "default",
+      remoteJid,
+      messageId: "approval-message",
+      reactionKey: "👍",
+    });
+    expect(retained === null).toBe(scenario.allowed);
+  });
+
   it("consumes a losing reaction binding and reports the canonical first answer", async () => {
     await registerExecApprovalTarget({
       remoteJid: "15551230000@s.whatsapp.net",

@@ -1,8 +1,42 @@
 // Whatsapp tests cover approval auth plugin behavior.
-import { describe, expect, it } from "vitest";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { beforeEach, describe, expect, it } from "vitest";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
+import { setWhatsAppRuntime } from "./runtime.js";
 
 describe("whatsappApprovalAuth", () => {
+  beforeEach(() => setWhatsAppRuntime(createPluginRuntimeMock()));
+
+  it.each([
+    { name: "admitted sender", scoped: ["+15551230000"], policy: "open", allowed: true },
+    { name: "empty scope", scoped: [], policy: "open", allowed: false },
+    { name: "excluded sender", scoped: ["+15551239999"], policy: "open", allowed: false },
+    { name: "disabled group", scoped: ["*"], policy: "disabled", allowed: false },
+  ] as const)(
+    "retains manual approval fallback only for an admitted group sender: $name",
+    async (scenario) => {
+      const conversationId = "120363000001@g.us";
+      const cfg = {
+        channels: {
+          whatsapp: {
+            allowFrom: [],
+            groupPolicy: scenario.policy,
+            groups: { [conversationId]: { allowFrom: [...scenario.scoped] } },
+          },
+        },
+      };
+      expect(getWhatsAppApprovalApprovers({ cfg })).toEqual([]);
+      const result = await whatsappApprovalAuth.authorizeActorActionAsync({
+        cfg,
+        senderId: "+15551230000",
+        conversationId,
+        action: "approve",
+        approvalKind: "exec",
+      });
+      expect(result.authorized).toBe(scenario.allowed);
+    },
+  );
+
   it("authorizes direct WhatsApp recipients and ignores group entries", () => {
     expect(
       whatsappApprovalAuth.authorizeActorAction({

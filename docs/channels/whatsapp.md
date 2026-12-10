@@ -234,7 +234,7 @@ WhatsApp can render exec and plugin approval prompts as `👍`/`👎` reactions,
 
 `approvals.exec` and `approvals.plugin` are independent; enabling WhatsApp as a channel only links the transport and sends nothing unless the matching approval family is enabled and routed there. Session mode delivers native emoji approvals only for approvals that originate from WhatsApp. Target mode uses the shared forwarding pipeline for explicit targets and does not create separate approver-DM fanout.
 
-WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). In groups, the approver must also satisfy the effective `groupPolicy` and `groupAllowFrom` sender policy. Opening DMs does not override a restricted group's sender list; deliberately open groups remain open. `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
+WhatsApp approval reactions require explicit approvers in `allowFrom` (or `"*"`). In groups, the approver must also satisfy the effective group sender policy, including any `groups.<group-id>.allowFrom` override. Opening DMs does not override a restricted group's sender list; deliberately open groups remain open. `defaultTo` sets ordinary default message targets, not an approver list. Manual `/approve` commands still pass the normal WhatsApp sender-authorization path before approval resolution.
 
 <a id="question-reactions" />
 
@@ -295,9 +295,33 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
     Group access has two layers:
 
     1. **Group membership allowlist** (`channels.whatsapp.groups`): if `groups` is omitted, all groups are eligible; if present, it acts as a group allowlist (`"*"` admits all).
-    2. **Group sender policy** (`channels.whatsapp.groupPolicy` + `groupAllowFrom`): `open` bypasses the sender allowlist, `allowlist` requires a `groupAllowFrom` (or `*`) match, `disabled` blocks all group inbound.
+    2. **Group sender policy**: `disabled` blocks all group inbound. Otherwise, a defined `groups["<group-id>"].allowFrom` replaces the account sender list for that group. If the exact entry has no `allowFrom`, a defined `groups["*"].allowFrom` applies. These scoped lists also restrict `groupPolicy: "open"`.
 
-    If `groupAllowFrom` is unset, sender checks fall back to `allowFrom` when it has entries. Sender allowlists are evaluated before mention/reply activation.
+    A scoped `allowFrom: []`, or a list with no matchable entries after normalization, denies every fresh group sender, including owners. Use `["*"]` to intentionally admit all senders. Lists replace one another; they are not combined or intersected. Entries use authenticated sender phone identities, not display names or WhatsApp administrator roles. Configured `accessGroup:<name>` references use the normal channel sender matcher.
+
+    Without a scoped sender list, existing account behavior is unchanged: `open` bypasses sender matching; `allowlist` uses a nonempty `groupAllowFrom`, falling back to explicit `allowFrom` when `groupAllowFrom` is absent or empty. Sender admission happens before mention/reply activation; a mention cannot rescue a denied sender.
+
+    For example, this admits a collaborator only in the project group, while the other listed group retains the account sender policy:
+
+    ```json5
+    {
+      channels: {
+        whatsapp: {
+          dmPolicy: "allowlist",
+          allowFrom: ["+15550001111"],
+          groupPolicy: "allowlist",
+          groups: {
+            "120363000001@g.us": { allowFrom: ["+15550002222"] },
+            "120363000002@g.us": {},
+          },
+        },
+      },
+    }
+    ```
+
+    This does not add the collaborator to DM, owner, pairing, or approver lists. Owner-only commands (including `/activation`) and approval custody checks remain separate. An owner does not need to be present in the group for admitted collaborators to use the agent, and owners do not bypass scoped sender lists. This is not tenant isolation: admitted collaborators can request the agent's existing tools.
+
+    Admitted messages without a required mention retain the existing pending-context behavior. History and quote filters use the effective group sender list, including configured `message.senders` access-group members for WhatsApp and `"*"`. Existing `contextVisibility` modes remain unchanged: `all` includes supplemental context regardless of sender, `allowlist` filters history and quotes, and `allowlist_quote` permits quotes while filtering history. Changing a list does not purge stored history or grant new ingestion permission.
 
     If no `channels.whatsapp` block exists at all, runtime falls back to `groupPolicy: "allowlist"` (with a warning log), even if `channels.defaults.groupPolicy` is set to something else.
 
@@ -690,7 +714,7 @@ Resolution for direct messages follows the identical pattern against the `direct
 </Note>
 
 <Note>
-This account-replaces-root behavior for prompt resolution is a plain shallow override: any account `groups`/`direct` key, including an explicit empty object, replaces the root map. It differs from the group-membership allowlist check described above, which has a single-account safety net for an accidentally empty `groups: {}`.
+This whole-map replacement applies to group membership, sender overrides, and prompt resolution alike: an account `groups` key, including an explicit empty object, replaces the inherited map. Named accounts inherit `accounts.default.groups` before the root map. A `direct` map also replaces its inherited map.
 </Note>
 
 **Difference from Telegram:** Telegram uses the same whole-map account override for `groups` in multi-account configs, but a single account's empty `groups: {}` falls back to root groups as a migration safety net. Telegram's `direct` map also has separate DM-topic semantics. In WhatsApp—or for one account among several Telegram accounts—use an explicit empty `groups: {}` when that account should not inherit root group defaults.
