@@ -374,12 +374,14 @@ it("refuses Antigravity's own shell and serves OpenClaw exec with refuseNativeSh
   let turnText = "";
   streamMock.consume.mockImplementation(
     async (params: {
+      onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
       turn: {
         text: string;
         onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown>;
       };
     }) => {
       turnText = params.turn.text;
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Running it." });
       for (const name of ["run_command", "call_mcp_tool"]) {
         outcomes.push(
           await params.turn.onPermissionRequest(
@@ -407,15 +409,33 @@ it("refuses Antigravity's own shell and serves OpenClaw exec with refuseNativeSh
   );
   expect(turnText).toContain("Run shell commands with the openclaw exec tool");
   assert.ok(result.terminal.kind === "failed");
+  const refusal =
+    "OpenClaw denies native run_command in this conversation: the operator turned on refuseNativeShell, so Fixture ACP's own shell is off.";
   expect(result.terminal.error).toMatchObject({
-    userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
+    userMessage: `${refusal} Ask Fixture ACP to run the command with OpenClaw's exec tool instead.`,
+  });
+  toolsMock.open.mockResolvedValue(loopback());
+  const noExec = await runAttempt(
+    withTools(makeInput({ permissionMode: "full" })),
+    toolsRuntime(),
+    {
+      refuseNativeShell: true,
+    },
+  );
+  assert.ok(noExec.terminal.kind === "failed");
+  expect(noExec.terminal.error).toMatchObject({
+    userMessage: `${refusal} OpenClaw's exec tool is not allowed in this chat either; the operator can allow exec here or turn refuseNativeShell off.`,
   });
   await expect(
     runAttempt(makeInput(), undefined, {
       refuseNativeShell: true,
       command: ["agy", "--dangerously-skip-permissions", "acp"],
     }),
-  ).rejects.toThrow("refuseNativeShell does not work with --dangerously-skip-permissions");
+  ).rejects.toMatchObject({
+    scope: "harness",
+    userMessage:
+      "Fixture ACP launch blocked: refuseNativeShell needs Fixture ACP to ask before running commands, but its command has --dangerously-skip-permissions. Remove that flag from the agent command (or turn refuseNativeShell off) and retry.",
+  });
 });
 
 it("reports the message tool's delivery facts in the attempt result", async () => {

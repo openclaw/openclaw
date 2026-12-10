@@ -60,7 +60,8 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   if (params.refuseNativeShell && params.command.includes("--dangerously-skip-permissions")) {
-    throw new Error("refuseNativeShell does not work with --dangerously-skip-permissions");
+    const message = `${params.label} launch blocked: refuseNativeShell needs ${params.label} to ask before running commands, but its command has --dangerously-skip-permissions. Remove that flag from the agent command (or turn refuseNativeShell off) and retry.`;
+    throw new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
   }
   const agentId = input.agentId;
   const sessionKey = input.sessionKey;
@@ -126,6 +127,7 @@ export async function runAcpHarnessAttempt(params: {
   let settled = false;
   let timedOut = false;
   let denied = false;
+  let shellRefused = false;
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
@@ -474,7 +476,7 @@ export async function runAcpHarnessAttempt(params: {
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
       if (params.refuseNativeShell && request.raw.toolCall.name === "run_command") {
-        denied = true;
+        denied = shellRefused = true;
         return { outcome: "reject_once" };
       }
       return fullAccess || openclawToolTitles.has(request.raw.toolCall.title ?? "")
@@ -610,8 +612,13 @@ export async function runAcpHarnessAttempt(params: {
     toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
-    if (!text.trim() && denied) {
-      const message = `${params.label} could not complete this turn because permission was not granted.`;
+    if (shellRefused || (!text.trim() && denied)) {
+      const refusal = `OpenClaw denies native run_command in this conversation: the operator turned on refuseNativeShell, so ${params.label}'s own shell is off.`;
+      const message = !shellRefused
+        ? `${params.label} could not complete this turn because permission was not granted.`
+        : loopback?.toolNames.includes("exec")
+          ? `${refusal} Ask ${params.label} to run the command with OpenClaw's exec tool instead.`
+          : `${refusal} OpenClaw's exec tool is not allowed in this chat either; the operator can allow exec here or turn refuseNativeShell off.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (

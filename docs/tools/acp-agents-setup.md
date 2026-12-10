@@ -305,15 +305,17 @@ Antigravity chats from using Antigravity's built-in shell tool (`run_command`).
 acpx refuses the permission requests Antigravity sends for that tool, and the
 `openclaw` server also offers `exec` and `process`, with an instruction to use
 them, so commands follow OpenClaw's exec policy. Antigravity ends a turn whose
-`run_command` is refused, and the chat says permission was not granted. When
-the turn's tool policy has no `exec`, or the agent gets no `openclaw` server,
-the chat has neither shell. Other MCP servers you configure keep working,
+`run_command` is refused, and the chat says the operator turned Antigravity's
+own shell off and to ask for OpenClaw's `exec` instead. When the turn's tool
+policy has no `exec`, or the agent gets no `openclaw` server, the chat has
+neither shell, and the refusal says so: allow `exec` there or turn the setting
+off. Other MCP servers you configure keep working,
 including any that run commands. Commands through `exec` follow OpenClaw's exec
 settings for the agent: Antigravity's own permission settings,
 `agentProcessEnvAllow` and `agentProcessEnvBlock` don't apply to them. The
 setting doesn't apply to `/acp spawn` sessions, and a chat whose Antigravity
 command has `--dangerously-skip-permissions` fails to start, because that
-launch never asks.
+launch never asks: remove the flag or turn the setting off.
 
 ## Required config
 
