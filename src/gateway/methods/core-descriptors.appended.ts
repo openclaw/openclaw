@@ -48,4 +48,5 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],
   ["sessions.trajectoryArchive.status", "sessions-trajectory-archive", "operator.admin", "2026.12"],
   ["sessions.trajectoryArchive.ack", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["openclaw.setup.welcome", "system-agent", "operator.admin", "2026.12", PROFILE_DEPENDENT],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

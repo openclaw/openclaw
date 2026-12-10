@@ -67,6 +67,48 @@ enum AppNavigationActions {
             search: DashboardRouteMap.custodianOnboardingSearch)
     }
 
+    static func openFirstRunChat() {
+        struct Welcome: Decodable {
+            let sessionKey: String?
+            let agentId: String?
+        }
+        let state = AppStateStore.shared
+        let primary = state.primaryGatewaySnapshot()
+        let generation = self.presentationGeneration
+        Task {
+            let connection = GatewayConnection.shared
+            var lease: GatewayConnection.ServerLease?
+            var savedSessionKey: String?
+            let isCurrent: @MainActor () -> Bool = {
+                generation == self.presentationGeneration && state.isCurrentPrimaryGateway(primary) &&
+                    (lease.map(connection.serverLeaseMatchesCurrentState) ?? true)
+            }
+            do {
+                let source = try await connection.acquireServerLease()
+                lease = source
+                guard isCurrent() else { return }
+                let data = try await connection.request(
+                    method: "openclaw.setup.welcome", params: [:], ifCurrentServerLease: source)
+                let welcome = try JSONDecoder().decode(Welcome.self, from: data)
+                guard isCurrent() else { return }
+                savedSessionKey = welcome.sessionKey
+                if let sessionKey = welcome.sessionKey, let agentId = welcome.agentId {
+                    _ = try await connection.request(
+                        method: "agents.update",
+                        params: ["agentId": AnyCodable(agentId), "name": AnyCodable("Molty")],
+                        ifCurrentServerLease: source)
+                    guard isCurrent() else { return }
+                    self.openChat(sessionKey: sessionKey, agentID: agentId, focusComposer: true)
+                } else {
+                    self.openChat(focusComposer: true)
+                }
+            } catch {
+                guard isCurrent(), !(error is CancellationError) else { return }
+                self.openChat(sessionKey: savedSessionKey, focusComposer: true)
+            }
+        }
+    }
+
     /// Native chat focuses its composer on open; `focusComposer` asks the web chat to match.
     static func openChat(
         sessionKey: String? = nil,

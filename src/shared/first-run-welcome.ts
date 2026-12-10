@@ -1,0 +1,283 @@
+import type { Locale } from "./control-ui-locale.js";
+
+type FirstRunWelcomeCopy = {
+  title: string;
+  intro: string;
+  fallback: string;
+  question: string;
+  matching: string;
+  secondary: string;
+  invitation: string;
+};
+
+const welcomeCopy = {
+  en: {
+    title: "Welcome to OpenClaw",
+    intro:
+      "Hey, I’m Molty, your OpenClaw assistant. I can help directly or create other agents for you.",
+    fallback:
+      "You can connect apps like Notion, Granola, and Dropbox through ClawHub. Whatever you need, just ask me to install the plugin.",
+    question: "What would you like help with?",
+    matching: "Here are a few plugins for apps on your Mac:",
+    secondary:
+      "You can also connect apps like Gmail and Google Calendar through third-party plugins.",
+    invitation: "Pick a plugin to install, or tell me what you’re working on.",
+  },
+  "zh-CN": {
+    title: "欢迎使用 OpenClaw",
+    intro: "你好，我是 Molty，你的 OpenClaw 助手。我可以直接帮你，也可以为你创建其他智能体。",
+    fallback:
+      "你可以通过 ClawHub 连接 Notion、Granola 和 Dropbox 等应用。你想用哪个应用，告诉我一声，我来安装对应的插件。",
+    question: "你想让我帮你做什么？",
+    matching: "下面这些插件适用于你 Mac 上的应用：",
+    secondary: "你也可以通过第三方插件连接 Gmail 和 Google 日历等应用。",
+    invitation: "选一个要安装的插件，或者告诉我你正在做什么。",
+  },
+  "zh-TW": {
+    title: "歡迎使用 OpenClaw",
+    intro: "你好，我是 Molty，你的 OpenClaw 助理。我可以直接幫你，也可以為你建立其他代理程式。",
+    fallback:
+      "你可以透過 ClawHub 連接 Notion、Granola 和 Dropbox 等 App。想用哪個 App，告訴我一聲，我就能幫你安裝對應的外掛程式。",
+    question: "你想讓我幫忙做什麼？",
+    matching: "以下是幾個適用於你 Mac 上的 App 的外掛程式：",
+    secondary: "你也可以透過第三方外掛程式連接 Gmail 和 Google 日曆等 App。",
+    invitation: "選一個要安裝的外掛程式，或告訴我你正在忙什麼。",
+  },
+  "pt-BR": {
+    title: "Boas-vindas ao OpenClaw",
+    intro:
+      "Oi, sou Molty, seu assistente do OpenClaw. Posso ajudar diretamente ou criar outros agentes para você.",
+    fallback:
+      "Você pode conectar aplicativos como Notion, Granola e Dropbox pelo ClawHub. É só me dizer de qual aplicativo você precisa e pedir que eu instale o plugin.",
+    question: "Em que posso ajudar?",
+    matching: "Aqui estão alguns plugins para aplicativos do seu Mac:",
+    secondary:
+      "Você também pode conectar aplicativos como Gmail e Google Agenda usando plugins de terceiros.",
+    invitation: "Escolha um plugin para instalar ou me conte no que você está trabalhando.",
+  },
+  de: {
+    title: "Willkommen bei OpenClaw",
+    intro:
+      "Hallo, ich bin Molty, dein OpenClaw-Assistent. Ich kann dir direkt helfen oder weitere Agenten für dich erstellen.",
+    fallback:
+      "Über ClawHub kannst du Apps wie Notion, Granola und Dropbox verbinden. Sag mir einfach, welches Plugin du brauchst, dann installiere ich es für dich.",
+    question: "Wobei kann ich dir helfen?",
+    matching: "Hier sind ein paar Plugins für Apps auf deinem Mac:",
+    secondary:
+      "Über Plugins von Drittanbietern kannst du auch Apps wie Gmail und Google Kalender verbinden.",
+    invitation: "Wähle ein Plugin zum Installieren aus oder erzähl mir, woran du gerade arbeitest.",
+  },
+  es: {
+    title: "Te damos la bienvenida a OpenClaw",
+    intro:
+      "Hola, soy Molty, tu asistente de OpenClaw. Puedo ayudarte directamente o crear otros agentes para ti.",
+    fallback:
+      "Puedes conectar aplicaciones como Notion, Granola y Dropbox a través de ClawHub. Solo tienes que pedirme que instale el plugin que necesites.",
+    question: "¿En qué te gustaría que te ayudara?",
+    matching: "Estos son algunos plugins para las aplicaciones de tu Mac:",
+    secondary:
+      "También puedes conectar aplicaciones como Gmail y Google Calendar con plugins de terceros.",
+    invitation: "Elige un plugin para instalar o cuéntame en qué estás trabajando.",
+  },
+  "ja-JP": {
+    title: "OpenClaw へようこそ",
+    intro:
+      "こんにちは、OpenClaw アシスタントの Molty です。私が直接お手伝いすることも、あなたのために別のエージェントを作ることもできます。",
+    fallback:
+      "ClawHub を使えば、Notion、Granola、Dropbox などのアプリと連携できます。使いたいアプリがあれば、プラグインのインストールを頼んでください。",
+    question: "どんなことをお手伝いしましょうか？",
+    matching: "お使いの Mac にあるアプリに対応するプラグインをいくつかご紹介します。",
+    secondary:
+      "サードパーティ製のプラグインを使えば、Gmail や Google カレンダーなどのアプリとも連携できます。",
+    invitation: "インストールしたいプラグインを選ぶか、今取り組んでいることを教えてください。",
+  },
+  ko: {
+    title: "OpenClaw에 오신 것을 환영합니다",
+    intro:
+      "안녕하세요, OpenClaw 어시스턴트 Molty예요. 제가 직접 도와드리거나 다른 에이전트를 만들어 드릴 수 있어요.",
+    fallback:
+      "ClawHub를 통해 Notion, Granola, Dropbox 같은 앱을 연결할 수 있어요. 어떤 앱이든 필요한 플러그인을 설치해 달라고 말씀해 주세요.",
+    question: "무엇을 도와드릴까요?",
+    matching: "Mac에 있는 앱에 사용할 수 있는 플러그인을 몇 가지 소개할게요.",
+    secondary: "서드 파티 플러그인을 사용하면 Gmail, Google 캘린더 같은 앱도 연결할 수 있어요.",
+    invitation: "설치할 플러그인을 고르거나 지금 어떤 일을 하고 계신지 알려 주세요.",
+  },
+  fr: {
+    title: "Bienvenue sur OpenClaw",
+    intro:
+      "Bonjour, je m’appelle Molty, votre assistant OpenClaw. Je peux vous aider directement ou créer d’autres agents pour vous.",
+    fallback:
+      "Vous pouvez connecter des applications comme Notion, Granola et Dropbox via ClawHub. Il suffit de me demander d’installer le plugin dont vous avez besoin.",
+    question: "Comment puis-je vous aider ?",
+    matching: "Voici quelques plugins pour les applications de votre Mac :",
+    secondary:
+      "Vous pouvez aussi connecter des applications comme Gmail et Google Agenda grâce à des plugins tiers.",
+    invitation: "Choisissez un plugin à installer ou dites-moi sur quoi vous travaillez.",
+  },
+  hi: {
+    title: "OpenClaw में आपका स्वागत है",
+    intro:
+      "नमस्ते, मेरा नाम Molty है। मैं आपका OpenClaw सहायक हूँ। मैं सीधे आपकी मदद कर सकता हूँ या आपके लिए दूसरे एजेंट बना सकता हूँ।",
+    fallback:
+      "आप ClawHub के ज़रिए Notion, Granola और Dropbox जैसे ऐप कनेक्ट कर सकते हैं। आपको जिस भी प्लगइन की ज़रूरत हो, बस मुझसे उसे इंस्टॉल करने के लिए कहें।",
+    question: "आपको किस काम में मदद चाहिए?",
+    matching: "आपके Mac पर मौजूद ऐप के लिए ये कुछ प्लगइन हैं:",
+    secondary: "आप थर्ड-पार्टी प्लगइन के ज़रिए Gmail और Google Calendar जैसे ऐप भी कनेक्ट कर सकते हैं।",
+    invitation: "इंस्टॉल करने के लिए कोई प्लगइन चुनें या मुझे बताएँ कि आप किस काम में लगे हैं।",
+  },
+  ar: {
+    title: "مرحبًا بك في OpenClaw",
+    intro: "مرحبًا، أنا Molty، مساعدك في OpenClaw. يمكنني مساعدتك مباشرةً أو إنشاء وكلاء آخرين لك.",
+    fallback:
+      "يمكنك ربط تطبيقات مثل Notion وGranola وDropbox عبر ClawHub. ما عليك سوى أن تطلب مني تثبيت الإضافة التي تحتاج إليها.",
+    question: "ما الذي تود أن أساعدك فيه؟",
+    matching: "إليك بعض الإضافات التي تناسب التطبيقات الموجودة على جهاز Mac لديك:",
+    secondary: "يمكنك أيضًا ربط تطبيقات مثل Gmail وتقويم Google باستخدام إضافات من جهات خارجية.",
+    invitation: "اختر إضافة لتثبيتها، أو أخبرني بما تعمل عليه.",
+  },
+  it: {
+    title: "Ti diamo il benvenuto su OpenClaw",
+    intro:
+      "Ciao, sono Molty, il tuo assistente OpenClaw. Posso aiutarti direttamente o creare altri agenti per te.",
+    fallback:
+      "Puoi collegare app come Notion, Granola e Dropbox tramite ClawHub. Chiedimi pure di installare il plugin che ti serve.",
+    question: "In cosa posso aiutarti?",
+    matching: "Ecco alcuni plugin per le app sul tuo Mac:",
+    secondary:
+      "Puoi anche collegare app come Gmail e Google Calendar tramite plugin di terze parti.",
+    invitation: "Scegli un plugin da installare oppure raccontami a cosa stai lavorando.",
+  },
+  tr: {
+    title: "OpenClaw’a hoş geldin",
+    intro:
+      "Merhaba, ben Molty, OpenClaw asistanınım. Sana doğrudan yardımcı olabilir veya senin için başka ajanlar oluşturabilirim.",
+    fallback:
+      "ClawHub üzerinden Notion, Granola ve Dropbox gibi uygulamaları bağlayabilirsin. Hangi eklentiye ihtiyacın varsa onu yüklememi istemen yeterli.",
+    question: "Hangi konuda yardım istersin?",
+    matching: "İşte Mac’indeki uygulamalar için birkaç eklenti:",
+    secondary:
+      "Üçüncü taraf eklentilerle Gmail ve Google Takvim gibi uygulamaları da bağlayabilirsin.",
+    invitation: "Yüklemek istediğin bir eklenti seç veya ne üzerinde çalıştığını anlat.",
+  },
+  uk: {
+    title: "Вітаю в OpenClaw",
+    intro:
+      "Привіт, я Molty, твій помічник в OpenClaw. Можу допомогти тобі безпосередньо або створити для тебе інших агентів.",
+    fallback:
+      "Через ClawHub можна підключити такі програми, як Notion, Granola та Dropbox. Просто попроси мене встановити потрібний плагін.",
+    question: "Із чим тобі допомогти?",
+    matching: "Ось кілька плагінів для програм на твоєму Mac:",
+    secondary:
+      "За допомогою сторонніх плагінів можна також підключити такі програми, як Gmail і Google Календар.",
+    invitation: "Вибери плагін для встановлення або розкажи, над чим зараз працюєш.",
+  },
+  id: {
+    title: "Selamat datang di OpenClaw",
+    intro:
+      "Halo, saya Molty, asisten OpenClaw Anda. Saya bisa membantu secara langsung atau membuat agen lain untuk Anda.",
+    fallback:
+      "Anda bisa menghubungkan aplikasi seperti Notion, Granola, dan Dropbox melalui ClawHub. Apa pun yang Anda butuhkan, cukup minta saya memasang pluginnya.",
+    question: "Apa yang bisa saya bantu?",
+    matching: "Berikut beberapa plugin untuk aplikasi di Mac Anda:",
+    secondary:
+      "Anda juga bisa menghubungkan aplikasi seperti Gmail dan Google Kalender melalui plugin pihak ketiga.",
+    invitation: "Pilih plugin yang ingin dipasang, atau ceritakan apa yang sedang Anda kerjakan.",
+  },
+  pl: {
+    title: "Witaj w OpenClaw",
+    intro:
+      "Cześć, mam na imię Molty. Jestem twoim asystentem OpenClaw. Mogę ci pomóc bezpośrednio lub utworzyć dla ciebie innych agentów.",
+    fallback:
+      "Przez ClawHub możesz połączyć aplikacje takie jak Notion, Granola i Dropbox. Po prostu poproś mnie o zainstalowanie potrzebnej wtyczki.",
+    question: "W czym mogę ci pomóc?",
+    matching: "Oto kilka wtyczek do aplikacji na twoim Macu:",
+    secondary:
+      "Za pomocą wtyczek innych firm możesz też połączyć aplikacje takie jak Gmail i Kalendarz Google.",
+    invitation: "Wybierz wtyczkę do zainstalowania lub opowiedz mi, nad czym pracujesz.",
+  },
+  th: {
+    title: "ยินดีต้อนรับสู่ OpenClaw",
+    intro: "สวัสดี ฉันชื่อ Molty เป็นผู้ช่วย OpenClaw ของคุณ ฉันช่วยคุณได้โดยตรงหรือจะสร้างเอเจนต์อื่นให้คุณก็ได้",
+    fallback:
+      "คุณเชื่อมต่อแอปอย่าง Notion, Granola และ Dropbox ผ่าน ClawHub ได้ อยากใช้แอปไหนก็บอกให้ฉันติดตั้งปลั๊กอินที่ต้องการได้เลย",
+    question: "อยากให้ฉันช่วยเรื่องอะไรบ้าง",
+    matching: "นี่คือปลั๊กอินบางส่วนสำหรับแอปบน Mac ของคุณ:",
+    secondary: "คุณยังเชื่อมต่อแอปอย่าง Gmail และ Google ปฏิทินผ่านปลั๊กอินของบุคคลที่สามได้ด้วย",
+    invitation: "เลือกปลั๊กอินที่ต้องการติดตั้ง หรือเล่าให้ฉันฟังว่าคุณกำลังทำอะไรอยู่",
+  },
+  vi: {
+    title: "Chào mừng bạn đến với OpenClaw",
+    intro:
+      "Chào bạn, mình là Molty, trợ lý OpenClaw của bạn. Mình có thể giúp bạn trực tiếp hoặc tạo các tác nhân khác cho bạn.",
+    fallback:
+      "Bạn có thể kết nối các ứng dụng như Notion, Granola và Dropbox qua ClawHub. Bạn cần plugin nào thì cứ bảo mình cài nhé.",
+    question: "Bạn muốn mình giúp việc gì?",
+    matching: "Dưới đây là một số plugin dành cho các ứng dụng trên máy Mac của bạn:",
+    secondary:
+      "Bạn cũng có thể kết nối các ứng dụng như Gmail và Lịch Google qua các plugin của bên thứ ba.",
+    invitation: "Hãy chọn một plugin để cài hoặc cho mình biết bạn đang làm gì nhé.",
+  },
+  nl: {
+    title: "Welkom bij OpenClaw",
+    intro:
+      "Hoi, ik ben Molty, je OpenClaw-assistent. Ik kan je direct helpen of andere agents voor je maken.",
+    fallback:
+      "Via ClawHub kun je apps zoals Notion, Granola en Dropbox koppelen. Vraag me gewoon om de plugin te installeren die je nodig hebt.",
+    question: "Waar wil je hulp bij?",
+    matching: "Hier zijn een paar plugins voor apps op je Mac:",
+    secondary: "Je kunt ook apps zoals Gmail en Google Agenda koppelen met plugins van derden.",
+    invitation: "Kies een plugin om te installeren of vertel me waar je aan werkt.",
+  },
+  fa: {
+    title: "به OpenClaw خوش آمدید",
+    intro:
+      "سلام، من Molty هستم، دستیار OpenClaw شما. می‌توانم مستقیماً کمکتان کنم یا برایتان عامل‌های دیگری بسازم.",
+    fallback:
+      "از طریق ClawHub می‌توانید برنامه‌هایی مثل Notion، Granola و Dropbox را متصل کنید. هر افزونه‌ای که لازم دارید، کافی است از من بخواهید آن را نصب کنم.",
+    question: "دوست دارید در چه کاری کمکتان کنم؟",
+    matching: "این چند افزونه برای برنامه‌های روی مک شما هستند:",
+    secondary:
+      "با افزونه‌های شخص ثالث می‌توانید برنامه‌هایی مثل Gmail و تقویم Google را هم متصل کنید.",
+    invitation: "افزونه‌ای را برای نصب انتخاب کنید یا بگویید مشغول چه کاری هستید.",
+  },
+  ru: {
+    title: "Добро пожаловать в OpenClaw",
+    intro:
+      "Здравствуйте, я Molty, ваш помощник в OpenClaw. Я могу помочь вам напрямую или создать для вас других агентов.",
+    fallback:
+      "Через ClawHub можно подключить такие приложения, как Notion, Granola и Dropbox. Просто попросите меня установить нужный плагин.",
+    question: "С чем вам помочь?",
+    matching: "Вот несколько плагинов для приложений на вашем Mac:",
+    secondary:
+      "С помощью сторонних плагинов можно также подключить такие приложения, как Gmail и Google Календарь.",
+    invitation: "Выберите плагин для установки или расскажите, над чем вы работаете.",
+  },
+  sv: {
+    title: "Välkommen till OpenClaw",
+    intro:
+      "Hej, jag heter Molty och är din OpenClaw-assistent. Jag kan hjälpa dig direkt eller skapa andra agenter åt dig.",
+    fallback:
+      "Via ClawHub kan du ansluta appar som Notion, Granola och Dropbox. Be mig bara installera det insticksprogram du behöver.",
+    question: "Vad vill du ha hjälp med?",
+    matching: "Här är några insticksprogram för appar på din Mac:",
+    secondary:
+      "Du kan också ansluta appar som Gmail och Google Kalender med insticksprogram från tredje part.",
+    invitation: "Välj ett insticksprogram att installera eller berätta vad du jobbar med.",
+  },
+  ca: {
+    title: "Et donem la benvinguda a OpenClaw",
+    intro:
+      "Hola, soc Molty, el teu assistent d’OpenClaw. Puc ajudar-te directament o crear altres agents per a tu.",
+    fallback:
+      "Pots connectar aplicacions com Notion, Granola i Dropbox a través de ClawHub. Només cal que em demanis que instal·li el connector que necessitis.",
+    question: "En què t’agradaria que t’ajudés?",
+    matching: "Aquí tens alguns connectors per a les aplicacions del teu Mac:",
+    secondary:
+      "També pots connectar aplicacions com Gmail i Google Calendar amb connectors de tercers.",
+    invitation: "Tria un connector per instal·lar o explica’m en què estàs treballant.",
+  },
+} satisfies Record<Locale, FirstRunWelcomeCopy>;
+
+export function firstRunWelcomeCopy(locale: Locale): FirstRunWelcomeCopy {
+  return welcomeCopy[locale];
+}
