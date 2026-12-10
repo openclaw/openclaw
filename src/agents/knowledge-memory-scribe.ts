@@ -106,7 +106,7 @@ export class MemoryScribeWork {
       if (!file.sha256) {
         return `Check ${JSON.stringify(path)} with its SHA-256 from the authorized workspace. If the hash is unavailable, save its supported items without a checkpoint and report that the file could not be confirmed.`;
       }
-      const read = `Call read with ${JSON.stringify({ path })} and use that file’s contents.`;
+      const read = `Call read with ${JSON.stringify({ path })} and follow each continuation until the end of the file.`;
       const diary = path === "DREAMS.md";
       const item = diary
         ? { kind: "belief", text: "<observation in the diary's own words>" }
@@ -118,7 +118,7 @@ export class MemoryScribeWork {
       };
       const outcome = diary ? "grounded observations" : "durable facts";
       const empty = diary ? "noGroundedObservations" : "noDurableFacts";
-      return `${read} Save the ${outcome} in this file, preserving their stated degree of certainty. Call knowledge_memory_import_progress with ${JSON.stringify(complete)}. Include items already known. Only if there are no ${outcome}, explain why in result.${empty}.`;
+      return `${read} Save the ${outcome} in this file, preserving their stated degree of certainty. Use knowledge_memory_import_progress with operation "save" for earlier batches and ${JSON.stringify(complete)} for the final batch only. Include items already known. Only if there are no ${outcome}, explain why in result.${empty}.`;
     }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {

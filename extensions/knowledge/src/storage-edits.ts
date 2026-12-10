@@ -458,7 +458,12 @@ export class StorageEdits extends StoragePublication {
       input.evidence === undefined ? "conversion" : "agent",
     );
   }
-  async annotate(input: AnnotateInput, access: VaultAccess, actor: string): Promise<Receipt> {
+  async annotate(
+    input: AnnotateInput,
+    access: VaultAccess,
+    actor: string,
+    intentPrefix = "",
+  ): Promise<Receipt> {
     const annotations = input?.annotations ?? {};
     if (
       !Check(AnnotateInput, input) ||
@@ -481,7 +486,7 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "annotate", input }));
+      intent = intentPrefix + digest(canonical({ operation: "annotate", input }));
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
       this.checkReplay(prior, intent);

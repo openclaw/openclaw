@@ -360,6 +360,27 @@ export class StorageIngestion extends StorageLifecycle {
       preparedRecordId: prepared.record.id,
     };
   }
+  resumeMemoryImport(access: VaultAccess, sourcePath: string) {
+    const prefix = `memory-import:${digest(canonical([this.config.vaultId, access.agentId, sourcePath]))}:`;
+    const pending = this.store.withDatabase((db) =>
+      executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select("request")
+          .where("scope", "=", scopeKey(access.scope))
+          .where("state", "!=", "published")
+          .where("intent", "like", `${prefix}%`),
+      ),
+    );
+    if (pending && this.resume(access, pending.request).state !== "published") {
+      throw new Error(
+        `Knowledge could not finish this source's accepted write. Check request ${pending.request}.`,
+      );
+    }
+    return { prefix, resumed: Boolean(pending) };
+  }
+
   /**
    * Save 1–20 conversation-derived claims in one call. Named subjects resolve
    * by exact ID/title/alias, omitted ones are inferred from one named entity
@@ -408,7 +429,8 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = value.requestId;
     const scope = scopeKey(access.scope);
-    const intent = digest(canonical({ operation: "remember", input }));
+    const importPrefix = assertion ? this.resumeMemoryImport(access, value.attribution).prefix : "";
+    const intent = importPrefix + digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -479,27 +501,6 @@ export class StorageIngestion extends StorageLifecycle {
           receipt: restored,
           message: `Recovered published receipt ${restored.requestId}. It lists the inserted records. Original per-claim decisions were not recorded. Inspect it with knowledge_mutation. Use a fresh requestId for a new save.`,
         };
-      }
-    }
-    const evidenceRequestIds = assertion
-      ? input.items.map((_, index) =>
-          publicationRequestId(canonical(["remember-evidence", intent, index])),
-        )
-      : [];
-    if (evidenceRequestIds.length) {
-      const accepted = this.store.withDatabase((db) =>
-        executeSqliteQueryTakeFirstSync(
-          db,
-          getNodeSqliteKysely<StorageTables>(db)
-            .selectFrom("mutations")
-            .select("request")
-            .where("scope", "=", scope)
-            .where("request", "in", evidenceRequestIds)
-            .where("state", "=", "accepted"),
-        ),
-      );
-      if (accepted) {
-        this.resume(access, accepted.request);
       }
     }
     const { plan, fingerprint, support } = await this.run(access, async (vault) => {
@@ -576,7 +577,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
       const receipt = await this.annotate(
         {
-          requestId: evidenceRequestIds[plan.findIndex((item) => item.duplicateOf === record.id)]!,
+          requestId: publicationRequestId(canonical(["remember-evidence", intent, record.id])),
           id: record.id,
           expectedRevision: record.revision,
           expectedHash: record.hash,
@@ -585,6 +586,7 @@ export class StorageIngestion extends StorageLifecycle {
         },
         access,
         actor,
+        importPrefix,
       );
       if (receipt.state !== "published") {
         throw new Error(

@@ -81,6 +81,8 @@ export const operations = {
     a: Access,
     window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
   ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+  resumeMemoryImport: (s: Storage, a: Access, sourcePath: string) =>
+    s.resumeMemoryImport(a, sourcePath),
   remember: (
     s: Storage,
     a: Access,

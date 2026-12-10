@@ -68,13 +68,17 @@ export function claimsCitingImport(
         if (citation.attribution !== input.attribution && !legacy) {
           return false;
         }
+        const observation = record.body.trim();
+        const anchor = observation && quote.includes(observation) ? observation : quote;
         const passage = inspector.inspect(citation, quote.length);
         const retained = citation.quote ?? passage.excerpt;
         if (citation.quote || !passage.excerptTruncated) {
-          return Boolean(retained.trim()) && (retained.includes(quote) || quote.includes(retained));
+          return (
+            Boolean(retained.trim()) && (retained.includes(anchor) || quote.includes(retained))
+          );
         }
         try {
-          inspector.inspect({ ...citation, quote });
+          inspector.inspect({ ...citation, quote: anchor });
           return true;
         } catch (error) {
           if (error instanceof Error && error.message === "Evidence locator does not match") {
@@ -346,14 +350,18 @@ export function planRemember(
     let correction: LoadedRecord | null | undefined;
     const matches = (record: LoadedRecord) =>
       normalize(record.body) === text && sameSet(record.metadata.entities ?? [], entities);
-    const retained = cited.find(
+    const fromSource = cited.filter(
       (record) =>
-        matches(record) &&
+        normalize(record.body) === text &&
         assertionKey(
           { ...record.metadata, assertion_origin: item.origin },
           recordOccurrence(record.metadata, readClaimOccurrence(record.metadata)),
         ) === assertion,
     );
+    const unique = fromSource.length === 1 ? fromSource[0] : undefined;
+    const retained =
+      fromSource.find((record) => sameSet(record.metadata.entities ?? [], entities)) ??
+      (unique && (unique.lifecycle !== "active" || !item.subject?.trim()) ? unique : undefined);
     if (retained) {
       keys.push(undefined);
       planned.push({ ...resolution, duplicateOf: retained.id });

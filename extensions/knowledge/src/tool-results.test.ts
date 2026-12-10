@@ -44,13 +44,19 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     expectedOntologyFingerprint: (await ui("ontology", {})).fingerprint,
     title: "Label visibility",
   };
+  const subject = await write("knowledge_save_page", {
+    type: "project",
+    title: "Inventory study",
+    body: "Shift records.",
+  });
   const legacy = await write("knowledge_create_claim", {
     ...claim,
     body: old,
     claim_kind: "fact",
     assertion_origin: "user_belief",
     attribution: "Diary entry, June 10",
-    evidence: [{ ...(await attach(original, "Dream diary", file.path)), quote: old }],
+    entities: [subject.id],
+    evidence: [{ ...(await attach(original, "Dream diary", file.path)), quote: original.trim() }],
   });
   const related = await write("knowledge_create_claim", {
     ...claim,
@@ -70,9 +76,9 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
       file,
       result: { excerpt, items: [{ text, kind }] },
     });
-  expect((await save(old)).alreadyKnown).toBe(1);
+  expect.soft((await save(old)).alreadyKnown).toBe(1);
   await write("knowledge_withdraw", { ...fence(legacy), reason: "Retire this observation." });
-  expect.soft((await save(old, "preference", original + fresh)).alreadyKnown).toBe(1);
+  expect.soft((await save(old, "preference", `${old}\n${fresh}`)).alreadyKnown).toBe(1);
   const input = {
     requestId: randomUUID(),
     attribution: file.path,
@@ -82,19 +88,25 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   const access = accessFor(toolContext(f.api), true);
   const options = { assertion: { kind: "belief", origin: "agent_inference" } } as const;
   const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
-    if (stage === "after-accept") throw new Error("interrupted evidence publication");
+    if (stage === "after-accept") {
+      throw new Error("interrupted evidence publication");
+    }
   });
   await expect(interrupted.remember(input, access, "agent", options)).rejects.toThrow(
     "interrupted evidence publication",
   );
   const restarted = new KnowledgeStorage(f.config);
   await expect(
-    restarted.remember({ ...input, requestId: randomUUID() }, access, "agent", options),
+    restarted.remember(
+      { ...input, requestId: randomUUID(), attribution: "Another source" },
+      access,
+      "agent",
+      options,
+    ),
   ).rejects.toThrow(/publication pending/);
-  await expect(restarted.remember(input, access, "agent", options)).resolves.toMatchObject({
-    items: [{ id: related.id, status: "duplicate" }],
-  });
-  expect((await save(fresh)).alreadyKnown).toBe(1);
+  const later = `${fresh}\nA later shift used a wider aisle.`;
+  writeFileSync(path.join(f.stateRoot, file.path), original + later);
+  expect((await save(fresh, "fact", later)).alreadyKnown).toBe(1);
   const record = await tool("knowledge_record", { id: related.id, includeEvidence: true });
   expect(
     record.evidence.map((citation: { excerpt: string }) => citation.excerpt).toSorted(),

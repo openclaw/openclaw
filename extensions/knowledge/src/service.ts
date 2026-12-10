@@ -425,6 +425,20 @@ export function createKnowledgeService(
               );
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
+              if (
+                !learning &&
+                hasMemorySourceSelection(selection) &&
+                (diary || requestedFiles?.some((file) => file.path === "DREAMS.md"))
+              ) {
+                const recovered = await runtime.client.call(
+                  "resumeMemoryImport",
+                  access,
+                  "DREAMS.md",
+                );
+                if (recovered.resumed) {
+                  runtime.client.invalidate();
+                }
+              }
               const progress = api.runtime.state.openKeyedStoreV2<string>(
                 { namespace: "memory-import-progress", retention: "retained" },
                 { assertCurrent: access.assertCurrent },
