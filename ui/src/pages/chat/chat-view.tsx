@@ -426,7 +426,7 @@ function ChatContent(input: {
   );
   onSettled(() => {
     if (!application) {
-      return;
+      return undefined;
     }
     return application.gateway.subscribeEvents((event) => {
       if (event.event !== "sessions.changed") {
