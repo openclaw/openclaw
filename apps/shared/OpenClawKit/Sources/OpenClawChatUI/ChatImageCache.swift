@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import GRDB
+import OpenClawKit
 
 public enum OpenClawChatImageVariant: Int, Sendable {
     case thumbnail, intermediate, original
@@ -28,6 +29,41 @@ public enum OpenClawChatImageUpdate: Sendable {
     }
 }
 
+@MainActor
+public final class OpenClawChatImageVisit {
+    @TaskLocal public static var current: OpenClawChatImageVisit?
+    private var work: Task<Void, Never>?
+    private var validation: (gateway: ObjectIdentifier, route: GatewayNodeSessionRoute, key: OpenClawChatMediaCacheKey)?
+
+    func display(_ load: @MainActor () async -> Void) async {
+        await Self.$current.withValue(self) { await load() }
+    }
+
+    public func revalidate(
+        on gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute,
+        key: OpenClawChatMediaCacheKey,
+        load: @escaping @Sendable () async -> Bool) async
+    {
+        while let work {
+            await work.value
+        }
+        guard !Task.isCancelled else { return }
+        let owner = ObjectIdentifier(gateway)
+        if let validation, validation.gateway == owner, validation.route == route, validation.key == key { return }
+        let work = Task { @MainActor in
+            if await load(), !Task.isCancelled { self.validation = (owner, route, key) }
+            self.work = nil
+        }
+        self.work = work
+        await work.value
+    }
+
+    func cancel() {
+        self.work?.cancel()
+    }
+}
+
 public protocol OpenClawChatImageTransport: Sendable {
     func displayImage(
         sessionKey: String,
@@ -36,7 +72,7 @@ public protocol OpenClawChatImageTransport: Sendable {
         receive: @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async
 }
 
-public struct OpenClawChatMediaCacheKey: Sendable {
+public struct OpenClawChatMediaCacheKey: Sendable, Equatable {
     public let gatewayID: String
     let scope: String
     let artifactID: String
