@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -29,6 +31,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -756,6 +760,62 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `keeps agent working after the interim reply ends while a consult is pending`() =
+    runTest {
+      val gatewayCalls = mutableListOf<String>()
+      val controller =
+        testTalkController(
+          requestGateway = { method, _, _ ->
+            gatewayCalls += method
+            when (method) {
+              "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
+              "talk.client.toolCall" -> """{"runId":"run-1"}"""
+              else -> """{"ok":true}"""
+            }
+          },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      val interimAudio = """{"relaySessionId":"relay-1","type":"audio","audioBase64":"${Base64.encodeToString(ByteArray(4_800), Base64.NO_WRAP)}"}"""
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"toolCall","callId":"call-1","name":"openclaw_agent_consult","args":{"question":"Wait"}}""",
+      )
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      // "One moment" plays to its end on the watch while the agent run is still working.
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+      assertFalse(controller.snapshot.value.listening)
+
+      // A barge-in clear during the consult must not claim the turn is over either.
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      controller.handleGatewayEvent("talk.event", """{"relaySessionId":"relay-1","type":"clear"}""")
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      // The result is handed to the provider; even without any speech the watch listens again.
+      controller.handleGatewayEvent(
+        "chat",
+        """{"sessionKey":"session-a","runId":"run-1","state":"final","message":{"role":"assistant","content":[{"type":"text","text":"Done"}]}}""",
+      )
+      runCurrent()
+      assertEquals(1, gatewayCalls.count { it == "talk.session.submitToolResult" })
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent("talk.event", interimAudio)
+      runCurrent()
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      finishWatchPlayback()
+      assertEquals(WearRealtimeTalkStatus.LISTENING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
   fun `keeps an early chat completion until the tool call run id arrives`() =
     runTest {
       val toolCallResponse = CompletableDeferred<String>()
@@ -1120,6 +1180,14 @@ private suspend fun WearRealtimeTalkController.start(
     sessionKey = sessionKey,
     language = language,
   )
+
+/** Lets the estimated watch playback run out so the controller leaves the speaking state. */
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun TestScope.finishWatchPlayback() {
+  ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+  advanceTimeBy(40L)
+  runCurrent()
+}
 
 private fun WearRealtimeTalkController.appendAudio(
   nodeId: String,
