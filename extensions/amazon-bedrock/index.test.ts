@@ -565,6 +565,24 @@ describe("amazon-bedrock provider plugin", () => {
     expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
 
+  it("keeps an unparsed profile name out of the fallback identity", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-production");
+    const model = descriptor(modelId, { name: "Claude Production Opus 4.8" });
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model,
+      streamFn: (next: Model) => {
+        streamed = next;
+        return {} as never;
+      },
+    } as never)?.(model, {} as Context, {});
+    expect(streamed?.params).toBeUndefined();
+  });
+
   it("keeps opaque profile caching disabled when a target is not Claude", async () => {
     inferenceProfileGetResults.push(
       profileTargets("anthropic.claude-sonnet-4-6-20250514-v1:0", "amazon.nova-pro-v1:0"),

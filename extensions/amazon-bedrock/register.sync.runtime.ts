@@ -11,6 +11,7 @@ import {
   buildProviderReplayFamilyHooks,
   normalizeProviderId,
   resolveClaudeFable5ModelIdentity,
+  isReleasedAdaptiveClaudeGeneration,
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
@@ -164,11 +165,13 @@ async function resolveAppProfileTraits(
     signal?.throwIfAborted();
     // Transient failures (throttling, network, IAM) should not be cached —
     // return the heuristic fallback but allow retry on the next request.
-    const canonicalModelId = resolveClaudeModelIdentity({ id: profileName ?? "" });
+    const nameRef = { id: profileName ?? "" };
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
       omitTemperature: requiresClaudeDefaultSampling({ id: modelId }),
-      ...(canonicalModelId.startsWith("claude-") ? { canonicalModelId } : {}),
+      ...(isReleasedAdaptiveClaudeGeneration(nameRef)
+        ? { canonicalModelId: resolveClaudeModelIdentity(nameRef) }
+        : {}),
     };
   } finally {
     client?.destroy();

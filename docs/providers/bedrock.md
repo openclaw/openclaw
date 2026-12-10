@@ -313,7 +313,8 @@ openclaw models list
     Application inference profile ARNs are opaque. OpenClaw reads the backing
     Claude model through `bedrock:GetInferenceProfile` to apply its thinking,
     effort, sampling, and caching rules. If that call fails, OpenClaw reads the
-    Claude model from the profile name. When the name doesn't name the model, set
+    Claude model from a profile name that ends in a released model name, such as
+    `US Claude Fable 5.1`. Otherwise, set
     `params.canonicalModelId` (for example `claude-opus-4-8`) on the model entry.
 
   </Accordion>
