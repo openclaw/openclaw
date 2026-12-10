@@ -44,3 +44,11 @@ the selected owned config file's token, while authenticated RPC and readiness
 checks prove the running service still accepts it. The 9.x task preparation uses
 the released `gateway stop --force` confirmation only on the fixture-created
 service before S4U registration and before any update; it is never a rescue.
+
+After product-branch main integration, dispatch with `run_root_refresh=true` to
+also run the accepted eight-outcome Doctor root-refresh scenario from the same
+self-built tarball. It performs no second package build. Boot updater observation
+starts during gateway installation and has a bounded terminal wait; normal boot
+maintenance remains enabled. The Doctor deadline is at most 360 seconds. Root
+cleanup preserves logs first and then removes the owned tasks, profiles, prefixes,
+source checkout and private runtime before artifact upload.

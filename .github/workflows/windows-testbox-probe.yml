@@ -15,6 +15,11 @@ on:
         description: Exact product tree
         required: true
         type: string
+      run_root_refresh:
+        description: Also qualify root refresh from the same package after main integration
+        required: false
+        default: false
+        type: boolean
       reuse_package:
         description: Optional exact task-owned self-build artifact binding
         required: false
@@ -55,7 +60,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           if ($env:PRODUCT_HEAD -cnotmatch '^[0-9a-f]{40}$' -or $env:PRODUCT_TREE -cnotmatch '^[0-9a-f]{40}$' -or (git rev-parse HEAD).Trim() -cne $env:EXPECTED_CONTROLLER -or $env:WORKFLOW_SHA -cne $env:EXPECTED_CONTROLLER) { throw "Controller or product identity differs." }
-          foreach ($file in @('scripts/diagnostics/windows-upgrade-self-build.ps1','scripts/diagnostics/windows-old-updater-proof.ps1','scripts/diagnostics/windows-proof-environment.ps1')) {
+          foreach ($file in @('scripts/diagnostics/windows-upgrade-self-build.ps1','scripts/diagnostics/windows-old-updater-proof.ps1','scripts/diagnostics/windows-proof-environment.ps1','scripts/diagnostics/windows-root-refresh-from-package.ps1')) {
             $tokens = $null; $errors = $null
             $null = [Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE $file),[ref]$tokens,[ref]$errors)
             if ($errors.Count -ne 0) { $errors | Format-List; throw "PowerShell syntax error in $file" }
@@ -266,7 +271,8 @@ jobs:
       - *controller_checkout
       - *controller_identity
       - *isolation
-      - name: Authenticate same-run producer artifact
+      - &native_artifact_auth
+        name: Authenticate native producer artifact
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.build.outputs.artifact_id || needs.reuse.outputs.artifact_id }}
@@ -281,14 +287,16 @@ jobs:
           $expectedName = "native-selfbuilt-candidate-$env:PRODUCER_RUN-$env:PRODUCER_ATTEMPT"
           if ($artifact.expired -or $artifact.name -cne $expectedName -or $artifact.workflow_run.id -ne $env:PRODUCER_RUN -or $artifact.digest -cne "sha256:$env:ARTIFACT_DIGEST") { throw "Producer artifact differs" }
           $artifact | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $env:RUNNER_TEMP 'producer-artifact.json')
-      - name: Download same immutable candidate
+      - &native_download
+        name: Download same immutable candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id || needs.reuse.outputs.artifact_id }}
           run-id: ${{ needs.reuse.outputs.producer_run || github.run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/native-candidate
-      - name: Verify package binding and prepare native input
+      - &native_package_binding
+        name: Verify package binding and prepare native input
         env:
           PRODUCT_HEAD: ${{ inputs.product_head }}
           PRODUCT_TREE: ${{ inputs.product_tree }}
@@ -348,5 +356,103 @@ jobs:
             ${{ runner.temp }}/producer-artifact.json
             ${{ runner.temp }}/native-candidate/*.json
             ${{ runner.temp }}/windows-old-updater/
+          if-no-files-found: error
+          retention-days: 7
+  root-refresh:
+    name: Native Doctor root refresh
+    needs: [build, reuse]
+    if: ${{ always() && inputs.run_root_refresh && ((needs.build.result == 'success' && needs.reuse.result == 'skipped') || (needs.build.result == 'skipped' && needs.reuse.result == 'success')) }}
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - *controller_checkout
+      - *controller_identity
+      - *isolation
+      - *native_artifact_auth
+      - *native_download
+      - *native_package_binding
+      - name: Prove root refresh using the same self-built tarball
+        id: native_root
+        timeout-minutes: 60
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP 'windows-root-refresh'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $inputRecord = Get-Content (Join-Path $env:RUNNER_TEMP 'native-candidate/native-upgrade-input.json') -Raw | ConvertFrom-Json
+          $harness = Join-Path $evidence 'windows-root-refresh-from-package.ps1'
+          Copy-Item scripts/diagnostics/windows-root-refresh-from-package.ps1 $harness
+          Copy-Item scripts/diagnostics/windows-proof-environment.ps1 $evidence
+          @{head=@{head=$inputRecord.head;tree=$inputRecord.binding.sourceTree;files=@{}}} | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $evidence 'doctor-root-refresh-proof-inputs.json')
+          $tarball = $inputRecord.tarball; $sha = $inputRecord.binding.packageSha256
+          $runtime = Join-Path $env:USERPROFILE 'doctor-root-refresh-proof'
+          $nativeEnvironment = @("SystemRoot", "SystemDrive", "WINDIR", "ComSpec", "PATH", "PATHEXT", "PSModulePath", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "TMP", "TEMP")
+          foreach ($entry in @(Get-ChildItem Env:)) {
+            if ($entry.Name -notin $nativeEnvironment) { Remove-Item -LiteralPath "Env:$($entry.Name)" }
+          }
+
+
+          $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'core.autocrlf'; $env:GIT_CONFIG_VALUE_0 = 'false'
+          try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $harness -ProofCase head -CandidateTarball $tarball -CandidateSha256 $sha 2>&1 | Tee-Object (Join-Path $evidence 'harness.log')
+            if ($LASTEXITCODE -ne 0) { throw 'Native root-refresh proof failed' }
+            $result = Get-Content (Join-Path $runtime 'guest-result.json') -Raw | ConvertFrom-Json
+            $assertions = @($result.assertions.PSObject.Properties)
+            if ($result.exit -ne 0 -or $result.head -cne $inputRecord.head -or $result.tree -cne $inputRecord.binding.sourceTree -or $assertions.Count -ne 8 -or @($assertions | Where-Object { $_.Value.passed -ne $true }).Count -ne 0) { throw 'Eight exact-head outcomes not established' }
+            $clean = $result.cleanup
+            if ($clean.taskPresent -or $clean.processCount -ne 0 -or $clean.listenerCount -ne 0 -or $clean.profilePresent -or $clean.buildProfilePresent -or -not $clean.pathRestored -or -not $clean.tempUnchanged) { throw 'Native root-refresh cleanup incomplete' }
+          } finally {
+            if (Test-Path $runtime) { Get-ChildItem $runtime -File | Copy-Item -Destination $evidence }
+          }
+      - name: Preserve evidence and release root-refresh resources
+        if: ${{ always() && contains(fromJSON('["success","failure","cancelled"]'), steps.native_root.outcome) }}
+        timeout-minutes: 5
+        env:
+          PRODUCT_HEAD: ${{ inputs.product_head }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtime = Join-Path $env:USERPROFILE 'doctor-root-refresh-proof'
+          $evidence = Join-Path $env:RUNNER_TEMP 'windows-root-refresh'
+          $receipt = Join-Path $runtime 'ownership.json'
+          if (-not (Test-Path $receipt)) { exit 0 }
+          $owned = Get-Content $receipt -Raw | ConvertFrom-Json -AsHashtable
+          $state = Join-Path $env:USERPROFILE '.openclaw-windows-root-refresh-proof'
+          $buildState = "$state-build"
+          $taskName = 'OpenClaw Gateway (windows-root-refresh-proof)'
+          if ($owned.root -cne $runtime -or $owned.head -cne $env:PRODUCT_HEAD -or $owned.state -cne $state -or $owned.buildState -cne $buildState -or $owned.taskName -cne $taskName) { throw 'Root cleanup ownership differs' }
+          Get-ChildItem $runtime -File | Copy-Item -Destination $evidence -Force
+          $scheduler = New-Object -ComObject Schedule.Service
+          $scheduler.Connect(); $folder = $scheduler.GetFolder('\')
+          $task = $null
+          try { $task = $folder.GetTask($taskName) } catch {}
+          if ($task) { $task.Enabled=$false; $task.Stop(0); $folder.DeleteTask($taskName,0) }
+          $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and ($_.CommandLine -like "*$runtime*" -or $_.CommandLine -like "*$state*") })
+          foreach ($process in $processes) { Stop-Process -Id $process.ProcessId -Force }
+          Start-Sleep -Seconds 3
+          foreach ($path in @($state,$buildState,$runtime)) { if (Test-Path $path) { Remove-Item $path -Recurse -Force } }
+          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/diagnostics/windows-proof-environment.ps1')
+          Restore-NativeProofPath $owned.pathSnapshot
+          $task = $null; try { $task = $folder.GetTask($taskName) } catch {}
+          $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and ($_.CommandLine -like "*$runtime*" -or $_.CommandLine -like "*$state*") })
+          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 19437 -ErrorAction SilentlyContinue)
+          $clean = -not $task -and $processes.Count -eq 0 -and $listeners.Count -eq 0 -and -not (Test-Path $runtime) -and -not (Test-Path $state) -and -not (Test-Path $buildState) -and (Test-NativeProofPath $owned.pathSnapshot)
+          @{passed=$clean;rootPresent=(Test-Path $runtime);processCount=$processes.Count;listenerCount=$listeners.Count;productOutcomeUnchanged=$true} | ConvertTo-Json | Set-Content (Join-Path $evidence 'resource-cleanup.json')
+          if (-not $clean) { throw 'Root-refresh resources remain' }
+      - name: Upload root-refresh proof
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-root-refresh-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-root-refresh/
+            ${{ runner.temp }}/windows-native-isolation.json
+            ${{ runner.temp }}/producer-artifact.json
+            ${{ runner.temp }}/native-candidate/*.json
           if-no-files-found: error
           retention-days: 7
