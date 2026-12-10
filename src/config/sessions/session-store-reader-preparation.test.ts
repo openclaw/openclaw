@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import * as lookup from "../../gateway/session-utils-store-lookup.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import * as queues from "../../shared/store-writer-queue.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import {
@@ -391,6 +393,88 @@ it.each([false, true])("keeps an alias behind its physical FIFO (inspection=%s)"
     }
   }),
 );
+
+it("waits out a saturated store lane instead of failing a chat session read", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const database = openOpenClawAgentDatabase({ agentId: "main", env });
+    const key = "agent:main:capacity-wait";
+    replaceSessionEntrySync(
+      { agentId: "main", env, sessionKey: key },
+      { sessionId: "capacity-wait", updatedAt: 1 },
+    );
+    const cfg = {
+      agents: { entries: { main: {} } },
+      session: { store: database.path },
+    } as OpenClawConfig;
+    const lane = preparation.sessionStoreLane;
+    const realRun = lane.pool.run.bind(lane.pool);
+    const capacity = createDeferredCore();
+    let calls = 0;
+    const run = vi.spyOn(lane.pool, "run").mockImplementation(async (prepare, options) => {
+      if (calls++ === 0) {
+        throw new WorkerTaskError(
+          "worker task capacity reached [task=sessionTranscript.session-target-prepare pool pending tasks: pendingTasks=128 maxPendingTasks=128 inputBytes=1]",
+          "overloaded",
+          { capacityAvailable: capacity.promise },
+        );
+      }
+      return realRun(prepare, options);
+    });
+    try {
+      // The chat.metadata/chat.startup read path: discovery, inventory and exact rows.
+      const read = lookup.withGatewaySessionStoreTarget(
+        { cfg, key, agentId: "main", env, projection: "full" },
+        (target) => target.store[key]?.sessionId,
+      );
+      let settled = false;
+      void read.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      // The refused preparation waits for the pool's drain signal instead of surfacing UNAVAILABLE.
+      expect(settled).toBe(false);
+      expect(run).toHaveBeenCalledTimes(1);
+      capacity.resolve();
+      await expect(read).resolves.toBe("capacity-wait");
+      expect(calls).toBeGreaterThan(1);
+      expect(run.mock.calls.length).toBe(calls);
+    } finally {
+      capacity.resolve();
+      run.mockRestore();
+    }
+  }));
+
+it("bounds the capacity wait and keeps the pool's retry hint", async () => {
+  const capacity = createDeferredCore();
+  const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+    capacityAvailable: capacity.promise,
+  });
+  const run = vi.fn().mockRejectedValue(overloaded);
+  const startedAt = performance.now();
+  await expect(preparation.runSessionReadWithCapacityWait(run, 25)).rejects.toBe(overloaded);
+  expect(run.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(performance.now() - startedAt).toBeLessThan(1_000);
+});
+
+it("stops waiting for capacity when the caller aborts", async () => {
+  const capacity = createDeferredCore();
+  const overloaded = new WorkerTaskError("worker task capacity reached", "overloaded", {
+    capacityAvailable: capacity.promise,
+  });
+  const controller = new AbortController();
+  const run = vi.fn().mockRejectedValue(overloaded);
+  const pending = preparation.runSessionReadWithCapacityWait(run, 5_000, controller.signal);
+  controller.abort(new Error("session read cancelled"));
+  await expect(pending).rejects.toThrow("session read cancelled");
+  expect(run).toHaveBeenCalledOnce();
+});
 
 it.each([
   [true, false],

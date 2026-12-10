@@ -38,6 +38,8 @@ import {
   pruneHistoryDatabases,
   refreshDatabaseWorkerPressureSubscription,
   rotateDatabaseWorkers,
+  runSessionReadWithCapacityWait,
+  SESSION_READ_CAPACITY_WAIT_MS,
   settleSessionHistoryWorkerEviction,
   type HistoryDatabaseResource,
   type SessionHistoryDatabaseTarget,
@@ -286,104 +288,109 @@ export function retainSessionHistoryWorkerDatabase(
                       owned.nativeLanes.has(requestLane) ? "retained" : "admission",
                     );
                 await options.prepareRead?.(validation);
-                return requestLane.pool.run(
-                  () => {
-                    assertCurrent();
-                    assertAgentCreationClaimAliases(readOptions);
-                    creationClaim?.assertCurrent();
-                    const cleanup = getAgentDeletionDatabaseCleanup(readOptions);
-                    if (cleanup) {
-                      cleanup.assertCurrentHost();
-                    } else if (!preserveSourceArtifacts) {
-                      assertAgentAdmitted();
-                    }
-                    const input = prepare();
-                    if (preserveSourceArtifacts && input.kind === "session-exact-entries") {
-                      inspectionIdentity =
-                        options.readIdentity ??
-                        getSqliteDatabaseAdmissionIdentityForPath(database.path);
-                      if (
-                        inspectionIdentity &&
-                        input.expectedIdentity &&
-                        (input.expectedIdentity.key !== inspectionIdentity.key ||
-                          input.expectedIdentity.birthtime !== inspectionIdentity.birthtime)
-                      ) {
-                        throw new Error(
-                          "Session authority inspection source changed before dispatch",
-                        );
-                      }
-                      input.preserveSourceArtifacts = true;
-                      input.inspectionSnapshot = getArtifactPreservingSqliteRead(database.path);
-                      input.inspectionSourcePath = options.readSourcePath;
-                      inspectionIdentity ??= input.expectedIdentity;
-                      if (inspectionIdentity) {
-                        input.expectedIdentity = {
-                          ...inspectionIdentity,
-                          canonicalPath: database.path,
-                        };
-                      }
-                    }
-                    const projection = projectionTarget(input);
-                    const projectionReceipt = projection?.sessionId
-                      ? readSessionActorProjectionReceipt({
-                          path: database.path,
-                          sessionKey: projection.sessionKey,
-                          sessionId: projection.sessionId,
-                        })
-                      : undefined;
-                    requestLane.native = true;
-                    owned.nativeLanes.add(requestLane);
-                    return {
-                      ...input,
-                      database,
-                      creationClaim: creationClaim?.witness,
-                      validation: validation?.validation,
-                      readCustody: options.readCustody,
-                      projectionReceipt:
-                        projectionReceipt &&
-                        (input.kind === "history-page"
-                          ? {
-                              ...projectionReceipt,
-                              entrySessionKey: undefined,
-                              facts: undefined,
-                              contextOnly: true,
-                            }
-                          : projectionReceipt),
-                    } satisfies SessionTranscriptWorkerRequest;
-                  },
-                  {
-                    inputBytes:
-                      inputBytes +
-                      (validation?.inputBytes ?? 0) +
-                      (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
-                    timeoutMs: remaining,
-                    signal: requestSignal,
-                    pointRead,
-                    diagnosticOperation,
-                    onRequest: onRequest
-                      ? (value, context) => {
-                          const effect = (async () => {
-                            context.signal.throwIfAborted();
-                            const response = await onRequest(value, context.signal);
-                            context.signal.throwIfAborted();
-                            return response ?? { input: null, timeoutMs };
-                          })();
-                          hostEffects.add(effect);
-                          owned.hostEffects.add(effect);
-                          const releaseEffect = () => {
-                            hostEffects.delete(effect);
-                            owned.hostEffects.delete(effect);
-                          };
-                          void effect.then(releaseEffect, releaseEffect);
-                          return effect;
+                return runSessionReadWithCapacityWait(
+                  () =>
+                    requestLane.pool.run(
+                      () => {
+                        assertCurrent();
+                        assertAgentCreationClaimAliases(readOptions);
+                        creationClaim?.assertCurrent();
+                        const cleanup = getAgentDeletionDatabaseCleanup(readOptions);
+                        if (cleanup) {
+                          cleanup.assertCurrentHost();
+                        } else if (!preserveSourceArtifacts) {
+                          assertAgentAdmitted();
                         }
-                      : undefined,
-                    onExecutionSettled: ({ retired }) => {
-                      if (retired) {
-                        retirement = rotateDatabaseWorkers(requestLane);
-                      }
-                    },
-                  },
+                        const input = prepare();
+                        if (preserveSourceArtifacts && input.kind === "session-exact-entries") {
+                          inspectionIdentity =
+                            options.readIdentity ??
+                            getSqliteDatabaseAdmissionIdentityForPath(database.path);
+                          if (
+                            inspectionIdentity &&
+                            input.expectedIdentity &&
+                            (input.expectedIdentity.key !== inspectionIdentity.key ||
+                              input.expectedIdentity.birthtime !== inspectionIdentity.birthtime)
+                          ) {
+                            throw new Error(
+                              "Session authority inspection source changed before dispatch",
+                            );
+                          }
+                          input.preserveSourceArtifacts = true;
+                          input.inspectionSnapshot = getArtifactPreservingSqliteRead(database.path);
+                          input.inspectionSourcePath = options.readSourcePath;
+                          inspectionIdentity ??= input.expectedIdentity;
+                          if (inspectionIdentity) {
+                            input.expectedIdentity = {
+                              ...inspectionIdentity,
+                              canonicalPath: database.path,
+                            };
+                          }
+                        }
+                        const projection = projectionTarget(input);
+                        const projectionReceipt = projection?.sessionId
+                          ? readSessionActorProjectionReceipt({
+                              path: database.path,
+                              sessionKey: projection.sessionKey,
+                              sessionId: projection.sessionId,
+                            })
+                          : undefined;
+                        requestLane.native = true;
+                        owned.nativeLanes.add(requestLane);
+                        return {
+                          ...input,
+                          database,
+                          creationClaim: creationClaim?.witness,
+                          validation: validation?.validation,
+                          readCustody: options.readCustody,
+                          projectionReceipt:
+                            projectionReceipt &&
+                            (input.kind === "history-page"
+                              ? {
+                                  ...projectionReceipt,
+                                  entrySessionKey: undefined,
+                                  facts: undefined,
+                                  contextOnly: true,
+                                }
+                              : projectionReceipt),
+                        } satisfies SessionTranscriptWorkerRequest;
+                      },
+                      {
+                        inputBytes:
+                          inputBytes +
+                          (validation?.inputBytes ?? 0) +
+                          (options.readCustody ? estimateWorkerInputBytes(options.readCustody) : 0),
+                        timeoutMs: remaining,
+                        signal: requestSignal,
+                        pointRead,
+                        diagnosticOperation,
+                        onRequest: onRequest
+                          ? (value, context) => {
+                              const effect = (async () => {
+                                context.signal.throwIfAborted();
+                                const response = await onRequest(value, context.signal);
+                                context.signal.throwIfAborted();
+                                return response ?? { input: null, timeoutMs };
+                              })();
+                              hostEffects.add(effect);
+                              owned.hostEffects.add(effect);
+                              const releaseEffect = () => {
+                                hostEffects.delete(effect);
+                                owned.hostEffects.delete(effect);
+                              };
+                              void effect.then(releaseEffect, releaseEffect);
+                              return effect;
+                            }
+                          : undefined,
+                        onExecutionSettled: ({ retired }) => {
+                          if (retired) {
+                            retirement = rotateDatabaseWorkers(requestLane);
+                          }
+                        },
+                      },
+                    ),
+                  Math.min(SESSION_READ_CAPACITY_WAIT_MS, remaining),
+                  requestSignal,
                 );
               },
               [],
