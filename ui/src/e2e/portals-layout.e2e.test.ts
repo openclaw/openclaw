@@ -1,5 +1,6 @@
 import type { PortalSummary } from "@openclaw/gateway-protocol";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -50,7 +51,8 @@ suite.define(() => {
         };
         const first = portalFixture("app-0", "First app", 3000);
         const second = portalFixture("app-1", "Second app", 3001);
-        const portals = [first, second];
+        const third = portalFixture("app-2", "Third app", 3002);
+        const portals = [first, second, third];
         for (const portal of portals) {
           await page.route(`${portal.publicUrl}*`, (route) =>
             route.fulfill({
@@ -77,31 +79,95 @@ suite.define(() => {
             exact: true,
           })
           .waitFor();
-        await page.getByRole("button", { name: "Second app" }).click();
+        const sidebar = page.getByRole("navigation", { name: "Portals", exact: true });
+        await sidebar.getByRole("link", { name: /Second app/ }).click();
         await page
           .frameLocator(".portals-preview__frame")
           .getByRole("heading", { name: "Second app" })
           .waitFor();
         expect(await page.locator(".portals-preview__error").count()).toBe(0);
-        await page.getByRole("button", { name: "First app" }).click();
+        await sidebar.getByRole("link", { name: /First app/ }).click();
         await page
           .getByText("Couldn’t close the portal. Try again. Synthetic first-app close failure", {
             exact: true,
           })
           .waitFor();
-        await gateway.setMethodResponse("portal.list", { portals: [second] });
+        await gateway.deferNext("portal.close");
         await page.getByRole("button", { name: "Close First app", exact: true }).click();
         await page.getByRole("button", { name: "Close portal", exact: true }).click();
         await gateway.waitForRequest("portal.close", { after: 1, match: { id: first.id } });
+        await sidebar.getByRole("link", { name: /Third app/ }).click();
+        await gateway.setMethodResponse("portal.list", { portals: [second, third] });
+        await gateway.resolveDeferred("portal.close", { closed: true });
         expect((await gateway.getRequests("portal.close")).map(({ params }) => params)).toEqual([
           { id: first.id },
           { id: first.id },
         ]);
         await expect.poll(() => page.locator(".portals-preview__error").count()).toBe(0);
-        await expect.poll(() => page.getByRole("button", { name: "First app" }).count()).toBe(0);
+        await sidebar.getByRole("link", { name: /First app/ }).waitFor({ state: "detached" });
+        for (const selected of [third, second]) {
+          await sidebar
+            .getByRole("link", { name: new RegExp(selected.title) })
+            .and(sidebar.locator('[aria-current="page"]'))
+            .waitFor();
+          await page
+            .frameLocator(".portals-preview__frame")
+            .getByRole("heading", { name: selected.title })
+            .waitFor();
+          await expect.poll(() => new URL(page.url()).searchParams.get("portal")).toBe(selected.id);
+          if (selected === third) {
+            await gateway.setMethodResponse("portal.list", { portals: [second] });
+            await page.getByRole("button", { name: "Close Third app", exact: true }).click();
+            await page.getByRole("button", { name: "Close portal", exact: true }).click();
+          }
+        }
       },
     );
   });
+  it("does not restore a missing portal when returning to Portals", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const publicUrl = new URL("/remaining-portal.html", suite.server.baseUrl).href;
+        const portal: PortalSummary = {
+          id: "p3000",
+          title: "Remaining portal",
+          port: 3000,
+          listenPort: 3000,
+          tokenQuery: "openclaw_portal=e2e",
+          url: publicUrl + "?openclaw_portal=e2e",
+          publicUrl,
+          createdAtMs: 1000,
+        };
+        await page.route(publicUrl + "*", (route) =>
+          route.fulfill({ contentType: "text/html", body: "<h1>Remaining portal</h1>" }),
+        );
+        await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, "portal.list"],
+          methodResponses: { "portal.list": { portals: [portal] } },
+        });
+        await page.goto(suite.server.baseUrl + "portals?portal=missing");
+        await page.getByText("This portal is no longer available.", { exact: false }).waitFor();
+        expect(new URL(page.url()).searchParams.get("portal")).toBe("missing");
+        const pages = page.locator("openclaw-app-sidebar").getByRole("button", {
+          name: "Pages",
+          exact: true,
+        });
+        const menu = page.locator(".sidebar-pages-menu");
+        await pages.click();
+        await menu.getByRole("link", { name: "Usage", exact: true }).click();
+        await page.waitForURL("**/usage**");
+        await pages.click();
+        await menu.getByRole("link", { name: "Portals", exact: true }).click();
+        await page
+          .frameLocator(".portals-preview__frame")
+          .getByRole("heading", { name: "Remaining portal" })
+          .waitFor({ timeout: 5000 });
+        expect(new URL(page.url()).searchParams.get("portal")).not.toBe("missing");
+      },
+    );
+  });
+
   it("centers the device-ready status inside the embedded portal sheet", async () => {
     await suite.withPage(
       {
@@ -201,12 +267,39 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessionKey,
           featureMethods: [...defaultControlUiFeatureMethods, "portal.close", "portal.list"],
-          methodResponses: {
-            "portal.list": { portals: [portal, second] },
-          },
+          methodResponses: { "portal.list": { portals: [portal, second] } },
         });
         await page.goto(`${suite.server.baseUrl}portals`);
+        if (kind !== "narrow") {
+          await page
+            .getByRole("navigation", { name: "Portals", exact: true })
+            .getByRole("link", { name: /Amber/ })
+            .waitFor();
+          expect(await page.locator(".portals-rail").count()).toBe(0);
+          await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+        }
         await page.locator(".portals-rail").waitFor();
+        if (kind === "narrow") {
+          await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+          const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
+          await drawer.waitFor();
+          expect(await drawer.getByRole("navigation", { name: "Portals" }).count()).toBe(0);
+          await drawer.locator(".sidebar-session-content").waitFor();
+          await page.keyboard.press("Escape");
+          await drawer.waitFor({ state: "hidden" });
+          await page.locator(".portals-rail").waitFor();
+        }
+        if (kind === "tall") {
+          await evaluateControlUiContext(page, ({ navigation }) =>
+            navigation.update({ sidebarEntries: ["route:portals"] }),
+          );
+          const rail = page.locator(".sidebar-rail");
+          await page.clock.install();
+          await rail.locator('[data-sidebar-entry="route:portals"]').hover();
+          await page.clock.runFor(350);
+          expect(await page.locator("openclaw-app-sidebar[data-peek]").count()).toBe(0);
+          expect(await page.locator(".portals-rail").isVisible()).toBe(true);
+        }
         await page.locator(".portals-preview__frame").waitFor();
         const choices = page
           .getByRole("complementary", { name: "Active portals" })
@@ -223,6 +316,17 @@ suite.define(() => {
           .contentFrame()
           .getByText("Cobalt", { exact: true })
           .waitFor();
+        if (kind === "narrow") {
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await page
+            .locator('.sidebar-portals a[aria-current="page"]')
+            .filter({ hasText: "Cobalt" })
+            .waitFor();
+          await page.locator(".portals-rail").waitFor({ state: "detached" });
+          await page.setViewportSize({ width, height });
+          await choices.nth(1).waitFor();
+          expect(await choices.nth(1).getAttribute("aria-current")).toBe("true");
+        }
         const geometry = await page.locator(".portals-layout").evaluate((layout) => {
           const content = layout.closest("main.content");
           const preview = layout.querySelector(".portals-preview");

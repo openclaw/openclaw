@@ -876,6 +876,16 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
+/* Let the shared host reserve the button’s computed width, including larger
+ * touch sizes. Pull it into the padding without covering the content. */
+openclaw-toast-host .app-toast > .app-toast__dismiss {
+  position: relative;
+  inset: auto;
+  flex: none;
+  margin-block: -8px -12px;
+  margin-inline-end: -8px;
+}
+
 .app-toast__dismiss::after {
   position: absolute;
   inset: -4px;
@@ -3396,18 +3406,18 @@ openclaw-tooltip:last-child > .refresh-button,
   cursor: not-allowed;
 }
 
-.session-row-host:hover .session-action,
-.session-row-host:focus-within .session-action {
+:is(.session-row-host, .sidebar-automations__item):hover .session-action,
+.session-row-host:focus-within .session-action,
+.sidebar-automations__row:focus-visible + .session-action,
+.sidebar-automations__more:is(:focus-visible, [aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
 }
 
 /* Disabled actions still surface on hover (dimmed) so the tooltip can
    explain why archiving is unavailable instead of the button vanishing. */
-.session-row-host:hover .session-action:disabled,
-.session-row-host:focus-within .session-action:disabled {
+.session-row-host:is(:hover, :focus-within) .session-action:disabled {
   opacity: 0.35;
-  pointer-events: auto;
 }
 
 /* Touch rows keep management in one tappable menu, leaving room for titles at
@@ -3426,6 +3436,7 @@ openclaw-tooltip:last-child > .refresh-button,
     display: inline-flex;
   }
 
+  .sidebar-automations__more,
   .sidebar-recent-session .session-action {
     width: 44px;
     height: 44px;

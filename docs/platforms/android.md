@@ -109,6 +109,18 @@ until they are ready. Send remains disabled during preparation. **Queuing messag
 covers local send admission; the message's outbox status then shows delivery or
 any failure. Offline messages still use the durable queue.
 
+Choose attachments within these Android composer limits (sizes are decoded bytes):
+
+- Documents and audio: up to 8 MiB per file.
+- Video: up to 20 MiB per file.
+- Each message: up to 8 attachments, with at most 20 MiB combined. All non-video
+  attachments, including images, share an 8 MiB combined budget within that message.
+
+The per-Gateway offline queue budget does not raise these per-message limits.
+If a file cannot be staged, try a smaller file or split the
+attachments across messages. A file within the size limit must still be a supported
+type, and Gateway transport limits can reject it separately.
+
 ## Wear OS companion
 
 After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If the watch loses contact with its phone, it reopens that chat when the same phone confirms it on the same Gateway. Older phones that cannot identify the Gateway use the phone’s active chat on reconnect. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.
@@ -401,7 +413,9 @@ the Gateway and check [HTTP authentication behind a proxy](/gateway/config-gatew
 
 After the first successful pairing, Android auto-reconnects on launch to the active paired Gateway (best-effort for discovered Gateways, which must be visible on the network).
 
-Android retries temporary connection losses automatically. For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
+Android retries temporary connection losses automatically. When Android reports a newly available network, the app checks an already connected socket with a lightweight health request. Any incoming message keeps that socket in use; if it remains silent for the normal 15-second request timeout, the app reconnects. Repeated network notifications share the pending check. A connection still completing its handshake is left alone, and network changes do not resume retries paused by authentication or pairing errors.
+
+For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
 
 Each socket admits at most 256 inbound frames (including the active handler),
 25 MiB per frame, and 50 MiB of retained UTF-8 frame data. If a burst exceeds a

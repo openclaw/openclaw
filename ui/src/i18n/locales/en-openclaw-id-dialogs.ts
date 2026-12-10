@@ -25,7 +25,7 @@ const enOpenClawIdDialogs = {
     approvalDenyUnconfirmed:
       "Could not confirm that the request was denied. Check its status before trying again.",
     approvalMemberUncertain:
-      "Could not confirm the approval. In Access, check {member}’s device list. If this browser has access, use Remove before starting a new request.",
+      "Couldn’t confirm access for the requested browser. Check {member}’s devices in Access. If that browser is listed, use Remove device before the member starts a new request.",
     approvalMemberDevices: "Member devices in Access",
     approvalMemberCode: "Enter the code the member reads to you",
     approvalReportedLocation: "Location reported by OpenClaw ID: {location}",
@@ -55,12 +55,15 @@ const enOpenClawIdDialogs = {
     welcomeAskName: "What should people here call you?",
     welcomeName: "Your name",
     welcomeSkip: "Skip for now",
-    welcomeNameFailed: "Your name was not saved. Try again.",
+    welcomeNameFailed:
+      "OpenClaw couldn’t confirm that it saved your name. Select Continue to try again, or choose Skip for now.",
     welcomeAskPhoto: "Nice to meet you, {name}. Want to add a photo?",
     welcomePhoto: "Upload photo",
     welcomePhotoSkip: "Not now",
-    welcomePhotoFailed: "That photo was not saved. Try again.",
-    welcomePhotoInvalid: "That image could not be read. Choose a PNG, JPEG or WebP image.",
+    welcomePhotoFailed:
+      "OpenClaw couldn’t confirm that it saved your photo. Choose Upload photo to try again, or select Not now.",
+    welcomePhotoInvalid:
+      "OpenClaw couldn’t prepare that photo. Choose a different PNG, JPEG, or WebP image.",
     welcomePhotoSourceTooLarge: "Choose an image that is 10 MB or smaller.",
     welcomePhotoTooLarge: "That image is still too large after resizing. Choose a simpler image.",
     welcomeDone: "People here see you as {name}. You can change this in Profile.",
@@ -95,7 +98,8 @@ const enOpenClawIdDialogs = {
     kitOtherPasswordManagers: "Other ways to save your kit are below.",
     kitOnePasswordNotes:
       "Claw address: {url}\nRecovery kit ID: {id}\nTo restore access, choose Set up this browser on the Claws site, then use your recovery kit. Paste the saved password as the recovery code.",
-    kitActionUnavailable: "Your browser didn't open that. Use another option or copy the kit.",
+    kitActionUnavailable:
+      "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
     kitSaved: "I've saved my recovery kit somewhere safe",
     thisBrowser: "This browser",
     linkingTitle: "Turning on remote access for {name}",
@@ -103,12 +107,13 @@ const enOpenClawIdDialogs = {
     step_pin: "Setting up your access",
     step_reserve: "Setting up {host}",
     step_relay: "Connecting {name}",
-    stepRelayOffline: "Remote access is not connected yet. This claw will keep trying.",
+    stepRelayOffline:
+      "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.",
     stepProfileNotLinked: "Your OpenClaw ID isn't linked to your profile yet.",
     stepProfileLinkSteps:
-      "Your OpenClaw ID isn't linked to your profile yet. It links on its own only when OpenClaw ID has verified its email and it's the email you signed in with. To link it, open Remote access in an approved owner browser, choose Invite someone, enter this OpenClaw ID's email, pick your profile under Existing person on this claw, set Role to the role you have now and choose Create invite link. Open that invite link and sign in with this OpenClaw ID. Then choose Approve on the request in People in the owner browser.",
+      "Your OpenClaw ID isn’t linked to your profile. Automatic linking requires a verified OpenClaw ID email that matches your current sign-in. Ask a Claw owner to open Remote access in an approved browser. Under Invite someone, have them enter your OpenClaw ID email and select your profile under Existing person on this claw. Have them set Role to your current role and choose Create invite link. If prompted, have them choose Confirm administrator invite. Ask the owner to send you the invite link privately. Open the link and sign in with this OpenClaw ID. Ask the Claw owner to choose Approve under People.",
     profileLinkSignIn:
-      "Your OpenClaw ID isn't linked to your profile yet. Sign in again to link it.",
+      "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.",
     linkProfile: "Link your profile",
     doneBody: "Your claw address is https://{host}. Keep your recovery kit safe.",
     publicationPending: "Setup is still in progress.",
@@ -117,7 +122,7 @@ const enOpenClawIdDialogs = {
     done: "Done",
     setupRetrying: "This claw will keep trying to finish remote access setup.",
     publicationStopped:
-      "Remote access setup could not finish. Check this claw’s remote access settings on the computer that runs it.",
+      "OpenClaw couldn’t publish this Claw’s address. Check the remote access settings on the computer running OpenClaw.",
     securityDetails: "Security details",
     moveKeysBody:
       "This computer gets new keys for {host}. Signed-in devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
@@ -136,11 +141,12 @@ const enOpenClawIdDialogs = {
     moveKeysUnverifiable:
       "The keys OpenClaw ID lists for this claw don't match your recovery kit, so nothing was signed. Ask OpenClaw ID support for help.",
     moveKeysUnavailable:
-      "Could not check the keys OpenClaw ID lists for this claw. Try again shortly.",
-    moveKeysBadKit: "That isn't a recovery code. Check it and try again.",
+      "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.",
+    moveKeysBadKit:
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
-      "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
+      "OpenClaw couldn’t restart remote access with the new keys. Run {command} on the computer running OpenClaw. Don’t move to new keys again.",
     unlinkTitle: "Unlink {host} from OpenClaw ID?",
     unlinkLoading: "Checking who has access…",
     unlinkLosesAccess:
@@ -158,9 +164,9 @@ const enOpenClawIdDialogs = {
     unlinkDone: "{host} is unlinked from OpenClaw ID.",
     unlinkLocalOnly: "OpenClaw ID never registered this claw, so it had no address to retire.",
     unlinkPending:
-      "OpenClaw ID couldn't be reached. This computer sends the unlink as soon as it can.",
+      "OpenClaw ID hasn’t confirmed the unlink. This computer retries automatically while OpenClaw ID is enabled.",
     unlinkRefused:
-      "OpenClaw ID refused the unlink, so the address may still be listed. This computer no longer lets anyone in through it.",
+      "OpenClaw ID refused to retire the address. It may still be listed, but this computer no longer accepts connections through it.",
     unlinkFollowUpFailed:
       "The claw is unlinked. Restart the Gateway to finish closing remote sessions.",
     regenExpiry: "End this device's owner access after (days)",

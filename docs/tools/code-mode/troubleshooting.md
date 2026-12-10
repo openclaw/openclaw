@@ -78,7 +78,7 @@ its output. Process retention and expiry still apply.
 
 ## Telemetry
 
-Each result's `telemetry` field reports: hidden catalog size and a source
+Each result's `telemetry` detail (kept out of the model-facing text) reports: hidden catalog size and a source
 breakdown (`openclaw`/`mcp`/`client` counts), cumulative search/describe/call
 counts for the run's catalog, and the code-mode control tool names (`exec` and
 `wait`).
