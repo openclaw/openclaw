@@ -441,8 +441,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/openai-chat-tools/write-config.mjs!",
   "scripts/e2e/lib/package-git-fixture.mjs!",
   "scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs!",
-  // Manual container proof executes the registered updater through this exact entrypoint.
-  "scripts/e2e/lib/plugin-update/cohort-rollback-scenario.mjs!",
   "scripts/e2e/lib/plugin-update/registry-server.mjs!",
   "scripts/e2e/lib/plugins/npm-registry-server.mjs!",
   "scripts/e2e/lib/release-plugin-marketplace/lifecycle-assertions.mjs!",
@@ -1724,6 +1722,7 @@ const config = {
         "skills/knowledge-source-ingest/scripts/discrawl-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-read.mjs!",
+        "skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/slack-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/source-manifest.mjs!",
         // skill-packaging.test.ts runs this skill-reference generator with --check.

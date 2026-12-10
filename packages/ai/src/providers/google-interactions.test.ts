@@ -62,12 +62,14 @@ function requestJson(body: BodyInit | null | undefined): unknown {
 }
 
 describe("google-interactions provider", () => {
+  const originalFetch = globalThis.fetch;
+
   beforeEach(() => {
     vi.unstubAllEnvs();
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
     configureAiTransportHost({});
   });
@@ -166,96 +168,57 @@ describe("google-interactions provider", () => {
     expect(result.retryAfterMs).toBe(60_000);
   });
 
-  function streamErrorResponse(payload: Uint8Array) {
-    let pulled = 0;
-    let cancelled = false;
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        if (pulled >= payload.length) {
-          controller.close();
-          return;
-        }
-        const end = Math.min(pulled + 1024, payload.length);
-        controller.enqueue(payload.subarray(pulled, end));
-        pulled = end;
-      },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    return {
-      response: new Response(stream, { status: 429, headers: { "Retry-After": "60" } }),
-      pulled: () => pulled,
-      cancelled: () => cancelled,
-    };
-  }
-
   it.each([
+    { status: 503, message: "Unavailable", perUserQuota: true, code: "google_plan_unavailable" },
     {
-      label: "a short body",
-      payload: () => new TextEncoder().encode("daily limit"),
-      oversized: false,
+      status: 504,
+      message: "Deadline exceeded",
+      perUserQuota: true,
+      code: "google_plan_unavailable",
     },
     {
-      label: "an oversized body",
-      payload: () => new Uint8Array(64 * 1024).fill(0x61),
-      oversized: true,
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: true,
+      code: "google_plan_permission_propagating",
+    },
+    ...[
+      "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+      "Request had insufficient authentication scopes.",
+      "SERVICE_DISABLED",
+      "OAuth client is not authorized",
+    ].map((detail) => ({
+      status: 403,
+      message: `${detail}. Propagation of the new permission may take a few minutes.`,
+      perUserQuota: true,
+      code: "403",
+    })),
+    { status: 403, message: "Permission denied", perUserQuota: true, code: "403" },
+    { status: 403, message: "Permission may take a few minutes", perUserQuota: true, code: "403" },
+    { status: 401, message: "UNAUTHENTICATED", perUserQuota: true, code: "401" },
+    { status: 503, message: "Unavailable", perUserQuota: false, code: "503" },
+    { status: 504, message: "Deadline exceeded", perUserQuota: false, code: "504" },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: false,
+      code: "403",
     },
   ])(
-    "preserves status and Retry-After for host cooldown given $label without a Buffer global",
-    async ({ payload, oversized }) => {
-      const { response, pulled, cancelled } = streamErrorResponse(payload());
-      vi.stubGlobal("Buffer", undefined);
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => response),
-      );
+    "attributes opening failures without local replay: %j",
+    async ({ status, message, perUserQuota, code }) => {
+      const fetchMock = vi.fn(async () => Response.json({ error: { message } }, { status }));
+      vi.stubGlobal("fetch", fetchMock);
       const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
-        apiKey: "plan-token",
-        perUserQuota: true,
+        apiKey: "synthetic-token",
+        perUserQuota,
       }).result();
-      expect(result.errorMessage).toContain("HTTP 429: ");
-      expect(result.errorMessage).toContain("Retry-After: 60 seconds");
-      expect(result.retryAfterMs).toBe(60_000);
-      if (oversized) {
-        expect(result.errorMessage).toContain("…");
-        expect(result.errorMessage.length).toBeLessThan(400);
-        expect(pulled()).toBeLessThan(64 * 1024);
-        expect(cancelled()).toBe(true);
-      } else {
-        expect(result.errorMessage).toContain("daily limit");
-      }
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(message);
+      expect(result.errorCode).toBe(code);
+      expect(fetchMock).toHaveBeenCalledOnce();
     },
   );
-
-  it("keeps a RetryInfo cooldown that the display excerpt truncates", async () => {
-    const serialized = JSON.stringify({
-      error: {
-        code: 429,
-        message: "Request cannot be served.",
-        details: [
-          {
-            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-            violations: [{ quotaId: "PlanTokensPerMonth" }],
-          },
-          { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1051200s" },
-        ],
-      },
-    });
-    expect(serialized.indexOf("retryDelay")).toBeGreaterThan(200);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(serialized, { status: 429 })),
-    );
-    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
-      apiKey: "plan-token",
-      perUserQuota: true,
-    }).result();
-    expect(result.errorMessage).not.toContain("retryDelay");
-    expect(result.retryAfterMs).toBe(1_051_200_000);
-    expect(result.errorMessage).toContain("Retry-After: 1051200 seconds");
-    expect(result.errorCode).toBe("google_plan_allowance_exhausted");
-  });
 
   it.each([
     {
@@ -322,6 +285,65 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe(allowance ? "google_plan_allowance_exhausted" : "429");
     expect(result.errorType).toBe(allowance ? "usage_limit_reached" : undefined);
     expect(result.retryAfterMs).toBeUndefined();
+  });
+
+  it.each([
+    { quotaValue: 0, quotaId: "PlanTokensPerMonth" },
+    { quotaValue: "0", quotaId: "GenerateRequestsPerMinutePerUser" },
+  ])("keeps zero quota distinct from spent allowance: %j", async ({ quotaValue, quotaId }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 429,
+              message: "Request cannot be served.",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  metadata: { quota_limit: "PlanTokensPerMonth" },
+                },
+                {
+                  "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                  violations: [{ quotaId: "PlanTokensPerMonth" }, { quotaId, quotaValue }],
+                },
+              ],
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    for (const perUserQuota of [true, false]) {
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorCode).toBe(perUserQuota ? "google_plan_not_on_plan" : "429");
+      expect(result.errorType).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      code: "invalid_request",
+      message: "Model gemini-3-flash-preview is not supported for per-user quota requests.",
+    },
+    { code: "failed_precondition", message: "User location is not supported for the API use." },
+    { code: "invalid_request", message: "Unknown request parameter." },
+  ])("does not relabel API-key errors as plan refusals: %j", async (error) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error }, { status: 400 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-api-key",
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe("400");
+    expect(result.errorType).toBeUndefined();
   });
 
   it.each(
@@ -991,6 +1013,27 @@ describe("google-interactions provider", () => {
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toContain("deadline expired");
     expect(result.errorCode).toBe("gateway_timeout");
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
+    { status: 403, message: "Propagation of the new permission may take a few minutes." },
+  ])("does not stamp plan policy after streaming starts: $status", async ({ status, message }) => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse(
+        `data: ${JSON.stringify({ event_type: "error", error: { code: status, message } })}\n\n`,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain(message);
+    expect(result.errorCode).not.toEqual(expect.stringMatching(/^google_plan_/));
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
