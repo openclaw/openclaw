@@ -529,11 +529,13 @@ and the prompt its runs get before anything is saved or run.
   suggested with that scribe.
 - Any other plugin or skill gets a scribe Knowledge drafts for it, named
   **Learn from** and the plugin's or skill's name. Its runs open that source's
-  skills and read only the files they point to, follow the
+  skills and read the files in their skill folders, follow the
   `knowledge-source-ingest` skill so each run starts where the last one
   stopped, and save what is worth remembering. Its automation allows only
-  `skills_read`, `read`, and Knowledge's own tools, so a run cannot change the
-  source, run commands, or use other plugins' tools. It runs daily at 7:00 AM.
+  `skills_read`, which can't open a file outside a skill's folder, and
+  Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
+  other files, change the source, run commands, or use other plugins' tools.
+  It runs daily at 7:00 AM.
   Its detail shows it follows `knowledge-source-ingest` from Knowledge.
 - Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
   extra suggestion. A plugin that offers only MCP servers or tools gets no

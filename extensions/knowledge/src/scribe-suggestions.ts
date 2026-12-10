@@ -9,11 +9,9 @@ export const isDrafted = (scribe: ScribeDefinition) => scribe.id.startsWith(DRAF
 
 export const DRAFTED_TOOLS = [
   "skills_read",
-  "read",
   ...[
     "annotate",
     "attach",
-    "attach_file",
     "attachment",
     "connections",
     "correct",
@@ -69,7 +67,7 @@ function draftScribe({ id, name, skills }: Source): ScribeDefinition {
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
-      work: `Read what is new in ${name} as the ${listWords(skills)} skill${plural} describe${plural ? "" : "s"}: open ${plural ? "them" : "it"} with skills_read and read only the files ${plural ? "they point" : "it points"} to with read. This run has only those two tools and Knowledge's tools, so it can't change ${name}. Follow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${name} holds nothing worth remembering, say so in the status line.`,
+      work: `Read what is new in ${name} as the ${listWords(skills)} skill${plural} describe${plural ? "" : "s"}: open ${plural ? "each" : "it"} with skills_read, then read the files in ${plural ? "those skill folders" : "that skill's folder"} with skills_read and their path inside the folder as relativePath. This run has only skills_read and Knowledge's tools, so it can't open other files or change ${name}. Follow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${name} holds nothing worth remembering, say so in the status line.`,
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
@@ -135,7 +133,10 @@ export async function suggestScribes(
     }),
   );
   const fromClawHub = usable.flatMap((skill) => {
-    const id = skill.clawhub ? draftId("s", skill.name) : undefined;
+    const id =
+      isRecord(skill.clawhub) && skill.clawhub.valid === true
+        ? draftId("s", skill.name)
+        : undefined;
     return id ? [{ id, name: skill.name, skills: [skill.name] }] : [];
   });
   return [...fromPlugins, ...fromClawHub].flatMap((source) =>

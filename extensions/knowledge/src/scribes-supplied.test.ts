@@ -225,8 +225,9 @@ it("keeps a saved choice whose words begin with another choice's when the instru
   expect(check.state === "differs" && check.current).toContain("Include archived notes");
 });
 
+const FILE_OR_ANY = new Set(["*", "read", "exec", "write", "knowledge_attach_file"]);
 const usable = { eligible: true, disabled: false, blockedByAllowlist: false };
-const clawhub = { slug: "x", registry: "https://clawhub.ai", installedVersion: "1.0.0" };
+const clawhub = { status: "linked", valid: true };
 
 it("suggests installed sources this agent can read, each through Set up… with only read tools", async () => {
   const { render, page, calls, ui } = fixture({
@@ -250,6 +251,7 @@ it("suggests installed sources this agent can read, each through Set up… with 
       { name: "hidden-notes", source: "openclaw-extra", ...usable, blockedByAgentFilter: true },
       { name: "recipes", source: "openclaw-workspace", ...usable, clawhub },
       { name: "drafts", source: "openclaw-managed", ...usable },
+      { name: "forged", source: "openclaw-workspace", ...usable, clawhub: { valid: false } },
       {
         name: "blocked",
         source: "openclaw-managed",
@@ -261,7 +263,7 @@ it("suggests installed sources this agent can read, each through Set up… with 
   });
   const view = await render();
   expect(view.textContent).toContain("Suggested for what you installed · 4");
-  for (const title of ["Notes A", "Brain", "Hidden", "drafts", "blocked"]) {
+  for (const title of ["Notes A", "Brain", "Hidden", "drafts", "forged", "blocked"]) {
     expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
   }
   for (const [started, title] of ["Field Notes", "Field notes", "recipes"].entries()) {
@@ -279,13 +281,11 @@ it("suggests installed sources this agent can read, each through Set up… with 
     "knowledge:scribe:knowledge:p-field--notes",
     "knowledge:scribe:knowledge:s-recipes",
   ]);
-  expect(adds.map((add) => (add.payload as { toolsAllow: string[] }).toolsAllow)).toEqual(
-    Array(3).fill(DRAFTED_TOOLS),
-  );
-  expect(DRAFTED_TOOLS.filter((tool) => !tool.startsWith("knowledge_"))).toEqual([
-    "skills_read",
-    "read",
-  ]);
+  for (const add of adds) {
+    const { toolsAllow } = add.payload as { toolsAllow: string[] };
+    expect(toolsAllow).toContain("skills_read");
+    expect(toolsAllow.filter((tool) => FILE_OR_ANY.has(tool))).toEqual([]);
+  }
 });
 
 it("pauses a drafted scribe whose source is gone, keeping its history", async () => {
