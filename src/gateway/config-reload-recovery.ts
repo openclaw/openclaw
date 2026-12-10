@@ -42,10 +42,12 @@ export function doesReloadAffectProviderAuth(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
 ): boolean {
+  const affectsAuth = (path: string) =>
+    isProviderAuthRelevantReloadPath(splitModelReloadPath(path, previousConfig, nextConfig));
   return (
     doesReloadAffectPluginCapabilities(plan, previousConfig, nextConfig) ||
-    plan.changedPaths.some(isProviderAuthRelevantReloadPath) ||
-    diffConfigPaths(previousConfig, nextConfig).some(isProviderAuthRelevantReloadPath) ||
+    plan.changedPaths.some(affectsAuth) ||
+    diffConfigPaths(previousConfig, nextConfig).some(affectsAuth) ||
     !isDeepStrictEqual(
       collectConfiguredModelRefs(previousConfig),
       collectConfiguredModelRefs(nextConfig),
@@ -93,8 +95,27 @@ function isAuthRelevantAgentSubfield(field: string | undefined, next: string | u
   return field === "subagents" && (next === undefined || next === "model");
 }
 
-export function isProviderAuthRelevantReloadPath(path: string): boolean {
+export function splitModelReloadPath(
+  path: string,
+  previousConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): string[] {
   const segments = path.split(".");
+  if (segments[0] === "agents" && segments[1] === "entries") {
+    for (let end = segments.length; end > 3; end--) {
+      const key = segments.slice(2, end).join(".");
+      if (
+        Object.hasOwn(nextConfig.agents?.entries ?? {}, key) ||
+        Object.hasOwn(previousConfig.agents?.entries ?? {}, key)
+      ) {
+        return ["agents", "entries", key, ...segments.slice(end)];
+      }
+    }
+  }
+  return segments;
+}
+
+export function isProviderAuthRelevantReloadPath(segments: readonly string[]): boolean {
   const [head = "", second, third, fourth] = segments;
   if (PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS.has(head)) {
     return true;

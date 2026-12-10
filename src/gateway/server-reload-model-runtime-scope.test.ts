@@ -60,6 +60,45 @@ it.each<[string, boolean]>([
   expect(reload.scope.preservePluginGenerations === true).toBe(preserve);
 });
 
+it.each([
+  { entry: { alias: "Old" }, preserve: true },
+  { entry: { alias: "Old", agentRuntime: { id: "fixture" } }, preserve: false },
+])(
+  "prunes a model entry without replacing plugins only for an alias: $preserve",
+  ({ entry, preserve }) => {
+    const key = "fixture/model.v2";
+    const previous = { agents: { defaults: { models: { [key]: entry } } } };
+    const next = { agents: { defaults: { models: {} } } };
+    const plan = buildGatewayReloadPlan([
+      ...diffConfigPaths(previous, next),
+      `agents.defaults.models.${key}.alias`,
+    ]);
+    const reload = createGatewayModelRuntimeReload().prepare(plan, previous, next);
+    expect(reload.scope.preservePluginGenerations === true).toBe(preserve);
+  },
+);
+
+it("scopes alias edits and removal to the full dotted agent key", () => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: { entries: { team: {}, "team.alpha": { models: { "fixture/model": { alias } } } } },
+  });
+  const previous = config("Old");
+  const reload = (next: OpenClawConfig) =>
+    createGatewayModelRuntimeReload().prepare(
+      buildGatewayReloadPlan(diffConfigPaths(previous, next)),
+      previous,
+      next,
+    );
+  expect(reload(config("New"))).toMatchObject({
+    required: true,
+    agentIds: new Set(["team-alpha"]),
+    scope: { preservePluginGenerations: true },
+  });
+  const removed = reload({ agents: { entries: { team: {} } } });
+  expect(removed).toMatchObject({ required: true, agentIds: new Set(["team-alpha"]) });
+  expect(removed.scope.preservePluginGenerations).toBeUndefined();
+});
+
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
   ["binding", { bindings: [{ agentId: "other", match: { channel: "slack" } }] }],
   ["hook", { hooks: { allowedAgentIds: ["main", "other"] } }],

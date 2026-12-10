@@ -14,6 +14,7 @@ import {
   doesReloadAffectProviderAuth,
   isProviderAuthRelevantReloadPath,
   shouldRefreshContextWindowCache,
+  splitModelReloadPath,
 } from "./config-reload-recovery.js";
 
 /** Retains unfinished model preparation across superseding config publications. */
@@ -31,10 +32,13 @@ export function createGatewayModelRuntimeReload() {
         baseline.config,
         nextConfig,
       );
-      const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
+      const changedPaths = [
+        ...plan.changedPaths,
+        ...diffConfigPaths(baseline.config, nextConfig),
+      ].map((path) => splitModelReloadPath(path, baseline.config, nextConfig));
       const preservePluginGenerations =
         !pluginCapabilitiesChanged &&
-        changedPaths.every((path) => canKeepPluginGeneration(path, nextConfig));
+        changedPaths.every((path) => canKeepPluginGeneration(path, baseline.config, nextConfig));
       const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
       return {
         required:
@@ -57,36 +61,55 @@ export function createGatewayModelRuntimeReload() {
   };
 }
 
-function canKeepPluginGeneration(path: string, config: OpenClawConfig): boolean {
-  if (/^(?:auth|cron|logging|meta)(?:\.|$)/.test(path)) {
+function canKeepPluginGeneration(
+  path: readonly string[],
+  previousConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): boolean {
+  const [root, section, id] = path;
+  if (root === "auth" || root === "cron" || root === "logging" || root === "meta") {
     return true;
   }
-  const agent = /^agents\.(?:defaults|entries\.([^.]+))\.(.+)$/.exec(path);
-  const field = agent?.[2];
-  if (!field) {
+  if (root !== "agents" || (section !== "defaults" && section !== "entries")) {
     return false;
   }
-  const id = agent[1];
+  const field = path.slice(section === "defaults" ? 2 : 3).join(".");
   if (/^(?:model|imageModel)(?:\.(?:primary|fallbacks))?$/.test(field)) {
     return true;
   }
-  const model = /^models\.(.+)\.alias$/.exec(field)?.[1];
-  const models = (id ? config.agents?.entries?.[id] : config.agents?.defaults)?.models;
-  return Boolean(model && models && Object.hasOwn(models, model));
+  if (!field.startsWith("models.")) {
+    return false;
+  }
+  const models = (config: OpenClawConfig) =>
+    (section === "entries" && id ? config.agents?.entries?.[id] : config.agents?.defaults)
+      ?.models ?? {};
+  const before = models(previousConfig);
+  const after = models(nextConfig);
+  const key = field.slice("models.".length);
+  if (Object.hasOwn(before, key) || Object.hasOwn(after, key)) {
+    const removed = before[key];
+    return (
+      !Object.hasOwn(after, key) &&
+      typeof removed?.alias === "string" &&
+      Object.keys(removed).length === 1
+    );
+  }
+  const model = /^(.+)\.alias$/.exec(key)?.[1];
+  return Boolean(model && (Object.hasOwn(before, model) || Object.hasOwn(after, model)));
 }
 
 /** Returns agent-local model/auth changes; undefined requires a global refresh. */
-function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<string> | undefined {
+function resolveReloadAgentIds(changedPaths: readonly string[][]): ReadonlySet<string> | undefined {
   const agentIds = new Set<string>();
   for (const path of changedPaths) {
     if (!isProviderAuthRelevantReloadPath(path)) {
       continue;
     }
-    const match = /^agents\.entries\.([^.]+)(?:\.|$)/.exec(path);
-    if (!match?.[1]) {
+    const [root, section, id] = path;
+    if (root !== "agents" || section !== "entries" || !id) {
       return undefined;
     }
-    agentIds.add(normalizeAgentId(match[1]));
+    agentIds.add(normalizeAgentId(id));
   }
   return agentIds;
 }
