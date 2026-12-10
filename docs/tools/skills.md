@@ -935,6 +935,10 @@ ineligible, and model-hidden skills are not added by search. Existing explicit
 user references remain separate. Search does not query ClawHub, install a
 skill, or grant permission to execute its commands.
 
+A run limited to a tool allowlist gets the installed skills when the list names
+`read` or `skills_read`. Naming only `skills_read` lets the run open skills and
+the files in their folders without the general `read` tool.
+
 When Tool Search defers these tools in its default `tools` mode, call
 `dispatch_action` with `{"id":"skills_read","args":{"name":"<name>"}}` or
 `{"id":"skills_search","args":{"query":"<query>"}}`. The Skills prompt selects

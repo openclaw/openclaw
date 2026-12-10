@@ -50,7 +50,9 @@ export async function prepareEmbeddedSkills(params: {
     (params.attempt.sessionPersistence === "detached" &&
       params.attempt.disableTools === true &&
       (params.attempt.modelRun === true || params.attempt.promptMode === "none")) ||
-    (executionAllow && !isToolExecutionAllowed(executionAllow, "read"))
+    (executionAllow &&
+      !isToolExecutionAllowed(executionAllow, "read") &&
+      !isToolExecutionAllowed(executionAllow, "skills_read"))
   ) {
     return {
       restoreSkillEnv: () => {},

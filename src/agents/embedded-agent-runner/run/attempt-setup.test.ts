@@ -495,6 +495,7 @@ describe("prepareEmbeddedSkills", () => {
   it.each([
     { label: "unrestricted", toolExecutionAllow: undefined, readable: true },
     { label: "read denied", toolExecutionAllow: ["skill_workshop"], readable: false },
+    { label: "skill reader only", toolExecutionAllow: ["skills_read"], readable: true },
   ])("prepares readable skills with $label execution", async ({ toolExecutionAllow, readable }) => {
     const agentWorkspace = await fs.realpath(tempDirs.make("openclaw-agent-skills-"));
     const executionWorkspace = await fs.realpath(tempDirs.make("openclaw-execution-skills-"));

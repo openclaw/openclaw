@@ -121,3 +121,54 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
     expect(rows).toEqual(file === "missing" ? [] : [{ skill_name: "weather", use_count: 1 }]);
   },
 );
+
+it("lets a CLI run granted skills_read without read open its skills", async () => {
+  const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
+  onTestFinished(() => fixture.cleanup());
+  const { dir, sessionTarget } = fixture.session;
+  const workspaceDir = join(dir, "workspace");
+  mkdirSync(workspaceDir);
+  const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
+  const config = {
+    agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(clearRuntimeConfigSnapshot);
+  cliBackendsTesting.setDepsForTest({
+    resolvePluginSetupCliBackend: () => undefined,
+    resolveRuntimeCliBackends: () => [createClaudeMcpCliBackend()],
+  });
+  onTestFinished(() => cliBackendsTesting.resetDepsForTest());
+  onTestFinished(closeMcpLoopbackServer);
+  const context = await fixture.prepare({
+    config,
+    agentId: "main",
+    provider: "claude-cli",
+    workspaceDir,
+    cliToolAvailability: { native: [], openClaw: ["skills_read"] },
+    skillsSnapshot: snapshot,
+    sessionKey: sessionTarget.sessionKey,
+  });
+  onTestFinished(async () => {
+    await context.preparedBackend.cleanup?.();
+  });
+  const capture = expectDefined(context.preparedBackend.mcpClientGrantCapture, "MCP capture");
+  const tracking = createCliToolTracking(context);
+  tracking.beginGatewayCapture("read-skill", () => {});
+  onTestFinished(() => tracking.finalizeCapture(() => {}));
+  const call = async (name: string, args: Record<string, unknown>) =>
+    mcp.json(
+      await mcp.request(mcp.runtime(), mcp.toolCall(name, args), {
+        token: capture.transportToken,
+        captureKey: "read-skill",
+      }),
+    );
+  expect(JSON.stringify(await call("skills_read", { name: "weather" }))).toContain(
+    "Read forecast data before replying.",
+  );
+  expect(context.systemPromptReport.tools.entries.map(({ name }) => name)).toEqual(["skills_read"]);
+  expect(await call("read", { path: skillFilePath })).toMatchObject({
+    result: { isError: true, content: [{ text: "Tool not available: read" }] },
+  });
+});
