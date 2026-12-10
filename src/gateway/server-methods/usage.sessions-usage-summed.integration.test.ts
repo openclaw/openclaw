@@ -914,6 +914,14 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
               expect(comparable(summed), boundary.name).toEqual(
                 comparable(await perSession(params, client)),
               );
+              // Each person in the picker sums in SQL exactly what the per-session rows show.
+              expect(summed.creatorOptions?.length, boundary.name).toBeGreaterThan(0);
+              for (const { key: creatorKey } of summed.creatorOptions ?? []) {
+                const picked = { ...params, creatorKey };
+                expect(comparable(await summedRead(picked, client)), boundary.name).toEqual(
+                  comparable(await perSession(picked, client)),
+                );
+              }
             }
           }
           for (const sessionId of ["ada-gone", "ada-draft-gone", "bob-gone"]) {

@@ -70,7 +70,11 @@ import {
   usageOverviewRowKey,
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
-import { loadUsageOverviewSqlAgents, summarizeUsageOverviewSql } from "./usage-overview-sql.js";
+import {
+  loadUsageOverviewSqlAgents,
+  summarizeUsageOverviewSql,
+  usageOverviewSqlCreatorGroups,
+} from "./usage-overview-sql.js";
 import {
   resolveSessionUsageFileOrRespond,
   resolveUsageDateRangeOrRespond,
@@ -236,7 +240,6 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.projection === "overview" &&
       !includeUntimestamped &&
       !specificKey &&
-      !creatorKey &&
       !p.query?.trim() &&
       !p.selectedHours?.length &&
       p.recentKeys === undefined
@@ -271,41 +274,54 @@ export const usageHandlers: GatewayRequestHandlers = {
           const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
           // An unfiltered overview sums its population in SQL and reads only the page's rows.
-          const summedAgents = sqlOverview
-            ? await budget.read(
-                async () =>
-                  loadUsageOverviewSqlAgents({
+          const loadSummed = (creators?: ReadonlyMap<string, string[]>) =>
+            budget.read(
+              async () =>
+                loadUsageOverviewSqlAgents({
+                  config,
+                  agentId: effectiveAgentId,
+                  startMs,
+                  endMs,
+                  dayBucket,
+                  grouping: groupingMode,
+                  page: sqlOverview!,
+                  ...(sqlViewer
+                    ? {
+                        viewer: {
+                          creatorIds: sqlViewer.profileId
+                            ? [
+                                sqlViewer.profileId,
+                                ...readResidentUserProfileAliases(sqlViewer.profileId),
+                              ]
+                            : [],
+                          sessionCap: sqlViewer.sessionCap,
+                        },
+                      }
+                    : {}),
+                  ...(creators ? { creators } : {}),
+                }),
+              () => undefined,
+            );
+          const summedPage = { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit };
+          // A creator selection sums the stored creator groups that project to its key; the
+          // creator options still come from every creator.
+          const everyCreator = sqlOverview ? await loadSummed() : undefined;
+          const summedAgents =
+            everyCreator && creatorKey
+              ? await loadSummed(usageOverviewSqlCreatorGroups(everyCreator, creatorKey, config))
+              : everyCreator;
+          const summed = summedAgents && {
+            ...summarizeUsageOverviewSql({ agents: summedAgents, config, page: summedPage }),
+            ...(creatorKey && everyCreator
+              ? {
+                  creatorOptions: summarizeUsageOverviewSql({
+                    agents: everyCreator,
                     config,
-                    agentId: effectiveAgentId,
-                    startMs,
-                    endMs,
-                    dayBucket,
-                    grouping: groupingMode,
-                    page: sqlOverview,
-                    ...(sqlViewer
-                      ? {
-                          viewer: {
-                            creatorIds: sqlViewer.profileId
-                              ? [
-                                  sqlViewer.profileId,
-                                  ...readResidentUserProfileAliases(sqlViewer.profileId),
-                                ]
-                              : [],
-                            sessionCap: sqlViewer.sessionCap,
-                          },
-                        }
-                      : {}),
-                  }),
-                () => undefined,
-              )
-            : undefined;
-          const summed =
-            summedAgents &&
-            summarizeUsageOverviewSql({
-              agents: summedAgents,
-              config,
-              page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
-            });
+                    page: summedPage,
+                  }).creatorOptions,
+                }
+              : {}),
+          };
           // Rows load for the table page and the selected sessions only.
           const rowKeys = new Set([...(summed?.pageKeys ?? []), ...(p.selectedSessions ?? [])]);
           const pageAgents = summedAgents?.map((agent) => ({

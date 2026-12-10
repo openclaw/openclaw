@@ -258,6 +258,7 @@ function readVisibleOverviewKeys(
   const keys = [...stored.keys()].filter((key) => !isIncognitoSessionKey(key));
   const rows = runStatement(
     db,
+    /* kysely-allow-raw: visibility facts of the range's session rows, by primary key. */
     sql<{ session_key: string; entry_json: string; member: number }>`SELECT n.session_key,
       n.entry_json, ${
         viewer.sessionCap === "invited"
@@ -310,6 +311,7 @@ function readUsageOverviewSqlInDatabase(
     /** Retained transcript files beside the store since the range start, from usage discovery. */
     files: readonly UsageOverviewSqlFile[];
     viewer?: UsageOverviewSqlViewer;
+    creators?: readonly string[];
     /** Whether a session marker's store is this database, so its window lives here. */
     isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
     sessionFileOf: (sessionId: string) => string;
@@ -331,6 +333,7 @@ function readUsageOverviewSqlInDatabase(
     return "no-fact-columns";
   }
   const run = <T>(query: RawBuilder<T>) => runStatement(db, query);
+  const restricted = params.viewer !== undefined || params.creators !== undefined;
   const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
@@ -463,10 +466,21 @@ function readUsageOverviewSqlInDatabase(
     channel: (entry && sessionDeliveryChannel(entry)) ?? null,
     accountId: (entry && sessionDeliveryOrigin(entry)?.accountId) ?? null,
   });
+  // A creator selection keeps the rows of its stored creator groups only.
+  const keptCreators = params.creators && new Set(params.creators);
+  const keepsCreator = (creator: UsageOverviewSqlCreator) =>
+    !keptCreators ||
+    keptCreators.has(JSON.stringify([creator.actor, creator.channel, creator.accountId]));
+  const dropped = new Set<number>();
   for (const [rowId, key] of rowKeys.entries()) {
     const row = ownerless.get(rowId);
+    const creator = entryCreator(row ? row.creator : store[key]);
+    if (!keepsCreator(creator)) {
+      dropped.add(rowId);
+      continue;
+    }
     if (row) {
-      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(entryCreator(row.creator))}`);
+      rowAttributes.push(`${rowId}:${row.mtimeMs}::${creatorFor(creator)}`);
       continue;
     }
     const entry = store[key]!;
@@ -477,8 +491,7 @@ function readUsageOverviewSqlInDatabase(
       channelId = channelIds.get(channel) ?? channelIds.size;
       channelIds.set(channel, channelId);
     }
-    const creatorId = creatorFor(entryCreator(entry));
-    rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorId}`);
+    rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorFor(creator)}`);
     for (const [kind, value] of [
       ["p", entry.modelProvider],
       ["p", entry.providerOverride],
@@ -511,6 +524,9 @@ function readUsageOverviewSqlInDatabase(
     ) {
       return null;
     }
+    if (!keepsCreator(keptCreator(facts))) {
+      return null;
+    }
     const rowId = nextRow++;
     rowAttributes.push(`${rowId}:0::${creatorFor(keptCreator(facts))}`);
     return rowId;
@@ -518,7 +534,7 @@ function readUsageOverviewSqlInDatabase(
   const keptMembers: string[] = [];
   for (const [index, source] of keptSources.entries()) {
     const rowId = keptSourceRows[index] === undefined ? keptRow(source) : keptSourceRows[index];
-    if (rowId !== null) {
+    if (rowId !== null && !dropped.has(rowId)) {
       keptMembers.push(`${rowId}:${source.source_id}`);
     }
   }
@@ -528,18 +544,21 @@ function readUsageOverviewSqlInDatabase(
       fileRows[index] === undefined
         ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
         : fileRows[index];
-    if (rowId !== null) {
+    if (rowId !== null && !dropped.has(rowId)) {
       fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
     }
   }
-  const members = [...memberRows.keys()];
+  const members = [...memberRows].flatMap(([member, rowId]) =>
+    dropped.has(rowId) ? [] : [member],
+  );
   const selectedRows = params.page.selected.flatMap((key) => {
     const id = rowIds.get(key);
-    return id === undefined ? [] : [String(id)];
+    return id === undefined || dropped.has(id) ? [] : [String(id)];
   });
   // The table's last order key: the session key, ascending in a descending table.
   const ties = rowKeys
     .map((key, rowId) => [key, rowId] as const)
+    .filter(([, rowId]) => !dropped.has(rowId))
     .toSorted(([left], [right]) => (left < right ? 1 : left > right ? -1 : 0))
     .map(([, rowId], tie) => `${rowId}:${tie}`);
   const entries = (values: readonly string[]) =>
@@ -869,7 +888,7 @@ miss AS MATERIALIZED (
 tq AS MATERIALIZED (
   SELECT t.source_id, t.tool, min(t.quarter_time) AS quarter_time, sum(t.calls) AS calls
   FROM (${
-    params.viewer
+    restricted
       ? sql`SELECT DISTINCT source_id FROM pop WHERE state < 2 AND source_id IS NOT NULL`
       : sql`SELECT r.source_id FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q WHERE ${quarterRange}) r
     JOIN session_usage_sources s ON s.source_id = r.source_id
@@ -916,7 +935,7 @@ UNION ALL SELECT ${columns({
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
   FROM pop WHERE pop.state > 0 GROUP BY pop.session_id, pop.file_idx${
-    params.viewer
+    restricted
       ? sql`
 UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   FROM pop WHERE pop.state < 2 GROUP BY pop.source_id`
@@ -1067,8 +1086,8 @@ UNION ALL SELECT ${columns({ kind: "source", num: sql`pop.source_id` })}
   if (!hasRows) {
     return { report, tools };
   }
-  if (params.viewer) {
-    // The operator's sums cover exactly the sources of the rows it sees.
+  if (restricted) {
+    // A restricted overview sums exactly the sources of the rows it keeps.
     return {
       report,
       tools,
@@ -1232,6 +1251,8 @@ export type UsageOverviewSqlOperation = {
   page: UsageOverviewSqlPageOrder;
   /** The operator's view when a session boundary limits it. */
   viewer?: UsageOverviewSqlViewer;
+  /** Stored creator groups (`[actor, channel, account]` JSON) whose sessions the overview keeps. */
+  creators?: string[];
 };
 
 export type UsageOverviewSqlResult =
@@ -1294,6 +1315,7 @@ export async function readUsageOverviewSqlInWorker(params: {
         page: operation.page,
         files,
         ...(operation.viewer ? { viewer: operation.viewer } : {}),
+        ...(operation.creators ? { creators: operation.creators } : {}),
         isCacheStore: params.isCacheStore,
         sessionFileOf: params.sessionFileOf,
       });

@@ -105,8 +105,10 @@ export async function loadUsageOverviewSqlAgents(params: {
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
   viewer?: UsageOverviewSqlViewer;
+  /** Per agent, the stored creator groups whose sessions the overview keeps. */
+  creators?: ReadonlyMap<string, string[]>;
 }): Promise<AgentOverview[] | undefined> {
-  const { viewer, ...request } = params;
+  const { viewer, creators, ...request } = params;
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -121,6 +123,7 @@ export async function loadUsageOverviewSqlAgents(params: {
             ...request,
             agentId,
             ...(viewer ? { viewer } : {}),
+            ...(creators ? { creators: creators.get(agentId) ?? [] } : {}),
           }),
         };
       }),
@@ -155,6 +158,73 @@ const totalsOf = (
   cacheUnmeasuredInput: columns.cache_unmeasured_input,
   ...(missingCostByModel ? { missingCostByModel } : {}),
 });
+
+// One projection per stored creator group; groups can share a projected key.
+function projectSqlCreator(
+  group: UsageOverviewSqlCreator,
+  agentId: string,
+  creatorKeys: Map<string, SessionUsageCreator>,
+  profiles: Parameters<typeof projectSessionActor>[1],
+  config: OpenClawConfig,
+): SessionUsageCreator {
+  const id = JSON.stringify([group.actor, group.channel, group.accountId]);
+  let creator = creatorKeys.get(id);
+  if (!creator) {
+    // projectUsageCreator reads only `createdActor` and external delivery, which carry
+    // the stored entry's actor, channel, and account as the worker decoded them.
+    const entry = {
+      ...(group.actor ? { createdActor: JSON.parse(group.actor) } : {}),
+      ...(group.channel
+        ? {
+            delivery: {
+              kind: "external",
+              context: { channel: group.channel },
+              origin: group.accountId ? { accountId: group.accountId } : {},
+            },
+          }
+        : {}),
+    } as SessionEntry; // SAFETY: only the creator fields above are read.
+    creator = projectUsageCreator(
+      {
+        key: "",
+        agentId,
+        sessionId: "",
+        sessionFile: "",
+        instances: [],
+        updatedAt: 0,
+        storeEntry: entry,
+      },
+      profiles,
+      config,
+    );
+    creatorKeys.set(id, creator);
+  }
+  return creator;
+}
+
+/** Stored creator groups of each agent whose projected creator key is `creatorKey`. */
+export function usageOverviewSqlCreatorGroups(
+  agents: readonly AgentOverview[],
+  creatorKey: string,
+  config: OpenClawConfig,
+): Map<string, string[]> {
+  const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
+  return new Map(
+    agents.map((agent) => {
+      const creatorKeys = new Map<string, SessionUsageCreator>();
+      return [
+        agent.agentId,
+        agent.report.creators
+          .filter(
+            (group) =>
+              projectSqlCreator(group, agent.agentId, creatorKeys, profiles, config).key ===
+              creatorKey,
+          )
+          .map((group) => JSON.stringify([group.actor, group.channel, group.accountId])),
+      ];
+    }),
+  );
+}
 
 /**
  * Combine per-agent SQL overviews. Creators project once per distinct stored actor,
@@ -245,43 +315,9 @@ export function summarizeUsageOverviewSql(params: {
         count(counts[key], value, sessions);
       }
     }
-    // One projection per stored creator group; groups can share a projected key.
     const creatorKeys = new Map<string, SessionUsageCreator>();
-    const creatorOf = (group: UsageOverviewSqlCreator) => {
-      const id = JSON.stringify([group.actor, group.channel, group.accountId]);
-      let creator = creatorKeys.get(id);
-      if (!creator) {
-        // projectUsageCreator reads only `createdActor` and external delivery, which carry
-        // the stored entry's actor, channel, and account as the worker decoded them.
-        const entry = {
-          ...(group.actor ? { createdActor: JSON.parse(group.actor) } : {}),
-          ...(group.channel
-            ? {
-                delivery: {
-                  kind: "external",
-                  context: { channel: group.channel },
-                  origin: group.accountId ? { accountId: group.accountId } : {},
-                },
-              }
-            : {}),
-        } as SessionEntry; // SAFETY: only the creator fields above are read.
-        creator = projectUsageCreator(
-          {
-            key: "",
-            agentId: agent.agentId,
-            sessionId: "",
-            sessionFile: "",
-            instances: [],
-            updatedAt: 0,
-            storeEntry: entry,
-          },
-          profiles,
-          params.config,
-        );
-        creatorKeys.set(id, creator);
-      }
-      return creator;
-    };
+    const creatorOf = (group: UsageOverviewSqlCreator) =>
+      projectSqlCreator(group, agent.agentId, creatorKeys, profiles, params.config);
     type CreatorAggregate = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
     const byCreator = new Map<string, CreatorAggregate>();
     const creatorAggregate = (creator: SessionUsageCreator) => {
