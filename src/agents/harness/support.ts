@@ -251,9 +251,10 @@ function resolveHarnessRouteRuntimePolicy(
     return undefined;
   }
   return {
-    compatibleIds: first.compatibleIds.filter(
+    compatibleIds: (first.compatibleIds ?? []).filter(
       (id, index, ids) =>
-        ids.indexOf(id) === index && policies.every((policy) => policy?.compatibleIds.includes(id)),
+        ids.indexOf(id) === index &&
+        policies.every((policy) => policy?.compatibleIds?.includes(id)),
     ),
   };
 }
