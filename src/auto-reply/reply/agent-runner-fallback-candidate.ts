@@ -19,6 +19,7 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
 import { formatThinkingLevelClampNotice } from "../thinking.shared.js";
@@ -220,6 +221,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         reconcile: params.clearRecoveredAutoFallbackPrimaryProbe,
       },
       onAcceptedTerminal: () => {
+        markReplyRunStep(turn.replyOperation, "accepted-turn-finalization");
         params.commitTerminalOutcome();
         return turn.replyOperation
           ? beginReplyOperationFinalizationWork(turn.replyOperation, RUN_STALE_TAKEOVER_MS)
