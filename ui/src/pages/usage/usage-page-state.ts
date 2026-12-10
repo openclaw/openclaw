@@ -41,6 +41,7 @@ export function createUsagePage(context: ApplicationContext) {
     result: SessionsUsageResult | null;
   } | null = null;
   let usageError: string | null = null;
+  let latestUsageRead: { query: SessionUsageQuery; querySubmission: boolean } | null = null;
   let filters: Omit<UsageFilterState, "selectedSessions"> = {
     ...createDefaultUsageDateRange(),
     scope: "family",
@@ -132,11 +133,18 @@ export function createUsagePage(context: ApplicationContext) {
 
   const usageRequest = createPageRequest(notify, {
     task: async (
-      [client, refreshSessionKey]: readonly [GatewayBrowserClient, string | undefined],
+      {
+        client,
+        query,
+        refreshSessionKey,
+      }: {
+        client: GatewayBrowserClient;
+        query: SessionUsageQuery;
+        refreshSessionKey: string | undefined;
+      },
       { signal },
     ) => {
       refreshPolicy.beginSessionsLoad();
-      const query = currentQuery();
       return {
         query,
         refreshSessionKey,
@@ -314,8 +322,8 @@ export function createUsagePage(context: ApplicationContext) {
   function isCurrentQuery(
     query: SessionUsageQuery,
     projection: "all" | "roster" | "calendar" | "filterOptions" = "all",
+    current = currentQuery(),
   ): boolean {
-    const current = currentQuery();
     return (
       query.startDate === current.startDate &&
       query.endDate === current.endDate &&
@@ -375,7 +383,7 @@ export function createUsagePage(context: ApplicationContext) {
 
   const canReadUsage = () => hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null);
 
-  function loadUsage(refreshSessionKey?: string): Promise<void> {
+  function loadUsage(refreshSessionKey?: string, querySubmission = false): Promise<void> {
     const client = gateway.client;
     if (!client || !gateway.connected || !canReadUsage()) {
       refreshPolicy.markLoadDeferred();
@@ -385,7 +393,9 @@ export function createUsagePage(context: ApplicationContext) {
     // so it cannot publish under the newly rendered query controls.
     routeDataEnabled = false;
     usageError = null;
-    return usageRequest.run([client, refreshSessionKey]);
+    const query = currentQuery();
+    latestUsageRead = { query, querySubmission };
+    return usageRequest.run({ client, query, refreshSessionKey });
   }
 
   function setFilters(next: Partial<typeof filters>) {
@@ -497,10 +507,26 @@ export function createUsagePage(context: ApplicationContext) {
     refreshOverview();
   }
 
+  function isDraftQueryPending(): boolean {
+    return (
+      usageRequest.pending &&
+      latestUsageRead !== null &&
+      isCurrentQuery(latestUsageRead.query, "all", {
+        ...currentQuery(),
+        query: filters.queryDraft,
+        offset: 0,
+      })
+    );
+  }
+
   function applyQuery() {
     clearDebounce("queryDebounceTimer");
+    if (isDraftQueryPending()) {
+      return;
+    }
     setFilters({ query: filters.queryDraft });
-    refreshOverview();
+    usageOffset = 0;
+    void loadUsage(undefined, true);
   }
 
   function read() {
@@ -510,6 +536,9 @@ export function createUsagePage(context: ApplicationContext) {
       result: usageResult(),
       data: {
         loading: usageLoading(),
+        querySubmitting:
+          (filters.queryDraft.trim() !== "" || latestUsageRead?.querySubmission === true) &&
+          isDraftQueryPending(),
         read: !routeDataInitialized ? routeRead.promise : (dateRead?.promise ?? usageRequest.read),
         exporting: usageExportRequest.pending,
         error: usageError,

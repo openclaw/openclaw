@@ -13,6 +13,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { prepareSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -397,6 +398,8 @@ describe("agent harness host capability", () => {
         sessionKey: "agent:main:session-1",
         channelId: "chat-1",
       }),
+      undefined,
+      expect.anything(),
     );
 
     const forgedRequest = {
@@ -436,6 +439,41 @@ describe("agent harness host capability", () => {
 
     admission.close();
     expect(getAdmittedRunDelegatedAuthority(attempt.admittedRunContext)).toBeUndefined();
+  });
+
+  it("shares the configuration owner across turns", async () => {
+    const config = captureRuntimeConfig({ tools: { loopDetection: { enabled: true } } });
+    for (const runId of ["first", "next"]) {
+      const { attempt } = await admittedAttempt(runId, { config });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      try {
+        await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+        expect(mockRunBefore.mock.lastCall?.[0].ctx?.config).toBe(config);
+      } finally {
+        host.close();
+      }
+    }
+  });
+
+  it("isolates mutable plugin data even when config has been captured", async () => {
+    const config = captureRuntimeConfig({
+      plugins: { entries: { fixture: { config: { values: new Map([["before", true]]) } } } },
+    });
+    const values = config.plugins?.entries?.fixture?.config?.values;
+    expect(values).toBeInstanceOf(Map);
+    const { attempt } = await admittedAttempt("plugin-config", { config });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    try {
+      if (values instanceof Map) {
+        values.set("after", true);
+      }
+      await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+      expect(
+        mockRunBefore.mock.lastCall?.[0].ctx?.config?.plugins?.entries?.fixture?.config?.values,
+      ).toEqual(new Map([["before", true]]));
+    } finally {
+      host.close();
+    }
   });
 
   it("keeps policy snapshots independent from later attempt mutation", async () => {
