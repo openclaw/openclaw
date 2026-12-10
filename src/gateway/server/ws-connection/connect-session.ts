@@ -430,7 +430,7 @@ export async function attachAuthenticatedGatewayConnect(
   };
   if (authenticatedOperator) {
     const sourceStartedAt = performance.now();
-    const source = await prepareGatewayConnectOperatorDeviceSource(context, state, scopes);
+    const source = await prepareGatewayConnectOperatorDeviceSource(context, state, deviceScopes);
     context.recordAttachTiming?.("operatorDeviceMs", sourceStartedAt);
     if (source === undefined) {
       return;

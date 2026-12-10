@@ -810,7 +810,7 @@ test.each<[string, string | undefined, boolean]>([
   });
 });
 
-test("keeps the verified Tailscale person on a native device-token reconnect under named roles", async () => {
+test("keeps a native device-token reconnect within its device and identity grants", async () => {
   const login = "native-person@example.com";
   testTailscaleWhois.value = { login, name: "Native Person" };
   const options = {
@@ -822,7 +822,7 @@ test("keeps the verified Tailscale person on a native device-token reconnect und
       deviceFamily: "iPhone",
     },
     skipDefaultAuth: true,
-    scopes: READ_WRITE,
+    scopes: ["operator.read"],
     deviceIdentityPath: deviceIdentityPath("identity-tailscale-native"),
   } satisfies ConnectOptions;
   const connectNative = async (server: GatewayServer, extra: ConnectOptions) => {
@@ -841,13 +841,23 @@ test("keeps the verified Tailscale person on a native device-token reconnect und
   if (!deviceToken) {
     throw new Error("expected a Gateway-issued device token");
   }
+  const identity = loadOrCreateDeviceIdentity({ path: options.deviceIdentityPath });
+  const paired = await getPairedDevice(identity.deviceId);
+  expect(paired?.tokens?.operator).toMatchObject({ token: deviceToken, scopes: ["operator.read"] });
+  expect(paired?.tokens?.operator?.person).toBeUndefined();
 
-  await configureTailscale({}, { default: "member", definitions: { member: role(READ_WRITE) } });
+  await configureTailscale(
+    { identityScopes: { [login]: ["operator.admin"] } },
+    { default: "member", definitions: { member: role(["operator.admin"]) } },
+  );
   await withIdentityServer(async ({ server }) => {
     // Native Apple clients present their stored device token as `auth.token`.
     const { ws, connected } = await connectNative(server, { token: deviceToken });
     expect(await verifiedProfile(ws, connected)).toBe(profileId);
+    expect(responseAuth(connected)?.scopes).toContain("operator.admin");
+    expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
   });
+  await expectUnchangedPairing(identity.deviceId, ["operator.read"]);
 });
 
 test("keeps a verified GitHub person signed in while anonymous GitHub quota is exhausted", async () => {
