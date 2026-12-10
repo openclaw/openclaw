@@ -29,6 +29,7 @@ import {
 import { streamFragmentError } from "../transports/transport-utils.js";
 import type {
   Model,
+  ModelRequestHeaders,
   SimpleStreamOptions,
   StreamFunction,
   TextContent,
@@ -107,7 +108,44 @@ function applyGoogleServiceTierPricing(
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
 }
 
-function readPlanErrorCode(
+function normalizeGoogleInteractionsBaseUrl(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return /^https:\/\/generativelanguage\.googleapis\.com$/i.test(normalized)
+    ? "https://generativelanguage.googleapis.com/v1beta"
+    : normalized;
+}
+
+export function buildGooglePerUserQuotaRequest(params: {
+  baseUrl: string;
+  accessToken: string;
+  headers: ModelRequestHeaders;
+  userAgent: string | null;
+}): { url: string; headers: ModelRequestHeaders } {
+  const { headers } = params;
+  for (const name of Object.keys(headers)) {
+    if (
+      [
+        "x-goog-api-key",
+        "x-goog-user-project",
+        "dpop",
+        "authorization",
+        "content-type",
+        "user-agent",
+      ].includes(name.toLowerCase())
+    ) {
+      delete headers[name];
+    }
+  }
+  headers.Authorization = `Bearer ${params.accessToken}`;
+  headers["Content-Type"] = "application/json";
+  headers["User-Agent"] = params.userAgent;
+  return {
+    url: `${normalizeGoogleInteractionsBaseUrl(params.baseUrl)}/interactions:createPerUserQuota`,
+    headers,
+  };
+}
+
+export function readGooglePlanErrorCode(
   errorText: string,
   status: number,
   modelId: string,
@@ -115,7 +153,21 @@ function readPlanErrorCode(
   | "google_plan_not_on_plan"
   | "google_plan_region_unsupported"
   | "google_plan_allowance_exhausted"
+  | "google_plan_unavailable"
+  | "google_plan_permission_propagating"
   | undefined {
+  if (status === 503 || status === 504) {
+    return "google_plan_unavailable";
+  }
+  if (
+    status === 403 &&
+    /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
+    !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+      errorText,
+    )
+  ) {
+    return "google_plan_permission_propagating";
+  }
   if (status !== 400 && status !== 429) {
     return undefined;
   }
@@ -259,15 +311,9 @@ export const streamGoogleInteractions: StreamFunction<
         },
       );
 
-      let baseUrl = (model.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
-        .trim()
-        .replace(/\/+$/, "");
-      if (/^https:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) {
-        baseUrl = "https://generativelanguage.googleapis.com/v1beta";
-      }
-      const url = options?.perUserQuota
-        ? `${baseUrl}/interactions:createPerUserQuota`
-        : `${baseUrl}/interactions?alt=sse`;
+      const baseUrl = normalizeGoogleInteractionsBaseUrl(
+        model.baseUrl || "https://generativelanguage.googleapis.com/v1beta",
+      );
 
       const googleClientHeaders = resolveGoogleApiClientHeaders({
         baseUrl,
@@ -283,25 +329,15 @@ export const streamGoogleInteractions: StreamFunction<
         ...model.headers,
         ...options?.headers,
       }) ?? { "Content-Type": "application/json", "x-goog-api-key": apiKey };
-      if (options?.perUserQuota) {
-        for (const name of Object.keys(headers)) {
-          if (
-            [
-              "x-goog-api-key",
-              "x-goog-user-project",
-              "dpop",
-              "authorization",
-              "content-type",
-              "user-agent",
-            ].includes(name.toLowerCase())
-          ) {
-            delete headers[name];
-          }
-        }
-        headers.Authorization = `Bearer ${apiKey}`;
-        headers["Content-Type"] = "application/json";
-        headers["User-Agent"] = googleClientHeaders["User-Agent"] ?? null;
-      }
+      const request = options?.perUserQuota
+        ? buildGooglePerUserQuotaRequest({
+            baseUrl,
+            accessToken: apiKey,
+            headers,
+            userAgent: googleClientHeaders["User-Agent"] ?? null,
+          })
+        : { url: `${baseUrl}/interactions?alt=sse`, headers };
+      const { url } = request;
 
       logGoogleInteractionsDebug("request", {
         method: "POST",
@@ -319,7 +355,7 @@ export const streamGoogleInteractions: StreamFunction<
       });
       const response = await guardedFetch(url, {
         method: "POST",
-        headers: omitNullRequestHeaders(headers),
+        headers: omitNullRequestHeaders(request.headers),
         body: finalJson ? await finalJson(JSON.stringify(body)) : JSON.stringify(body),
         signal: options?.signal,
       });
@@ -336,7 +372,7 @@ export const streamGoogleInteractions: StreamFunction<
           status: response.status,
         });
         const planErrorCode = options?.perUserQuota
-          ? readPlanErrorCode(errorText, response.status, model.id)
+          ? readGooglePlanErrorCode(errorText, response.status, model.id)
           : undefined;
         throw Object.assign(
           new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
