@@ -52,7 +52,11 @@ export async function steerQueuedChatMessage(
   current: () => boolean,
 ): Promise<void> {
   try {
-    if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
+    if (
+      !current() ||
+      chatProviderReviewRow(host)?.providerReview ||
+      isInitialChatHistoryUnavailable(host)
+    ) {
       return;
     }
     if (id.startsWith("pending-input:")) {

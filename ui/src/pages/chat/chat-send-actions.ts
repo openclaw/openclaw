@@ -72,12 +72,12 @@ const resetRetryState = (
   };
 };
 
-export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
+export function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   const { currentSessionId } = host;
   const { sameView } = captureChatHistoryView(host);
   const current = () => sameView() && host.currentSessionId === currentSessionId;
-  await retryControlUiImport(() => import("./chat-pending-inputs.runtime.ts")).then(
-    (runtime) => (current() ? runtime.steerQueuedChatMessage(host, id, current) : undefined),
+  return retryControlUiImport(() => import("./chat-pending-inputs.runtime.ts")).then(
+    (runtime) => runtime.steerQueuedChatMessage(host, id, current),
     () => {
       if (current()) {
         setChatError(host, t("chat.queue.steerLoadFailed"));
