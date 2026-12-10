@@ -380,13 +380,10 @@ export function createAcpAgentHarness(params: {
       if (!ownedHandle) {
         return { ok: true, compacted: false, reason: "No chat history to compact." };
       }
-      const status = await runtime.getStatus({ handle: ownedHandle, signal: timed });
-      assertActive();
       const { sendAcpCompact } = await import("./harness-compact.js");
       return await sendAcpCompact({
         runtime,
         handle: ownedHandle,
-        status,
         sessionId: input.sessionId,
         tokensBefore: input.currentTokenCount,
         label: params.label,

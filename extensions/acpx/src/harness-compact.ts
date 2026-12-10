@@ -15,7 +15,6 @@ export function lastRecordedRequestId(requestId: string | undefined): string | u
 export async function sendAcpCompact(params: {
   runtime: CompleteAcpRuntime;
   handle: AcpRuntimeHandle;
-  status: Awaited<ReturnType<CompleteAcpRuntime["getStatus"]>>;
   sessionId: string;
   tokensBefore?: number;
   label: string;
@@ -23,7 +22,23 @@ export async function sendAcpCompact(params: {
   signal?: AbortSignal;
   assertActive: () => void;
 }): Promise<AgentHarnessCompactResult> {
-  const { status, label, signal, assertActive } = params;
+  const { label, signal, assertActive } = params;
+  const stopped: AgentHarnessCompactResult = {
+    ok: false,
+    compacted: false,
+    reason: `${label} compaction was cancelled or timed out.`,
+  };
+  let status: Awaited<ReturnType<CompleteAcpRuntime["getStatus"]>>;
+  try {
+    status = await params.runtime.getStatus({ handle: params.handle, signal });
+  } catch (error) {
+    if (!signal?.aborted) {
+      throw error;
+    }
+    assertActive();
+    return stopped;
+  }
+  assertActive();
   const previous = lastRecordedRequestId(status.lastRequestId);
   if (!previous) {
     return { ok: true, compacted: false, reason: "No chat history to compact." };
@@ -65,11 +80,7 @@ export async function sendAcpCompact(params: {
   });
   assertActive();
   if (outcome.terminalStatus === "cancelled") {
-    return {
-      ok: false,
-      compacted: false,
-      reason: `${label} compaction was cancelled or timed out.`,
-    };
+    return stopped;
   }
   if (denied) {
     return {
@@ -80,11 +91,13 @@ export async function sendAcpCompact(params: {
   }
   return {
     ok: true,
-    compacted: true,
+    compacted: false,
     compactionKind: "native-harness",
+    reason: `${label} does not confirm compaction; the new size shows after your next message`,
     result: {
       tokensBefore: reported ?? params.tokensBefore ?? 0,
       sessionId: params.sessionId,
+      details: { backend: "acpx", pending: true },
     },
   };
 }

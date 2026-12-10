@@ -118,7 +118,6 @@ async function compactSession(runtime: CompleteAcpRuntime, focus?: string) {
   return await sendAcpCompact({
     runtime,
     handle,
-    status: await runtime.getStatus({ handle }),
     sessionId,
     tokensBefore: 120_000,
     label: harness.label,
@@ -176,7 +175,7 @@ function afterCompact(): CompleteAcpRuntime {
 }
 
 describe("ACP native compaction", () => {
-  it("sends the agent's own /compact and reports the agent's size at that moment as the size before", async () => {
+  it("sends the agent's own /compact and reports it as not confirmed, with the agent's size before", async () => {
     const result = await compactSession(makeRuntime("user-entry-1:acp:r1"));
 
     expect(prompts).toEqual(["/compact"]);
@@ -184,9 +183,10 @@ describe("ACP native compaction", () => {
     expect(lastRecordedRequestId(sent.turn.requestId)).toBe("user-entry-1:acp:r1");
     expect(result).toMatchObject({
       ok: true,
-      compacted: true,
+      compacted: false,
       result: { tokensBefore: 154_000 },
     });
+    expect(result.reason).toContain("does not confirm compaction");
     expect(result.result?.tokensAfter).toBeUndefined();
   });
 
@@ -216,6 +216,26 @@ describe("ACP native compaction", () => {
     expect(prompts).toEqual([]);
     expect(result).toMatchObject({ ok: false, compacted: false });
     expect(result.reason).toContain("does not offer a compact command");
+  });
+
+  it("reports a timeout when the agent's status read outlives the deadline", async () => {
+    const runtime = makeRuntime("user-entry-1:acp:r1");
+    const timer = new AbortController();
+    vi.mocked(runtime.getStatus).mockImplementationOnce(async () => {
+      timer.abort(new DOMException("deadline", "TimeoutError"));
+      throw timer.signal.reason;
+    });
+    const result = await sendAcpCompact({
+      runtime,
+      handle: { sessionKey: "native" } as unknown as AcpRuntimeHandle,
+      sessionId,
+      label: harness.label,
+      signal: timer.signal,
+      assertActive: () => {},
+    });
+    expect(prompts).toEqual([]);
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(result.reason).toContain("timed out");
   });
 
   it("has nothing to do before the first turn", async () => {
