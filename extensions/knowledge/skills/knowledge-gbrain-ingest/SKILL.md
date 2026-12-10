@@ -84,5 +84,9 @@ For uncertain publication, use the original request ID and follow
 [recovery](references/recovery.md). The program keeps the pending request in
 its private session store, inspects the receipt, resumes an accepted write
 when appropriate, and verifies the exact saved record before moving the
-checkpoint. Never issue a replacement request ID or overwrite a conflict.
+checkpoint. If the vault blocks status or checkpoint reads, inspect the
+original publication in the same private vault before retrying. Use history
+and mutation inspection to establish that the request belongs to the old run;
+never resume an unidentified write, issue a replacement request ID, or
+overwrite a conflict.
 See [GBrain pages](references/gbrain-pages.md) for source representation.

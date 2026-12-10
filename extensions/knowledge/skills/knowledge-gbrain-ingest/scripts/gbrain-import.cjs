@@ -97,9 +97,14 @@ function sourceKey(brain, source, slug) {
   return PROVIDER + "-sha256:" + sha256(encode(JSON.stringify([brain, source, slug])));
 }
 
-function pendingSourceKey(key) {
+function parseTargetKey(key) {
   const [token, source, ...slug] = key.split("/");
-  return sourceKey(brainName(token), source, slug.join("/"));
+  return { brain: brainName(token), source, slug: slug.join("/") };
+}
+
+function pendingSourceKey(key) {
+  const { brain, source, slug } = parseTargetKey(key);
+  return sourceKey(brain, source, slug);
 }
 
 function uuid(...parts) {
@@ -160,18 +165,17 @@ function parseCheckpoint(body) {
       const why = tries ? tries[1] : match[2];
       const enrich = /^enrich (\S+)(?: from (\d+))?(?: cursor ([A-Za-z0-9_-]{1,2000}))?$/.exec(why);
       const count = Number(tries?.[2] ?? 0);
-      const [token, source, ...slug] = match[1].split("/");
-      const name = brainName(token);
+      const { brain, source, slug } = parseTargetKey(match[1]);
       if (
-        !validBrain(name) ||
+        !validBrain(brain) ||
         !validSource(source) ||
-        !validSlug(slug.join("/")) ||
+        !validSlug(slug) ||
         !Number.isSafeInteger(count)
       ) {
         throw new Error("Invalid checkpoint pending entry");
       }
       cp.pending.set(
-        [brainToken(name), source, ...slug].join("/"),
+        [brainToken(brain), source, slug].join("/"),
         enrich
           ? {
               kind: "enrich",
@@ -679,7 +683,7 @@ async function publishClaims(ctx, asked, claims) {
     await verifyRecords(ctx, receipt, undefined, asked.page);
     return receipt.items.length;
   }
-  const [brain, source] = asked.key.split("/");
+  const { brain, source } = parseTargetKey(asked.key);
   const subjects = new Map();
   const items = [];
   if (claims.length > MAX_CLAIMS) {
@@ -1040,10 +1044,10 @@ async function importNext(ctx, brains, settings) {
         return true;
       }
     }
-    const [, source, ...slug] = key.split("/");
+    const { source, slug } = parseTargetKey(key);
     let row;
     try {
-      row = await readPage(ctx, brain, { source_id: source, slug: slug.join("/") });
+      row = await readPage(ctx, brain, { source_id: source, slug });
     } catch {
       ctx.failedReads.add(key);
       cp.pending.set(key, {
@@ -1176,7 +1180,7 @@ async function run(given, normalizePage) {
   }
   const { checkpoint, cp } = await readCheckpoint(ctx);
   ctx.cp = cp;
-  const selected = (key) => ctx.readBrains.includes(brainName(key.split("/")[0]));
+  const selected = (key) => ctx.readBrains.includes(parseTargetKey(key).brain);
   const deferredEnrichment = new Set(state.deferredEnrichment);
   const queue = () =>
     [...cp.pending].filter(
@@ -1257,7 +1261,7 @@ async function run(given, normalizePage) {
     );
   }
   const pendingReads = [...cp.pending].filter(
-    ([key, entry]) => settings.brains.includes(key.split("/")[0]) && entry.kind === "retry",
+    ([key, entry]) => entry.kind === "retry" && settings.brains.includes(parseTargetKey(key).brain),
   ).length;
   const unavailable =
     settings.brains.length -
@@ -1300,8 +1304,17 @@ async function gbrainImport(given, normalizePage) {
   }
   try {
     return await run(given ?? {}, normalizePage);
-  } catch {
+  } catch (error) {
     const pending = await load(MUTATION_KEY).catch(() => undefined);
+    // A pending publication fences catalog reads, including knowledge_status.
+    // Without a verified vault status, leave recovery to the original writer.
+    if (!pending && String(error).includes("Knowledge publication pending or conflicted")) {
+      return {
+        ok: false,
+        failed:
+          "The Knowledge vault is blocked; inspect the original Knowledge publication in this private vault before retrying. Do not resume an unidentified request or overwrite a conflict.",
+      };
+    }
     return {
       ok: false,
       failed: pending

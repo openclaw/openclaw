@@ -294,6 +294,15 @@ Check the selection and pause the job before switching if a run is active.
 The bundled scribe reuses the checkpoint and does not require uninstalling the
 standalone plugin or creating a second automation.
 
+If the old run stopped with an accepted publication, settle that publication
+before running the bundled scribe. In the same private vault, use
+`knowledge_history` to find its original request ID and `knowledge_mutation` to confirm
+that the pending write belongs to the interrupted run. Use `knowledge_resume`
+with that ID only for an identified, accepted write. Verify the published
+receipt and exact record before restarting the scribe. If you cannot identify
+the write, or the receipt says `conflict`, leave it untouched for review.
+Do not reset the checkpoint or submit a replacement request.
+
 <a id="example-prompt" />
 
 ### Example run message

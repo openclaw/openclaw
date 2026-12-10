@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { Check } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
+import { SqliteIdentityStore } from "./identity-store.js";
 import { SourceCheckInput } from "./ingestion-contract.js";
+import { createKnowledgeService } from "./service.js";
+import { KnowledgeStorage } from "./storage.js";
+import { accessFor, toolContext } from "./test-support.js";
+import { createToolResultsFixture } from "./tool-results.test-support.js";
 
 const script = (filename: string) =>
   readFileSync(
@@ -291,6 +296,160 @@ function world(brains: ReturnType<typeof brain>[]) {
 }
 
 const setup = { brains: ["gbrain-team"], start: "all", share: 1 };
+const registered = createToolResultsFixture();
+
+it("preserves a standalone checkpoint through a real interrupted source publication", async () => {
+  const s = await registered();
+  const owner = toolContext(s.f.api);
+  const service = createKnowledgeService(s.f.api);
+  const publisher = new KnowledgeStorage(
+    s.f.config,
+    new SqliteIdentityStore(s.f.config.statePath),
+    (stage) => {
+      if (stage === "after-accept") {
+        throw new Error("Standalone writer interrupted after acceptance");
+      }
+    },
+  );
+  const selected = brain("gbrain-team");
+  const standaloneId = (...parts: string[]) =>
+    hash(parts.join("\n"))
+      .slice(0, 32)
+      .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+  const title = "Knowledge scribe checkpoint · Learn from GBrain";
+  const legacyCursor = "2026-10-31T10:00:00.100000Z";
+  const checkpoint = await service.save_page(
+    {
+      requestId: standaloneId("checkpoint", title),
+      title,
+      type: "note",
+      body:
+        "Start: 2026-10-01\nCursor gbrain-team: " +
+        legacyCursor +
+        " earlier-page\nSources gbrain-team: notes\n",
+    },
+    owner,
+  );
+  const fence = {
+    expectedVaultId: s.f.config.vaultId,
+    expectedOntologyFingerprint: (await service.ontology({}, owner)).fingerprint,
+  };
+  expect(await service.status({}, owner)).toMatchObject({
+    vault: fence.expectedVaultId,
+    scope: "private",
+  });
+  const sourceKey = "gbrain:gbrain-team/notes/plans/sync";
+  const sha256 = hash(note);
+  const requestId = standaloneId("publish", sourceKey, sha256);
+  const evidence = await s.attach(note, sourceKey + "; revision 1", "gbrain.md");
+  await expect(
+    publisher.batch(
+      {
+        requestId,
+        ...fence,
+        source: { provider: "gbrain", key: sourceKey, sha256 },
+        items: [
+          {
+            key: "page",
+            kind: "page",
+            input: {
+              title: "Plans sync · " + sha256.slice(0, 10),
+              type: "source",
+              body:
+                "GBrain note: Plans sync.\n\nOrigin: " +
+                sourceKey +
+                "; revision 1. The attachment keeps the page's markdown word for word.",
+              fields: { provider: "gbrain", source_key: sourceKey, source_revision: "1" },
+              attachments: [evidence],
+            },
+          },
+        ],
+      },
+      accessFor(owner, true),
+      "agent",
+    ),
+  ).rejects.toThrow("Standalone writer interrupted after acceptance");
+  const accepted = (await service.mutation({ requestId, includeFiles: false }, owner)).receipt;
+  expect(accepted).toMatchObject({ requestId, state: "accepted" });
+  assert.ok(accepted);
+
+  const restore = vi.fn((input: Record<string, unknown>) => s.tool("knowledge_resume", input));
+  const local = new Map<string, unknown>();
+  const program: (input: Settings | Step, normalize: unknown) => Promise<Result> = compileCompanion(
+    importer,
+    {
+      TextEncoder,
+      catalog: { search: async (name: "list_pages" | "get_page") => [selected[name]] },
+      store: async (key: string, value: unknown) => void local.set(key, structuredClone(value)),
+      load: async (key: string) => local.get(key),
+      ...Object.fromEntries(
+        s
+          .registeredTools()
+          .map(({ name }) => [
+            name,
+            (input: Record<string, unknown>) => s.tool(name, structuredClone(input)),
+          ]),
+      ),
+      knowledge_resume: restore,
+    },
+  );
+  const normalize: unknown = compileCompanion(normalizer);
+  await expect(s.tool("knowledge_lookup", { query: title })).rejects.toThrow(
+    /publication pending or conflicted/,
+  );
+  expect(await program(setup, normalize)).toMatchObject({
+    ok: false,
+    failed: expect.stringContaining("inspect the original Knowledge publication"),
+  });
+  expect(restore).not.toHaveBeenCalled();
+  expect(selected.list_pages).not.toHaveBeenCalled();
+  expect((await service.mutation({ requestId }, owner)).receipt).toEqual(accepted);
+
+  // The vault owner recovers the independently identified standalone request.
+  expect(await service.resume({ requestId }, owner)).toMatchObject({
+    requestId,
+    id: accepted.id,
+    hash: accepted.hash,
+    state: "published",
+  });
+  const continued = await program(setup, normalize);
+  expect(continued).toMatchObject({
+    ok: true,
+    page: { text: "1: Ann chose SQLite." },
+  });
+  expect(selected.list_pages).toHaveBeenCalledWith(
+    expect.objectContaining({
+      updated_after: legacyCursor,
+      updated_after_slug: "earlier-page",
+    }),
+  );
+  const exact = await service.record_detail({ id: accepted.id, includeEvidence: true }, owner);
+  expect(exact.record).toMatchObject({ id: accepted.id, hash: accepted.hash });
+  expect(exact.evidence).toEqual([expect.objectContaining({ sha256, verified: true })]);
+  expect((await service.record_detail({ id: checkpoint.id }, owner)).record?.body).toContain(
+    "Cursor gbrain-team: " + time + " plans/sync",
+  );
+  expect((await service.history({}, owner)).mutations.map((receipt) => receipt.requestId)).toEqual([
+    expect.any(String),
+    requestId,
+    checkpoint.requestId,
+  ]);
+  expect(
+    await program(
+      {
+        run: continued.run,
+        handout: continued.page?.handout,
+        claims: [{ text: "Ann chose SQLite.", lines: [1, 1], kind: "decision" }],
+      },
+      normalize,
+    ),
+  ).toMatchObject({
+    ok: true,
+    stop: "share",
+    report: expect.stringContaining("claims verified 1"),
+  });
+  expect(restore).not.toHaveBeenCalled();
+});
 
 describe("bundled GBrain importer", () => {
   it("requires explicit selection and private write access before calling GBrain", async () => {
@@ -422,27 +581,30 @@ describe("bundled GBrain importer", () => {
     });
   });
 
-  it("parks an incomplete window and reports attention without exposing its source", async () => {
-    const selected = brain("gbrain-team");
-    selected.get_page.mockReturnValue(
-      text({
-        revision: 1,
-        view: "markdown",
-        window: { byte_start: 2, byte_end: 5, text: "abc" },
-        size: { total_bytes: 5, sha256: hash(note) },
-      }),
-    );
-    const w = world([selected]);
-    let result = await w.run(setup);
-    for (let n = 0; n < 5 && !result.stop; n++) {
-      result = await w.run({ run: result.run });
-    }
-    expect(result).toMatchObject({ ok: true, stop: "retry", attention: true });
-    expect(result.report).toContain("reads pending 1");
-    expect(result.report).not.toContain(row.slug);
-    expect(w.tools.knowledge_attach).not.toHaveBeenCalled();
-    expect(w.tools.knowledge_publish_batch).not.toHaveBeenCalled();
-  });
+  it.each(["gbrain-team", "Team Notes", "Ops/Notes"])(
+    "keeps an incomplete read pending for %s",
+    async (name) => {
+      const selected = brain(name, [row], "selected");
+      selected.get_page.mockReturnValue(
+        text({
+          revision: 1,
+          view: "markdown",
+          window: { byte_start: 2, byte_end: 5, text: "abc" },
+          size: { total_bytes: 5, sha256: hash(note) },
+        }),
+      );
+      const w = world([selected]);
+      let result = await w.run({ ...setup, brains: [name] });
+      for (let n = 0; n < 5 && !result.stop; n++) {
+        result = await w.run({ run: result.run });
+      }
+      expect(result).toMatchObject({ ok: true, stop: "retry", attention: true });
+      expect(result.report).toContain("reads pending 1");
+      expect(result.report).not.toContain(row.slug);
+      expect(w.tools.knowledge_attach).not.toHaveBeenCalled();
+      expect(w.tools.knowledge_publish_batch).not.toHaveBeenCalled();
+    },
+  );
 
   it("retries pending reads once per run, including after three failures", async () => {
     const selected = brain("gbrain-team");
@@ -864,6 +1026,40 @@ describe("bundled GBrain importer", () => {
     expect(await w.run({ run: first.run })).toMatchObject({ ok: true, page: expect.any(Object) });
     expect(slow.list_pages).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["Team Notes", "Ops/Notes"])(
+    "resolves a checkpointed claim link within %s",
+    async (name) => {
+      const selected = brain(
+        name,
+        [
+          { ...row, slug: "plans" },
+          { ...row, slug: "decision", updated_at_iso: "2026-11-01T11:00:00.100000Z" },
+        ],
+        "selected",
+      );
+      selected.get_page.mockImplementation(({ slug, source_id }) =>
+        text({
+          slug,
+          source_id,
+          type: slug === "plans" ? "source_manifest" : "note",
+          content: note,
+        }),
+      );
+      const w = world([selected]);
+      const first = await w.run({ ...setup, brains: [name] });
+      const linked = [...w.records.values()].find((r) => r.type === "source");
+      assert.ok(linked);
+      const next = await w.run({ run: first.run });
+      const answer = await w.run({
+        run: next.run,
+        handout: next.page?.handout,
+        claims: [{ text: "Ann chose [[plans]].", lines: [1, 1] }],
+      });
+      expect(answer).toMatchObject({ ok: true, stop: "share" });
+      expect(w.batchAt(-1).items[0]?.input.body).toBe("Ann chose [[" + linked.id + "|plans]].");
+    },
+  );
 
   it("does not link an unresolved slug to a different source's imported page", async () => {
     const selected = brain("gbrain-team", [
