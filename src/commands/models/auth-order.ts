@@ -1,4 +1,5 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   type AuthProfileStore,
   externalCliDiscoveryForProviderAuth,
@@ -15,6 +16,7 @@ import {
   reportCommittedBillingRouteChanges,
 } from "../../config/mutate.billing-route.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
@@ -84,6 +86,54 @@ export async function modelsAuthOrderGetCommand(
     order.length > 0
       ? `Auth profile order override: ${order.join(", ")}`
       : `Auth profile order override: none (${describeEffectiveOrder(store, cfg, provider)})`,
+  );
+}
+
+export function renderGatewayModelsAuthOrderGet(
+  status: ModelAuthStatusResult,
+  opts: { provider: string; agent?: string; json?: boolean },
+  runtime: RuntimeEnv,
+): void {
+  if (status.unavailable) {
+    throw new Error(status.unavailable.message);
+  }
+  const rawProvider = opts.provider?.trim();
+  if (!rawProvider) {
+    throw new Error(
+      `Missing --provider. Run ${formatCliCommand("openclaw models auth list")} to see saved provider profiles.`,
+    );
+  }
+  const provider = normalizeProviderId(rawProvider);
+  const authProvider = resolveProviderIdForAuth(provider);
+  const entry = status.providers.find(
+    (candidate) =>
+      normalizeProviderId(candidate.provider) === provider ||
+      normalizeProviderId(candidate.authProvider ?? candidate.provider) === provider ||
+      resolveProviderIdForAuth(candidate.provider) === authProvider ||
+      resolveProviderIdForAuth(candidate.authProvider ?? candidate.provider) === authProvider,
+  );
+  const order = entry?.profileOrder ?? [];
+  const effectiveOrder =
+    entry?.effectiveProfileOrder ?? entry?.profiles.map((profile) => profile.profileId) ?? [];
+
+  if (opts.json) {
+    writeRuntimeJson(runtime, {
+      agentId: opts.agent ?? null,
+      provider,
+      order: order.length > 0 ? order : null,
+    });
+    return;
+  }
+
+  if (opts.agent) {
+    runtime.log(terminalText`Agent: ${opts.agent}`);
+  }
+  runtime.log(terminalText`Provider: ${provider}`);
+  runtime.log("Auth state store: live Gateway");
+  runtime.log(
+    order.length > 0
+      ? terminalText`Auth profile order override: ${order.join(", ")}`
+      : terminalText`Auth profile order override: none (effective order: ${effectiveOrder.length > 0 ? effectiveOrder.join(", ") : "none"})`,
   );
 }
 

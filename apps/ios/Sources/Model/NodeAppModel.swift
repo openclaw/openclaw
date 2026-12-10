@@ -962,8 +962,13 @@ final class NodeAppModel {
     /// changes `chatViewModelIdentityID` for session-list refreshes, but must
     /// not rebuild Chat and discard an offline draft on the same gateway.
     var chatViewModelOwnerID: String {
+        self.chatViewModelOwnerID(for: self.chatTranscriptCacheGatewayID)
+    }
+
+    func chatViewModelOwnerID(for gatewayID: String?) -> String {
         let modeID = self.isLocalGatewayFixtureEnabled ? self.chatTransportModeID : "gateway"
-        return "\(modeID)|\(self.chatTranscriptCacheGatewayIdentityComponent)|\(self.chatTranscriptCacheGeneration)"
+        let component = gatewayID.flatMap(GatewayStableIdentifier.storageComponent) ?? ""
+        return "\(modeID)|\(component)|\(self.chatTranscriptCacheGeneration)"
     }
 
     private var chatTranscriptCacheGatewayIdentityComponent: String {
@@ -994,8 +999,12 @@ final class NodeAppModel {
     /// Gateway-scoped facade over the installation-wide cache and client-state
     /// databases. Nil for fixture/unpaired transports: no cache and no outbox.
     func makeChatOfflineStore() -> OpenClawChatSQLiteTranscriptCache? {
-        guard let gatewayID = self.chatTranscriptCacheGatewayID,
-              let gatewayKey = GatewayStableIdentifier.key(gatewayID),
+        guard let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
+        return self.makeChatOfflineStore(for: gatewayID)
+    }
+
+    func makeChatOfflineStore(for gatewayID: String) -> OpenClawChatSQLiteTranscriptCache? {
+        guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               !self.quarantinedChatOfflineGatewayIDs.contains(gatewayKey)
         else { return nil }
         guard !self.isResettingClientDatabases, let clientDatabases else { return nil }

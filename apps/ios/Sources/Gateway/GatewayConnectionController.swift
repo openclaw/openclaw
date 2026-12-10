@@ -1290,13 +1290,6 @@ extension GatewayConnectionController {
                 let nodeOptions = await self.makeConnectOptions(
                     deviceAuthGatewayID: GatewaySettingsStore.authenticationOwnerID(routeStableID: gatewayStableID),
                     allowStoredDeviceAuth: allowStoredDeviceAuth)
-                // Permission reads above can suspend long enough for a model-owned reconnect reset
-                // to start, so close the reset barrier again immediately before the synchronous apply.
-                await appModel.waitForGatewaySessionResetIfNeeded()
-                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
-                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
-                else { return }
-                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 let cfg = GatewayConnectConfig(
                     url: url,
                     stableID: gatewayStableID,
@@ -1308,6 +1301,14 @@ extension GatewayConnectionController {
                     ingressAuthorization: ingressAuthorization,
                     personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
                         stableID: gatewayStableID))
+                let sidebar = await appModel.loadConfirmedSidebar(switchingTo: cfg)
+                // Permission reads above can suspend long enough for a model-owned reconnect reset
+                // to start, so close the reset barrier again immediately before the synchronous apply.
+                await appModel.waitForGatewaySessionResetIfNeeded()
+                guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
+                guard self.admitSetupLifetime(authOverride, stableID: gatewayStableID, generation: generation)
+                else { return }
+                guard ingressAuthorization?.isCurrent() != false else { throw GatewayExternalAuthorizationError() }
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()
@@ -1317,6 +1318,7 @@ extension GatewayConnectionController {
                     cfg,
                     forceReconnect: forceReconnect,
                     expectedGeneration: generation)
+                appModel.confirmedSidebarDrawer?.restoreConfirmedSidebar(sidebar, appModel: appModel)
                 self.scheduleOperatorFleetReconcile()
             } catch {
                 guard isCurrent(), !retriedAutomatically || canRetryAutomatically() else { return }
