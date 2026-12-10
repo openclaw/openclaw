@@ -139,7 +139,7 @@ export function updateNotice(
         : `New run instructions available. The saved run message for ${scribe.title} differs from what this version of Knowledge generates, so it was kept.`,
     ),
   );
-  const diff = messageDiff(saved, next.current);
+  const diff = next.current === saved ? undefined : messageDiff(saved, next.current);
   const replace = button(
     "Replace with new…",
     () => {

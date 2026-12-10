@@ -267,6 +267,7 @@ it.each([
   buttonNamed(view, "Replace with new…").click();
   const confirm = [...world.page.querySelectorAll("dialog")].at(-1)!;
   expect(confirm.textContent).toContain("web_fetch");
+  expect(confirm.querySelector("pre") === null).toBe(work === WORK);
   buttonNamed(confirm, "Replace with new").click();
   await flush();
   const update = writes(world.calls).find(([method]) => method === "cron.update")![1]!;
