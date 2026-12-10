@@ -129,6 +129,7 @@ type ChatThreadInput = {
   props: ChatThreadProps;
   transcript: ChatTranscript;
   bindViewport?: (element: HTMLDivElement) => () => void;
+  onViewportReady?: (element: HTMLDivElement) => void;
   historySupplement?: TranscriptHeader;
   children?: JSX.Element;
 };
@@ -262,6 +263,9 @@ function ChatThreadContent(
           widget,
         );
       });
+    if (element) {
+      input.onViewportReady?.(element);
+    }
     return () => {
       unregister?.();
       stopWidgetComments?.();

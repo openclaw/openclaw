@@ -412,7 +412,8 @@ function ChatContent(input: {
         line,
       }),
   });
-  const presentation = createMemo(() => projectPresentation(input.props.presented ?? true));
+  const presentationSource = createMemo(() => input.props.presented ?? true);
+  const presentation = createMemo(() => projectPresentation(presentationSource()));
   const presented = () => presentation().read();
   const frame = createMemo(() => {
     return createChatViewFrame(
@@ -434,6 +435,8 @@ function ChatContent(input: {
       () => input.props,
     );
   });
+  let retryFocusRequest = 0;
+  let pendingRetryFocus: (() => void) | undefined;
   const viewProps = () => ({
     questions: input.questions,
     props: input.props,
@@ -445,6 +448,11 @@ function ChatContent(input: {
     bindTranscriptViewport,
     getTranscriptElement,
     getScrollToLatestElement,
+    onViewportReady: (element: HTMLDivElement) => {
+      if (element === getTranscriptElement()) {
+        pendingRetryFocus?.();
+      }
+    },
   });
   const historyMessage = () => {
     const state = frame().historyLoadState;
@@ -457,16 +465,25 @@ function ChatContent(input: {
     if (!state || getChatHistoryLoadState(state).phase !== "failed") {
       return;
     }
+    const request = ++retryFocusRequest;
+    pendingRetryFocus = undefined;
     const action = event.currentTarget;
     const document = action.ownerDocument;
     const wasFocused = document.activeElement === action;
     const sessionKey = input.props.sessionKey;
+    const initialPresentation = presentation();
+    const initialPresentationRevision = initialPresentation.revision();
     const read = input.props.onRefresh();
     if (!read || !wasFocused) {
       return;
     }
     const view = document.defaultView;
-    const isCurrent = () => presented() && input.props.sessionKey === sessionKey;
+    const isCurrent = () =>
+      request === retryFocusRequest &&
+      presentation() === initialPresentation &&
+      initialPresentation.revision() === initialPresentationRevision &&
+      initialPresentation.read() &&
+      input.props.sessionKey === sessionKey;
     const focusConversation = () =>
       (retryControl.read() ?? getTranscriptElement())?.focus({ preventScroll: true });
     let interim: HTMLDivElement | null = null;
@@ -481,12 +498,26 @@ function ChatContent(input: {
         interim?.focus({ preventScroll: true });
       }
     });
-    const settle = () => {
-      view?.requestAnimationFrame(() => {
-        if (interim && document.activeElement === interim && isCurrent()) {
-          focusConversation();
+    const finishFocus = () => {
+      if (!interim || document.activeElement !== interim || !isCurrent()) {
+        if (pendingRetryFocus === finishFocus) {
+          pendingRetryFocus = undefined;
         }
-      });
+        return;
+      }
+      focusConversation();
+      if (document.activeElement !== interim && pendingRetryFocus === finishFocus) {
+        pendingRetryFocus = undefined;
+      }
+    };
+    const settle = () => {
+      if (!isCurrent()) {
+        return;
+      }
+      // The cold transcript's reveal task can finish after its history request.
+      // Keep the handoff until the committed viewport can receive focus.
+      pendingRetryFocus = finishFocus;
+      view?.requestAnimationFrame(finishFocus);
     };
     void read.then(settle, settle);
   };
@@ -617,6 +648,8 @@ function ChatContent(input: {
                   onBlur={(event) => {
                     if (event.target === event.currentTarget) {
                       event.currentTarget.removeAttribute("tabindex");
+                      retryFocusRequest += 1;
+                      pendingRetryFocus = undefined;
                     }
                   }}
                 >

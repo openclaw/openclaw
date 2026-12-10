@@ -9,6 +9,7 @@ export type ChatTranscriptInput = {
   props: ChatProps;
   frame: ChatViewFrame;
   bindTranscriptViewport: (element: HTMLDivElement) => () => void;
+  onViewportReady?: (element: HTMLDivElement) => void;
 };
 
 // Must match the fixed height of .chat-pending-inputs--history.
@@ -25,6 +26,7 @@ export function ChatTranscript(input: ChatTranscriptInput) {
       props={input.frame.threadProps}
       transcript={input.props.transcript}
       bindViewport={input.bindTranscriptViewport}
+      onViewportReady={input.onViewportReady}
       historySupplement={
         hasSavedInputNavigation()
           ? {
