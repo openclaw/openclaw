@@ -25,11 +25,12 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import type {
-  CheckedMemorySource,
-  LanceDbMemorySource,
-  MemoryImportClaim,
-  MemoryImportItem,
+import {
+  memoryImportDateCorrection,
+  type CheckedMemorySource,
+  type LanceDbMemorySource,
+  type MemoryImportClaim,
+  type MemoryImportItem,
 } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
@@ -411,6 +412,10 @@ export function createKnowledgeService(
         const suppliedPassage = batch?.excerpt;
         const passage = fromRow && suppliedPassage ? Number(suppliedPassage.slice(1)) : 1;
         const outcomes: readonly MemoryImportItem[] | undefined = batch?.items;
+        const dateCorrection = outcomes && memoryImportDateCorrection(outcomes);
+        if (dateCorrection) {
+          return rejectMemoryImportInput(tool, dateCorrection);
+        }
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
           ? { items: claims, excerpt: fromRow ? undefined : suppliedPassage }

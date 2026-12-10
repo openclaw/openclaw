@@ -299,6 +299,56 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
   ).not.toHaveProperty("nextCall");
 });
 
+it("lets the same Scribe correct an undated workspace event without saving a placeholder", async () => {
+  const { prepareResolvedToolCall } =
+    await import("../packages/agent-core/src/agent-loop-tool-execution.js");
+  const { f, checkpoints, work, check, run, hits, key } = await registerMemoryImport(() => ({
+    entries: [],
+  }));
+  const path = "MEMORY.md",
+    excerpt = "The main expedition meets at noon.";
+  await writeFile(join(f.f.root, path), excerpt + "\n");
+  const [file] = (await check("workspace")).files;
+  const item = { text: excerpt, kind: "event", subject: "expedition" };
+  const captured = {
+    operation: "save",
+    file,
+    result: { excerpt, items: [{ ...item, occurred_at: "TBD" }] },
+  };
+  const name = "knowledge_memory_import_progress";
+  const tool = expectDefined(
+    f.registeredTools().find((t) => t.name === name),
+    "registered Memory Scribe",
+  );
+  const prepared = prepareResolvedToolCall(tool, {
+    type: "toolCall",
+    id: randomUUID(),
+    name,
+    arguments: captured,
+  });
+  expect(prepared.kind).toBe("prepared");
+  await expect(run(captured)).rejects.toThrow(/occurred_at.*omit.*retry/i);
+  expect(await checkpoints.entries()).toHaveLength(0);
+  expect(await hits("expedition")).toHaveLength(0);
+  expect(work.continueIncomplete("Scribe status: failed — Could not save the event.")).toContain(
+    "follow its nextAction",
+  );
+  const saved = await run({ ...captured, result: { excerpt, items: [item] } });
+  expect(saved).toMatchObject({ completed: [], saved: 1 });
+  await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path] });
+  await expect(run(saved.nextCall)).resolves.toMatchObject({ completed: [path], unchanged: true });
+  const records = await hits("expedition");
+  expect(records).toHaveLength(1);
+  const details = await f.ui("record_detail", {
+    id: records[0].record.id,
+    metadataView: "full",
+    includeEvidence: true,
+  });
+  expect(details.evidence[0]).toMatchObject({ verified: true, excerpt });
+  expect(details.record.metadata.occurred_at).toBeUndefined();
+  expect(await checkpoints.lookup(key(path))).toBe(file.sha256);
+});
+
 it("keeps a saved decision’s date, category and complete source across bounded passages", async () => {
   const claim = "The committee chose Orchard on March 2.";
   const row = {

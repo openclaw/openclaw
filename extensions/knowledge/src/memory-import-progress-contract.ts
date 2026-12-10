@@ -1,4 +1,5 @@
 import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import { RememberInput } from "./remember-contract.js";
 
 const workspacePathPattern = "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$";
@@ -69,9 +70,17 @@ const retiredRow = Type.Optional(Type.Null());
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
+const occurrenceDateHint =
+  "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
+const timestampHint =
+  "Use a UTC timestamp stated in the source. Omit this field if that timestamp is unknown.";
+const sourceTimestamp = Type.Optional(Type.String({ description: timestampHint }));
 const importItem = Type.Object(
   {
     ...claim.properties,
+    occurred_at: Type.Optional(Type.String({ description: occurrenceDateHint })),
+    valid_from: sourceTimestamp,
+    expires_at: sourceTimestamp,
     kind: Type.Enum([...claim.properties.kind.anyOf.map((choice) => choice.const), "skip"], {
       type: "string",
     }),
@@ -83,6 +92,20 @@ const importItem = Type.Object(
   ObjectOptions(claim),
 );
 export type MemoryImportItem = Static<typeof importItem>;
+export function memoryImportDateCorrection(
+  outcomes: readonly MemoryImportItem[],
+): string | undefined {
+  for (const [index, item] of outcomes.entries()) {
+    for (const field of ["occurred_at", "valid_from", "expires_at"] as const) {
+      if (item[field] !== undefined && !Check(claim.properties[field], item[field])) {
+        const hint = field === "occurred_at" ? occurrenceDateHint : timestampHint;
+        return `Check result.items[${index}].${field}. ${hint} Retry the same source with its supporting passage.`;
+      }
+    }
+  }
+  return undefined;
+}
+
 const selectedResult = Type.Object(
   {
     excerpt: Type.String({
