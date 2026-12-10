@@ -2,6 +2,7 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import { DRAFTED_TOOLS, isDrafted } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -110,6 +111,7 @@ async function declareScribe(
     await turnOffScribe(host, job);
   }
   const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
+  const tools = isDrafted(scribe) && { toolsAllow: DRAFTED_TOOLS };
   const definition = {
     name: scribeAutomationName(scribe),
     ...(scribe.supplied && {
@@ -123,7 +125,10 @@ async function declareScribe(
   const result = keep
     ? await host.request("cron.update", {
         id: keep.id,
-        patch: { ...definition, payload: { kind: "agentTurn", message: declaration.runMessage } },
+        patch: {
+          ...definition,
+          payload: { kind: "agentTurn", message: declaration.runMessage, ...tools },
+        },
         ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
       })
     : await host.request("cron.add", {
@@ -138,6 +143,7 @@ async function declareScribe(
         payload: {
           toolsAllow: ["*"],
           ...declaration.saved?.payload,
+          ...tools,
           kind: "agentTurn",
           message: declaration.runMessage,
         },

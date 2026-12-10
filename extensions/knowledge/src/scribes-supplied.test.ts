@@ -2,6 +2,7 @@
 
 import { afterEach, expect, it } from "vitest";
 import { parseScribesAnswer } from "./scribe-contributions.js";
+import { DRAFTED_TOOLS } from "./scribe-suggestions.js";
 import {
   checkRunMessage,
   defaultOptions,
@@ -224,29 +225,86 @@ it("keeps a saved choice whose words begin with another choice's when the instru
   expect(check.state === "differs" && check.current).toContain("Include archived notes");
 });
 
-it("suggests a plugin's own scribe, drafts one for a plugin without, and turns it on in one tap", async () => {
-  const { render, calls } = fixture({
+const usable = { eligible: true, disabled: false, blockedByAllowlist: false };
+const clawhub = { slug: "x", registry: "https://clawhub.ai", installedVersion: "1.0.0" };
+
+it("suggests installed sources this agent can read, each through Set up… with only read tools", async () => {
+  const { render, page, calls, ui } = fixture({
     supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
     plugins: [
       { id: "notes-a", name: "Notes A", enabled: true, origin: "global" },
+      { id: "field.notes", name: "Field Notes", enabled: true, origin: "global" },
+      { id: "field-notes", name: "Field notes", enabled: true, origin: "global" },
       { id: "brain", name: "Brain", enabled: true, origin: "global" },
+      { id: "hidden", name: "Hidden", enabled: true, origin: "global" },
     ],
-    components: { brain: { skills: ["brain-search"], mcpServers: ["brain"] } },
+    components: {
+      "field.notes": { skills: ["dot-notes"] },
+      "field-notes": { skills: ["dash-notes"] },
+      brain: { skills: [], mcpServers: ["brain"] },
+      hidden: { skills: ["hidden-notes"] },
+    },
+    skills: [
+      { name: "dot-notes", source: "openclaw-extra", ...usable },
+      { name: "dash-notes", source: "openclaw-extra", ...usable },
+      { name: "hidden-notes", source: "openclaw-extra", ...usable, blockedByAgentFilter: true },
+      { name: "recipes", source: "openclaw-workspace", ...usable, clawhub },
+      { name: "drafts", source: "openclaw-managed", ...usable },
+      {
+        name: "blocked",
+        source: "openclaw-managed",
+        ...usable,
+        clawhub,
+        blockedByAgentFilter: true,
+      },
+    ],
   });
   const view = await render();
-  expect(view.textContent).toContain("Suggested for what you installed · 2");
-  expect(rows(view, "Learn from Notes A")).toHaveLength(0);
-  expect(buttonNamed(rows(view, "Daily notes")[0]!, "Turn on")).toBeDefined();
-  buttonNamed(rows(view, "Learn from Brain")[0]!, "Turn on").click();
-  await flush();
-  const add = calls.find(([method]) => method === "cron.add")![1]!;
-  expect(add).toMatchObject({
-    declarationKey: "knowledge:scribe:knowledge:plugin-brain",
-    description: "Follows the knowledge-source-ingest skill from Knowledge.",
-    schedule: { kind: "cron", expr: "0 7 * * *" },
-  });
-  expect((add.payload as { message: string }).message).toContain(
-    "through the brain-search skill and the tools of the brain MCP server",
+  expect(view.textContent).toContain("Suggested for what you installed · 4");
+  for (const title of ["Notes A", "Brain", "Hidden", "drafts", "blocked"]) {
+    expect(rows(view, `Learn from ${title}`)).toHaveLength(0);
+  }
+  for (const [started, title] of ["Field Notes", "Field notes", "recipes"].entries()) {
+    ui.s.scribe = "";
+    buttonNamed(rows(await render(), `Learn from ${title}`)[0]!, "Set up…").click();
+    const dialog = [...page.querySelectorAll("dialog")].at(-1)!;
+    expect(dialog.querySelector("textarea")!.value).toContain(`Read what is new in ${title}`);
+    expect(writes(calls).filter(([method]) => method === "cron.add")).toHaveLength(started);
+    buttonNamed(dialog, "Start").click();
+    await flush();
+  }
+  const adds = calls.filter(([method]) => method === "cron.add").map(([, add]) => add!);
+  expect(adds.map((add) => add.declarationKey)).toEqual([
+    "knowledge:scribe:knowledge:p-field-dnotes",
+    "knowledge:scribe:knowledge:p-field--notes",
+    "knowledge:scribe:knowledge:s-recipes",
+  ]);
+  expect(adds.map((add) => (add.payload as { toolsAllow: string[] }).toolsAllow)).toEqual(
+    Array(3).fill(DRAFTED_TOOLS),
   );
-  expect(calls.some(([method]) => method === "cron.run")).toBe(true);
+  expect(DRAFTED_TOOLS.filter((tool) => !tool.startsWith("knowledge_"))).toEqual([
+    "skills_read",
+    "read",
+  ]);
+});
+
+it("pauses a drafted scribe whose source is gone, keeping its history", async () => {
+  const job = {
+    id: "job-d",
+    name: "Knowledge scribe · Learn from Field Notes",
+    description: "Follows the knowledge-source-ingest skill from Knowledge.",
+    declarationKey: "knowledge:scribe:knowledge:p-field-dnotes",
+    enabled: true,
+    sessionKey: "s-d",
+    sessionTarget: "current",
+    schedule: { kind: "cron", expr: "0 7 * * *" },
+    payload: { kind: "agentTurn", message: "x", toolsAllow: DRAFTED_TOOLS },
+    state: {},
+  };
+  const gone = fixture({ jobs: [job] });
+  gone.ui.s.scribe = "knowledge:p-field-dnotes";
+  const detail = await gone.render();
+  expect(writes(gone.calls)).toEqual([["cron.update", { id: "job-d", patch: { enabled: false } }]]);
+  expect(detail.textContent).toContain("so Knowledge paused it");
+  expect(buttonNamed(detail, "Run now")).toBeUndefined();
 });

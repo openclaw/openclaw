@@ -3,34 +3,64 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 import { listWords, SCRIBES, type ScribeDefinition } from "./scribes-catalog.js";
 
-/** Schedule of a scribe Knowledge drafts for an installed plugin or skill: daily at 7:00 AM. */
 const DRAFTED_SCHEDULE = "0 7 * * *";
+const DRAFTED_PREFIX = "knowledge:";
+export const isDrafted = (scribe: ScribeDefinition) => scribe.id.startsWith(DRAFTED_PREFIX);
 
-const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
-const names = (value: unknown) =>
-  Array.isArray(value) ? value.filter((entry): entry is string => NAME.test(entry)) : [];
+export const DRAFTED_TOOLS = [
+  "skills_read",
+  "read",
+  ...[
+    "annotate",
+    "attach",
+    "attach_file",
+    "attachment",
+    "connections",
+    "correct",
+    "create_claim",
+    "create_relationship",
+    "edit_body",
+    "evidence_read",
+    "extract_section",
+    "grep",
+    "history",
+    "lookup",
+    "merge",
+    "mutation",
+    "ontology",
+    "publish_batch",
+    "record",
+    "records",
+    "remember",
+    "resume",
+    "save_page",
+    "scribe_checkpoint",
+    "source_check",
+    "status",
+    "supersede",
+    "timeline",
+    "verify",
+    "withdraw",
+  ].map((tool) => `knowledge_${tool}`),
+];
+
+const ID = /^[a-z0-9][a-z0-9._-]*$/;
+const ESCAPES: Record<string, string> = { "-": "--", ".": "-d", _: "-u" };
+const draftId = (kind: "p" | "s", id: string) => {
+  const name = `${kind}-${id.replace(/[-._]/g, (c) => ESCAPES[c]!)}`;
+  return ID.test(id) && name.length <= 48 ? `${DRAFTED_PREFIX}${name}` : undefined;
+};
 const label = (value: unknown) =>
   typeof value === "string" && value.trim() && value.length <= 80 && !value.includes("\n")
     ? value.trim()
     : undefined;
-const slug = (value: string) =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 40);
 
-type Source = { key: string; name: string; skills: string[]; servers: string[] };
+type Source = { id: string; name: string; skills: string[] };
 
-/** Knowledge's own reading recipe for one installed source, run like a supplied scribe. */
-export function draftScribe({ key, name, skills, servers }: Source): ScribeDefinition {
-  const through = [
-    skills.length ? `the ${listWords(skills)} skill${skills.length > 1 ? "s" : ""}` : "",
-    servers.length
-      ? `the tools of the ${listWords(servers)} MCP server${servers.length > 1 ? "s" : ""}`
-      : "",
-  ].filter(Boolean);
+function draftScribe({ id, name, skills }: Source): ScribeDefinition {
+  const plural = skills.length > 1 ? "s" : "";
   return {
-    id: `knowledge:${key}`,
+    id,
     title: `Learn from ${name}`,
     skill: "knowledge-source-ingest",
     icon: "box",
@@ -39,7 +69,7 @@ export function draftScribe({ key, name, skills, servers }: Source): ScribeDefin
     supplied: {
       plugin: "Knowledge",
       blurb: t("knowledge.scribes.suggested.blurb", { source: name }),
-      work: `Read what is new in ${name} through ${listWords(through)}. Only read: never create, change, send or delete anything there. Follow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${name} holds nothing worth remembering, say so in the status line.`,
+      work: `Read what is new in ${name} as the ${listWords(skills)} skill${plural} describe${plural ? "" : "s"}: open ${plural ? "them" : "it"} with skills_read and read only the files ${plural ? "they point" : "it points"} to with read. This run has only those two tools and Knowledge's tools, so it can't change ${name}. Follow the knowledge-source-ingest skill so each run starts where the last one stopped, and save the decisions, commitments, project news and facts worth remembering through knowledge-ingest. If ${name} holds nothing worth remembering, say so in the status line.`,
       counts: "items read, already in Knowledge, saved, pages and claims written",
       schedule: DRAFTED_SCHEDULE,
       settings: [],
@@ -47,11 +77,6 @@ export function draftScribe({ key, name, skills, servers }: Source): ScribeDefin
   };
 }
 
-/**
- * Scribes Knowledge drafts for what the user installed: each enabled plugin that isn't bundled
- * and brings skills or MCP servers, and each skill installed from ClawHub. A plugin that offers
- * its own scribe, or that a built-in scribe reads, gets no draft.
- */
 export async function suggestScribes(
   host: Pick<ControlUiHost, "request">,
   agentId: string,
@@ -62,47 +87,58 @@ export async function suggestScribes(
     ...SCRIBES.flatMap((scribe) => scribe.plugin?.id ?? []),
     ...supplied.map((scribe) => scribe.id.split(":")[0]),
   ]);
-  const [plugins, skills] = await Promise.all([
+  const [plugins, status] = await Promise.all([
     host.request<{ plugins?: unknown[] }>("plugins.list", {}).catch(() => undefined),
     host.request<{ skills?: unknown[] }>("skills.status", { agentId }).catch(() => undefined),
   ]);
+  const usable = (status?.skills ?? []).filter(
+    (skill): skill is Record<string, unknown> & { name: string } =>
+      isRecord(skill) &&
+      typeof skill.name === "string" &&
+      ID.test(skill.name) &&
+      skill.eligible === true &&
+      skill.disabled !== true &&
+      skill.blockedByAllowlist !== true &&
+      skill.blockedByAgentFilter !== true &&
+      skill.modelVisible !== false,
+  );
+  const visible = new Set(usable.map((skill) => skill.name));
   const fromPlugins = await Promise.all(
     (plugins?.plugins ?? []).flatMap((plugin) => {
       const name = isRecord(plugin) ? label(plugin.name) : undefined;
-      return isRecord(plugin) &&
-        name &&
+      const id =
+        isRecord(plugin) &&
         typeof plugin.id === "string" &&
         plugin.enabled === true &&
         plugin.origin !== "bundled" &&
         !covered.has(plugin.id)
+          ? draftId("p", plugin.id)
+          : undefined;
+      return isRecord(plugin) && name && id
         ? [
             host
-              .request<{ components?: { skills?: unknown; mcpServers?: unknown } }>(
-                "plugins.inspect",
-                { pluginId: plugin.id },
-              )
+              .request<{ components?: { skills?: unknown } }>("plugins.inspect", {
+                pluginId: plugin.id,
+              })
               .then(({ components }) => ({
-                key: `plugin-${slug(plugin.id as string)}`,
+                id,
                 name,
-                skills: names(components?.skills),
-                servers: names(components?.mcpServers),
+                skills: Array.isArray(components?.skills)
+                  ? components.skills.filter(
+                      (skill): skill is string => typeof skill === "string" && visible.has(skill),
+                    )
+                  : [],
               }))
               .catch(() => undefined),
           ]
         : [];
     }),
   );
-  const fromSkills = (skills?.skills ?? []).flatMap((skill) =>
-    isRecord(skill) &&
-    skill.source === "openclaw-managed" &&
-    skill.eligible === true &&
-    skill.disabled !== true &&
-    typeof skill.name === "string" &&
-    NAME.test(skill.name)
-      ? [{ key: `skill-${slug(skill.name)}`, name: skill.name, skills: [skill.name], servers: [] }]
-      : [],
-  );
-  return [...fromPlugins, ...fromSkills].flatMap((source) =>
-    source && (source.skills.length || source.servers.length) ? [draftScribe(source)] : [],
+  const fromClawHub = usable.flatMap((skill) => {
+    const id = skill.clawhub ? draftId("s", skill.name) : undefined;
+    return id ? [{ id, name: skill.name, skills: [skill.name] }] : [];
+  });
+  return [...fromPlugins, ...fromClawHub].flatMap((source) =>
+    source?.skills.length ? [draftScribe(source)] : [],
   );
 }

@@ -517,28 +517,35 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
 ## Suggested scribes
 
-Each time the Scribes tab loads, Knowledge looks at what you installed: enabled
-plugins that don't ship with OpenClaw, with their skills and MCP servers, and
-skills installed from ClawHub. Each one gets a suggested scribe, which
-**Turn on** starts in one tap as an ongoing scribe with its default settings
-and runs right away. Change its schedule or settings from its detail afterwards.
+Each time the Scribes tab loads, Knowledge looks at what the viewed agent can
+read from what you installed: enabled plugins that don't ship with OpenClaw and
+bring skills this agent can use, and skills installed from ClawHub, in the
+workspace or the shared skills folder. Skills you wrote yourself in the shared
+folder, and skills that are off, blocked, or hidden for this agent, get no
+suggestion. Each suggestion starts from **Set up…**, which shows its schedule
+and the prompt its runs get before anything is saved or run.
 
 - A plugin that [offers its own scribe](#scribes-from-other-plugins) is
-  suggested with that scribe. When it has settings, **Set up…** next to
-  **Turn on** picks them before the first run.
+  suggested with that scribe.
 - Any other plugin or skill gets a scribe Knowledge drafts for it, named
-  **Learn from** and the plugin's or skill's name. Its runs read what is new
-  through that plugin's skills and MCP server tools, read only, follow the
+  **Learn from** and the plugin's or skill's name. Its runs open that source's
+  skills and read only the files they point to, follow the
   `knowledge-source-ingest` skill so each run starts where the last one
-  stopped, and save what is worth remembering. It runs daily at 7:00 AM. Its
-  detail shows it follows `knowledge-source-ingest` from Knowledge.
+  stopped, and save what is worth remembering. Its automation allows only
+  `skills_read`, `read`, and Knowledge's own tools, so a run cannot change the
+  source, run commands, or use other plugins' tools. It runs daily at 7:00 AM.
+  Its detail shows it follows `knowledge-source-ingest` from Knowledge.
 - Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no
-  extra suggestion.
-- A plugin or skill without anything to read, such as a plugin that only adds a
-  model provider, gets no suggestion. A drafted scribe for one that holds
-  nothing worth remembering says so in its status line.
-- When the plugin or skill goes away, a scribe you turned on stays and is listed
-  as unavailable, like a scribe from a plugin that is off.
+  extra suggestion. A plugin that offers only MCP servers or tools gets no
+  drafted scribe, because a drafted run can't tell which of those tools only
+  read.
+- Each source gets its own automation, also when two names differ only in
+  punctuation. A plugin or skill whose name is longer than a drafted scribe's id
+  allows gets no suggestion.
+- When the plugin or skill goes away, or the plugin later offers its own
+  scribe, the next load of the Scribes tab by an administrator disables the
+  drafted scribe's automation. It stays listed with its past runs until you turn
+  it off; it can't be run or enabled again.
 
 ## Scribes from other plugins
 

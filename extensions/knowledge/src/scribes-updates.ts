@@ -1,8 +1,10 @@
+import { t } from "./i18n/index.js";
 /** Bringing scribe automations up to date: the update on load, Upgrade, and Replace with new. */
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { changedLines, openConfirmDialog } from "./scribe-dialog.js";
-import { needsUpdate, updateScribe } from "./scribes-actions.js";
+import { isDrafted } from "./scribe-suggestions.js";
+import { needsUpdate, setScribePaused, updateScribe } from "./scribes-actions.js";
 import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 
 /**
@@ -19,7 +21,18 @@ const tried = new Map<string, Set<string>>();
  * manages scribe automations. Answers whether it wrote anything.
  */
 export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string) {
-  const { job } = snapshot;
+  const { job, scribe } = snapshot;
+  const running = snapshot.jobs.filter((entry) => entry.enabled);
+  if (scribe.unavailable && isDrafted(scribe) && running.length) {
+    try {
+      await Promise.all(running.map((entry) => setScribePaused(ui.s.context.host, entry, true)));
+      ui.announce(t("knowledge.scribes.paused", { scribe: scribe.title }));
+      return true;
+    } catch (error) {
+      ui.announce(`${scribe.title}: ${ui.errorText(error)}`);
+      return false;
+    }
+  }
   const gateway = ui.s.context.host.basePath;
   const revisions = tried.get(gateway) ?? new Set<string>();
   tried.set(gateway, revisions);
