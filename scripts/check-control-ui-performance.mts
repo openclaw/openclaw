@@ -106,7 +106,9 @@ const controlUiPerformanceBudgets = {
   // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
   // Preserve the original main headroom; no additional margin.
   // No-access state: measured +315 B over paired base 969dd67f; main's 828,358 B + 315 B + 64 B.
-  newBootJsGzipBytes: 828_737,
+  // Vyctor approved the prompt cache popover row (2026-12-10): measured 828,826 B on
+  // 8caef416 over main 26050372, plus 64 B.
+  newBootJsGzipBytes: 828_890,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
   // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
