@@ -55,12 +55,16 @@ it(
             queueMode: "followup",
             idempotencyKey: "owner-restart-queued",
           });
-          const active = await readSessionEntryReadOnlyInWorker(target);
-          expect(active?.resumeAfterRestart).toMatchObject({
-            sourceRunId: "owner-restart-running",
-            admittedSource: { kind: "gateway" },
-          });
-          const recorded = active?.clientCapabilities;
+          await vi.waitFor(async () =>
+            expect(
+              (await readSessionEntryReadOnlyInWorker({ ...target, readConsistency: "latest" }))
+                ?.resumeAfterRestart,
+            ).toMatchObject({
+              sourceRunId: "owner-restart-running",
+              admittedSource: { kind: "gateway" },
+            }),
+          );
+          const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
           restarted = true;

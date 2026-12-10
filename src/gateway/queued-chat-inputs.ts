@@ -151,13 +151,10 @@ export async function continueSessionQueuedInputs(
       if (!row.origin_source_json) {
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
-      const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
-      const localChat = source.kind === "gateway" ? source.localChat : undefined;
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
-        source,
-        requiredQueuedStartScope: localChat?.knowledgeScribe ? "operator.write" : undefined,
+        source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
         assertCurrent,
       });
       const { authority } = admitted;
@@ -187,7 +184,6 @@ export async function continueSessionQueuedInputs(
               ? row.request_hash.slice(8)
               : row.request_hash,
             operatorAuthority: authority,
-            localChat,
             requesterProfile: {
               id: authority.profileId,
               displayName: profile.displayName,

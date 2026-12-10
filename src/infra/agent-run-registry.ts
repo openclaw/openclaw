@@ -151,7 +151,6 @@ export function registerAgentRunContext(
     existing.sessionEventDelivery = false;
   }
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
-  existing.restartedChatSource ??= context.restartedChatSource;
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",

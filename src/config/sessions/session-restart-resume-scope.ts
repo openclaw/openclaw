@@ -9,6 +9,13 @@ export function restartResumeMarkerMatchesRun(
   return marker.sourceRunId === undefined || marker.sourceRunId === runId;
 }
 
+export function hasAdmittedRestartSource(
+  marker: RestartResumeMarker | undefined,
+  runId: string | undefined,
+) {
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
+}
+
 /**
  * Whether a live shutdown selection already owns the session's retained requester run
  * (for example, a yielded child carrying its own exact run identity).
@@ -87,10 +94,11 @@ export function createLiveRestartResumeMarker(
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
   const captured = exact?.admittedSource ?? exact?.operatorSource;
-  const localChatSource = captured?.kind === "gateway" && captured.localChat ? captured : undefined;
+
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(exact?.localChat && { localChat: exact.localChat }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -98,7 +106,7 @@ export function createLiveRestartResumeMarker(
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        localChatSource ??
+        (exact?.localChat ? captured : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
@@ -126,7 +134,9 @@ export function selectPendingRestartShellCalls(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,
 ) {
-  return marker.sourceRunId && marker.sourceRunId === entry.pendingShellCalls?.runId
+  return !marker.admittedSource &&
+    marker.sourceRunId &&
+    marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
 }

@@ -17,7 +17,6 @@ export type { AutomationResult } from "../../packages/gateway-protocol/src/schem
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
-  restartedChatSource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;
   execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */

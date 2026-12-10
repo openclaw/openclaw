@@ -559,7 +559,6 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
-          localChat: options.source === "restart" ? options.localChat : undefined,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

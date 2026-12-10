@@ -6,6 +6,7 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
   createRestartResumeMarker,
+  hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -199,13 +200,11 @@ export function resolveStartupRestartMarker(
   selected: InternalSessionEntry,
   sameRunAsSnapshot: boolean,
   {
-    directChat,
     parked,
     skip,
     windows,
     retained,
   }: {
-    directChat?: boolean;
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
@@ -248,7 +247,7 @@ export function resolveStartupRestartMarker(
       selected.startedAt < window.endedAt,
   );
   const crashed =
-    !retained && inCrashWindow && orphanedRun && admitted?.sourceRunId === orphanedRun
+    !retained && inCrashWindow && hasAdmittedRestartSource(admitted, orphanedRun)
       ? admitted
       : undefined;
   const operatorSource =
@@ -268,7 +267,8 @@ export function resolveStartupRestartMarker(
           orphanedRun
             ? {
                 sourceRunId: orphanedRun,
-                ...(crashed && directChat && { directChat: true }),
+                ...(crashed?.directChat && { directChat: true }),
+                ...(crashed?.localChat && { localChat: crashed.localChat }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},

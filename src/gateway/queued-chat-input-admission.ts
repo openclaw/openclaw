@@ -16,7 +16,6 @@ type QueuedChatInputTarget = {
 };
 
 type QueuedChatInputAdmission = {
-  localChat?: import("./operator-run-recovery-source.codec.js").LocalChatRecovery;
   target: QueuedChatInputTarget;
   requestFingerprint: string;
   requesterProfile?: PreparedRequesterProfile;

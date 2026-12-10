@@ -204,14 +204,7 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   const entryLifetime = new GatewayRequestEntryLifetime();
   fixture.context.requestEntryLifetime = entryLifetime;
   fixture.client.connect.scopes = ["operator.read", "operator.write"];
-  const selection = { kind: "memory", sources: ["memory-md"] };
-  expectStarted(
-    await fixture.send(
-      undefined,
-      {},
-      { ...fixture.params, toolBindings: { knowledge_scribe: selection } },
-    ),
-  );
+  expectStarted(await fixture.send(undefined, {}));
   fixture.client.connect.scopes = ["operator.admin"];
   expectStarted(
     await fixture.send(
@@ -226,23 +219,17 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   entryLifetime.beginClose();
   const retained = await retireOriginalInputs(fixture);
   fixture.context.requestEntryLifetime = new GatewayRequestEntryLifetime();
-  const dispatched: { scopes: readonly string[]; scribe: unknown }[] = [];
+  const dispatchedScopes: string[][] = [];
   dispatchInboundMessageMock.mockImplementation(async (input) => {
     const authority = input.replyOptions?.operatorAuthority;
     expect(authority).toBeDefined();
-    dispatched.push({
-      scopes: authority?.scopes ?? [],
-      scribe: input.ctx.GatewayRunToolBindings?.knowledge_scribe,
-    });
+    dispatchedScopes.push([...(authority?.scopes ?? [])]);
     await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
     return {};
   });
   await continueSessionQueuedInputs(fixture.context, retained.target, retained);
   await fixture.finishDispatch();
-  expect(dispatched).toEqual([
-    { scopes: ["operator.read", "operator.write"], scribe: selection },
-    { scopes: ["operator.admin"], scribe: undefined },
-  ]);
+  expect(dispatchedScopes).toEqual([["operator.read", "operator.write"], ["operator.admin"]]);
 });
 
 it.each([

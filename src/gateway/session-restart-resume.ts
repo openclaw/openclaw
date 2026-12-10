@@ -473,16 +473,7 @@ async function resumeRestartStore(
             if (!selected) {
               return { result: undefined };
             }
-            const saved = selected.resumeAfterRestart;
-            const admitted = saved?.admittedSource;
-            const directChat =
-              saved?.directChat === true ||
-              (admitted?.kind === "gateway" &&
-                admitted.localChat !== undefined &&
-                selected.lifecycleRunId !== undefined &&
-                saved?.sourceRunId === selected.lifecycleRunId &&
-                isVisibleSpawnedSession(sessionKey, { entry: selected }));
-            const skip = restartResumeSkipReason(sessionKey, selected, directChat);
+            const skip = restartResumeSkipReason(sessionKey, selected);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
             if (!parked && !skip && selected.lifecycleRunId) {
               const queued = await readQueuedWriterInputForYieldedSession(
@@ -525,7 +516,6 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
-              directChat,
               parked,
               skip,
               // The restart-loop breaker is the resume budget: a run that keeps crashing the
@@ -609,9 +599,7 @@ async function resumeRestartStore(
           let failed = false;
           let replacement: Promise<unknown> | undefined;
           try {
-            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
-            const localChat =
-              operatorSource.kind === "gateway" ? operatorSource.localChat : undefined;
+            const localChat = marker.localChat;
             const requiredQueuedStartScope = localChat?.knowledgeScribe
               ? "operator.write"
               : undefined;
@@ -622,7 +610,7 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource,
+              operatorSource: selectRestartResumeOperatorSource(entry, marker),
               requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });
@@ -687,27 +675,27 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     sourceRunId: marker.sourceRunId,
-                    localChat,
+                    restartScribe: localChat?.knowledgeScribe,
                     expectedTarget: captured,
                     abortSignal: signal,
                     // A session's latest destination cannot receive the interrupted requester's result.
-                    ...(localChat
-                      ? {
-                          deliver: false as const,
-                          deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
-                        }
-                      : unresolved &&
-                        (originalRoute
-                          ? {
-                              restartReplyToId: originalRoute.replyToId,
-                              deliveryContext: {
-                                channel: originalRoute.channel,
-                                to: originalRoute.to,
-                                accountId: originalRoute.accountId,
-                                threadId: originalRoute.threadId,
-                              },
-                            }
-                          : { deliver: false })),
+                    ...(unresolved &&
+                      !localChat &&
+                      (originalRoute
+                        ? {
+                            restartReplyToId: originalRoute.replyToId,
+                            deliveryContext: {
+                              channel: originalRoute.channel,
+                              to: originalRoute.to,
+                              accountId: originalRoute.accountId,
+                              threadId: originalRoute.threadId,
+                            },
+                          }
+                        : { deliver: false })),
+                    ...(localChat && {
+                      deliver: false as const,
+                      deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
+                    }),
                   },
                 ),
             );

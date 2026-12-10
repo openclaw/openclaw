@@ -238,7 +238,7 @@ export function buildSessionEventContext(params: {
     | "sourceRunId"
     | "completedToolCall"
     | "scheduledAutomation"
-    | "localChat"
+    | "restartScribe"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -262,8 +262,8 @@ export function buildSessionEventContext(params: {
     BodyForAgent: text,
     InternalTurnSource: "event",
     GatewayRunToolBindings:
-      options.source === "restart" && options.localChat?.knowledgeScribe
-        ? { knowledge_scribe: options.localChat.knowledgeScribe }
+      options.source === "restart" && options.restartScribe
+        ? { knowledge_scribe: options.restartScribe }
         : scheduledKnowledgeScribeBindings(automation?.job),
     BodyForCommands: "",
     CommandBody: "",

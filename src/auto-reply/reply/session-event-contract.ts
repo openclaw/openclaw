@@ -130,7 +130,7 @@ export type SessionEventOptions = {
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */
   restartReplyToId?: string;
-  localChat?: import("../../gateway/operator-run-recovery-source.codec.js").LocalChatRecovery;
+  restartScribe?: import("../../agents/knowledge-scribe-scope.js").KnowledgeScribeScope;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   /** Authorized fresh work may create an absent session; captured completions may not. */
@@ -215,7 +215,6 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
-  localChat?: SessionEventOptions["localChat"];
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   /** Live completion originated in a scheduled run; never confers its authority. */

@@ -8,6 +8,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
@@ -78,6 +79,14 @@ it(
             }),
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
+          await vi.waitFor(async () =>
+            expect(
+              (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+            ).toMatchObject({
+              directChat: true,
+              admittedSource: { kind: "gateway" },
+            }),
+          );
           await fixture.restart();
           await vi.waitFor(
             async () => {

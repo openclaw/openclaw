@@ -109,10 +109,10 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-When you send a chat message with a local reply, the Gateway records the original
-sign-in with the turn if it can verify that sign-in again. After a crash it checks
-your current access and keeps the reply in the chat. Import from Memory keeps
-your file selection while waiting to start and if it resumes more than once.
+When a local dashboard turn starts, the Gateway records the original sign-in if
+it can verify it again. After a crash it checks your current access and keeps the
+reply in the chat. A running Import from Memory keeps your file selection across
+restarts.
 A running sub-agent uses the requester its run record saved at spawn. If the
 original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run

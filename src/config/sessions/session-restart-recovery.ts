@@ -35,7 +35,6 @@ export async function hasSessionRestartResume(
   return (
     entry?.sessionId === target.sessionId &&
     marker !== undefined &&
-    !marker.admittedSource &&
     !isRestartResumeEntryOutOfScope(entry) &&
     restartResumeMarkerMatchesRun(marker, runId) &&
     selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"

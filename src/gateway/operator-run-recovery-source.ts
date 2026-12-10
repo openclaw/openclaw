@@ -15,7 +15,6 @@ import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-
 import {
   decodeQueuedOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
-  type LocalChatRecovery,
   type OperatorRecoveryUnavailableReason,
   type OperatorRunRecoverySnapshot,
   type QueuedOperatorRecoverySource,
@@ -26,7 +25,6 @@ import type { GatewayClient } from "./server-methods/shared-types.js";
 /** Durable evidence when serializable; same-process starts also pass their original live facts. */
 export function captureQueuedOperatorRecoverySource(
   authority: AdmittedRunOperatorAuthority | undefined,
-  localChat?: LocalChatRecovery,
 ): QueuedOperatorRecoverySource | undefined {
   if (!authority) {
     return undefined;
@@ -58,7 +56,6 @@ export function captureQueuedOperatorRecoverySource(
     captured = {
       kind: "gateway",
       snapshot: { ...snapshot, scopes: intersectOperatorScopes(snapshot.scopes, authority.scopes) },
-      ...(localChat && { localChat }),
     };
   } else if (authority.channelRecoverySource) {
     const source = authority.channelRecoverySource;
