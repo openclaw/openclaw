@@ -560,7 +560,7 @@ describe("SessionLinkTitler", () => {
 describe("producer-owned session titles", () => {
   it.for([1, 2])(
     "restores %i chat titles alongside other cached links",
-    async (count, { onTestFinished }) => {
+    async (count, { onTestFinished, signal }) => {
       const rows = [row("Design notes"), row("Release checklist", "agent:main:release")].slice(
         0,
         count,
@@ -600,13 +600,30 @@ describe("producer-owned session titles", () => {
         const markdown = new MarkdownDomReconciler(host, (anchor, label) =>
           registerSessionTitleTarget(anchor, label, display),
         );
-        markdown.updateHtml(html);
-        await vi.waitFor(() =>
+        const titled = host.isConnected ? Promise.withResolvers<void>() : undefined;
+        const observer =
+          titled &&
+          new MutationObserver(() => {
+            if (host.querySelectorAll("a.markdown-session-link--titled").length === count) {
+              titled.resolve();
+            }
+          });
+        observer?.observe(host, { attributeFilter: ["class"], childList: true, subtree: true });
+        const abort = () => titled?.reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          markdown.updateHtml(html);
+          if (titled) {
+            await titled.promise;
+          }
           expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(
             rows.map((r) => r.displayName),
-          ),
-        );
-        markdown.dispose();
+          );
+        } finally {
+          signal.removeEventListener("abort", abort);
+          observer?.disconnect();
+          markdown.dispose();
+        }
       }
       const links = display.read()?.facts?.links;
       expect(links).toMatchObject(others);
