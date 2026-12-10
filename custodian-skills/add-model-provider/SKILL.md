@@ -21,7 +21,7 @@ openclaw plugins list   # OpenAI routes need the codex harness plugin; enable/in
 
 If the harness plugin for the target provider is missing or disabled, remediate here (`openclaw plugins enable codex` or `openclaw plugins install @openclaw/codex`) so the Prove step does not stall on it later; plugin enable is picked up by gateway hot-reload.
 
-Decide the auth contract. A saved profile for the provider (shown by `models auth list`) wins over its environment variable and over a plain config key. If one exists and you are replacing its key, follow Replace a key below. Otherwise, API-key providers take a SecretRef on `models.providers.<id>.apiKey` plus `models.providers.<id>.auth` set to `api-key`, so the configured key wins over saved profiles and environment variables. Subscription/OAuth providers (ChatGPT/Codex, Claude subscriptions) use `openclaw models auth login --provider <id>` instead and must not be given an API key path.
+Decide the auth contract. A saved profile for the provider (shown by `models auth list`) wins over its environment variable and over a plain config key. If one exists and you are replacing its key, follow Replace a key below. Otherwise, API-key providers take a SecretRef on `models.providers.<id>.apiKey` plus `models.providers.<id>.auth` set to `api-key`, so the configured key wins over saved profiles and environment variables in the default order. Exception: OpenAI image generation with an explicit configured key uses `OPENAI_API_KEY` first when it is set, so keep that variable unset or equal to the configured key. Subscription/OAuth providers (ChatGPT/Codex, Claude subscriptions) use `openclaw models auth login --provider <id>` instead and must not be given an API key path.
 
 ## Mutate
 
