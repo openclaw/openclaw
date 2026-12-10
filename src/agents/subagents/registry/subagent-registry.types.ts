@@ -84,6 +84,7 @@ export type SubagentCompletionState = {
   required: boolean;
   /** Restart recovery leaves this visible transcript for the requester and later inspection. */
   preserveTranscript?: true;
+  reviewedFinal?: true;
   resultText?: string | null;
   capturedAt?: number;
   fallbackResultText?: string | null;
@@ -176,7 +177,6 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   };
   /** Child identity stays fixed when a live turn redirects transcript writes. */
   childSessionIdentity?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
-  /** Original spawn time when another execution continues the same task. */
   taskCreatedAt?: number;
   /** Exact requester attempt for cancellation, independent of completion messaging. */
   requesterTurnRunId?: string;
