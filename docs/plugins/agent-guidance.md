@@ -133,10 +133,12 @@ identify the file's configured position without printing paths or content.
 OpenClaw can continue without a failed plugin: guidance is **not a fail-closed
 policy gate**, tool authorization or a guarantee of model obedience.
 
-Failed reload does not guarantee that the previous instructions stay active.
-Native recovery restores plugin code/configuration, not external instruction
-bytes. Keep a known-good copy under operator control. After a bad edit, restore
-valid files, reload and verify the plugin before resuming dependent work.
+Agent Guidance declares [generation overlap](/plugins/manifest#generation-overlap):
+each registration holds only its own snapshot and prompt hook. When a reload's
+files fail to load, the replacement is discarded and the previous snapshot keeps
+serving; the reload reports the failing file's position. A Gateway restart reads
+the files again, so restore valid files, reload and verify the plugin before
+resuming dependent work.
 
 See [Managing plugins](/plugins/manage-plugins) and
 [Plugin architecture](/plugins/architecture) for native permissions and lifecycle.
