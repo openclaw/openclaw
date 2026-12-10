@@ -196,9 +196,10 @@ export class StorageIngestion extends StorageLifecycle {
       }
       const members = db
         .prepare(
-          "SELECT request,intent FROM claim_publication_members_v1 WHERE scope=? AND publication=?",
+          `SELECT request,intent FROM claim_publication_queue_v1 WHERE scope=? AND publication=(
+             SELECT publication FROM claim_publication_queue_v1 WHERE scope=? AND request=?)`,
         )
-        .all(scope, root.request!);
+        .all(scope, scope, root.request!);
       return { request: String(root.request), members: members.length ? members : [root] };
     });
     if (pending) {
@@ -227,6 +228,7 @@ export class StorageIngestion extends StorageLifecycle {
             if (row.state !== "published") {
               throw blocked();
             }
+            // SAFETY: the journal stores a serialized Receipt for each published mutation.
             saved.set(request, JSON.parse(String(row.receipt)) as Receipt);
           }
         }

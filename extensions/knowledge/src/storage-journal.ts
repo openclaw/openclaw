@@ -49,16 +49,56 @@ export class StorageJournal extends StorageBase {
       );
     });
   }
-  resume(access: VaultAccess, requested: string): Receipt {
+  resume(access: VaultAccess, requestId: string): Receipt {
     access.assertCurrent();
-    let requestId = requested;
+    const scope = scopeKey(access.scope);
+    const remaining = this.store.withDatabase((db) =>
+      db
+        .prepare(`SELECT publication,request
+      FROM claim_publication_queue_v1 WHERE scope=? AND plan IS NOT NULL AND publication=(
+        SELECT publication FROM claim_publication_queue_v1 WHERE scope=? AND request=?)
+      ORDER BY ordinal`)
+        .all(scope, scope, requestId),
+    );
+    if (!remaining.length) {
+      return this.resumeMember(access, requestId, true);
+    }
+    // The first request installs and checkpoints the whole group. Subsequent
+    // sources settle in their own short transactions against those exact files.
+    const owner = remaining[0]!.publication;
+    if (remaining[0]!.request !== owner) {
+      this.flushGit(access);
+    }
+    for (const member of remaining) {
+      const receipt = this.resumeMember(access, String(member.request), false);
+      if (receipt.state !== "published") {
+        if (receipt.requestId === requestId) {
+          return receipt;
+        }
+        throw blocked();
+      }
+      if (member.request === owner) {
+        this.flushGit(access);
+      }
+    }
+    this.flushGit(access);
+    return this.readReceipt(access, requestId);
+  }
+  private readReceipt(access: VaultAccess, requestId: string): Receipt {
+    access.assertCurrent();
+    return this.store.withDatabase((db) => {
+      const row = db
+        .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
+        .get(scopeKey(access.scope), requestId)!;
+      // SAFETY: mutation receipts are serialized by the journal.
+      return JSON.parse(String(row.receipt)) as Receipt;
+    });
+  }
+  private resumeMember(access: VaultAccess, requestId: string, flush: boolean): Receipt {
+    access.assertCurrent();
     let duplicateOnly = false;
     const published = this.store.withDatabase((db) => {
-      let row = this.row(db, scopeKey(access.scope), requestId);
-      if (row?.publication) {
-        requestId = row.publication;
-        row = this.row(db, scopeKey(access.scope), requestId);
-      }
+      const row = this.mutationRow(db, scopeKey(access.scope), requestId);
       if (!row) {
         throw new Error("Mutation unavailable in this scope.");
       }
@@ -105,10 +145,14 @@ export class StorageJournal extends StorageBase {
             throw new Error("conflict");
           }
         }
-        for (const change of plan.changes) {
-          access.assertCurrent();
-          files.publish(change, (stage) => this.hook(`${stage}:${change.path}`));
+        if (!plan.parentCheckpoint) {
+          for (const change of plan.changes) {
+            access.assertCurrent();
+            files.publish(change, (stage) => this.hook(`${stage}:${change.path}`));
+          }
         }
+        // A member's files were installed by the first request. Verify them below;
+        // a later external removal or edit must not be undone by settling its receipt.
         this.hook("before-receipt");
         for (const [p, raw] of Object.entries(plan.descriptors ?? {})) {
           if (files.read(`${plan.scope}/${p}`) !== raw) {
@@ -136,6 +180,21 @@ export class StorageJournal extends StorageBase {
         receipt.state = "conflict";
         receipt.message =
           "Concurrent filesystem change preserved. Publication is blocked; retained before/after material requires recovery review. No automatic overwrite or rollback.";
+      }
+      const parent =
+        receipt.state === "published" && plan.parentCheckpoint
+          ? db
+              .prepare(
+                "SELECT commit_id FROM git_jobs WHERE scope=? AND token=? AND state='committed'",
+              )
+              .get(plan.scope, plan.parentCheckpoint)
+          : undefined;
+      if (typeof parent?.commit_id === "string") {
+        receipt.git = {
+          state: "committed",
+          commit: parent.commit_id,
+          message: "Local Git history recorded.",
+        };
       }
       receipt.at = new Date().toISOString();
       const gitFiles = new Map(
@@ -182,13 +241,16 @@ export class StorageJournal extends StorageBase {
             if (plan.activity && plan.agentId) {
               appendActivity(db, plan.scope, plan.agentId, plan.activity, "write", records);
             }
-            this.enqueueGit(
-              db,
-              plan.scope,
-              gitChanges,
-              plan.actor,
-              this.publicationToken(plan.scope, requestId),
-            );
+            if (receipt.git?.state !== "committed") {
+              this.enqueueGit(
+                db,
+                plan.scope,
+                gitChanges,
+                plan.actor,
+                this.publicationToken(plan.scope, requestId),
+                plan.parentCheckpoint,
+              );
+            }
           }
           db.prepare(
             "UPDATE mutations SET state=?,receipt=?,plan=COALESCE(?,plan) WHERE scope=? AND request=?",
@@ -202,19 +264,13 @@ export class StorageJournal extends StorageBase {
       return published;
     }
     this.hook("after-settlement");
+    if (!flush) {
+      return published;
+    }
     if (published.state === "published") {
       this.flushGit(access);
     }
-    access.assertCurrent();
-    return this.store.withDatabase((db) => {
-      const row =
-        db
-          .prepare("SELECT receipt FROM mutations WHERE scope=? AND request=?")
-          .get(scopeKey(access.scope), requested) ??
-        this.row(db, scopeKey(access.scope), requested)!;
-      // SAFETY: receipts are serialized Receipt values written by this storage layer.
-      return JSON.parse(String(row.receipt)) as Receipt;
-    });
+    return this.readReceipt(access, requestId);
   }
   history(access: VaultAccess, input: { offset?: number; limit?: number; id?: string }) {
     access.assertCurrent();

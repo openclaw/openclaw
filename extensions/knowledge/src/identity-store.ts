@@ -113,34 +113,31 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 // the scope's whole history backwards for each record.
 function installAdditiveTables(db: DatabaseSync): void {
   db.exec(`CREATE INDEX IF NOT EXISTS mutations_unsettled ON mutations(scope) WHERE state!='published';
-    CREATE TABLE IF NOT EXISTS claim_publication_members_v1 (
-      scope TEXT NOT NULL, publication TEXT NOT NULL, request TEXT NOT NULL, intent TEXT NOT NULL,
-      plan TEXT, fields TEXT, PRIMARY KEY(scope,request)
+    CREATE TABLE IF NOT EXISTS claim_publication_queue_v1 (
+      scope TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      request TEXT NOT NULL, intent TEXT NOT NULL, plan TEXT, receipt TEXT,
+      PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS claim_publication_owner_v1 ON claim_publication_members_v1(scope,publication);
-    -- Both current and released workers settle an accepted publication by updating its mutation.
-    -- Installing individual receipts on that transition keeps a restart on either build recoverable.
-    CREATE TRIGGER IF NOT EXISTS settle_claim_publication_v1 AFTER UPDATE OF state ON mutations
+    -- A released worker knows how to resume one ordinary accepted request. Finishing it
+    -- exposes the next already-validated member, including when the worker is downgraded.
+    CREATE TRIGGER IF NOT EXISTS advance_claim_publication_v1 AFTER UPDATE OF state ON mutations
     WHEN OLD.state='accepted' AND NEW.state='published' AND EXISTS (
-      SELECT 1 FROM claim_publication_members_v1 WHERE scope=NEW.scope AND publication=NEW.request
+      SELECT 1 FROM claim_publication_queue_v1 WHERE scope=NEW.scope AND request=NEW.request
     ) BEGIN
+      UPDATE mutations SET plan=(SELECT plan FROM claim_publication_queue_v1
+        WHERE scope=NEW.scope AND request=NEW.request)
+        WHERE scope=NEW.scope AND request=NEW.request AND EXISTS (
+          SELECT 1 FROM claim_publication_queue_v1 WHERE scope=NEW.scope AND publication=NEW.request AND ordinal=0);
       INSERT INTO mutations(scope,request,intent,state,plan,receipt)
-        SELECT scope,request,intent,'published',plan,json_patch(NEW.receipt,fields)
-        FROM claim_publication_members_v1 WHERE scope=NEW.scope AND publication=NEW.request AND request!=NEW.request;
-      UPDATE mutations SET plan=(SELECT plan FROM claim_publication_members_v1 WHERE scope=NEW.scope AND request=NEW.request)
-        WHERE scope=NEW.scope AND request=NEW.request;
-      UPDATE claim_publication_members_v1 SET plan=NULL,fields=NULL WHERE scope=NEW.scope AND publication=NEW.request;
-    END;
-    -- A single Git checkpoint covers the group. Keep only its member keys until it is acknowledged.
-    CREATE TRIGGER IF NOT EXISTS acknowledge_claim_publication_v1 AFTER UPDATE OF receipt ON mutations
-    WHEN OLD.state='published' AND NEW.state='published' AND EXISTS (
-      SELECT 1 FROM claim_publication_members_v1 WHERE scope=NEW.scope AND publication=NEW.request
-    ) BEGIN
-      UPDATE mutations SET receipt=json_set(receipt,'$.git',json_extract(NEW.receipt,'$.git'))
-        WHERE scope=NEW.scope AND request IN (SELECT request FROM claim_publication_members_v1
-          WHERE scope=NEW.scope AND publication=NEW.request AND request!=NEW.request);
-      DELETE FROM claim_publication_members_v1 WHERE scope=NEW.scope AND publication=NEW.request
-        AND json_extract(NEW.receipt,'$.git.state')='committed';
+        SELECT n.scope,n.request,n.intent,'accepted',n.plan,n.receipt
+        FROM claim_publication_queue_v1 AS c JOIN claim_publication_queue_v1 AS n
+          ON n.scope=c.scope AND n.publication=c.publication AND n.ordinal=c.ordinal+1
+        WHERE c.scope=NEW.scope AND c.request=NEW.request;
+      UPDATE claim_publication_queue_v1 SET plan=NULL,receipt=NULL WHERE scope=NEW.scope AND request=NEW.request;
+      DELETE FROM claim_publication_queue_v1 WHERE scope=NEW.scope AND publication=(
+        SELECT c.publication FROM claim_publication_queue_v1 AS c WHERE c.scope=NEW.scope AND c.request=NEW.request
+          AND NOT EXISTS (SELECT 1 FROM claim_publication_queue_v1 AS n
+            WHERE n.scope=c.scope AND n.publication=c.publication AND n.ordinal=c.ordinal+1));
     END;
     CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
     CREATE INDEX IF NOT EXISTS history_scope_sequence ON history(scope,sequence);

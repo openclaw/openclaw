@@ -640,14 +640,22 @@ export class StoragePublication extends StorageJournal {
         conversationWindow: prepared.batch?.conversationWindow,
         rememberPlan: prepared.batch?.rememberPlan,
         record: prepared.record,
-        records: changed,
+        records: claims.length ? undefined : changed,
         ...(prepared.supersede?.operation === "unsupersede"
           ? { restored: changed.map((r) => r.id) }
           : {}),
       };
       const serializedPlan = JSON.stringify(plan),
         serializedReceipt = JSON.stringify(receipt);
-      const members = claims.length ? claimPublicationMembers(plan, claims) : [];
+      const members = claims.length
+        ? claimPublicationMembers(
+            plan,
+            receipt,
+            changed,
+            claims,
+            this.publicationToken(scope, requestId),
+          )
+        : [];
       this.hook("before-accept-commit");
       access.assertCurrent();
       runSqliteImmediateTransactionSync(
@@ -686,16 +694,17 @@ export class StoragePublication extends StorageJournal {
             serializedReceipt,
           );
           if (members.length) {
-            const insert = db.prepare(`INSERT INTO claim_publication_members_v1
-              (scope,publication,request,intent,plan,fields) VALUES (?,?,?,?,?,?)`);
+            const insert = db.prepare(`INSERT INTO claim_publication_queue_v1
+              (scope,publication,ordinal,request,intent,plan,receipt) VALUES (?,?,?,?,?,?,?)`);
             for (const member of members) {
               insert.run(
                 scope,
                 requestId,
+                member.ordinal,
                 member.request,
                 member.intent,
                 member.plan,
-                member.fields,
+                member.receipt,
               );
             }
           }

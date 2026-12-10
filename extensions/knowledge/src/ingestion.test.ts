@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { writeFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Check } from "typebox/value";
@@ -552,13 +553,14 @@ it("recovers literal claims by source after interruption and regrouping", async 
     }
   });
   expect(() => settled.resume(access, second)).toThrow("Git drain interrupted");
-  expect(writer.mutation(access, second).receipt?.git?.state).toBe("pending");
+  expect(writer.mutation(access, inputs[0]!.requestId).receipt?.git?.state).toBe("pending");
+  expect(writer.mutation(access, second).receipt?.state).toBe("accepted");
   const retry = await writer.createClaims(inputs.slice(0, 2).toReversed(), access, "agent");
   expect(retry.map((receipt) => receipt.git?.state)).toEqual(["committed", "committed"]);
   expect(retry[0]!.git?.commit).toBe(retry[1]!.git?.commit);
   expect(
     f.store.withDatabase(
-      (db) => db.prepare("SELECT count(*) AS n FROM claim_publication_members_v1").get()?.n,
+      (db) => db.prepare("SELECT count(*) AS n FROM claim_publication_queue_v1").get()?.n,
     ),
   ).toBe(0);
   const reordered = [inputs[2]!, inputs[1]!, inputs[0]!];
@@ -575,9 +577,14 @@ it("recovers literal claims by source after interruption and regrouping", async 
     const receipt = writer.mutation(access, claim.requestId).receipt!;
     expect(receipt).toEqual(saved[i]);
     expect(receipt.git?.state).toBe("committed");
+    const raw = await readFile(path.join(f.root, "private", receipt.path), "utf8");
+    expect(raw.split("\n---\n").at(-1)).toBe(body);
     expect(
-      (await readFile(path.join(f.root, "private", receipt.path), "utf8")).split("\n---\n").at(-1),
-    ).toBe(body);
+      execFileSync("git", ["show", `${receipt.git!.commit}:private/${receipt.path}`], {
+        cwd: f.root,
+        encoding: "utf8",
+      }),
+    ).toBe(raw);
   }
   expect(await writer.createClaims(reordered, access, "agent")).toEqual(saved);
   await expect(
@@ -586,22 +593,34 @@ it("recovers literal claims by source after interruption and regrouping", async 
   expect(await readFile(path.join(f.root, "vault.json"), "utf8")).toBe(manifest);
 });
 
-it("shows the conflicting member's file from the unsettled history entry", async () => {
-  const f = await batchFixture();
-  const inputs = ["First", "Second"].map((title) => literalClaim(f, title, "Field notes", title));
-  const file = path.join(f.root, "private", "claims", "second.md");
-  const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
-    if (stage === "before-install:private/claims/second.md") {
-      writeFileSync(file, "External edit", { flag: "wx" });
+it.each(["created", "deleted"])(
+  "exposes and preserves a file %s concurrently with group publication",
+  async (action) => {
+    const f = await batchFixture();
+    const inputs = ["First", "Second"].map((title) => literalClaim(f, title, "Field notes", title));
+    const file = path.join(f.root, "private", "claims", "second.md");
+    let removed = false;
+    const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
+      if (action === "created" && stage === "before-install:private/claims/second.md") {
+        writeFileSync(file, "External edit", { flag: "wx" });
+      }
+      if (action === "deleted" && stage === "after-settlement" && !removed) {
+        unlinkSync(file);
+        removed = true;
+      }
+    });
+    const access = f.access();
+    await expect(writer.createClaims(inputs, access, "agent")).rejects.toThrow(
+      /pending or conflicted/,
+    );
+    const entry = writer.history(access, {}).mutations.find((r) => r.state === "conflict")!;
+    expect(
+      writer.mutation(access, entry.requestId, { limit: 25 }).files.map((change) => change.path),
+    ).toContain("claims/second.md");
+    if (action === "deleted") {
+      await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await readFile(file, "utf8")).toBe("External edit");
     }
-  });
-  const access = f.access();
-  await expect(writer.createClaims(inputs, access, "agent")).rejects.toThrow(
-    /pending or conflicted/,
-  );
-  const entry = writer.history(access, {}).mutations.find((r) => r.state === "conflict")!;
-  expect(
-    writer.mutation(access, entry.requestId, { limit: 25 }).files.map((change) => change.path),
-  ).toContain("claims/second.md");
-  expect(await readFile(file, "utf8")).toBe("External edit");
-});
+  },
+);

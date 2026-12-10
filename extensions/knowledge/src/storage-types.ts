@@ -33,6 +33,8 @@ export type DuplicateRememberPlan = {
 export type Plan = {
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
+  /** A staged claim's file snapshot is already included in this Git checkpoint. */
+  parentCheckpoint?: string;
   rootIdentity: string;
   before: Manifest;
   after: Manifest;
@@ -84,7 +86,6 @@ export type Prepared = {
   annotationEvidence?: import("./model.js").Evidence[];
 };
 export type Row = {
-  publication?: string;
   scope: string;
   request: string;
   intent: string;

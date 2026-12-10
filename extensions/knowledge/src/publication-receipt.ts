@@ -67,12 +67,15 @@ export function publicationReceipt(
 /** Stage the ordinary single-claim plans and identity fields for atomic receipt settlement. */
 export function claimPublicationMembers(
   plan: Plan,
+  receipt: Receipt,
+  records: LoadedRecord[],
   claims: { request: string; intent: string; descriptors: string[] }[],
+  checkpoint: string,
 ) {
   const changes = new Map(plan.changes.map((change) => [change.path, change]));
   const manifest = changes.get("vault.json")!;
-  return claims.map((claim, i) => {
-    const record = plan.records![i]!;
+  return claims.map((claim, ordinal) => {
+    const record = records[ordinal]!;
     const descriptors = Object.fromEntries(
       claim.descriptors.map((p) => [p, plan.descriptors![p]!]),
     );
@@ -80,18 +83,24 @@ export function claimPublicationMembers(
       const change = changes.get(`${plan.scope}/${p}`);
       return change ? [change] : [];
     });
+    // The first request installs all files and advances the manifest once.
+    // Following members verify their own exact bytes against that published generation.
     const member: Plan = {
       ...plan,
+      before: ordinal ? plan.after : plan.before,
+      parentCheckpoint: ordinal ? checkpoint : undefined,
       descriptors,
-      changes: [...files, manifest],
       record,
       records: undefined,
+      changes: [...files, ordinal ? { ...manifest, before: null } : manifest],
     };
     return {
+      ordinal,
       request: claim.request,
       intent: claim.intent,
       plan: JSON.stringify(member),
-      fields: JSON.stringify({
+      receipt: JSON.stringify({
+        ...receipt,
         requestId: claim.request,
         id: record.id,
         path: record.path,

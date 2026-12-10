@@ -104,22 +104,20 @@ export class StorageBase {
       }
     });
   }
+  protected mutationRow(db: DatabaseSync, scope: string, request: string): Row | undefined {
+    const persisted = db.prepare("SELECT * FROM mutations WHERE scope=? AND request=?");
+    // SAFETY: this journal writes the selected columns and Receipt state.
+    return persisted.get(scope, request) as Row | undefined;
+  }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
-    // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
-    const row = db
-      .prepare("SELECT * FROM mutations WHERE scope=? AND request=?")
-      .get(scope, request) as Row | undefined;
+    const row = this.mutationRow(db, scope, request);
     if (row) {
       return row;
     }
-    // Until the group settles, each member already has an indexed intent and its own files.
-    // SAFETY: the journal stores the same plan and receipt fields as a single claim.
-    return db
-      .prepare(`SELECT m.scope,m.request,m.intent,p.state,m.plan,m.publication,
-      json_patch(p.receipt,m.fields) AS receipt FROM claim_publication_members_v1 AS m
-      JOIN mutations AS p ON p.scope=m.scope AND p.request=m.publication
-      WHERE m.scope=? AND m.request=? AND m.plan IS NOT NULL`)
-      .get(scope, request) as Row | undefined;
+    const staged = db.prepare(`SELECT scope,request,intent,'accepted' AS state,plan,receipt
+      FROM claim_publication_queue_v1 WHERE scope=? AND request=? AND plan IS NOT NULL`);
+    // SAFETY: each staged row contains a validated, serialized claim plan and its accepted Receipt.
+    return staged.get(scope, request) as Row | undefined;
   }
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
@@ -164,11 +162,18 @@ export class StorageBase {
     changes: GitChange[],
     actor: string,
     token = digest(randomUUID()),
+    parentCheckpoint?: string,
   ) {
     if (!changes.length || !this.config.writesEnabled) {
       return;
     }
-    const batch: GitBatch = { token, changes, actor, at: new Date().toISOString() };
+    const batch: GitBatch = {
+      token,
+      parentCheckpoint,
+      changes,
+      actor,
+      at: new Date().toISOString(),
+    };
     const kysely = getNodeSqliteKysely<StorageTables>(db);
     executeSqliteQuerySync(
       db,
@@ -282,7 +287,19 @@ export class StorageBase {
         let settledBatch: string | null = null;
         try {
           const batch: GitBatch = JSON.parse(String(job.batch));
-          const commit = this.git.checkpoint(batch, this.hook);
+          // The first job in a validated group commits every file. Member jobs still
+          // carry their exact bytes so a released worker can finish them independently.
+          const parent = batch.parentCheckpoint
+            ? db
+                .prepare(
+                  "SELECT commit_id FROM git_jobs WHERE scope=? AND token=? AND state='committed'",
+                )
+                .get(scope, batch.parentCheckpoint)
+            : undefined;
+          const commit =
+            typeof parent?.commit_id === "string"
+              ? parent.commit_id
+              : this.git.checkpoint(batch, this.hook);
           // The checkpoint owns the exact blob now. Retain its hash in the outbox;
           // pending jobs must be able to commit even if the vault file changes.
           const excerpt =

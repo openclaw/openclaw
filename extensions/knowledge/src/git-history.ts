@@ -8,7 +8,13 @@ import { PublicationFiles } from "./publication-files.js";
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
 export type GitChange = { path: string; raw: string | null; fileHash?: string };
-export type GitBatch = { token: string; changes: GitChange[]; actor: string; at: string };
+export type GitBatch = {
+  token: string;
+  parentCheckpoint?: string;
+  changes: GitChange[];
+  actor: string;
+  at: string;
+};
 export class GitUnavailable extends Error {}
 
 /** Local Git only. Exact blobs, isolated staging, no filters/hooks/signing/remotes.
