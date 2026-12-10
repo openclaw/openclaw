@@ -181,16 +181,16 @@ describe("chat composer steering queue", () => {
   });
 
   it("shows a plain Steer load failure without module details", async () => {
-    const { host } = pendingSteerFixture();
+    const { host, view } = pendingSteerFixture();
     vi.spyOn(chunkImports, "retryControlUiImport").mockRejectedValueOnce(
       new TypeError(
         "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
       ),
     );
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(host.chatError).toContain("Couldn’t load Steer.");
-    expect(host.chatError).toContain("still queued");
-    expect(host.chatError).not.toMatch(/https?:|assets\/|module|TypeError/);
+    expect(view.error).toContain("Couldn’t load Steer.");
+    expect(view.error).toContain("still queued");
+    expect(view.error).not.toMatch(/https?:|assets\/|module|TypeError/);
   });
 
   it("keeps the original message queued when Steer is refused", async () => {
