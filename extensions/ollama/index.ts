@@ -18,12 +18,14 @@ import {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { sanitizeConfiguredModelProviderRequest } from "openclaw/plugin-sdk/provider-http";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-model-shared";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
@@ -400,9 +402,17 @@ async function resolveRequestedDynamicOllamaModel(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = params.showApiKey
-    ? await queryOllamaModelShowInfo(showBaseUrl, params.modelId, { apiKey: params.showApiKey })
-    : await queryOllamaModelShowInfo(showBaseUrl, params.modelId);
+  const showInfo = await queryOllamaModelShowInfo(showBaseUrl, params.modelId, {
+    ...(params.showApiKey ? { apiKey: params.showApiKey } : {}),
+    ...(params.providerConfig.headers
+      ? {
+          headers: omitNullRequestHeaders(
+            sanitizeConfiguredModelProviderRequest({ headers: params.providerConfig.headers })
+              ?.headers,
+          ),
+        }
+      : {}),
+  });
   if (!hasOllamaModelShowInfo(showInfo)) {
     return undefined;
   }
@@ -928,11 +938,20 @@ export default definePluginEntry({
         }
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
+          ...(providerConfig?.headers
+            ? {
+                headers: omitNullRequestHeaders(
+                  sanitizeConfiguredModelProviderRequest({ headers: providerConfig.headers })
+                    ?.headers,
+                ),
+              }
+            : {}),
           ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
         });
         const dynamicApi = providerConfig?.api ?? provider.api;
         const dynamicProvider = {
           ...provider,
+          headers: providerConfig?.headers,
           baseUrl: resolveOllamaRuntimeBaseUrl({
             api: dynamicApi,
             configuredBaseUrl: baseUrl,

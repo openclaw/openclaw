@@ -23,6 +23,8 @@ const baseTime = Date.parse("2026-06-01T18:00:00.000Z");
 suite.define(() => {
   it("returns to the same place in a linked card until the reader closes it", async () => {
     await suite.withPage({ viewport: { height: 874, width: 402 } }, async ({ page }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
       const cards = createMobileScrollCards(baseTime);
       const card = cards[0]!;
       card.notes = "Synthetic detail paragraph.\n\n".repeat(80);

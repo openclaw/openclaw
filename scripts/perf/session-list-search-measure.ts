@@ -19,6 +19,7 @@
  * --query '<no-search>' measures only that exact workload name; other names are the
  * search text, or selection-workload names such as 'roster:viewer-0'. Repeat to select several.
  * --goal-workload adds goals to one third of rows and includes goal/Unicode queries.
+ * --runtime-workload adds model/runtime searches over four agents with mixed thinking levels.
  * --scan-workload adds metadata search parity cases and an eight-prefix typing sequence.
  * Use --sessions 10800 --iterations 2000 for repeated entry-revision search work.
  * Acceptance: identical response digests and fewer target reads, lower CPU or allocation
@@ -49,6 +50,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SessionListFilterParams } from "../../src/gateway/session-list-filters.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeStressFixture } from "./team-shape-stress-fixture.ts";
@@ -71,6 +73,7 @@ const { values } = parseArgs({
     pairs: { type: "string", default: "5" },
     "selection-workload": { type: "boolean", default: false },
     "goal-workload": { type: "boolean", default: false },
+    "runtime-workload": { type: "boolean", default: false },
     "scan-workload": { type: "boolean", default: false },
     query: { type: "string", multiple: true },
   },
@@ -155,6 +158,9 @@ assert(cfg.agents?.entries?.main);
 if (!values["reuse-fixture"]) {
   cfg.agents.entries.main.identity = { name: "Synthetic Explorer" };
   cfg.agents.entries.main.model = "openai/gpt-4.1";
+  if (values["runtime-workload"]) {
+    cfg.agents.defaults = { ...cfg.agents.defaults, model: "openai/gpt-4.1" };
+  }
   writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(cfg));
 }
 const [
@@ -213,6 +219,7 @@ const catalog: ModelCatalogEntry[] = [
     reasoning: true,
   },
 ];
+const thinkingLevels = [undefined, "off", "low", "high"];
 // Synthetic vocabulary classes, not captured user search strings.
 const queries = [
   undefined,
@@ -222,6 +229,7 @@ const queries = [
   "running",
   "idle",
   "zz-no-match",
+  ...(values["runtime-workload"] ? ["openclaw", "codex"] : []),
   ...(values["goal-workload"] ? ["goal paused", "日本語 🦞 mixed"] : []),
 ];
 const profileId = "team-shape-profile-0";
@@ -329,6 +337,9 @@ try {
                 : {}),
               providerOverride: model.provider,
               modelOverride: model.id,
+              ...(values["runtime-workload"]
+                ? { thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length] }
+                : {}),
               ...(values["goal-workload"] && ordinal % 3 === 0
                 ? {
                     goal: {
@@ -351,6 +362,27 @@ try {
         { agentId: "main" },
       );
       await nextTurn();
+    }
+    if (values["runtime-workload"]) {
+      for (const agentId of Object.keys(cfg.agents.entries).filter((id) => id !== "main")) {
+        agentDb.runOpenClawAgentWriteTransaction(
+          (owner) => {
+            for (let ordinal = 0; ordinal < 512; ordinal++) {
+              const id = `synthetic-lane-${ordinal}`;
+              const model = catalog[ordinal % catalog.length]!;
+              entryStore.writeSessionEntry(owner, `agent:${agentId}:${id}`, {
+                sessionId: `${agentId}-${id}`,
+                updatedAt: anchor - ordinal * 60_000,
+                archivedAt: ordinal % 4 ? anchor - 1 : undefined,
+                providerOverride: model.provider,
+                modelOverride: model.id,
+                thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length],
+              });
+            }
+          },
+          { agentId },
+        );
+      }
     }
   }
   await persistence.restoreSubagentRunsFromDisk({ runs: memory.subagentRuns });
@@ -390,6 +422,7 @@ try {
   const shapeRows = projection.selectEntries({ sortBy: null });
   const shape = {
     rows: shapeRows.length,
+    agents: new Set(shapeRows.map((row) => row.agentId)).size,
     archived: shapeRows.filter((row) => row.entry?.archivedAt !== undefined).length,
     parented: shapeRows.filter((row) => row.entry?.parentSessionKey).length,
     worktrees: shapeRows.filter((row) => row.entry?.worktree).length,
@@ -469,7 +502,7 @@ try {
       name === "typing"
         ? typingPrefixes.map((prefix) => Object.assign({}, opts, { search: prefix }))
         : [opts];
-    const prepare = (listOwner = lists, request = opts) => {
+    const prepare = (listOwner = lists, request = opts): SessionListFilterParams => {
       const current = projection!;
       if (values["selection-workload"]) {
         return listOwner.prepareProjectedSessionList({

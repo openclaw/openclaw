@@ -66,6 +66,9 @@ that run ID, checks its launcher trial, and compares the live Gateway version an
 `package/dist/build-info.json` in the selected `OPENCLAW_CURRENT_PACKAGE_TGZ`. An already-current
 run can pass without a new trial only when the selected build is already serving. Unrelated flows
 do not poll the update service.
+For a process-isolated Gateway, QA reads the trial through the authenticated, read-only
+`qa-lab.update.trial` method. The Gateway reads its own private state; the scenario host does not
+need filesystem access, and missing or invalid evidence still fails verification.
 
 Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
 release or `rollback` for a deliberately rejected candidate. These require the corresponding new
@@ -111,8 +114,10 @@ selection before starting either cell.
 
 Generate the efficiency report from the second suite summary with
 `qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
-A live pair counts only when both cells record configured selection and their
-billed assistant turns came from the expected runtimes. If either runtime records
+A live pair counts only when both cells pass, record configured selection, and their
+billed assistant turns came from the expected runtimes. Failed or skipped cells
+appear under **Gate Failures**; their pairs receive no efficiency grade and do not
+enter the aggregate. If either runtime records
 no usage for a required scenario, the report names the scenario and runtime under
 **Gate Failures**. The pair does not count as a saving or enter the aggregate.
 A resumed Codex turn cannot supply the missing usage for a turn that yielded.

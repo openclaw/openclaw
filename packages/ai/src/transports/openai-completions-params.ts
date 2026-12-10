@@ -34,7 +34,7 @@ import {
   reconcileOpenAICompletionsToolChoice,
 } from "../providers/openai-tool-projection.js";
 import {
-  normalizeOpenAIToolParameters,
+  prepareOpenAIToolParameterNormalizer,
   resolveOpenAIStrictToolSetting,
 } from "../providers/openai-tool-schema.js";
 import { withPreparedToolSchemaNormalization } from "../providers/tool-schema-normalization-cache.js";
@@ -165,6 +165,8 @@ function convertTools(
   const projection = prepared?.projection ?? projectOpenAITools(tools);
   const convert = () => {
     const strict = resolveOpenAIStrictToolSetting(compat);
+    const normalizeParameters =
+      mode === "managed" ? prepareOpenAIToolParameterNormalizer(model.compat) : undefined;
     return {
       projection,
       tools: sortTransportToolsByName(projection.tools).map((tool) => {
@@ -174,7 +176,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          mode === "direct" ? parameters : normalizeOpenAIToolParameters(parameters, model.compat),
+          normalizeParameters ? normalizeParameters(parameters) : parameters,
           strict,
           mutableParameters,
         ).completions;

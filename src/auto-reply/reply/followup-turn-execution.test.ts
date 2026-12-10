@@ -13,11 +13,11 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 

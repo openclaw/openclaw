@@ -22,6 +22,7 @@ import {
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
@@ -83,6 +84,9 @@ function createApprovalPage(
   const approvalId = () => host.approvalId;
   const state: {
     approval: ApprovalSnapshot | null;
+    pluginReviewEvidence: string | null;
+    systemAgentEvidence: string | null;
+    systemAgentEvidenceUnavailable: boolean;
     connected: boolean;
     approvalsAccess: boolean;
     approvalGrantAccess: boolean;
@@ -91,6 +95,9 @@ function createApprovalPage(
     resolutionOrigin: ResolutionOrigin;
   } = {
     approval: null,
+    pluginReviewEvidence: null,
+    systemAgentEvidence: null,
+    systemAgentEvidenceUnavailable: false,
     connected: false,
     approvalsAccess: true,
     approvalGrantAccess: false,
@@ -165,6 +172,9 @@ function createApprovalPage(
       retirePresentation();
       clearPollTimer();
       state.approval = null;
+      state.pluginReviewEvidence = null;
+      state.systemAgentEvidence = null;
+      state.systemAgentEvidenceUnavailable = false;
       beginRead();
       if (!id) {
         completion.resolve();
@@ -208,6 +218,9 @@ function createApprovalPage(
         completion.resolve();
         clearPollTimer();
         state.resolvingDecision = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
       }
       if (!state.approvalsAccess) {
         // A revoke can arrive in the same snapshot as disconnect; redact before
@@ -280,22 +293,66 @@ function createApprovalPage(
     }
     notify();
     try {
-      const result = await client.request<ApprovalGetResult>("approval.get", { id });
+      const result = await client.request<ApprovalGetResult>("approval.get", {
+        id,
+        includeReviewEvidence: state.approval?.id !== id || state.pluginReviewEvidence === null,
+      });
       if (!isCurrentOperation(client, generation, id)) {
         return;
       }
       if (!validateApprovalGetResult(result) || result.approval.id !== id) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
         return;
       }
+      const previousApproval = state.approval;
+      state.pluginReviewEvidence =
+        result.approval.status === "pending" && result.approval.presentation.kind === "plugin"
+          ? (result.reviewEvidence ??
+            (previousApproval?.id === result.approval.id ? state.pluginReviewEvidence : null))
+          : null;
+      const sameSystemAgentProposal =
+        previousApproval?.status === "pending" &&
+        result.approval.status === "pending" &&
+        previousApproval.id === result.approval.id &&
+        previousApproval.presentation.kind === "system-agent" &&
+        result.approval.presentation.kind === "system-agent" &&
+        previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
       state.approval = result.approval;
+      if (!sameSystemAgentProposal) {
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
+      }
       if (result.approval.status === "pending") {
         state.resolutionOrigin = "observed";
       } else if (previousStatus === "pending" && state.resolutionOrigin === "observed") {
         state.resolutionOrigin = "elsewhere";
         shouldFocusTerminal = true;
+      }
+      if (
+        result.approval.status === "pending" &&
+        result.approval.presentation.kind === "system-agent"
+      ) {
+        notify();
+        let evidence: string | null = null;
+        try {
+          evidence = await loadSystemAgentApprovalEvidence(
+            client,
+            id,
+            result.approval.presentation.proposalHash,
+          );
+        } catch {
+          // Canonical status remains usable for denial; incomplete evidence is retryable.
+        }
+        if (!isCurrentOperation(client, generation, id)) {
+          return;
+        }
+        state.systemAgentEvidence = evidence;
+        state.systemAgentEvidenceUnavailable = evidence === null;
       }
     } catch (error) {
       if (!isCurrentOperation(client, generation, id)) {
@@ -303,6 +360,9 @@ function createApprovalPage(
       }
       if (isUnavailableApprovalError(error)) {
         state.approval = null;
+        state.pluginReviewEvidence = null;
+        state.systemAgentEvidence = null;
+        state.systemAgentEvidenceUnavailable = false;
         state.requestError = "unavailable";
       } else {
         state.requestError = "connection";
@@ -337,6 +397,9 @@ function createApprovalPage(
       !hasApprovalGrantAccess() ||
       !id ||
       approval?.status !== "pending" ||
+      (decision !== "deny" &&
+        approval.presentation.kind === "system-agent" &&
+        state.systemAgentEvidence === null) ||
       !Array.prototype.includes.call(approval.presentation.allowedDecisions, decision) ||
       state.resolvingDecision !== null
     ) {
@@ -396,6 +459,9 @@ function createApprovalPage(
           shouldRecoverCanonicalState = true;
         } else {
           state.approval = result.approval;
+          state.pluginReviewEvidence = null;
+          state.systemAgentEvidence = null;
+          state.systemAgentEvidenceUnavailable = false;
           state.resolutionOrigin = result.applied ? "here" : "elsewhere";
           shouldFocusTerminal = true;
         }

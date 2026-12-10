@@ -17,7 +17,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
-import { resolveComparableIdentity } from "../identity.js";
+import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
@@ -74,6 +74,7 @@ type WhatsAppMessageDeliveryOptions = {
   loadConfig?: () => OpenClawConfig;
   verbose: boolean;
   accountId: string;
+  authDir: string;
   sock: WASocket;
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
@@ -299,7 +300,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg,
+      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
       mediaMaxMb: options.mediaMaxMb,
     });
@@ -388,7 +389,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.id,
+        id: inbound.groupEdit?.id ?? inbound.id,
+        ...(inbound.groupEdit ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -438,12 +440,15 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inboundMessage.event.id) {
+    if (inbound.groupEdit) {
+      inboundMessage.wasMentioned =
+        mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
+    } else if (inbound.id) {
       const messageAdmission = inboundMessage.admission;
       cacheInboundMessageMeta(
         messageAdmission.accountId,
         inboundMessage.platform.chatJid,
-        inboundMessage.event.id,
+        inbound.id,
         {
           participant: inboundMessage.platform.senderJid,
           participantE164:

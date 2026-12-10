@@ -172,8 +172,11 @@ export function createSessionRowProjectionFixture(params: {
     ),
   );
   const childVisibility = createSessionRowChildVisibility();
-  const revisions = createSessionRowProjectionRevisions(rows, new Map());
+  const revisions = createSessionRowProjectionRevisions(rows, new Map(), (at) =>
+    rowContext.subagentRuns.atTime(at),
+  );
   const store = { ...params.store };
+  let disposed = false;
   let revision = 0;
   let revisionToken = {};
   const id = (row: Pick<Row, "agentId" | "key" | "storeTarget">) =>
@@ -459,8 +462,16 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    exactSharingTarget(config, query) {
+      return !disposed && config === cfg
+        ? (projection.sharingTarget(query) ?? undefined)
+        : undefined;
+    },
     get sharingRevision() {
       return revisionToken;
+    },
+    get disclosureRevision() {
+      return disposed ? undefined : revisions.disclosure();
     },
     physicalPaths: (locator) => [locator],
     state: {
@@ -512,6 +523,7 @@ export function createSessionRowProjectionFixture(params: {
         : { row: null };
     },
     dispose: () => {
+      disposed = true;
       revision++;
       revisionToken = {};
       rows.clear();

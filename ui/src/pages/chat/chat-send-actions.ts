@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
@@ -296,8 +297,9 @@ export async function retryQueuedChatMessage(
       }
     : undefined;
   const connectionIsCurrent = captureChatConnectionOwner(host);
-  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
-    await import("./chat-send-delivery.runtime.ts");
+  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
+    () => import("./chat-send-delivery.runtime.ts"),
+  );
   if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
     return;
   }

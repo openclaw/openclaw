@@ -140,9 +140,11 @@ This example qualifies a final version for beta-first publication. Select
 for the prepared button. A beta prerelease uses the beta profile and soak policy.
 Keep that intended selection on later notes-only parents. This admits committed
 publication source, not registry eligibility or publication authority.
-Publish-purpose dispatches first run the `pnpm release:candidate` release-notes
-and contribution-record gates at the Code SHA and refuse to dispatch on failure.
-A record target lost to a squash merge needs a corrected record and a new Code SHA.
+Publish-purpose dispatches check the selected notes and contribution record at
+the exact Code SHA and refuse a stale audit before dispatch. If validation needs
+a product fix, review the new range and refresh the record before qualifying the
+replacement SHA. A record target lost to a squash merge also needs a corrected
+record and a new candidate SHA.
 
 Record C/Q and independently trusted P. The helper defaults Q=C; on its
 candidate route, `--workflow-sha <Q>` may select a reviewed exact Q
@@ -192,8 +194,7 @@ Its exact npm/OCI descriptors must belong to that SHA and satisfy the selected
 release profile's required gates. No second commit or validation run is needed
 solely to name a Release SHA.
 
-If notes change after Code qualification, including the single refresh that
-credits validation-recovery backports once the final Code SHA is green, use
+If editorial notes change after Code qualification without a product change, use
 `$openclaw-changelog-update` with current main for the canonical PR history and
 commit the selected
 `CHANGELOG/YYYY.M.PATCH.md`, with any matching record and root index updates.
@@ -205,12 +206,15 @@ and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
 
-During Code qualification, changes after the audited record produce a warning, not a refusal.
-Before publishing a regular stable tag, preflight and the publisher check the final
-Release SHA. Tests, test fixtures, ordinary JavaScript or TypeScript comments, selected notes and
-verified version stamps need no notes refresh. Review the listed changes. Refresh
-the notes and record once at the final green Code SHA, or explain an individual
-omission in the selected contribution record:
+Before signing a final tag manually, run
+`node scripts/check-release-notes-range.mts <tag> <release-sha> openclaw/openclaw`
+against the exact qualified Release SHA. `pnpm release:stable` runs this check
+before creating its signed tag. Preflight and the publisher still check regular
+stable release notes before publication. Tests, test fixtures, ordinary
+JavaScript or TypeScript comments, selected notes and verified version stamps
+need no notes refresh. The audit may name the parent of a notes-only or
+record-only commit. Review the listed changes and refresh the audit or explain
+an individual omission in the selected contribution record:
 `Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. To acknowledge the whole
 list, copy the `Not noted for ... set-...: <reason>` line printed by the checker
 and supply the reason. The checker still prints every listed change. A different

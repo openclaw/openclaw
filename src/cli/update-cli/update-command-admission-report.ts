@@ -195,7 +195,7 @@ export async function tryRunReleaseUpdateCommand(
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     }
-    const legacy = await runReleaseUpdateCli({
+    await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
@@ -215,18 +215,6 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    if (legacy) {
-      prepared.devTarget =
-        devTarget?.mode === "tracked"
-          ? { ...devTarget, upstreamSha: legacy.sha }
-          : {
-              mode: "detached",
-              ref: legacy.sha,
-              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
-            };
-      prepared.timeoutMs = legacy.timeoutMs;
-      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
-    }
     return true;
   });
 }

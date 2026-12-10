@@ -12,11 +12,95 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createSessionActivitySummaries } from "./session-activity-summaries.js";
 import * as source from "./session-activity-summary-source.js";
+import { createHarness, event } from "./session-observer.test-utils.js";
+import {
+  seedProjectionRow,
+  withSessionRowProjectionState,
+} from "./session-row-projection.test-support.js";
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
 });
+
+it("shares each published utility route across observer events, recap admission, and resident rows", () =>
+  withSessionRowProjectionState(async (create, _state, cleanup) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: "fixture/chat", utilityModel: { fallbacks: ["fixture/small"] } },
+        entries: { main: {}, other: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessions = ["main", "other"].flatMap((agentId) =>
+      Array.from({ length: 6 }, (_, index) =>
+        seedProjectionRow(
+          `route-${index}`,
+          {
+            providerOverride: "fixture",
+            modelOverride: "chat",
+            modelOverrideSource: "user",
+            authProfileOverride: `fixture:account-${index % 3}`,
+          },
+          agentId,
+        ),
+      ),
+    );
+    const entries = new Map(sessions.map(({ query, entry }) => [query.key, entry]));
+    const catalogReads = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
+    const { observer, subscribers } = createHarness({
+      config: cfg,
+      subscribe: false,
+      readSession: vi.fn((key: string) => entries.get(key)),
+    });
+    cleanup.defer(() => observer.disposeAsync());
+    observer.setConnectionVisibility("viewer", true);
+    for (const { query } of sessions) {
+      subscribers.subscribe("viewer", query.key)?.commit();
+    }
+    const emit = (stream: string, data: Record<string, unknown>) =>
+      Promise.all(
+        sessions.map(({ query }) =>
+          observer.handleEventAsync(
+            event({
+              runId: query.key,
+              sessionKey: query.key,
+              agentId: query.agentId,
+              stream,
+              data,
+            }),
+          ),
+        ),
+      );
+    await emit("lifecycle", { phase: "start" });
+    const admit = catalogReads.mock.calls.length;
+    for (let index = 0; index < 4; index++) {
+      await emit("assistant", { delta: "working" });
+    }
+    const stream = catalogReads.mock.calls.length - admit;
+    const scheduler = createTestGatewayScheduler();
+    const recaps = createSessionActivitySummaries({
+      scheduler,
+      getConfig: () => cfg,
+      onChanged: () => {},
+    });
+    cleanup.defer(() => scheduler.stop());
+    cleanup.defer(() => recaps.dispose());
+    for (const { query, entry } of sessions) {
+      const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: query.agentId });
+      const completion = recaps.beginCompletion({ ...query, storePath }, entry);
+      expect(completion).toBeDefined();
+      completion?.release();
+    }
+    const recap = catalogReads.mock.calls.length - admit - stream;
+    const projection = await create({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    expect(sessions.filter(({ query }) => projection.describe(query))).toHaveLength(
+      sessions.length,
+    );
+    const rows = catalogReads.mock.calls.length - admit - stream - recap;
+    expect({ admit, stream, recap, rows }).toEqual({ admit: 6, stream: 0, recap: 0, rows: 0 });
+  }, true));
 
 it("shares utility routing across the terminal recap queue and its authority checks", async ({
   signal,

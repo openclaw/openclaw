@@ -13,6 +13,7 @@ type QaRuntimeGatewayClient = Pick<
     Pick<
       QaGatewayChild,
       | "acceptedUpdateRunIds"
+      | "readUpdateTrial"
       | "evidenceIdentity"
       | "getProcessCpuMs"
       | "getProcessRssBytes"

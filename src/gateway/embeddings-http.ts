@@ -36,6 +36,7 @@ import {
   resolveAgentIdForRequest,
 } from "./http-utils.js";
 import { type OpenAiCompatError, resolveOpenAiCompatError } from "./openai-compat-errors.js";
+import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 
 type OpenAiEmbeddingsHttpOptions = GatewayHttpRequestAuthOptions & {
   maxBodyBytes?: number;
@@ -203,6 +204,14 @@ export async function handleOpenAiEmbeddingsHttpRequest(
       return true;
     }
     throw err;
+  }
+  const agentAuth = authorizeGatewaySessionCreation(
+    { cfg, agentId, profileId: handled.requestAuth.personProfileId },
+    { policy: handled.requestAuth.operatorRolePolicy },
+  );
+  if (agentAuth) {
+    sendJson(res, 403, { error: { message: agentAuth.message, type: "forbidden" } });
+    return true;
   }
   const agentDir = resolveAgentDir(cfg, agentId);
   const memorySearch = resolveMemorySearchConfig(cfg, agentId);

@@ -347,6 +347,65 @@ describe("handleMessageUpdate text signatures", () => {
     },
   );
 
+  it("does not rescan Responses commentary on every streamed tool argument", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000);
+    const ctx = createMessageUpdateContext();
+    const prose = Array.from(
+      { length: 128 },
+      (_, index) => `Observation ${index} from checking the workspace.`,
+    ).join("\n\n");
+    const raw = `[[reply_to_current]] ${prose}\n\n`;
+    const commentary = createOpenAiResponsesTextBlock({
+      text: raw,
+      id: "progress",
+      phase: "commentary",
+    });
+    const message = makeAgentAssistantMessage({
+      api: "openai-responses",
+      content: [commentary],
+    });
+    const first = updateMessage(ctx, {
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: raw },
+    });
+    expect(first).toBeUndefined();
+    message.content.push({ type: "toolCall", id: "tool-1", name: "read", arguments: {} });
+    const scan = vi.spyOn(String.prototype, "matchAll");
+    let scanned = 0;
+    try {
+      for (let index = 0; index < 128; index++) {
+        vi.setSystemTime(Date.now() + 80);
+        const pending = updateMessage(ctx, {
+          message,
+          assistantMessageEvent: {
+            type: "toolcall_delta",
+            contentIndex: 1,
+            delta: "a",
+            partial: message,
+          },
+        });
+        expect(pending).toBeUndefined();
+      }
+      scanned = scan.mock.calls.reduce((total, [pattern], index) => {
+        const source = scan.mock.contexts[index];
+        return pattern instanceof RegExp &&
+          pattern.source === "\\n+|[^\\n]+" &&
+          typeof source === "string"
+          ? total + source.length
+          : total;
+      }, 0);
+    } finally {
+      scan.mockRestore();
+    }
+    expect(ctx.emitAssistantStreamData).toHaveBeenCalledTimes(129);
+    expect(ctx.emitAssistantStreamData).toHaveBeenLastCalledWith(
+      { text: raw.trimEnd(), delta: "", replace: true, phase: "commentary", itemId: "progress" },
+      { finalMessage: false },
+    );
+    expect(scanned).toBeLessThan(4 * raw.length);
+  });
+
   it("preserves commentary snapshots when duplicate CJK paragraphs diverge", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000);
