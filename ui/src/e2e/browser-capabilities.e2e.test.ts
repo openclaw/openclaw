@@ -22,6 +22,12 @@ function watchRequests(page: Page) {
 
 async function setUnsupportedBrowser(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  });
+}
+
+async function removeAnchorPositioning(page: Page): Promise<void> {
+  await page.addInitScript(() => {
     const supports = CSS.supports.bind(CSS);
     CSS.supports = (feature: string, value?: string) => {
       if (feature === "anchor-name: --a") {
@@ -33,6 +39,21 @@ async function setUnsupportedBrowser(page: Page): Promise<void> {
 }
 
 enabled.define(() => {
+  it("opens menus without CSS anchor positioning", () =>
+    enabled.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      await removeAnchorPositioning(page);
+      await installMockGateway(page);
+      await page.goto(`${enabled.server.baseUrl}new`);
+      expect(await page.evaluate(() => CSS.supports("anchor-name: --a"))).toBe(false);
+      await page.locator(".sidebar-identity-card").click();
+      const menu = page.locator(".sidebar-identity-menu");
+      await expect.poll(() => menu.getAttribute("data-phase")).toBe("open");
+      expect(await menu.getByRole("menuitem", { name: "Settings", exact: true }).isVisible()).toBe(
+        true,
+      );
+      expect(await guidance(page).count()).toBe(0);
+    }));
+
   it("opens menus without the unused button invoker API", () =>
     enabled.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       await page.addInitScript(() => {

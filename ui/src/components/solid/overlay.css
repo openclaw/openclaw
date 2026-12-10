@@ -29,6 +29,17 @@
   transform-origin: top left;
 }
 
+/* Engines without anchor positioning ignore position-area, which would strand every
+ * surface at its static position. Center them in the viewport instead: placement is
+ * no longer tied to the trigger, but each surface stays on screen and operable. */
+@supports not (anchor-name: --a) {
+  .oc-overlay {
+    inset: 0;
+    margin: auto;
+    transform-origin: center;
+  }
+}
+
 .oc-overlay[data-placement="top"],
 .oc-overlay[data-placement="top-start"],
 .oc-overlay[data-placement="top-end"] {

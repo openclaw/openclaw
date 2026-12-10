@@ -14,10 +14,12 @@ vi.mock("../process/exec.js", async (original) => ({
   ...(await original<typeof import("../process/exec.js")>()),
   runExec: readOs,
 }));
+// Below the Popover API floor, so this fixture stays an unsupported default.
+// Anchor positioning is optional, so 18.5 is compatible and would not redirect.
 const safari = {
   id: "com.apple.Safari",
   path: "/Applications/Safari.app",
-  version: "18.5",
+  version: "16.6",
   isDefault: true,
 };
 const chrome = {
@@ -164,7 +166,7 @@ it.each([false, true])(
   "opens only an interactive Windows desktop (headless=%s)",
   async (headless) => {
     mockProcessPlatform("win32");
-    const current = { family: "firefox", path: "C:\\Browsers\\firefox.exe", version: "140.0" };
+    const current = { family: "firefox", path: "C:\\Browsers\\firefox.exe", version: "124.0" };
     const alternate = { family: "chrome", path: "C:\\Browsers\\chrome.exe", version: "156.0" };
     inventory({ headless, defaultPath: current.path, browsers: [current, alternate] });
     expect(await resolveControlUiBrowser()).toMatchObject(
@@ -175,8 +177,8 @@ it.each([false, true])(
 
 const oldChrome = {
   family: "chrome",
-  path: "C:\\Browsers\\Chrome124\\chrome.exe",
-  version: "124.0",
+  path: "C:\\Browsers\\Chrome113\\chrome.exe",
+  version: "113.0",
 };
 const edge = { family: "edge", path: "C:\\Browsers\\msedge.exe", version: "157.0" };
 it.each([
