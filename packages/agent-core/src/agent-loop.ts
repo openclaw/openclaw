@@ -523,7 +523,12 @@ async function executeToolCalls(
       }
     }
   }
-  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall;
+  // Waiting input runs a parallel plan as a sequential one: its first executable
+  // call still starts, then the unstarted tail yields to the steering checkpoint.
+  const sequential =
+    config.toolExecution === "sequential" ||
+    hasSequentialToolCall ||
+    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }

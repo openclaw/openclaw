@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.js";
 import {
+  captureAgent,
   captureAgentLoop,
   collectEvents,
   config,
@@ -985,5 +986,75 @@ describe("agentLoop tool termination", () => {
       "agent_end",
     ]);
     expect(events.at(-1)).toMatchObject({ type: "agent_end" });
+  });
+});
+
+describe("steering waiting before a parallel batch", () => {
+  const steer = { role: "user" as const, content: "wait", timestamp: 2 };
+  const systemUpdate = {
+    role: "custom" as const,
+    customType: "openclaw.system-update",
+    content: "runtime fact",
+    display: false,
+    timestamp: 2,
+  };
+
+  it.each([
+    { when: "during the model response", input: steer, executed: ["first"], last: steer },
+    {
+      when: "after the batch launched",
+      input: steer,
+      executed: ["first", "second", "third"],
+      last: steer,
+    },
+    {
+      // Context-only updates never preempt a plan; they ride along with the next request.
+      when: "as a system update only",
+      input: systemUpdate,
+      executed: ["first", "second", "third"],
+      last: { role: "toolResult", toolCallId: "third" },
+    },
+  ])("runs the right calls when input arrives $when", async ({ when, input, executed, last }) => {
+    const ran: string[] = [];
+    const names = ["first", "second", "third"];
+    const steerDuringTool = when === "after the batch launched";
+    const tools = names.map((name) => makeTool(name, ran));
+    const requests: Message[][] = [];
+    const { agent } = captureAgent(tools, {
+      streamFn: createTurnSequenceStream(
+        [names.map((name) => makeCall(name)), [{ type: "text", text: "ok" }]],
+        requests,
+        (_context, turn) => {
+          if (turn === 1 && !steerDuringTool) {
+            agent.steer(input);
+          }
+        },
+      ),
+    });
+    const [first] = tools;
+    if (first && steerDuringTool) {
+      const execute = first.execute;
+      first.execute = async (...args) => {
+        agent.steer(input);
+        return execute(...args);
+      };
+    }
+    await agent.prompt("read three files");
+
+    expect(ran).toEqual(executed);
+    const ranSet = new Set(executed);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
+      names.map((id) =>
+        ranSet.has(id)
+          ? { toolCallId: id, isError: false }
+          : {
+              toolCallId: id,
+              isError: true,
+              details: { status: "skipped", deniedReason: "steering" },
+            },
+      ),
+    );
+    expect(requests[1]?.at(-1)).toMatchObject(last);
   });
 });

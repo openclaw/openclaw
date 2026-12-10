@@ -220,7 +220,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
    *
    * After a call from the assistant message actually starts, sequential execution
    * checks before each later call, including again after asynchronous preparation.
-   * Streamed batches share that started state. Parallel batches never steering-skip.
+   * Streamed batches share that started state. A parallel batch that would launch
+   * while steering is already waiting runs sequentially; launched parallel calls never skip.
    * Both modes check after a batch settles, before stop hooks. Drained messages
    * follow tool results before the next LLM call; already-running calls continue.
    *
