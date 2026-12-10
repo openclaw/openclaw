@@ -74,7 +74,7 @@ type Scenario = {
   /** Tokens of every event the transcript holds: the event-level truth. */
   expected: () => number;
   sourceId: () => number;
-  quiesce: () => Promise<void>;
+  quiesce: () => Promise<unknown>;
 };
 
 async function withScenario(label: string, run: (scenario: Scenario) => Promise<void>) {

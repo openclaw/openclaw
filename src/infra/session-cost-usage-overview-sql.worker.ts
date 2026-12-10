@@ -12,6 +12,7 @@ import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
+  hasSessionUsageTables,
   SESSION_NODE_USAGE_FACT_FIELDS,
   sessionNodeUsageFactsQuery,
 } from "../state/openclaw-agent-session-usage-schema.js";
@@ -30,7 +31,6 @@ import {
   type UsageOverviewBatch,
 } from "./session-cost-usage-overview-batch.js";
 import {
-  hasSessionUsageTables,
   readSessionUsageGroupedRowsInDatabase,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,

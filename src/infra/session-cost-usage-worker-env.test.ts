@@ -379,7 +379,7 @@ async function expectRowsReplayTranscript(
       .map(({ source_id: _sourceId, ...row }) => row);
     expect(actual, `${sessionId} ${table}`).toEqual([
       ...expected.untimestampedRows[table],
-      ...expected.partitions.flatMap((partition) => partition.rows[table]),
+      ...expected.partitions.flatMap((partition): unknown[] => partition.rows[table]),
     ]);
   }
 }

@@ -8,7 +8,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-con
 import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
-import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
+import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
 /**
  * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
@@ -21,6 +21,13 @@ export const SESSION_USAGE_TABLES = [
   "session_usage_models",
   "session_usage_tools",
 ] as const;
+
+/** Whether this store holds report usage rows yet (SQLite, after the first usage write). */
+export function hasSessionUsageTables(db: EngineConnection): boolean {
+  return (
+    !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
+  );
+}
 
 /** Session entry fields the usage overview reads, in the order of the indexed facts array. */
 export const SESSION_NODE_USAGE_FACT_FIELDS = [
