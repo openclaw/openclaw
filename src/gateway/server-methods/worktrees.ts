@@ -15,17 +15,35 @@ import {
   validateWorktreesRemoveParams,
   validateWorktreesRestoreParams,
   validateWorktreesRetireSnapshotParams,
+  validateWorktreesSessionOwnersParams,
+  type WorktreesSessionOwnersResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { WorktreeRestoreError } from "../../agents/worktrees/errors.js";
+import {
+  WorktreeRecordNotFoundError,
+  WorktreeRestoreError,
+} from "../../agents/worktrees/errors.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../agents/worktrees/git.js";
-import { readLiveRegistryWorktreeByPath } from "../../agents/worktrees/registry-read.js";
+import {
+  readLiveRegistryWorktreeByPath,
+  readRegistryWorktree,
+} from "../../agents/worktrees/registry-read.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
+import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
 import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import {
+  captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { resolveRecordedProjectByRoot } from "../../projects/project-registry.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
@@ -145,6 +163,70 @@ async function resolveAuthorizedRepoRoot(
   return undefined;
 }
 
+async function resolveMissingSessionWorktreeRecoveryTarget(
+  opts: GatewayRequestHandlerOptions,
+  id: string,
+  requestedSessionKey?: string,
+): Promise<SessionWorktreeRecoveryTarget | undefined> {
+  if (!opts.context) {
+    return undefined;
+  }
+  const cfg = opts.context.getRuntimeConfig();
+  if (requestedSessionKey) {
+    if (isIncognitoSessionKey(requestedSessionKey)) {
+      const source = captureSessionActorStorageOwner(
+        { sessionKey: requestedSessionKey, env: process.env },
+        { assertCurrent() {}, authorize() {} },
+      );
+      const entry = source ? readCapturedSessionActorEntry(source, requestedSessionKey) : undefined;
+      if (entry?.worktree?.id === id) {
+        return {
+          sessionKey: requestedSessionKey,
+          binding: entry.worktree,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        };
+      }
+      return undefined;
+    }
+    const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+      cfg,
+      key: requestedSessionKey,
+      projection: "full",
+    }).catch(() => undefined);
+    if (loaded?.entry?.worktree?.id === id) {
+      return {
+        sessionKey: loaded.canonicalKey,
+        binding: loaded.entry.worktree,
+        createdAt: loaded.entry.createdAt,
+        updatedAt: loaded.entry.updatedAt,
+      };
+    }
+    return undefined;
+  }
+  const projection = getSessionRowProjection(opts.context);
+  if (!projection) {
+    return undefined;
+  }
+  try {
+    await projection.prepareSelection();
+    const match = projection
+      .selectEntries({ sortBy: null })
+      .find((row) => row.entry.worktree?.id === id);
+    if (match?.entry.worktree) {
+      return {
+        sessionKey: match.key,
+        binding: match.entry.worktree,
+        createdAt: match.entry.createdAt,
+        updatedAt: match.entry.updatedAt,
+      };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function worktreeHandler<T>(
   validate: Validator<T>,
   run: (options: GatewayRequestHandlerOptions, params: T) => ReturnType<GatewayRequestHandler>,
@@ -171,6 +253,20 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       undefined,
     );
   }),
+  "worktrees.sessionOwners": worktreeHandler(
+    validateWorktreesSessionOwnersParams,
+    async ({ respond, client, context }, { keys }) => {
+      const { readWorktreeSessionOwners } = await import("./worktree-session-owners.js");
+      await readWorktreeSessionOwners(
+        context,
+        client,
+        keys,
+        (result: WorktreesSessionOwnersResult) => {
+          respond(true, result);
+        },
+      );
+    },
+  ),
   "worktrees.create": worktreeHandler(validateWorktreesCreateParams, async (opts, params) => {
     const { respond } = opts;
     if (params.expectedRepoIdentity && !params.expectedOwnerId) {
@@ -226,38 +322,51 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     const id = normalizeOptionalString(params.id) ?? params.id;
-    const guard = commitGuard ? { commitGuard, signal: opts.signal } : {};
+    let recorded = false;
+    let readingCleanupStatus = false;
+    const guard = {
+      ...(commitGuard ? { commitGuard, signal: opts.signal } : {}),
+      onRemovalRecorded: () => {
+        recorded = true;
+      },
+    };
+    // Error replies that disclose a recorded removal need the same owner check as success.
+    const respondCurrent: typeof respond = (...args) => {
+      try {
+        commitGuard?.();
+      } catch (error) {
+        respondError(respond, ErrorCodes.UNAVAILABLE, String(error), { retryable: false });
+        return;
+      }
+      respond(...args);
+    };
+    let payload: Parameters<typeof respond>[1];
     try {
       if (params.ifLossless) {
         const removed = await managedWorktrees.removeIfLossless(id, guard);
+        readingCleanupStatus = true;
         const cleanup = (await managedWorktrees.listRegistryRecords()).find(
           (record) => record.id === id,
         )?.runEndCleanup;
-        commitGuard?.();
-        respond(true, { removed, ...(cleanup ? { cleanup } : {}) }, undefined);
-        return;
-      }
-      const result = await managedWorktrees.remove({
-        id,
-        reason: "manual-delete",
-        allowSnapshotLoss: params.force,
-        retryPreserved: params.retryPreserved,
-        ...(params.exactState ? { exactState: params.exactState } : {}),
-        ...guard,
-      });
-      commitGuard?.();
-      respond(
-        true,
-        params.expectedOwnerId
+        payload = { removed, ...(cleanup ? { cleanup } : {}) };
+      } else {
+        const result = await managedWorktrees.remove({
+          id,
+          reason: "manual-delete",
+          allowSnapshotLoss: params.force,
+          retryPreserved: params.retryPreserved,
+          ...(params.exactState ? { exactState: params.exactState } : {}),
+          ...guard,
+        });
+        payload = params.expectedOwnerId
           ? result
           : {
               removed: result.removed,
               ...(result.preserved ? { preserved: result.preserved } : {}),
               ...(result.snapshotRef ? { snapshotRef: result.snapshotRef } : {}),
               ...(result.snapshotError ? { snapshotError: result.snapshotError } : {}),
-            },
-        undefined,
-      );
+            };
+      }
     } catch (error) {
       // Snapshot failures are a structured outcome: clients decide whether
       // to retry with force instead of sniffing error strings.
@@ -265,13 +374,21 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
       }
-      respondError(respond, ErrorCodes.UNAVAILABLE, String(error), {
+      const context = readingCleanupStatus
+        ? "Cleanup status could not be read."
+        : "Finalization reported an error.";
+      const message = recorded
+        ? `Worktree removal was recorded. ${context} ${String(error)}\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.`
+        : String(error);
+      respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
           : {}),
         retryable: false,
       });
+      return;
     }
+    respondCurrent(true, payload, undefined);
   }),
   "worktrees.restore": worktreeHandler(validateWorktreesRestoreParams, async (opts, params) => {
     const { respond } = opts;
@@ -280,6 +397,46 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     const id = normalizeOptionalString(params.id) ?? params.id;
+    const requestedSessionKey = normalizeOptionalString(params.sessionKey);
+    const nonAdminClient = Boolean(
+      opts.client?.connect && !opts.client.connect.scopes?.includes(ADMIN_SCOPE),
+    );
+    const existingRecord =
+      nonAdminClient || opts.context
+        ? await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id)
+        : undefined;
+    const sessionRecovery =
+      !existingRecord && !params.recoverExactState
+        ? await resolveMissingSessionWorktreeRecoveryTarget(opts, id, requestedSessionKey)
+        : undefined;
+    if (nonAdminClient) {
+      // Admission lets operator.sessions.write through; only the owning session's writer restores.
+      const ownerSessionKey =
+        existingRecord?.ownerKind === "session"
+          ? existingRecord.ownerId
+          : !existingRecord
+            ? sessionRecovery?.sessionKey
+            : undefined;
+      const owner = ownerSessionKey
+        ? await resolveSessionMutationAuthorizationAsync({
+            client: opts.client,
+            context: opts.context,
+            method: "worktrees.restore",
+            requestParams: { sessionKey: ownerSessionKey },
+            sessionScope: "operator.sessions.write",
+          })
+        : undefined;
+      owner?.authorization?.release?.();
+      if (owner?.error || !owner?.authorization?.admittedTarget) {
+        respondError(
+          respond,
+          ErrorCodes.FORBIDDEN,
+          operatorRefusalText("workspace-not-owned", "restore this workspace"),
+          { details: { mutationAccepted: false } },
+        );
+        return;
+      }
+    }
     const deadline = new AbortController();
     const timer = setTimeout(
       () => deadline.abort(new Error("Worktree restore timed out")),
@@ -290,6 +447,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       const record = await managedWorktrees.restore({
         id,
         ...(params.recoverExactState ? { recoverExactState: params.recoverExactState } : {}),
+        ...(sessionRecovery ? { sessionRecovery } : {}),
         commitGuard,
         signal: opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
       });
@@ -301,12 +459,14 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         : error instanceof WorktreeRestoreError
           ? error.reason
           : "restore-failed";
-      respondError(
-        respond,
-        ErrorCodes.UNAVAILABLE,
-        `Workspace restore failed (${reason}): ${String(error)}. Check the source repository, available disk space, and conflicting checkouts, then retry Restore or start a new conversation.`,
-        { details: { restoreReason: reason }, retryable: false },
-      );
+      const message =
+        error instanceof WorktreeRecordNotFoundError
+          ? `Workspace restore failed (${reason}): ${String(error)}. This workspace is no longer available and can't be restored. Start a new conversation.`
+          : `Workspace restore failed (${reason}): ${String(error)}. Check the source repository, available disk space, and conflicting checkouts, then retry Restore or start a new conversation.`;
+      respondError(respond, ErrorCodes.UNAVAILABLE, message, {
+        details: { restoreReason: reason },
+        retryable: false,
+      });
     } finally {
       clearTimeout(timer);
     }

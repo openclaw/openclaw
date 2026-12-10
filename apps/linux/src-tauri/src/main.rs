@@ -28,6 +28,8 @@ mod keep_awake;
 mod keep_awake_platform;
 #[cfg(test)]
 mod keep_awake_tests;
+#[cfg(target_os = "linux")]
+mod microphone_linux;
 mod native_browser;
 mod native_browser_bridge;
 mod native_browser_platform;
@@ -3620,6 +3622,8 @@ fn main() {
         quickchat::quickchat_ready,
         quickchat::quickchat_select_agent,
         quickchat::quickchat_send,
+        quickchat::quickchat_confirm_silent_reply,
+        quickchat::quickchat_recover_reply,
         quickchat::quickchat_set_expanded,
         quickchat::quickchat_set_shortcut,
         quickchat::quickchat_shortcut,

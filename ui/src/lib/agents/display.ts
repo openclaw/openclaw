@@ -37,7 +37,7 @@ export function selectableAgentsList(agentsList: AgentsListResult): AgentsListRe
   return { ...agentsList, agents: listSelectableAgents(agentsList.agents) };
 }
 
-type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
+export type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
   profile?: string;
   github?: Partial<Pick<GitHubToolIdentityConfig, "profileId" | "gitAuthor">>;
 };
@@ -88,6 +88,15 @@ export function normalizeAgentLabel(
     normalizeOptionalString(hydratedIdentity?.name) ??
     agent.id
   );
+}
+
+export function countAgentLabels(agents: readonly AgentRosterEntry[]) {
+  const counts = new Map<string, number>();
+  for (const agent of agents) {
+    const label = normalizeAgentLabel(agent);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function normalizeAgentTargetLabel(

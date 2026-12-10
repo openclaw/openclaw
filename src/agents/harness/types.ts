@@ -146,6 +146,15 @@ export type AgentHarnessAttemptParams = AgentHarnessAttemptParamsBase & {
 export type AgentHarnessAttemptParamsV2 = AgentHarnessAttemptParamsBase & {
   hostCapabilities: AgentHarnessHostCapabilities;
 };
+/** Native-auth attempts preserve an omitted request for the runtime's own default. */
+export type AgentHarnessAttemptParamsV3 =
+  | AgentHarnessAttemptParamsV2
+  | (Omit<AgentHarnessAttemptParamsV2, "thinkLevel" | "expectedSessionRuntimeOwnership"> & {
+      expectedSessionRuntimeOwnership: NonNullable<
+        AgentHarnessAttemptParamsV2["expectedSessionRuntimeOwnership"]
+      > & { model: "native"; auth: "native" };
+      thinkLevel?: AgentHarnessAttemptParamsV2["thinkLevel"];
+    });
 /** Data and admitted authority needed to prepare a native session, without a model turn. */
 export type AgentHarnessSessionRuntimeParamsV1 = Omit<
   AgentHarnessAttemptParamsV2,
@@ -164,12 +173,12 @@ export type AgentHarnessAttemptResult =
   | AgentHarnessCanonicalAttemptResult
   | AgentHarnessLegacyAttemptResult;
 export type AgentHarnessSettledTurnFinalizationAttemptParams<
-  TAttemptParams extends AgentHarnessAttemptParams = AgentHarnessAttemptParams,
-> = Omit<TAttemptParams, "hostCapabilities" | "onSettledTurn"> & {
-  hostCapabilities?: never;
-};
+  TAttemptParams extends Omit<AgentHarnessAttemptParams, "thinkLevel"> = AgentHarnessAttemptParams,
+> = TAttemptParams extends unknown
+  ? Omit<TAttemptParams, "hostCapabilities" | "onSettledTurn"> & { hostCapabilities?: never }
+  : never;
 type AgentHarnessSettledTurnFinalizationParams<
-  TAttemptParams extends AgentHarnessAttemptParams = AgentHarnessAttemptParams,
+  TAttemptParams extends Omit<AgentHarnessAttemptParams, "thinkLevel"> = AgentHarnessAttemptParams,
 > = {
   /** Fully prepared attempt context for the isolated finalization operation. */
   attempt: AgentHarnessSettledTurnFinalizationAttemptParams<TAttemptParams>;
@@ -325,9 +334,32 @@ export type AgentHarnessSideQuestionParams = {
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
 };
+type AgentHarnessSideQuestionRequest = {
+  prompt: string;
+  prependContext?: string;
+  appendContext?: string;
+  images?: Array<import("../../llm/types.js").ImageContent & { displayName?: string }>;
+};
+
 /** Current side-question contract for hosts that always provide closure-bound authority. */
 export type AgentHarnessSideQuestionParamsV2 = AgentHarnessSideQuestionParams & {
   hostCapabilities: AgentHarnessHostCapabilities;
+  /** Prepare sanitized context and exact auth for a fresh tool-free side completion.
+   * The host retains transcript/fork ownership; new calls fail after this side execution closes.
+   */
+  prepareIsolatedSideQuestion?: () => Promise<
+    | { kind: "handled"; result: AgentHarnessSideQuestionResult }
+    | {
+        kind: "completion";
+        params: AgentHarnessIsolatedCompletionParamsV2;
+        messages: import("../../llm/types.js").Message[];
+        images: import("../../llm/types.js").ImageContent[];
+        /** Apply the host's final request policy inside the completion deadline. */
+        prepareRequest: (
+          request: AgentHarnessSideQuestionRequest,
+        ) => Promise<AgentHarnessSideQuestionRequest>;
+      }
+  >;
   /** Non-authorizing native ownership captured before model and auth preparation. */
   expectedSessionRuntimeOwnership?: InternalEmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"];
   /** Core-prepared search policy, bound to the side question's model and requester facts. */
@@ -493,6 +525,8 @@ export type AgentHarnessModelCatalogParams = {
   agentDir: string;
   workspaceDir: string;
   configuredModelRefs?: readonly ModelRef[];
+  /** Requested discovery scope; omitted for unscoped picker enumeration. */
+  providerIds?: readonly string[];
 };
 
 export type AgentHarnessModelCatalogResult =
@@ -526,8 +560,18 @@ type AgentHarnessSetupVerificationContext = {
   assertCurrent: () => void;
 };
 
+type AgentHarnessSignInContext = {
+  /** Shows a sign-in page link to the person in the setup dialog; never to a model. */
+  openUrl: (url: string) => Promise<void>;
+  /** Asks the person for text, such as the code or address shown after sign-in; `signal` retires the question. */
+  prompt: (message: string, signal?: AbortSignal) => Promise<string>;
+  /** Aborts when the dialog closes, the setup expires or the Gateway stops. */
+  signal: AbortSignal;
+  assertCurrent: () => void;
+};
+
 type AgentHarnessContract<
-  TAttemptParams extends AgentHarnessAttemptParams = AgentHarnessAttemptParams,
+  TAttemptParams extends Omit<AgentHarnessAttemptParams, "thinkLevel"> = AgentHarnessAttemptParams,
   TSideQuestionParams extends AgentHarnessSideQuestionParams = AgentHarnessSideQuestionParams,
 > = {
   id: string;
@@ -553,8 +597,6 @@ type AgentHarnessContract<
    * host requirements.
    */
   contextEngineHostCapabilities?: readonly import("../../context-engine/types.js").ContextEngineHostCapability[];
-  /** Native context management ignores OpenClaw Responses compaction tuning, not request policy. */
-  contextManagement?: "native";
   /** Optional prepared facts for projections that carry no execution auth. */
   routeSupport?: AgentHarnessRouteSupport;
   deliveryDefaults?: AgentHarnessDeliveryDefaults;
@@ -564,6 +606,13 @@ type AgentHarnessContract<
   conversationToolPolicySupport?: "exact";
   /** Certifies binding the actual native model through the host before every inference dispatch. */
   nativeModelPolicySupport?: "exact";
+  /**
+   * Who builds the model-facing user prompt. `captures`: the harness freezes the prompt
+   * projection before every provider dispatch, so a later fallback may never re-capture.
+   * `external` (default): a native runtime builds its own prompt; a later fallback keeps
+   * the stored transcript text for a turn it sent without a projection.
+   */
+  promptProjection?: "captures" | "external";
   /**
    * Canonical OpenClaw tool names whose exact denies the harness can also enforce
    * against native equivalents. Every other deny remains fail-closed.
@@ -579,6 +628,12 @@ type AgentHarnessContract<
    * before activation. Other inference checks still execute a bounded turn.
    */
   verifySetup?(ctx: AgentHarnessSetupVerificationContext): Promise<void>;
+  /**
+   * Sign the native runtime in to its own account during native runtime setup, after
+   * permission consent and before enablement is saved. Return at once when it is already
+   * signed in. OpenClaw stores nothing from this step.
+   */
+  signIn?(ctx: AgentHarnessSignInContext): Promise<void>;
   /**
    * Synchronous private ownership read; no discovery, auth loading, or native connection setup.
    * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
@@ -737,6 +792,8 @@ type AgentHarnessContract<
     },
   ): Promise<import("../agent-bundle-mcp-types.js").SessionMcpRuntimeLease | undefined>;
 
+  /** Providers listed by this catalog, independent of configured execution routes. */
+  modelCatalogProviderIds?: readonly string[];
   /** Lists account-scoped models owned by this native runtime. */
   loadModelCatalog?(
     params: AgentHarnessModelCatalogParams,
@@ -775,8 +832,43 @@ export type AgentHarnessV2 = AgentHarnessContract<
   AgentHarnessSideQuestionParamsV2
 >;
 
+/** Opts the whole attempt lifecycle into native-auth thinking omission. */
+export type AgentHarnessV3 = Omit<
+  AgentHarnessContract<AgentHarnessAttemptParamsV3, AgentHarnessSideQuestionParamsV2>,
+  "runAttempt" | "classify" | "finalizeSettledTurn"
+> & {
+  attemptContractVersion: 3;
+  runAttempt: (params: AgentHarnessAttemptParamsV3) => Promise<AgentHarnessAttemptResult>;
+  classify?: (
+    result: AgentHarnessAttemptResult,
+    ctx: AgentHarnessAttemptParamsV3,
+  ) => AgentHarnessResultClassification | undefined;
+  finalizeSettledTurn?: (
+    params: AgentHarnessSettledTurnFinalizationParams<AgentHarnessAttemptParamsV3>,
+  ) => Promise<AgentHarnessSettledTurnFinalizationResult>;
+};
+
+/** Narrows the unchanged legacy contract without manufacturing a native default. */
+export function hasAgentHarnessThinkingLevel<
+  T extends { thinkLevel?: AgentHarnessAttemptParamsV2["thinkLevel"] },
+>(params: T): params is T & Pick<AgentHarnessAttemptParamsV2, "thinkLevel"> {
+  return params.thinkLevel !== undefined;
+}
+
+export function isAgentHarnessV3(harness: AgentHarnessImplementation): harness is AgentHarnessV3 {
+  return "attemptContractVersion" in harness && harness.attemptContractVersion === 3;
+}
+
+/** Legacy registration cannot opt narrower callbacks into the native V3 contract. */
+export type AgentHarnessLegacyImplementation<
+  T extends AgentHarness | AgentHarnessV2 = AgentHarness | AgentHarnessV2,
+> = T & { attemptContractVersion?: never };
+
+/** Accepted implementations; each version retains its own public input contract. */
+export type AgentHarnessImplementation = AgentHarnessLegacyImplementation | AgentHarnessV3;
+
 export type RegisteredAgentHarness = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   ownerPluginId?: string;
 };
 
@@ -784,6 +876,8 @@ export type RegisteredAgentHarness = {
  * Checks whether an agent harness explicitly declares support for turn-scoped
  * tool restrictions (such as dynamic tool prefiltering).
  */
-export function harnessSupportsTurnScopedToolRestrictions(harness?: AgentHarness | null): boolean {
+export function harnessSupportsTurnScopedToolRestrictions(
+  harness?: Pick<AgentHarness, "supportsTurnScopedToolRestrictions"> | null,
+): boolean {
   return harness?.supportsTurnScopedToolRestrictions === true;
 }

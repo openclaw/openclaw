@@ -61,6 +61,7 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../sessions/auth-profile-preservation.js";
+import type { ChatRef } from "../sessions/chat-ref.js";
 import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
 import { normalizeSendPolicy } from "../sessions/send-policy.js";
 import {
@@ -77,7 +78,6 @@ import {
   prepareSessionPatchModelSelection,
   resolveSessionPatchModelSelection,
 } from "./server-methods/sessions-patch-model-selection.js";
-import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
 import { applySessionExecutionSettings } from "./session-execution-settings.js";
 import {
   isAgentSessionModelPatchOrigin,
@@ -102,11 +102,14 @@ type SessionPatchProjectionParams = {
   storeKey: string;
   agentId?: string;
   patch: SessionsPatchParams;
+  /** Set only by the authenticated explicit-selection owner, never by wire input. */
+  recordFullAccessConsent?: boolean;
   /** Canonical root prepared by the trusted create path; never accepted from public patches. */
   preparedSessionRoot?: string;
   /** Trusted catalog runtime must own selection checks before the new row is persisted. */
   preparedAgentRuntime?: string;
   archivedBy?: SessionEntry["archivedBy"];
+  deferredSelfSnooze?: ChatRef;
   /** Exact harness owner authorized to project its new reserved session row. */
   authorizedAgentHarnessId?: string;
   personalModelSelection?: UserModelAccountSelection;
@@ -353,13 +356,8 @@ function* projectSessionPatchSteps(
     }
   }
 
-  if (patch.snoozedUntil !== undefined && patch.snoozedUntil !== null) {
-    const protectedError = resolveProtectedSessionVisibilityError(cfg, storeKey, "snooze");
-    if (protectedError) {
-      return { ok: false, error: protectedError };
-    }
-  }
   const lifecycleFlagsError = applySessionPatchLifecycleFlags({
+    cfg,
     patch,
     next,
     existingEntry: params.existingEntry,
@@ -480,7 +478,7 @@ function* projectSessionPatchSteps(
     return invalid(preferenceError);
   }
 
-  const executionError = applySessionExecutionSettings(next, patch);
+  const executionError = applySessionExecutionSettings(next, patch, params.recordFullAccessConsent);
   if (executionError) {
     return invalid(executionError);
   }

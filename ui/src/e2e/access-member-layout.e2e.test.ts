@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Access confirmation layout" });
@@ -45,14 +45,8 @@ suite.define(() => {
         reducedMotion: "reduce",
       },
       async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          nativePlugins: [
-            {
-              pluginId: "openclaw-id-access",
-              rootDir: path.resolve("extensions/openclaw-id-access"),
-              source: "./browser/index.tsx",
-            },
-          ],
+        const gateway = await installMockGateway(page, {
+          openclawIdEnabled: true,
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
           methodResponses: {
             "openclawId.status": {
@@ -64,7 +58,7 @@ suite.define(() => {
             "openclawId.people": { link: { linked: true } },
           },
         });
-        await page.goto(suite.server.baseUrl + "plugin?plugin=openclaw-id-access&id=access");
+        await page.goto(suite.server.baseUrl + "access");
         await page.locator(".ocid-access").waitFor();
         // Fresh non-extractable fixture key exercises owner readiness, never signing or removal.
         const devicePub = await page.evaluate(async () => {
@@ -193,6 +187,11 @@ suite.define(() => {
         await expect
           .poll(() => member.getByRole("button", { name: "Remove", exact: true }).isEnabled())
           .toBe(true);
+        // The owner's join-request prompt opens over the page; leave the request for this page.
+        await page
+          .locator("openclaw-modal-dialog .exec-approval-card")
+          .getByRole("button", { name: "Later" })
+          .click();
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.setViewportSize({ width: 1400, height: 1000 });
           const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
@@ -213,7 +212,7 @@ suite.define(() => {
           expect.stringContaining("guest"),
           expect.stringContaining("Viewer"),
         ]);
-        expect(await options.nth(2).textContent()).toContain("Sandbox required · not set up yet");
+        expect(await options.nth(2).textContent()).toContain("Required sandbox unavailable");
         expect(await options.nth(2).getAttribute("aria-disabled")).toBe("true");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [options.last()], {
@@ -224,7 +223,7 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await expect
           .poll(() => invite.textContent())
-          .toContain("Its sandbox isn't installed on this claw yet.");
+          .toContain("The image this role needs to start its sandbox is missing.");
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, invite, [invite], {
             animations: "disabled",
@@ -253,6 +252,8 @@ suite.define(() => {
         const node = page.locator('[aria-labelledby="ocid-nodes"] .ocid-access__row').first();
         for (const width of [390, 820, 1400]) {
           await page.setViewportSize({ width, height: width === 390 ? 480 : 844 });
+          // Resize events update the shell's navigation layout before the next animation frame.
+          await page.evaluate(() => new Promise(requestAnimationFrame));
           await expectContained(surface);
           await node.getByRole("button", { name: "Remove node", exact: true }).click();
           const nodeConfirm = node.getByRole("button", {
@@ -307,6 +308,27 @@ suite.define(() => {
           .click({ trial: true });
         await page.getByText("Request details", { exact: true }).click();
         await expectContained(surface);
+        const nodeInviteLabel = "W".repeat(128);
+        await gateway.setMethodResponse("openclawId.people", {
+          link: {
+            ...link,
+            nodeInvites: [
+              {
+                inviteId: "synthetic-node-invite",
+                label: nodeInviteLabel,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + 600,
+              },
+            ],
+          },
+        });
+        await gateway.emitGatewayEvent("openclawId.people.changed");
+        await surface.getByText(nodeInviteLabel, { exact: true }).waitFor();
+        await expectContained(surface);
+        await surface.getByRole("button", { name: "Review node", exact: true }).click();
+        await page.getByText(/Waiting for this device to join/).waitFor();
+        await page.locator(".ocid-node-dialog").getByRole("button", { name: "Close" }).click();
         await gateway.setOperatorScopes(["operator.read", "operator.write"]);
         await gateway.closeLatest();
         await expect

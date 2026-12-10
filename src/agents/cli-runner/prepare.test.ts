@@ -116,6 +116,7 @@ import {
 } from "../cli-session.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -224,9 +225,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   defaultTestCliBackend = buildDefaultTestCliBackend(params);
   return {};
 }
-
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
 
 function createLoopbackRuntime() {
   return {
@@ -2012,6 +2010,23 @@ describe("prepareCliRunContext", () => {
     expect(resumable.params.prompt).not.toContain("Runtime: ");
   });
 
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
+  });
+
   it.each([
     {
       name: "prefers current-turn metadata",
@@ -2021,7 +2036,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2047,7 +2061,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2510,6 +2524,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2844,15 +2859,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -4269,4 +4284,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

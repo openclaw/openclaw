@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import type { SessionTranscriptActiveFacts } from "./session-transcript-active-facts.js";
 import type { PreparedTranscriptPayload, TranscriptPayloadRecord } from "./transcript-payload.js";
 import {
@@ -83,11 +84,12 @@ export function extractTranscriptIndexEntry(
   const message = isRecord(event.message) ? event.message : undefined;
   const role = message?.role;
   const id = event.id.trim();
-  if (!id || (role !== "user" && role !== "assistant")) {
+  if (!message || !id || (role !== "user" && role !== "assistant")) {
     return undefined;
   }
   // Derived search text only: PostgreSQL text cannot hold NUL, and both engines index alike.
-  const text = readMessageText(message)?.replaceAll("\0", " ");
+  // Search indexes what the chat shows, never model-only blocks such as an interruption tag.
+  const text = readMessageText(projectAssistantDisplayContent(message))?.replaceAll("\0", " ");
   if (!text) {
     return undefined;
   }

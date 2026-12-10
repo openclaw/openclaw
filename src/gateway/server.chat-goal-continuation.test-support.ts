@@ -313,9 +313,9 @@ export function registerGoalAutomaticContinuationCases(
   it("lets an exec result in admission preparation take the turn before the Goal advances", async () => {
     const restore = withOwnerPolicy();
     const released = createDeferred();
-    const enqueueGoal = goalContinuation.enqueueGoalContinuation;
+    const enqueueGoal = goalContinuation.enqueueTurnSuccessor;
     const goalCheck = vi
-      .spyOn(goalContinuation, "enqueueGoalContinuation")
+      .spyOn(goalContinuation, "enqueueTurnSuccessor")
       .mockImplementationOnce(async (params) => {
         const enqueued = await enqueueGoal(params);
         if (!enqueued) {
@@ -363,6 +363,7 @@ export function registerGoalAutomaticContinuationCases(
   // that turn continues the Goal instead of leaving it to the next message.
   it("runs the Goal after an exec wake fails before it becomes a turn", async () => {
     const restore = withOwnerPolicy();
+    const completed = createDeferred();
     const refusedPreparation = vi
       .spyOn(sessionEventTarget, "prepareSessionEventTargetForHost")
       .mockRejectedValueOnce(new Error("destination refused"));
@@ -373,12 +374,14 @@ export function registerGoalAutomaticContinuationCases(
         await completeRequesterExec("456");
       } else if (prompts.length === 3) {
         await setGoalStatus("complete");
+        completed.resolve();
       }
       return result(params.sessionId);
     });
     let refusals = 0;
     try {
       await start("Finish after the refused transfer");
+      await completed.promise;
       await expectDrained();
       refusals = refusedPreparation.mock.calls.length;
     } finally {

@@ -174,6 +174,28 @@ and its `sqliteSnapshots` inventory, then run `openclaw backup verify <archive>`
 A path reported as `covered by` another asset is included through that parent;
 it has not been excluded from the archive.
 
+## Secrets in full archives
+
+Full archives preserve saved model sign-ins, including shared credentials in
+`state/openclaw.sqlite` (`config_machine_state` keys `authProfiles.store` and
+`authProfiles.state`) and agent-local profiles in
+`agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store` and
+`auth_profile_state`). Removing only the agent-local tables or legacy
+`auth-profiles.json` files leaves shared sign-ins in the copy. See the
+[credential storage map](/gateway/security/secrets-and-storage#credential-storage-map).
+
+Full archive creation and restore have **no credential-redaction option**.
+`--exclude-secrets` applies only to [Git backups](#versioned-git-backups), whose
+policy covers classified database content rather than arbitrary secrets in
+files. `--only-config` is not a secret-free export: config files can also contain
+credentials.
+
+Protect full archives and restored copies like the original state directory.
+Creating a local archive does not upload it, but copying it to another machine
+or choosing an [offsite destination](#offsite-archives) also transfers the saved
+sign-ins. For a separate installation that must not inherit them, start with a
+fresh state directory and sign in separately instead of restoring the full state.
+
 ## Offsite archives
 
 Configure a named [storage location](/concepts/storage-locations), initialize it,
@@ -555,6 +577,12 @@ untracked files and operator-staged changes remain outside the backup commit,
 even inside a backup scope. Already-committed unrelated files remain in Git;
 backup creation does not scrub their history or remove them from later trees.
 
+Repository Git hooks still run. Before reporting success or pushing, OpenClaw checks
+that the committed tree matches the prepared snapshot. If a hook unstages or
+changes an artifact, creation fails and the backup run is recorded as failed.
+The commit remains in the local repository for inspection; OpenClaw does not
+rewrite history. Correct the hook and create a new backup before relying on it.
+
 `--push` pushes the current branch to `origin`. A push failure after a successful local commit is a warning and does not discard or mark the local backup as failed.
 
 <Warning>
@@ -755,7 +783,7 @@ configured backup schedules with their next run, and the configured storage
 locations. Local archives and SQLite snapshots without a named target use one
 status group per kind, displaying the newest attempt's archive path.
 Listing configuration does not check storage. The Control UI's
-Backups section on the Systems landing and Gateway host views uses this status and provides a **Check** action per location
+**Backups** section in **Settings → Agent Defaults → Session** uses this status and provides a **Check** action per location
 through `storage.locations.probe`.
 Doctor uses the same retained history, so per-target health survives more than
 200 newer outcomes from other jobs.
@@ -912,6 +940,14 @@ existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
 capture instead of an anchor-only copy. Other filenames under the state directory
 or an agent directory alone do not establish database ownership.
 
+When activated, Codex declares its durable databases in each configured agent's
+`codex-home`: state, goals, both memory stores, the user-message queue, thread
+history, the agent message board, and the Guardian message board. These receive
+consistent snapshots even when Codex checkpoints its WAL during capture. This
+does not extend to a custom Codex `sqlite_home` or databases retained under a
+disabled plugin. Diagnostic log exclusions for local-companion checkpoints are
+unchanged.
+
 Managed SQLite databases are captured with SQLite's online backup API and compacted
 offline with `VACUUM`. Committed write-ahead log (WAL) changes are included,
 deleted-page remnants are removed, and sidecars are omitted. Shared and agent
@@ -920,6 +956,11 @@ their expected role and agent owner. Unsafe aliasing or an owner mismatch stops 
 also stops the backup rather than falling back to a direct file copy. Restore
 the required SQLite capabilities or use the plugin's own backup procedure before
 retrying. This also applies to newly recognized database filenames.
+
+If a managed SQLite database appears during capture (for example, when the Gateway
+starts), backup discards that attempt and retries with fresh snapshots, up to
+three attempts in total. It publishes no archive if it cannot snapshot every newly
+observed database or if databases are still appearing on the last attempt.
 
 Other SQLite files under state and configured agent roots, including their
 sidecars, are copied as opaque bytes. Creation reports each filename in
@@ -981,7 +1022,9 @@ Local edits inside a managed `dev/` checkout are developer source, not OpenClaw 
 
 For SQLite state, discovery reads an online snapshot so concurrent writers do not make a valid config appear invalid. PostgreSQL state uses the configured engine through a discovery worker. If the state cannot be read, resolve the reported error and retry backup.
 
-Local `--only-config` still works when the config is malformed or state discovery fails. It saves the active JSON config file alone, without parsing it or including its dependencies. Uploading it with `--to` additionally requires readable storage configuration.
+Local `--only-config` skips state discovery and saves only the active config file, not its `$include` dependencies. It can preserve a parseable file with an unknown setting, but it does not bypass CLI startup. Malformed JSON5 blocks both archive creation and `--dry-run`.
+
+Before editing, copy the file that failed to parse to a private location outside the state directory. If the error names an `$include` file, copy that file, not the main config shown after `Invalid config at`. Fix the reported error, run `openclaw config validate`, and retry the backup. Uploading with `--to` additionally requires readable storage configuration.
 
 ## Size and performance
 

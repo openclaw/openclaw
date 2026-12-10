@@ -4,8 +4,10 @@ import type {
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
@@ -23,6 +25,7 @@ import {
   resolveCanonicalSessionEntryFromStoreKeys,
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
@@ -57,6 +60,7 @@ import {
   createSessionPatchGroupWriter,
 } from "./sessions-patch-replacement.js";
 import type { PreparedSessionPatchExecutionPermission } from "./sessions-patch-sandbox.runtime.js";
+import { cancelSupersededSnooze } from "./sessions-patch-self-snooze.js";
 import type {
   ExecuteSessionPatchMutationsParams,
   GroupMutationOperation,
@@ -64,7 +68,6 @@ import type {
   PreparedPatchTarget,
 } from "./sessions-patch-types.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
-import type { SessionMutationAuthorization } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 
 const { resolveSessionUnreadAck, validateSessionUnreadAck } = sessionUnreadAck;
@@ -88,8 +91,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
+  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
-  const discovery = await discoverSessionPatchTargets(cfg, params.targets);
+  const discovery = await discoverSessionPatchTargets(cfg, params);
   if (!discovery.ok) {
     return discovery;
   }
@@ -294,9 +299,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   ...target.initialTarget.storeKeys,
                 ]);
                 const archiveTransitions = new Map<number, ArchiveTransition>();
-                const createdSessions: Parameters<
-                  NonNullable<SessionMutationAuthorization["recordCreatedSession"]>
-                >[0][] = [];
+                const afterLifecycleCommit: Array<() => void> = [];
                 const originalGuards = group.map(({ index }) =>
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
@@ -314,7 +317,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   catalogPreparation?: SessionPatchCatalogResult,
                 ): Promise<GroupMutationOperation> => {
                   releaseRuntimeSelections();
-                  createdSessions.length = 0;
+                  afterLifecycleCommit.length = 0;
                   const workingStore = Object.fromEntries(
                     entries.flatMap(({ entry, sessionKey }) =>
                       isInternalSessionEffectsKey(sessionKey) ? [] : [[sessionKey, entry] as const],
@@ -438,7 +441,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           storeKey: primaryKey,
                           agentId: target.requestedAgentId,
                           patch: target.fullPatch,
+                          recordFullAccessConsent:
+                            callerIsAdmin &&
+                            (directPermissionSelection ||
+                              isSessionPermissionSelectionTarget(
+                                commandSelection,
+                                target.targetAgentId,
+                                existingEntry,
+                              )),
                           archivedBy: archiveActor,
+                          deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
                           operatorAuthority,
                         },
@@ -575,15 +587,19 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           replacement.outcome,
                         );
                         replacements.push(replacement.replacement);
+                        const { entry } = replacement.outcome;
+                        afterLifecycleCommit.push(() => cancelSupersededSnooze(target, params));
                         if (!existingEntry && params.onCreatedSessionCommitted) {
-                          createdSessions.push({
-                            agentId: target.targetAgentId,
-                            sessionKey: primaryKey,
-                            storePath: target.storePath,
-                            sessionId: replacement.outcome.entry.sessionId,
-                            entry: replacement.outcome.entry,
-                            lifecycleRevision: replacement.outcome.entry.lifecycleRevision,
-                          });
+                          afterLifecycleCommit.push(() =>
+                            params.onCreatedSessionCommitted?.({
+                              agentId: target.targetAgentId,
+                              sessionKey: primaryKey,
+                              storePath: target.storePath,
+                              sessionId: entry.sessionId,
+                              entry,
+                              lifecycleRevision: entry.lifecycleRevision,
+                            }),
+                          );
                         }
                       }
                       projectedOutcomes.push(replacement.outcome);
@@ -603,11 +619,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => {
-                    for (const created of createdSessions) {
-                      params.onCreatedSessionCommitted?.(created);
-                    }
-                  },
+                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -675,6 +687,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               }
               const error = await target.permissionChange.apply(
                 outcome.entry.permissionMode ?? null,
+                outcome.entry.fullAccessConsentSessionId,
               );
               if (error) {
                 permissionErrors.set(target.index, error);

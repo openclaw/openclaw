@@ -37,6 +37,7 @@ import {
   getModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import type { ProviderPrepareExtraParamsContext } from "../../plugins/provider-runtime.types.js";
 import {
@@ -44,6 +45,8 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
+import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
+import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
 import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
@@ -71,6 +74,8 @@ export function resolveExtraParams(params: {
   provider: string;
   modelId: string;
   agentId?: string;
+  modelProfile?: PreparedModelProfile;
+  profilePolicy?: ProviderModelProfilePolicy;
 }): Record<string, unknown> | undefined {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
     resolveModelExtraParamSources({
@@ -101,9 +106,12 @@ export function resolveExtraParams(params: {
     canonicalizeOpenRouterResponseCacheParams(merged, sources);
   }
 
-  applyDefaultOpenAIGptRuntimeParams(params, merged);
-
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  const prepared =
+    params.profilePolicy?.prepareModelProfileExtraParams?.({
+      defaults: params.modelProfile?.resolved.common?.behavior?.chat?.defaults,
+      extraParams: merged,
+    }) ?? merged;
+  return Object.keys(prepared).length > 0 ? prepared : undefined;
 }
 
 type CacheRetentionStreamOptions = SimpleStreamOptions & {
@@ -136,9 +144,41 @@ export function resolvePreparedExtraParams(params: {
   model?: ProviderRuntimeModel;
   resolvedTransport?: AgentRuntimeTransport;
   providerRuntimeHandle?: ProviderRuntimePluginHandle;
+  modelProfile?: PreparedModelProfile;
+  profilePolicy?: ProviderModelProfilePolicy;
   auth?: ProviderPrepareExtraParamsContext["auth"];
 }): Record<string, unknown> {
-  const resolvedExtraParams = resolveExtraParams(params);
+  // Runtime plans memoize their own defaults. Results must not outlive the
+  // prepared provider or share mutable hook output with another attempt.
+  const runtimeHandle = ensureProviderRuntimePluginHandle({
+    provider: params.provider,
+    modelId: params.modelId,
+    config: params.transportConfig ?? params.cfg,
+    workspaceDir: params.workspaceDir,
+    runtimeHandle:
+      params.providerRuntimeHandle ?? getModelProviderRuntimePluginHandle(params.model),
+  });
+  const { plugin } = runtimeHandle;
+  const profilePolicy = Object.hasOwn(params, "profilePolicy")
+    ? params.profilePolicy
+    : resolveProviderModelProfilePolicy({
+        provider: params.provider,
+        runtimeHandle,
+      });
+  const modelProfile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.provider,
+          canonicalModelId: params.modelId,
+          wireModelId: params.model?.id,
+          runtime: "embedded",
+          task: "chat",
+        },
+        undefined,
+        profilePolicy,
+      );
+  const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });
   const override = stripRequestScopedExtraParams(
     sanitizeExtraParamsOverride(params.extraParamsOverride),
   );
@@ -165,16 +205,6 @@ export function resolvePreparedExtraParams(params: {
   if (params.provider === "openrouter") {
     canonicalizeOpenRouterResponseCacheParams(merged, [resolvedExtraParams, override]);
   }
-  // Runtime plans memoize their own defaults. Results must not outlive the
-  // prepared provider or share mutable hook output with another attempt.
-  const { plugin } = ensureProviderRuntimePluginHandle({
-    provider: params.provider,
-    modelId: params.modelId,
-    config: params.transportConfig ?? params.cfg,
-    workspaceDir: params.workspaceDir,
-    runtimeHandle:
-      params.providerRuntimeHandle ?? getModelProviderRuntimePluginHandle(params.model),
-  });
   const context = {
     config: params.transportConfig ?? params.cfg,
     agentDir: params.agentDir,
@@ -217,23 +247,6 @@ function stripRequestScopedExtraParams(
     Object.entries(value).filter(([key]) => !REQUEST_SCOPED_EXTRA_PARAM_KEYS.has(key)),
   );
   return Object.keys(filtered).length > 0 ? filtered : undefined;
-}
-
-function applyDefaultOpenAIGptRuntimeParams(
-  params: { provider: string; modelId: string },
-  merged: Record<string, unknown>,
-): void {
-  if (params.provider !== "openai" || !/^gpt-5(?:[.-]|$)/i.test(params.modelId)) {
-    return;
-  }
-  for (const [canonical, alias, value] of [
-    ["parallel_tool_calls", "parallelToolCalls", true],
-    ["text_verbosity", "textVerbosity", "low"],
-  ] as const) {
-    if (!Object.hasOwn(merged, canonical) && !Object.hasOwn(merged, alias)) {
-      merged[canonical] = value;
-    }
-  }
 }
 
 export function resolveAgentTransportOverride(params: {
@@ -522,6 +535,7 @@ export function applyExtraParamsToAgent(
     preparedExtraParams?: Record<string, unknown>;
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
+    fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
   },
@@ -578,6 +592,7 @@ export function applyExtraParamsToAgent(
       extraParams: effectiveExtraParams,
       modelParams: { ...modelParams, ...agentModelParams },
       modelCallUrgency: options?.modelCallUrgency,
+      fallbackActive: options?.fallbackActive,
       thinkingLevel,
       model,
       streamFn: providerStreamBase,
@@ -648,12 +663,8 @@ export function applyExtraParamsToAgent(
     agent.streamFn = createGoogleThinkingPayloadWrapper(agent.streamFn, thinkingLevel);
 
     // Work around upstream shared model runtime hardcoding `store: false` for Responses API.
-    // Force `store=true` for direct OpenAI Responses models and auto-enable
-    // server-side compaction for compatible Responses payloads.
-    agent.streamFn = createOpenAIResponsesContextManagementWrapper(
-      agent.streamFn,
-      effectiveExtraParams,
-    );
+    // Force `store=true` for direct OpenAI Responses models.
+    agent.streamFn = createOpenAIResponsesContextManagementWrapper(agent.streamFn);
   }
 
   // MiniMax's Anthropic-compatible stream can leak reasoning_content into the

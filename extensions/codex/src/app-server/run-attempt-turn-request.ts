@@ -12,6 +12,7 @@ import {
   createCodexModelCallDiagnosticEmitter,
   utf8JsonByteLength,
 } from "./attempt-diagnostics.js";
+import { codexPreparedInferenceApi } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   requireCodexSupervisionModelSelection,
@@ -19,6 +20,7 @@ import {
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -37,11 +39,19 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
-import { buildCodexConversationTurnInstructions } from "./thread-prompt.js";
+import {
+  assertCodexNativeContextFallbackAllowed,
+  renderCodexRelayRefreshableFallback,
+} from "./thread-policy.js";
+import {
+  buildCodexConversationTurnInstructions,
+  splitCodexExtraSystemPrompt,
+} from "./thread-prompt.js";
 import { recordCodexTrajectoryContext } from "./trajectory.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 import type { CodexThreadRouteReservation } from "./turn-router.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
+import { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
 
 const accessProgramLabels = {
   standard: "Standard",
@@ -105,7 +115,10 @@ export async function prepareCodexAttemptTurnRequest(
       agentId: sessionAgentId,
       callId: codexModelCallId,
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-      api: usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      api: codexPreparedInferenceApi(
+        connection.startupPreparedAuth,
+        usesSupervisionConnection ? runtimeParams.model.api : params.model.api,
+      ),
       transport: appServer.start.transport,
       observationUnit: "turn",
       ...hookContextWindowFields,
@@ -175,10 +188,11 @@ export async function prepareCodexAttemptTurnRequest(
       connection.appServer,
     );
     const references = prepareWorkspaceReferences();
-    const inferenceRoute = getCodexInferenceThread(
-      resourceState.client,
-      resourceState.thread.threadId,
-    );
+    const inferenceRoute = getCodexInferenceThread(turnClient, threadId);
+    const turnContext = splitCodexExtraSystemPrompt(runtimeParams).turn;
+    if (!inferenceRoute) {
+      assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+    }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
@@ -198,9 +212,9 @@ export async function prepareCodexAttemptTurnRequest(
           }),
       preserveNativeTurnSettings: usesSupervisionConnection,
       parentLocalEgress: inferenceRoute !== undefined,
-      messageToolAvailable: toolBridge.availableTools.some((tool) => tool.name === "message"),
+      messageToolAvailable: toolBridge.callableTools.some((tool) => tool.name === "message"),
       requireExplicitMessageTarget: attemptTools.requireExplicitMessageTarget,
-      sessionStatusAvailable: toolBridge.availableTools.some(
+      sessionStatusAvailable: toolBridge.callableTools.some(
         (tool) => tool.name === "session_status",
       ),
     });
@@ -293,12 +307,13 @@ export async function prepareCodexAttemptTurnRequest(
       const inferenceInstructions = joinPresentSections(
         usesSupervisionConnection
           ? undefined
-          : (buildCodexParentLocalInstructions(runtimeParams, {
-              personaInstructions: workspaceBootstrapContext.personaInstructions,
-              skillsInstructions: context.skillsInstructions,
-              memoryInstructions: workspaceBootstrapContext.memoryInstructions,
-              sessionProjectGuidance: workspaceBootstrapContext.sessionProjectGuidance,
-            }) ?? undefined),
+          : renderCodexRelayRefreshableFallback(inferenceThread.liveThreadEphemeralPolicy),
+        usesSupervisionConnection
+          ? undefined
+          : (buildCodexParentLocalInstructions(
+              runtimeParams,
+              workspaceBootstrapContext.personalPersonaInstructions,
+            ) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
         buildCodexConversationTurnInstructions(
           runtimeParams,
@@ -408,6 +423,13 @@ export async function prepareCodexAttemptTurnRequest(
           assertCurrent: () => {
             assertTurnCurrent();
             runtime.nativeExecutionPolicy.source?.();
+            // Only the route used to register this turn can carry its continuation.
+            if (
+              turnContext &&
+              (!inferenceRoute || getCodexInferenceThread(turnClient, threadId) !== inferenceRoute)
+            ) {
+              assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
+            }
             continuation?.dispatch();
           },
         }),
@@ -436,6 +458,27 @@ export async function prepareCodexAttemptTurnRequest(
       }
       resourceState.nativeHookRelay?.bindForegroundTurn(threadId, acceptedTurnId);
       await continuation?.accept(acceptedTurnId);
+      const sandboxPolicy = turnStartParams.sandboxPolicy;
+      if (
+        process.platform === "linux" &&
+        !usesSupervisionConnection &&
+        runtime.nativeToolSurfaceEnabled &&
+        connection.ownsLocalExecution(turnAppServer) &&
+        (sandboxPolicy?.type === "workspaceWrite" ||
+          (!sandboxPolicy &&
+            turnAppServer.networkProxy &&
+            codexNetworkProxyFileSystemMode(
+              connection.pluginConfig.appServer?.networkProxy?.baseProfile,
+              turnAppServer.sandbox,
+            ) === "write"))
+      ) {
+        state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          client: turnClient,
+          cwd: turnStartParams.cwd,
+          sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
+          signal: runAbortController.signal,
+        });
+      }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {

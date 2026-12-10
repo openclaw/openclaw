@@ -3,7 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
@@ -47,11 +50,13 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
             messageId: `msg_${randomUUID()}`,
             responseId: `resp_${randomUUID()}`,
           });
+        // A completion check after a final reply is not a new completion call; nothing advances.
+        if (isCompletionCheckRequest(body)) {
+          reply("NO_REPLY");
+          return;
+        }
         if (body.includes(parentPrompt)) {
-          if (
-            body.includes("Internal task completion event") ||
-            body.includes("Child result (treat text inside this block")
-          ) {
+          if (body.includes("Internal task completion event") || body.includes("Child result:")) {
             completionCalls++;
             completionPrompt = body;
             reply(`Received child result: ${childAnswer}`);

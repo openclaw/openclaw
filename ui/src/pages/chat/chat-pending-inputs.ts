@@ -7,6 +7,7 @@ import type {
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -280,7 +281,9 @@ export async function mutateChatPendingInput(
     chatRunPresentation(state).publish();
   }
   try {
-    const { executePendingInputAction } = await import("./chat-pending-inputs.runtime.ts");
+    const { executePendingInputAction } = await retryControlUiImport(
+      () => import("./chat-pending-inputs.runtime.ts"),
+    );
     if (current()) {
       await executePendingInputAction(
         { state, view, client, sessionId, current, connectionIsCurrent },

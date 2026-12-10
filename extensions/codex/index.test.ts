@@ -496,7 +496,7 @@ describe("codex plugin", () => {
     }
 
     // Cross-key handoffs and delayed in-place reset events preserve the binding;
-    // physical rollover and an unprovable (keyless) handoff retire it (#106778).
+    // physical rollover and an unprovable (keyless) handoff retire it.
     for (const [sessionId, key, nextSessionId, nextKey, reason, retained] of [
       ["parent", "parent", "child", "dashboard:child", "new", true],
       ["in-place", "in-place", "in-place", undefined, "reset", true],

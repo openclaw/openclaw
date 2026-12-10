@@ -1,5 +1,5 @@
 import { selectSupportedReasoningEffort } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 const CODEX_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type CodexReasoningEffort = (typeof CODEX_REASONING_EFFORTS)[number] | "none" | "ultra";
@@ -10,18 +10,34 @@ const MODERN_GPT_5_MODEL_ID_RE = /^gpt-5\.(?:[3-9]|[1-9]\d)(?:$|-)/u;
 
 /** Read reasoning metadata after the Codex app-server route has been selected. */
 export function readCodexSupportedReasoningEfforts(
-  compat: EmbeddedRunAttemptParams["model"]["compat"],
+  compat: CodexRunAttemptParams["model"]["compat"],
 ): string[] | undefined {
   return compat && "supportedReasoningEfforts" in compat
     ? compat.supportedReasoningEfforts
     : undefined;
 }
 
-export function resolveCodexAppServerReasoningEffort(params: {
-  thinkLevel: EmbeddedRunAttemptParams["thinkLevel"];
+type CodexReasoningEffortParams = {
+  thinkLevel: CodexRunAttemptParams["thinkLevel"];
   modelId: string;
   supportedReasoningEfforts?: readonly string[];
-}): CodexReasoningEffort | null {
+};
+
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams & {
+    thinkLevel: NonNullable<CodexRunAttemptParams["thinkLevel"]>;
+  },
+): CodexReasoningEffort | null;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined;
+export function resolveCodexAppServerReasoningEffort(
+  params: CodexReasoningEffortParams,
+): CodexReasoningEffort | null | undefined {
+  // Omission belongs to the native session; do not select a catalog fallback.
+  if (params.thinkLevel === undefined) {
+    return undefined;
+  }
   // Ultra is a runtime mode, not an API effort tier. Codex owns its inference
   // budget and proactive delegation; route metadata must not erase the runtime mode.
   if (params.thinkLevel === "ultra") {

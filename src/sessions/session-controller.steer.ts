@@ -69,7 +69,6 @@ export async function beginSessionControllerSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
-  const pending = params.input.injection;
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
   try {
@@ -124,10 +123,12 @@ export async function beginSessionControllerSteer(
   }
   // Failed acknowledgement does not settle accepted native work.
   const acceptance = attempt.acceptance.then((accepted) => {
-    injection.accepted(accepted);
-    if (accepted && pending && params.input.injection === pending && !params.retryWithdrawnSteer) {
-      params.input.steerNow = { target: params.target, queueIdentity, retry: params.retry };
-    }
+    injection.accepted(
+      accepted,
+      params.retryWithdrawnSteer
+        ? undefined
+        : { target: params.target, queueIdentity, retry: params.retry },
+    );
     return accepted;
   });
   void acceptance.catch(() => {});

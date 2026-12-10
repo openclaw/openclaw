@@ -381,6 +381,7 @@ export async function assertBrowserDashboardTargetCurrent(
       cdpUrl: profile.cdpUrl,
       nativeTargetId: current.nativeTargetId,
       signal: authority.signal,
+      ssrfPolicy: resolveCdpControlPolicy(profile),
     });
     await assertDefinitionCurrent(definition, authority);
     const retained = (await tabsForDefinition(definition, authority, current.storageKey)).find(

@@ -1,6 +1,6 @@
 import { resolveAgentHarnessRouteRejection } from "openclaw/plugin-sdk/agent-harness-registration";
 import type {
-  AgentHarnessV2,
+  AgentHarnessV3,
   AgentHarnessCompactParams,
   AgentHarnessNativeCompaction,
   AgentHarnessNativeCompactionParams,
@@ -137,7 +137,7 @@ async function disposeSharedCodexAppServerClients(): Promise<void> {
 
 export function createCodexAppServerAgentHarness(
   options: CodexAppServerAgentHarnessOptions,
-): AgentHarnessV2 {
+): AgentHarnessV3 {
   const harnessRuntimeId = options?.id ?? "codex";
   const normalizedHarnessRuntimeId = harnessRuntimeId.trim().toLowerCase();
   const providerIds = [
@@ -187,7 +187,7 @@ export function createCodexAppServerAgentHarness(
     options.resolvePluginConfig?.() ??
     options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
-    AgentHarnessV2["resolveIsolatedCompletionRuntime"]
+    AgentHarnessV3["resolveIsolatedCompletionRuntime"]
   > = () => "self";
   const assertOwnershipCurrent = (params: { assertCurrent: () => void }) => {
     params.assertCurrent();
@@ -197,7 +197,7 @@ export function createCodexAppServerAgentHarness(
   };
   const projectOwnership = (
     binding: ReturnType<CodexAppServerBindingStore["read"]>,
-  ): ReturnType<NonNullable<AgentHarnessV2["resolveSessionRuntimeOwnership"]>> =>
+  ): ReturnType<NonNullable<AgentHarnessV3["resolveSessionRuntimeOwnership"]>> =>
     binding?.preserveNativeModel === true
       ? {
           model: "native",
@@ -207,8 +207,9 @@ export function createCodexAppServerAgentHarness(
             : {}),
         }
       : undefined;
-  const harness: AgentHarnessV2 = {
+  const harness: AgentHarnessV3 = {
     id: harnessRuntimeId,
+    attemptContractVersion: 3,
     label: options?.label ?? "Codex agent harness",
     autoSelection: { providerIds },
     routeSupport,
@@ -227,6 +228,8 @@ export function createCodexAppServerAgentHarness(
     contextEngineHostCapabilities: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES,
     conversationToolPolicySupport: "exact",
     nativeModelPolicySupport: "exact",
+    // The app-server builds its own turn input, so OpenClaw cannot freeze what Codex sends.
+    promptProjection: "external",
     conversationToolPolicySafeDenyTools: CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
     conversationToolPolicyNativeTools: CODEX_NATIVE_TOOL_REQUIREMENTS,
     deliveryDefaults: {

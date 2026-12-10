@@ -96,7 +96,6 @@ const sessionProjection = {
         key: string;
       }) => { entry: Record<string, unknown>; target: { key: string } } | undefined
     >(),
-  snapshot: vi.fn<(_target: { key: string }) => { row: { key: string; sessionId: unknown } }>(),
 };
 const createSessionRowProjectionMock = vi.fn(async (_options?: unknown) => sessionProjection);
 const buildGatewaySessionRowMock = vi.fn(
@@ -464,10 +463,6 @@ describe("EmbeddedTuiBackend", () => {
     });
     sessionProjection.present.mockClear();
     sessionProjection.withPreparedExactRows.mockClear();
-    sessionProjection.snapshot.mockReset();
-    sessionProjection.snapshot.mockImplementation(({ key }) => ({
-      row: { key, sessionId: loadSessionEntryMock.mock.results.at(-1)?.value?.entry?.sessionId },
-    }));
     createSessionRowProjectionMock.mockReset();
     createSessionRowProjectionMock.mockResolvedValue(sessionProjection);
     applySessionPatchProjectionMock.mockReset();
@@ -1854,7 +1849,7 @@ describe("EmbeddedTuiBackend", () => {
     },
   );
 
-  it("keeps a local overflow summary after future drops switch to old", async () => {
+  it("keeps a local overflowed message whole after future drops switch to old", async () => {
     const nextDropPolicy = "old";
     const active = deferred<EmbeddedAgentResult>();
     const collected = deferred<EmbeddedAgentResult>();
@@ -1903,12 +1898,10 @@ describe("EmbeddedTuiBackend", () => {
         throw new Error("expected queued local followup call");
       }
       const queuedPrompt = (queuedCall[0] as { message: string }).message;
-      expect(queuedPrompt).toContain("[Queued messages while agent was busy]");
-      expect(queuedPrompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
+      expect(queuedPrompt.match(/\[Queued messages while agent was busy\]/g) ?? []).toHaveLength(1);
       expect(queuedPrompt).toContain("first overflowed message");
       expect(queuedPrompt).toContain("second queued message");
       expect(queuedPrompt).toContain("third queued message");
-      expect(queuedPrompt.match(/\[Queue overflow\]/g) ?? []).toHaveLength(1);
 
       collected.resolve({ payloads: [{ text: "collected done" }], meta: {} });
       await flushMicrotasks();
@@ -3050,4 +3043,3 @@ describe("EmbeddedTuiBackend", () => {
     await flushMicrotasks();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

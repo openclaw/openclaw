@@ -1,6 +1,10 @@
 /** Worker-thread entrypoint for complete model-catalog discovery. */
+import fs from "node:fs/promises";
+import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   copyConfigResolutionFacts,
   restoreConfigResolutionFacts,
@@ -8,14 +12,14 @@ import {
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
+import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
+import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import {
-  captureRemoteModelCatalogStartupSnapshot,
-  withRemoteModelCatalogSnapshot,
-} from "../model-catalog/remote-overlay.js";
-import { normalizePluginsConfig } from "../plugins/config-state.js";
-import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
+  decodeRemoteModelCatalogWorkerBytes,
+  readRemoteModelCatalogStartupPublication,
+} from "../model-catalog/remote-startup-snapshot.js";
 import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
   nativeReferenceProgress,
@@ -23,9 +27,14 @@ import {
 } from "../plugins/plugin-native-reference.js";
 import { withPluginSourceCaptureDirectory } from "../plugins/plugin-package-metadata-capture.js";
 import { planRuntimePluginDiscovery } from "../plugins/provider-discovery.js";
+import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { getLiveCatalogRetainedData } from "../plugins/provider-live-catalog-cache.js";
+import {
+  captureProfileDefaultBindings,
+  restoreProfileDefaultBindings,
+} from "../plugins/provider-manifest-defaults.js";
+import type { ProfileDefaultSource } from "../plugins/provider-manifest-defaults.types.js";
 import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
-import { manifestPluginResolvesRuntimeModelCatalogAugment } from "../plugins/providers.js";
 import { getPluginRegistryInspectionResources } from "../plugins/registry-inspection-resources.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -48,6 +57,7 @@ import {
   resolveRegisteredAgentIdForDir,
   unregisterResolvedAgentDir,
 } from "./agent-dir-registry.js";
+import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import { overlayExternalAuthProfiles } from "./auth-profiles/external-auth-runtime.js";
 import { listExternalCliSyncProviderIds } from "./auth-profiles/external-cli-sync.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -57,9 +67,13 @@ import { replaceRuntimeAuthProfileStoreSnapshotsAsync } from "./auth-profiles/ru
 import { loadAuthProfileStoreForCatalogAsync } from "./auth-profiles/store-runtime.js";
 import { preserveResolvedSecretBackedCredentials } from "./auth-profiles/store.js";
 import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
+import { parseModelCatalogJson } from "./model-catalog-json.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
+import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog-context.js";
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
+import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
+import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import type { PreparedModelCatalogWorkerData } from "./prepared-model-catalog-worker.pool.js";
 import type {
@@ -75,7 +89,6 @@ import {
 import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import { scopeSyntheticAuthProviderRefs } from "./prepared-model-runtime.synthetic-auth.js";
 import type { PreparedModelRuntimePluginGeneration } from "./prepared-model-runtime.types.js";
-import { AuthStorage } from "./sessions/auth-storage.core.js";
 
 type WorkerGeneration = {
   config: Readonly<{
@@ -86,6 +99,7 @@ type WorkerGeneration = {
     PreparedModelRuntimePluginGeneration,
     "inlineProviderModels" | "configuredCatalogEntries"
   > & { pluginRegistry: PluginRegistry };
+  profileDefaultSources: readonly ProfileDefaultSource[];
   pluginIds: ReadonlySet<string>;
   plannedPluginIds: ReadonlySet<string>;
   staticProviderIds: ReadonlySet<string>;
@@ -117,29 +131,29 @@ async function prepareWorkerGeneration(
 ): Promise<WorkerGeneration> {
   // Rediscovery under agent workspaces or runtime activation overlays loses the owner's
   // metadata generation. Its source/built artifact selection must survive reconstruction too.
+  const profileDefaultSources =
+    previous?.profileDefaultSources ??
+    Object.freeze((value.profileDefaultSources ?? []).map((source) => Object.freeze(source)));
+  if (!previous) {
+    restoreProfileDefaultBindings(
+      profileDefaultSources,
+      value.metadataProfileDefaultBindings ?? [],
+    );
+  }
   const metadata =
     previous?.pluginGeneration.pluginMetadataSnapshot ??
     restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
   // The parent owns native harness observations; this worker owns provider catalog hooks.
   // An empty eligible set stays empty instead of reopening unscoped plugin discovery.
-  const normalizedConfig = normalizePluginsConfig(config.runtime.plugins);
   const basePluginIds =
     pluginIds ??
     (previous && [...previous.pluginIds]) ??
-    metadata.plugins
-      .filter(
-        (plugin) =>
-          manifestPluginResolvesRuntimeModelCatalogAugment(plugin) &&
-          isManifestPluginAvailableForControlPlane({
-            snapshot: metadata,
-            plugin,
-            config: config.runtime,
-            normalizedConfig,
-            ...(value.input.env ? { env: value.input.env } : {}),
-          }),
-      )
-      .map((plugin) => plugin.id)
-      .toSorted((left, right) => left.localeCompare(right));
+    listCatalogAugmentPluginIds({
+      metadata,
+      config: config.runtime,
+      env: value.input.env,
+      providerIds: value.providerIds,
+    }).withInput;
   await using resources = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   // A remote refresh changes derived catalogs, not the registered module's state.
   // Retain the same registry before retiring the predecessor's catalog generation.
@@ -171,6 +185,7 @@ async function prepareWorkerGeneration(
   return {
     config,
     pluginGeneration,
+    profileDefaultSources,
     pluginIds: new Set([...basePluginIds, ...pluginRegistry.plugins.map((plugin) => plugin.id)]),
     // Scope growth preserves admission facts. A remote catalog replacement must
     // replan, because refreshed manifest rows can change which owners need runtime.
@@ -221,6 +236,11 @@ async function runCatalogRequest(
       ),
     );
     prepared = await prepareGeneration();
+    // Configured rows are cloned anew even when this worker retains its metadata generation.
+    restoreProfileDefaultBindings(
+      prepared.profileDefaultSources,
+      value.configuredProfileDefaultBindings ?? [],
+    );
     // The loader owns scoped registration facts. Request config and auth inputs
     // travel explicitly below; attaching them must not rerun broad auto-enable.
     const pluginGenerationScope = {
@@ -308,17 +328,24 @@ async function runCatalogRequest(
     }
     const { prepareAgentCatalogSource } =
       await import("./prepared-model-runtime.scoped-catalog.js");
+    const { collectPreparedModelRuntimeProviderIds } =
+      await import("./prepared-model-runtime.configured.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
+    const { AuthStorage } = await import("./sessions/auth-storage.core.js");
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
+    const credentialIds =
+      request.providerIds || config.models?.mode === "replace"
+        ? Object.keys(credentials)
+        : collectPreparedModelRuntimeProviderIds(config, credentials, true, []);
+    const discoveryIds = [...value.providerIds, ...credentialIds, ...(request.providerIds ?? [])];
+    const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
       credentials,
-      providerIds: [
-        ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
-      ].toSorted((left, right) => left.localeCompare(right)),
+      providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
@@ -326,21 +353,35 @@ async function runCatalogRequest(
       env: value.input.env,
       workspaceDir: value.input.workspaceDir,
       pluginMetadataSnapshot,
-      providerDiscoveryProviderIds: [
-        ...new Set([
-          ...value.providerIds,
-          ...Object.keys(credentials),
-          ...exactAgentFacts.providerIds,
-        ]),
-      ],
+      providerDiscoveryProviderIds: discoveryIds,
     });
     // Unknown credential providers are not plugin owners. Keep planning coverage bounded
     // by this metadata generation, independently of which owners require runtime loading.
     const discoveryPluginIds = [...(discoveryScope?.keys() ?? [])].filter((id) =>
       pluginMetadataSnapshot.byPluginId.has(id),
     );
-    const { plannedPluginIds } = prepared;
-    const discoveryPlan = discoveryPluginIds.every((id) => plannedPluginIds.has(id))
+    // A lightweight catalog entry covers listing, not renewal of its selected account.
+    // Expiry can change between requests on a worker whose catalog plan is already warm.
+    const mayNeedOAuthOwner =
+      value.sourceConfigForSecrets.models?.mode !== "replace" &&
+      Object.values(authStore.profiles).some(
+        (profile) =>
+          profile.type === "oauth" && !profile.oauthRef && !hasUsableOAuthCredential(profile),
+      );
+    const ownedProviderIds = new Set(
+      discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
+    );
+    const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
+    const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
+    const coveredRefs = prepared.staticProviderIds;
+    const uncoveredOAuthScope =
+      mayNeedOAuthOwner &&
+      exactAgentFacts.providerIds
+        .map(normalizeProviderId)
+        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
+    const needsPlan =
+      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
           planRuntimePluginDiscovery({
@@ -351,29 +392,72 @@ async function runCatalogRequest(
             onlyPluginIds: discoveryPluginIds,
           }),
         );
-    let catalogGeneration = prepared.pluginGeneration;
-    if (discoveryPlan?.kind === "runtime") {
-      // Keep newly observed owners in this bounded metadata generation. Alternating agents
-      // must not reconstruct each other's registrations or retry recorded load failures.
-      const pluginIds = [
-        ...new Set([...prepared.pluginIds, ...(discoveryPlan.pluginIds ?? discoveryPluginIds)]),
-      ].toSorted();
-      if (pluginIds.length > prepared.pluginIds.size) {
-        acquiredGeneration = await prepareWorkerGeneration(
-          value,
-          prepared.config,
-          prepared,
-          pluginIds,
-        );
-        catalogGeneration = acquiredGeneration.pluginGeneration;
-        pluginGenerationScope.pluginRegistry = catalogGeneration.pluginRegistry;
+    const runtimePluginIds =
+      discoveryPlan?.kind === "runtime" ? [...(discoveryPlan.pluginIds ?? discoveryPluginIds)] : [];
+    if (mayNeedOAuthOwner && discoveryScope) {
+      const oauthOwners = await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
+        listCatalogOAuthRuntimeOwners({
+          providers: discoveryPlan?.providers ?? retainedProviders ?? [],
+          providerIds: exactAgentFacts.providerIds,
+          discoveryScope,
+          registered: registeredPluginIds,
+          config: value.sourceConfigForSecrets,
+          manifests: pluginMetadataSnapshot.byPluginId,
+          authStore,
+          resolveProviderAuth: createProviderAuthResolver(
+            env,
+            authStore,
+            config,
+            value.sourceConfigForSecrets,
+            value.input.workspaceDir,
+          ),
+        }),
+      );
+      runtimePluginIds.push(...oauthOwners);
+    }
+    const listAugmenters = (providerIds: readonly string[]) =>
+      listCatalogAugmentPluginIds({ metadata: pluginMetadataSnapshot, config, env, providerIds });
+    let augmenters = listAugmenters(discoveryIds);
+    if (
+      config.models?.mode !== "replace" &&
+      augmenters.withoutInput.some((id) => !registeredPluginIds.has(id))
+    ) {
+      const rootProviders = safeParseJsonRecord(
+        await fs.readFile(path.join(agentDir, "models.json"), "utf8").catch(() => ""),
+      )?.providers;
+      if (isRecord(rootProviders)) {
+        augmenters = listAugmenters([...discoveryIds, ...Object.keys(rootProviders)]);
       }
+    }
+    runtimePluginIds.push(...augmenters.withInput);
+    const idleAugmentPluginIds = augmenters.withoutInput.filter(
+      (id) => !registeredPluginIds.has(id),
+    );
+    if (idleAugmentPluginIds.length > 0) {
+      const { loadPersistedPluginModelCatalogs } =
+        await import("./plugin-model-catalog-execution.js");
+      for (const { pluginId } of await loadPersistedPluginModelCatalogs(
+        agentDir,
+        idleAugmentPluginIds,
+        env,
+      )) {
+        runtimePluginIds.push(pluginId);
+      }
+    }
+    let catalogGeneration = prepared.pluginGeneration;
+    // Grow only for newly required owners; retain registrations and recorded load failures.
+    if (runtimePluginIds.some((id) => !registeredPluginIds.has(id))) {
+      acquiredGeneration = await prepareWorkerGeneration(
+        value,
+        prepared.config,
+        prepared,
+        [...new Set([...registeredPluginIds, ...runtimePluginIds])].toSorted(),
+      );
+      catalogGeneration = acquiredGeneration.pluginGeneration;
+      pluginGenerationScope.pluginRegistry = catalogGeneration.pluginRegistry;
     }
     const staticOwner = acquiredGeneration ?? prepared;
     await beginDiscovery();
-    const ownedProviderIds = new Set(
-      discoveryPluginIds.flatMap((id) => discoveryScope?.get(id) ?? []),
-    );
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
       ...exactAgentFacts.providerIds
@@ -450,10 +534,12 @@ async function runCatalogRequest(
     }
     // Saved catalogs seed the template registry. Every provider this plan saves publishes its
     // live rows, so an accepted empty listing withdraws the saved ones.
-    const plannedProviders = source.pluginCatalogs.flatMap(({ contents }) =>
-      // SAFETY: the models.json plan serializes each generated catalog with a providers record.
-      Object.keys((JSON.parse(contents) as { providers?: object }).providers ?? {}),
-    );
+    const plannedProviders = source.pluginCatalogs.flatMap(({ contents }) => {
+      // A merge with no discoveries reuses the stored catalog, including accepted JSONC.
+      // SAFETY: provider keys are read from the same catalog input as the model registry.
+      const catalog = parseModelCatalogJson(contents, true) as { providers?: object };
+      return Object.keys(catalog.providers ?? {});
+    });
     for (const provider of [
       ...(facts.modelCatalog.providerOutcomes ?? []).map((outcome) => outcome.provider),
       ...plannedProviders,
@@ -475,11 +561,45 @@ async function runCatalogRequest(
       status: "ok",
       kind: "catalog",
       snapshot: facts.modelCatalog,
+      profileDefaultBindings: captureProfileDefaultBindings(
+        [
+          ...facts.modelCatalog.entries,
+          ...facts.modelCatalog.routeVariants,
+          ...(facts.modelCatalog.staticEntries ?? []),
+          ...Object.values(facts.modelCatalog.nativeHostRows ?? {}).flat(),
+          ...[...runtimeModels.values()].flat(),
+          ...facts.configuredRuntimeModels.map(({ model }) => model),
+        ].map((model) => model.compat),
+        prepared.profileDefaultSources,
+      ),
       runtimeModels,
       providerExpiries: source.providerExpiries ?? new Map(),
+      refreshedResponseKeys: source.refreshedResponseKeys,
       pluginCatalogs: source.pluginCatalogs,
       configuredRuntimeModels: facts.configuredRuntimeModels,
       credentials: catalogCredentials,
+      oauthRefreshProviders: withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
+        [
+          ...new Set(
+            pluginGenerationScope.pluginRegistry.providers.flatMap(({ provider }) =>
+              provider.refreshOAuth ? [normalizeProviderId(provider.id)] : [],
+            ),
+          ),
+        ]
+          .toSorted()
+          .filter((provider) => {
+            try {
+              const owner = resolveLoadedProviderRuntimePlugin({
+                provider,
+                config: value.input.config,
+                workspaceDir: value.input.workspaceDir,
+              });
+              return typeof owner?.refreshOAuth === "function" && !owner.isOAuthRefreshConfigured;
+            } catch {
+              return false;
+            }
+          }),
+      ),
       providerAuthLabels:
         authLabelProviders.length === 0
           ? new Map()
@@ -557,40 +677,43 @@ if (parentPort) {
   let activeRequest: PreparedModelCatalogWorkerInput | undefined;
   serveWorkerTasks(
     async (input, channel) => {
+      if (input === "retire") {
+        // Child exit callbacks must run in this isolate before its host terminates it.
+        await closeDefaultRetainedNativeWorkerSource();
+        return "retired";
+      }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.
-      const task = input as PreparedModelCatalogWorkerTask;
-      const { request, context } = task;
+      const { request, context, value: requestValue } = input as PreparedModelCatalogWorkerTask;
       let value: PreparedModelCatalogWorkerInput;
-      if ("pluginMetadataSnapshot" in task.value) {
-        value = task.value;
+      if ("pluginMetadataSnapshot" in requestValue) {
+        const captured = requestValue.remoteCatalog;
+        // Reuse only the captured source and content revision, including after the parent rotates.
+        const remoteCatalog =
+          captured &&
+          (readRemoteModelCatalogStartupPublication(captured) ??
+            Array.from(
+              contexts.values(),
+              ({ prepared }) => prepared.pluginGeneration.remoteCatalog,
+            ).find(
+              (catalog) =>
+                catalog?.sourceUrl === captured.sourceUrl && catalog.revision === captured.revision,
+            ) ??
+            ("sharedBytes" in captured
+              ? decodeRemoteModelCatalogWorkerBytes(captured.sharedBytes)
+              : captured));
+        value = { ...requestValue, remoteCatalog };
       } else {
         const retained = contexts.get(context.workspaceDir);
         if (retained?.fingerprint !== context.fingerprint) {
           throw new Error("Prepared model catalog worker context is unavailable");
         }
+        const { remoteCatalog, pluginMetadataSnapshot } = retained.prepared.pluginGeneration;
         value = {
-          ...task.value,
-          remoteCatalog: retained.prepared.pluginGeneration.remoteCatalog,
-          pluginMetadataSnapshot: retained.prepared.pluginGeneration.pluginMetadataSnapshot,
+          ...requestValue,
+          remoteCatalog,
+          pluginMetadataSnapshot,
+          profileDefaultSources: retained.prepared.profileDefaultSources,
         };
-      }
-      if (value.remoteCatalog) {
-        // Transport clones share the publisher's content revision. Reuse an existing owner
-        // before registry callbacks capture the request scope; keep no extra revision cache.
-        const retained = [
-          captureRemoteModelCatalogStartupSnapshot(),
-          ...Array.from(
-            contexts.values(),
-            ({ prepared }) => prepared.pluginGeneration.remoteCatalog,
-          ),
-        ].find(
-          (catalog) =>
-            catalog?.sourceUrl === value.remoteCatalog?.sourceUrl &&
-            catalog?.revision === value.remoteCatalog?.revision,
-        );
-        if (retained) {
-          value = { ...value, remoteCatalog: retained };
-        }
       }
       activeRequest = value;
       let reportAfter = 0;

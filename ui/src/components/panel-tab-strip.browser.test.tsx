@@ -212,6 +212,20 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
     },
   );
 
+  it("uses the small control radius for desktop side-panel tabs", async () => {
+    const style = document.createElement("style");
+    style.id = "panel-tab-strip-browser-test-styles";
+    style.textContent = `:root { --radius-sm: 6px; --radius-md: 10px; }\n${panelTabStripCss}\n${sidePanelStyles}`;
+    document.head.append(style);
+    const header = host();
+    header.className = "side-panel__header";
+    await renderControlledStrip(header, [tab("a"), tab("b")], { presentation: "desktop" });
+    const active = await expectControlledSelection(header, "a");
+    const { borderRadius, height } = getComputedStyle(active);
+    expect(borderRadius).toBe("6px");
+    expect(height).toBe("28px");
+  });
+
   it.each(["shared", "per-tab"])("restores close focus (%s targets)", async (targets) => {
     const neighbor = host();
     await renderControlledStrip(

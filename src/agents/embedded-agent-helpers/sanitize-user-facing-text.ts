@@ -33,8 +33,10 @@ import {
   type TextProjector,
 } from "../../shared/text/text-projection.js";
 import { EXEC_NO_OUTPUT_PLACEHOLDER } from "../bash-tools.exec-output.js";
-import { runtimeContextStreamingTextFilter } from "../internal-runtime-context-stream.js";
-import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
+import {
+  runtimeContextFinalTextFilter,
+  runtimeContextStreamingTextFilter,
+} from "../internal-runtime-context-stream.js";
 
 const TOOL_CALLS_OMITTED_TOKEN = "[tool calls omitted]";
 const TOOL_CALLS_OMITTED_PLACEHOLDER_LINE_RE = /^[ \t]*\[tool calls omitted\][ \t]*$/i;
@@ -312,13 +314,7 @@ export function userFacingTextFilters(
   const key = `${errorContext ? "error" : "normal"}${streaming ? "-stream" : ""}` as const;
   return (userFacingFilters[key] ??= [
     finalTagTextFilter,
-    streaming
-      ? runtimeContextStreamingTextFilter
-      : {
-          transform: stripInternalRuntimeContext,
-          // The canonical preflight also recognizes reflowed whitespace in carrier notices.
-          create: () => createConditionalTextProjector(stripInternalRuntimeContext, () => true),
-        },
+    streaming ? runtimeContextStreamingTextFilter : runtimeContextFinalTextFilter,
     {
       transform: stripInboundMetadata,
       create: () =>

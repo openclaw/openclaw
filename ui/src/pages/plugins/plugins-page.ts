@@ -1,5 +1,4 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
-import type { PluginsUninstallResult } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
 import {
   pathForRoute,
   pluginCatalogIdFromPath,
@@ -19,10 +18,10 @@ import { createPluginDiscovery } from "./plugin-discovery.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createPluginMcpLogin } from "./plugin-mcp-login.ts";
 import { createPluginPromptLaunch } from "./plugin-prompt-launch.ts";
-import { confirmPluginRemoval } from "./plugin-removal-confirmation.ts";
-import { createPluginPageTargets } from "./plugin-removal-focus.ts";
+import { createPluginPageTargets, takeRemovalFeedback } from "./plugin-removal-focus.ts";
+import { createPluginRemoval } from "./plugin-removal.ts";
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
-import { pluginMutationWarnings, createPluginsConsent } from "./plugins-consent.ts";
+import { createPluginsConsent } from "./plugins-consent.ts";
 import { createPluginDetailReads } from "./plugins-detail-reads.ts";
 import {
   createPluginsInventoryRequest,
@@ -106,6 +105,7 @@ export function createPluginsPage(options: {
     pathname: () => routeData?.location.pathname,
     accessBlockedReason,
     setMessage,
+    setPageNotice: (pageNotice) => setState({ pageNotice }),
     publish,
   });
   const help = createPluginHelp(context);
@@ -141,6 +141,11 @@ export function createPluginsPage(options: {
   const skillPreview = createPluginPreview(gateway);
   const mcpLogin = createPluginMcpLogin(gateway, {
     getDetail: () => state.detail,
+    list: {
+      accounts: (pluginId) =>
+        state.result?.plugins.find((plugin) => plugin.id === pluginId)?.mcpAuth,
+      refresh: () => refreshCatalog(),
+    },
     getName: (pluginId) => state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name,
     refresh: showDetails,
     setMessage,
@@ -154,6 +159,7 @@ export function createPluginsPage(options: {
     publish,
   );
   let write: Promise<boolean> | undefined;
+  let credentialFeedback: Parameters<typeof runtime.flushFormChanges>[0];
   const patch = (path: Array<string | number>, value: unknown): boolean => {
     if (!canEditConfig()) {
       return false;
@@ -165,7 +171,7 @@ export function createPluginsPage(options: {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      write = runtime.flushFormChanges();
+      write = runtime.flushFormChanges(credentialFeedback);
     }
     return true;
   };
@@ -190,14 +196,16 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        // Awaited writes and discards can settle before the presentation catches up.
-        get saveError() {
-          return runtime.state.lastError;
-        },
-        onDiscard: () => runtime.discardFormValue(field.path),
-        onCommit: async (path, value) => {
+        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
+        onCommit: async (path, value, reportFailure) => {
           const previous = write;
-          const accepted = field.onPatch(path, value);
+          credentialFeedback = reportFailure;
+          let accepted: ReturnType<typeof field.onPatch>;
+          try {
+            accepted = field.onPatch(path, value);
+          } finally {
+            credentialFeedback = undefined;
+          }
           // Nested drafts may accept an edit without publishing a complete value.
           // Only the flush captured by this edit can acknowledge its persistence.
           return accepted !== false && write && write !== previous ? write : false;
@@ -248,6 +256,7 @@ export function createPluginsPage(options: {
     },
     onError: (error) => {
       setState({ error: formatUiError(error) });
+      consumePromptLink();
       if (surface === "settings" && !details.inspection.receipt()) {
         void showDetails(activeRoutePluginId());
       }
@@ -426,9 +435,15 @@ export function createPluginsPage(options: {
       void refreshCatalog();
     }
     ensureInitialData();
+    consumePromptLink();
   }
 
   function applyRouteData(data: PluginsRouteData, refreshInventory: boolean) {
+    const feedback = takeRemovalFeedback(context, data.location.pathname);
+    targets.focusNextRemovalHeading(feedback?.trigger ?? null);
+    if (feedback) {
+      setState({ pageNotice: feedback.notice });
+    }
     const inventory = takePluginsInventoryRead(data, gateway);
     routeDataConsumed = true;
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
@@ -449,6 +464,7 @@ export function createPluginsPage(options: {
             : installedPluginDetailTabFromHash(data.location.hash),
       });
     }
+    consumePromptLink();
     if (readAccess === false) {
       return;
     }
@@ -463,6 +479,12 @@ export function createPluginsPage(options: {
       void refreshCatalog(gateway.client, inventory);
     }
     ensureInitialData(refreshInventory && !inventory);
+  }
+
+  function consumePromptLink() {
+    if (surface === "discovery" && (state.result || state.error || readAccess === false)) {
+      void promptLaunch.consumePublishedLink(routeData?.location, activeRoutePluginId());
+    }
   }
 
   function invalidateRequests(invalidateCatalog: boolean, retirePresentation = true) {
@@ -506,6 +528,7 @@ export function createPluginsPage(options: {
       icons.installed.reset();
     }
     setState({ result, messages: consent.reconcileInstallMessages(result) });
+    consumePromptLink();
     discovery.inventoryChanged();
     // Installed identity needs reconciliation; an uninstalled catalog read stays independent.
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
@@ -658,51 +681,19 @@ export function createPluginsPage(options: {
     context.navigate("plugins", { pathname: pathForRoute("plugins", context.basePath) });
   }
 
-  async function uninstall(pluginId: string, rowKey: string): Promise<void> {
-    const trigger = options.element().contains(document.activeElement)
-      ? document.activeElement
-      : null;
-    await consent.runMutation(
-      rowKey,
-      (client) => client.request<PluginsUninstallResult>("plugins.uninstall", { pluginId }),
-      async (result, refreshError, client, isLatest) => {
-        if (state.detail?.pluginId === pluginId) {
-          setState({ detail: null });
-        }
-        // Removal hides its row; any remaining warning belongs to the page.
-        if (isLatest()) {
-          setState({ pageNotice: pluginMutationWarnings(result, refreshError) });
-          const routePluginId = activeRoutePluginId();
-          if (routePluginId === pluginId) {
-            context.replace("plugin-settings", {
-              pathname: pathForRoute("plugin-settings", context.basePath),
-            });
-          }
-        }
-        await refreshCatalog(client);
-        const detailRead = surface === "discovery" && details.catalog.receipt();
-        if (detailRead) {
-          // The inventory refresh starts a separate catalog read. Its heading must exist first.
-          await detailRead.result.catch(() => {});
-        }
-        if (isLatest() && (!detailRead || details.catalog.receipt() === detailRead)) {
-          onSettled(() => targets.focusAfterRemoval(trigger));
-        }
-      },
-      {
-        action: "uninstall",
-        confirm: () =>
-          confirmPluginRemoval({
-            pluginId,
-            name: state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name ?? pluginId,
-            context,
-            gateway,
-            inspection: details.inspection.receipt()?.result,
-            detail: () => state.detail,
-          }),
-      },
-    );
-  }
+  const uninstall = createPluginRemoval({
+    context,
+    state,
+    setState,
+    gateway,
+    consent,
+    details,
+    targets,
+    refreshCatalog,
+    activeRoutePluginId,
+    surface: () => surface,
+    element: options.element,
+  });
   return {
     read,
     presentedEnabled: mutationPresentation.enabled,

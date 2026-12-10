@@ -1,5 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
@@ -224,8 +222,9 @@ function expectArchiveUnavailable(
   result: Awaited<ReturnType<typeof archiveSession>>,
   storePath: string,
   sessionKey: string,
+  retryable = false,
 ) {
-  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable } });
   expect(loadSessionEntry({ storePath, sessionKey })?.archivedAt).toBeUndefined();
 }
 
@@ -677,7 +676,7 @@ test.each(["active work", "unavailable drain", "runtime drain rejection"] as con
     const archived = await archiveSession(sessionKey, sessionId, {
       context: { workerEnvironmentService },
     });
-    expectArchiveUnavailable(archived, storePath, sessionKey);
+    expectArchiveUnavailable(archived, storePath, sessionKey, failure === "active work");
     if (failure === "active work") {
       expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(retained);
       expect(release).toHaveBeenCalledOnce();
@@ -813,7 +812,7 @@ test("sessions.patchMany isolates a failed archive drain and continues later tar
     {
       key: stuckKey,
       ok: false,
-      error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+      error: expect.objectContaining({ code: "UNAVAILABLE", retryable: false }),
     },
     { key: idleKey, ok: true },
   ]);
@@ -877,7 +876,7 @@ test.each([true, false])(
           allowBackground: true,
           notifyOnExit: false,
           scopeKey: sessionKey,
-          cwd: mkdtempSync(path.join(os.tmpdir(), "archive-exec-")),
+          cwd: path.dirname(storePath),
         });
         const service = await exec.execute("service", {
           command: `echo PID=$$; exec ${sleeper}`,

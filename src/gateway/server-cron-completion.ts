@@ -48,6 +48,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   job: CronStoredJob;
   text?: string;
+  runSessionKey?: string;
   suppressionReason?: NormalizeReplySkipReason;
   diagnostics?: CronRunDiagnostics;
   runStartedAtMs?: number;
@@ -143,7 +144,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
         cfg,
         agentId,
         jobId: params.job.id,
-        target: resolved,
+        target: { ...resolved, sessionKey: params.runSessionKey },
         transcriptRoute: resolved.sessionRoute,
         onTranscriptDiagnostic: (message) => {
           diagnostics = mergeCronRunDiagnostics(

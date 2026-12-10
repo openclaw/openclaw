@@ -143,6 +143,35 @@ export const GatewayConfigSchema = z
             port: z.number().int().min(1).max(65_535),
           })
           .optional(),
+        /** Gateway-host apps the Gateway keeps open as portals across restarts, keyed by stable name. */
+        permanent: z
+          .record(
+            z
+              .string()
+              .regex(
+                /^[a-z0-9][a-z0-9_-]{0,62}$/u,
+                "Permanent portal names use lowercase letters, digits, - and _",
+              ),
+            z.strictObject({
+              port: z.number().int().min(1).max(65_535),
+              title: z.string().trim().min(1).max(120).optional(),
+              description: z.string().max(1_000).optional(),
+              path: z
+                .string()
+                .startsWith("/", "Permanent portal path must begin with /")
+                .optional(),
+              /** Small inline image (data URI) shown for the portal's rail pin instead of its initial. */
+              icon: z
+                .string()
+                .max(32_768)
+                .regex(
+                  /^data:image\/(?:svg\+xml|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u,
+                  "Permanent portal icon must be a base64 data:image/svg+xml, png or webp URI",
+                )
+                .optional(),
+            }),
+          )
+          .optional(),
       })
       .optional(),
     /** Experimental OpenClaw ID remote access (Labs); inert unless enabled. */
@@ -643,6 +672,25 @@ export const GatewayConfigSchema = z
       .optional(),
   })
   .superRefine((gateway, ctx) => {
+    const gatewayPort = gateway.port ?? 18789;
+    const permanentPorts = new Map<number, string>();
+    for (const [name, entry] of Object.entries(gateway.portals?.permanent ?? {})) {
+      const conflict =
+        permanentPorts.get(entry.port) ??
+        (entry.port === gatewayPort
+          ? "the Gateway port"
+          : entry.port === gateway.portals?.ingress?.port
+            ? "the portal ingress port"
+            : undefined);
+      if (conflict) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["portals", "permanent", name, "port"],
+          message: `Permanent portal port is already used by ${conflict}`,
+        });
+      }
+      permanentPorts.set(entry.port, `permanent portal "${name}"`);
+    }
     const ingress = gateway.portals?.ingress;
     if (!ingress) {
       return;
@@ -657,7 +705,7 @@ export const GatewayConfigSchema = z
         message: "Portal ingress must use a separate domain from Gateway and web app origins",
       });
     }
-    if (ingress.port === (gateway.port ?? 18789)) {
+    if (ingress.port === gatewayPort) {
       ctx.addIssue({
         code: "custom",
         path: ["portals", "ingress", "port"],

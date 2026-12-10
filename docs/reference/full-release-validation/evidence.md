@@ -228,12 +228,28 @@ fail closed: recovery never dispatches qualification jobs as a fallback. Keep th
 request: reconciliation never redispatches an uncertain request. Recovery preserves the
 original publication selection. Fresh qualification is a separate, explicit operation.
 
+If reconciliation reports `recovery-prepared`, it saw no recorded dispatch attempt or
+matching run. The original command may still be checking admission. Wait for it to
+exit and reconcile the same file again. If it is still prepared with no matching run,
+resolve the original error and use a new private request file for a fresh recovery.
+An `attempted` request may already have reached GitHub. Continue reconciling that file.
+
+GitHub dispatches recovery by branch (`main`), not by commit. The request pins exact
+P so the runner and reconciliation can authenticate the same workflow SHA. If the
+command reports that main moved **before sending**, fetch `origin` and retry from
+trusted main with the current `--workflow-sha` and a new private `--request-file`.
+Keep the original run, policy Q, and policy admission run unchanged. If a POST
+may have been attempted, reconcile the original file instead.
+
 ### Recover with a later waiver ledger
 
 Use a separately admitted policy Q only when an authorized operator approved new
 waivers for the original candidate. It must be a signed direct child of the
 original Q that modifies only the waiver ledger, preserves existing entries, and
-appends grants bound to the original candidate, version, and admitted child roles.
+appends grants for the original version and admitted child roles. A grant may omit
+`targetSha`; if present, it must equal the original candidate SHA. For a specific
+cancelled step, use `jobName` and `step`, not the legacy `cancelledStep` and `aggregates`
+fields. The tooling revision that reads the ledger must support `step`.
 It cannot change unwaived coverage. A whole-child grant does not require a receipt.
 
 1. Generate the exact admission request without dispatching anything:

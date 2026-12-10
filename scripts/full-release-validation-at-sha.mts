@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
+import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
 import {
   decodePublicationDispatchEnvelope,
   dispatchEnvelopeFromInputs,
@@ -50,7 +51,10 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { execPlainGh } from "./lib/plain-gh.mjs";
-import { validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
+import {
+  validateCandidateChangelog,
+  validateCandidateChangelogSource,
+} from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
   resolveQualificationBaselines,
@@ -877,26 +881,27 @@ function preflightCandidateSigningProvenance(
 
 // pnpm release:candidate applies these gates after validation finishes; check
 // them first so an unpublishable candidate never spends a validation run.
-// Extended-stable publication does not use that checklist.
 function validatePublishCandidateChangelog(
   targetSha: string,
   targetContextRef: string,
   targetVersion: string,
 ) {
-  const packaged = parseReleaseVersion(targetVersion);
-  if (packaged && classifyReleaseTrain(packaged) === "extended-stable") {
-    return;
-  }
   const releaseTag =
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
-    const checked = validateCandidateChangelog({
+    const input = {
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
-    });
+    };
+    const packaged = parseReleaseVersion(targetVersion);
+    const checked =
+      packaged && classifyReleaseTrain(packaged) === "extended-stable"
+        ? validateCandidateChangelogSource(input)
+        : validateCandidateChangelog(input);
+    checkCandidateNotesCoverage(input);
     for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
       console.warn("Changelog warning: " + diagnostic);
     }
@@ -2525,6 +2530,17 @@ async function main() {
   console.log(`Tooling SHA: ${workflowSha}`);
   console.log(`Trusted workflow ref: ${args.trustedWorkflowRef}`);
   console.log(`Temporary workflow ref: ${branch}`);
+
+  if (
+    candidateOwned &&
+    publicationIntent.validationPurpose === "publish" &&
+    selection.inputs.rerun_group === "all" &&
+    !args.inputs.publication_artifact_source_json
+  ) {
+    console.warn(
+      "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
+    );
+  }
 
   await executeFrozenDispatch({
     args,

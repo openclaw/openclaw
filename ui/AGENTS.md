@@ -66,12 +66,12 @@ imports inside their route's `component` loader.
 
 ## Stylesheet Policy
 
-- `:has()` limits: stylelint's `selector-disallowed-list` enforces them on raw selectors (config comments say why). Apply the same limits by hand to nested `&` selectors, which stylelint cannot resolve.
+- Stylelint's `selector-disallowed-list` enforces the `:has()` limits on raw selectors. Apply the same limits by hand to nested `&` selectors, which stylelint cannot resolve.
 - Keep unkeyed rightmost class/ID alternatives separately indexed: `.a, .b` or `:where(.a), :where(.b)`. Multi-member `:is()`/`:where()` subjects use universal rule buckets in Chromium and WebKit. Preserve specificity and forgiving parsing; Stylelint prevents new eligible cases and existing selector allowances only shrink.
 - New-tab links/controls: pointer cursors; state-changing controls: default arrow.
 - Colors: use `src/styles/base.css` tokens.
 - `main.runtime.ts` injects `components/kbd.css` document-wide; renderers never import it. Never JS-import a sheet `styles.css` already ships from a lazy module: the build copies it into that chunk (catalog bytes) and re-applies it late in the cascade. Resolve cascade ties by specificity, not duplicate loading.
-- Breakpoints: stylelint's allowed list owns the ladder; add a rung only in config, with a comment.
+- Keep the breakpoint ladder in the stylelint config. When adding a breakpoint to the allowed list, use the PR to explain why the existing breakpoints do not fit.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` advisory. Verify selectors before deleting; extend dynamic-stem detection, not allowlist.
 - Nest CSS only while rewriting section; no conversion sweeps.
 - No `@layer`: shared light-DOM CSS depends on import order/specificity + lazy page CSS. Reconsider only with computed-style parity across all routes on mocked dev server.

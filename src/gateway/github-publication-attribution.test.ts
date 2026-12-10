@@ -9,6 +9,7 @@ import {
   createTestGitHubPublicationCoordinator as createGitHubPublicationCoordinator,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
+  overrideCommands,
   persistPublicationTestSession,
   publicationWorktree,
   registryPublicationWorktree,
@@ -162,6 +163,7 @@ describe("Gateway GitHub publication attribution", () => {
           session_key: SESSION_KEY,
           branch: BRANCH,
           title: "Prepared change",
+          body: "Review evidence.",
         },
         requesterProfileId: requester.id,
         participantDisplayName: name,
@@ -170,7 +172,7 @@ describe("Gateway GitHub publication attribution", () => {
         host: "github.com",
         assertCurrent: () => {},
         readCurrentEntry: session.read,
-        description: "Review evidence.",
+        defaultDescription: "Checkpoint fallback.",
       });
       expect(content.pullRequestBody()).toBe(
         `Review evidence.\n\nRequested by ${literal} via OpenClaw\n\n## Worked on by\n\n- @alice\n\n<!-- openclaw-publication:participant-publication -->` +
@@ -259,6 +261,7 @@ describe("Gateway GitHub publication attribution", () => {
     });
     expect(parsed.trim().split("\n")).toEqual([
       trailer,
+      "Signed-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>",
       `OpenClaw-Publication: ${result.requestId}`,
     ]);
   });
@@ -467,7 +470,7 @@ describe("Gateway GitHub publication attribution", () => {
 
     expect(result).toMatchObject({ status: "published" });
     expect(commandCalls.find(({ argv }) => argv.includes("commit-tree"))?.input).toBe(
-      `fix: publish the reconciled fix\n\nWorked on by:\n- @alice\n- @grace\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: grace <9+grace@users.noreply.github.com>\nOpenClaw-Publication: ${result.requestId}\n`,
+      `fix: publish the reconciled fix\n\nWorked on by:\n- @alice\n- @grace\n\nCo-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: grace <9+grace@users.noreply.github.com>\nSigned-off-by: roboclaw-bot <42+roboclaw-bot@users.noreply.github.com>\nOpenClaw-Publication: ${result.requestId}\n`,
     );
     const post = commandCalls.find(({ argv }) => argv.includes("POST"));
     expect(JSON.parse(post?.input ?? "null")).toEqual({
@@ -480,12 +483,14 @@ describe("Gateway GitHub publication attribution", () => {
   });
 
   it.each(
-    (["local", "repository"] as const).flatMap((surface) =>
-      ["private", "public", "revoked", "newly-public", "replaced"].map((state) => ({
-        surface,
-        state,
-      })),
-    ),
+    (["local", "repository"] as const)
+      .flatMap((surface) =>
+        ["private", "public", "revoked", "newly-public", "replaced"].map((state) => ({
+          surface,
+          state,
+        })),
+      )
+      .concat([{ surface: "local", state: "newly-public-during-history" }]),
   )("publishes $surface with $state session disclosure", async ({ surface, state }) => {
     const repository =
       surface === "repository" ? await createRepositoryPublicationFixture(checkpoint) : undefined;
@@ -495,7 +500,8 @@ describe("Gateway GitHub publication attribution", () => {
     const scope = { agentId: "main", sessionKey: SESSION_KEY };
     const read = () => loadSessionEntryReadOnly(scope)!;
     const grant = { id: "a".repeat(48), sessionId: read().sessionId, createdAt: 1 };
-    if (state !== "private" && state !== "newly-public") {
+    const newlyPublic = state === "newly-public" || state === "newly-public-during-history";
+    if (state !== "private" && !newlyPublic) {
       await upsertSessionEntryCore(scope, { publicShare: grant });
     }
     const config = { gateway: { publicOrigin: "https://team.example" } };
@@ -505,14 +511,20 @@ describe("Gateway GitHub publication attribution", () => {
       changed = true;
       replaceSessionEntrySync(scope, {
         ...read(),
-        publicShare:
-          state === "newly-public"
-            ? grant
-            : state === "replaced"
-              ? { ...grant, id: "b".repeat(48) }
-              : undefined,
+        publicShare: newlyPublic
+          ? grant
+          : state === "replaced"
+            ? { ...grant, id: "b".repeat(48) }
+            : undefined,
       });
     };
+    if (state === "newly-public-during-history") {
+      overrideCommands((args) => {
+        if (args.includes("rev-list") && args.includes("--first-parent")) {
+          change();
+        }
+      });
+    }
     const onEffect = () => {
       if (["revoked", "newly-public", "replaced"].includes(state)) {
         change();

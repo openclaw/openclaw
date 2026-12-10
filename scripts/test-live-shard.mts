@@ -18,6 +18,8 @@ import {
 const LIVE_TEST_SUFFIX = ".live.test.ts";
 const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
+  ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -100,7 +102,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     "src/gateway/gateway-personal-native-child-abort.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
   ],
-  ["src/gateway/gateway-openai-long-context.live.test.ts", ["OPENCLAW_LIVE_OPENAI_LONG_CONTEXT"]],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
@@ -189,7 +190,7 @@ export function collectAllLiveTestFiles(repoRoot = process.cwd()) {
       .filter((file) => file.endsWith(LIVE_TEST_SUFFIX));
   return (
     files
-      // This operator-selected catalog probe explicitly refuses CI (#187509).
+      // This operator-selected catalog probe explicitly refuses CI.
       .filter((file) => file !== "src/gateway/gateway-thinking-probe.live.test.ts")
       .toSorted((a, b) => a.localeCompare(b))
   );
@@ -292,10 +293,7 @@ function isGatewayBackendLiveTest(file: string) {
 }
 
 function isGatewayProfilesLiveTest(file: string) {
-  return (
-    file === "src/gateway/gateway-models.profiles.live.test.ts" ||
-    file === "src/gateway/gateway-openai-long-context.live.test.ts"
-  );
+  return file === "src/gateway/gateway-models.profiles.live.test.ts";
 }
 
 function isExtensionMediaLiveTest(file: string) {

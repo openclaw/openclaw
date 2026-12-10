@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { symlinkSync } from "node:fs";
+import { statSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import * as mcpCleanup from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
+import * as logging from "../../logging/logger.js";
 import {
   beginSessionEffect,
   runSessionMutation,
@@ -25,7 +27,9 @@ import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
+  runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as databaseExecution from "../../state/openclaw-agent-execution.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import {
   createOpenClawTestState,
@@ -36,6 +40,7 @@ import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup
 import { loadSessionEntry, replaceSessionEntrySync } from "./session-accessor.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import * as deletion from "./session-accessor.sqlite-deletion.js";
+import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import type {
   SessionEntryMaintenancePlan,
@@ -45,7 +50,7 @@ import { observeSessionMaintenanceCompletion } from "./session-accessor.sqlite-m
 import * as maintenanceKick from "./session-accessor.sqlite-maintenance-kick.js";
 import { registerSessionMaintenancePreparationTests } from "./session-accessor.sqlite-maintenance-preparation.test-support.js";
 import { registerSessionMaintenanceProtectionTests } from "./session-accessor.sqlite-maintenance-protection.test-support.js";
-import { finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort } from "./session-accessor.sqlite-maintenance.js";
+import * as maintenance from "./session-accessor.sqlite-maintenance.js";
 import {
   maintenanceFixture,
   maintenancePolicy,
@@ -88,6 +93,97 @@ async function maintain(
   await patchSessionEntryCore(target, () => ({ label }), { maintenanceConfig, ...options });
   return completed;
 }
+
+it("reclaims expired sessions when writes reach the same database through two directories", async ({
+  signal,
+}) => {
+  await withMaintenanceFixture(async ({ state, seed, databaseOptions }) => {
+    const first = seed("agent:main:first", "first");
+    const second = seed("agent:main:second", "second");
+    const locked = seed("agent:main:locked", "locked", 1);
+    const keys = Array.from(
+      { length: 70 },
+      (_, i) => `agent:main:expired-${String(i).padStart(2, "0")}`,
+    );
+    runOpenClawAgentWriteTransaction((database) => {
+      for (const sessionKey of keys) {
+        writeSessionEntry(database, sessionKey, { sessionId: sessionKey.slice(11), updatedAt: 1 });
+      }
+    }, databaseOptions);
+    first.storePath = resolveOpenClawAgentSqlitePath(databaseOptions);
+    const alias = path.join(state.root, "alias");
+    symlinkSync(path.dirname(first.storePath), alias, "junction");
+    second.storePath = path.join(alias, path.basename(first.storePath));
+    const real = statSync(first.storePath, { bigint: true });
+    const linked = statSync(second.storePath, { bigint: true });
+    expect([real.dev, real.ino]).toEqual([linked.dev, linked.ino]);
+    const protection = await beginSessionEffect({
+      scope: second.storePath,
+      identities: [locked.sessionKey, "locked"],
+    });
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const warn = vi.spyOn(logger, "warn");
+    const releases = vi.spyOn(maintenance, "releaseSessionEntryMaintenanceExecution");
+    const captures = vi.spyOn(databaseExecution, "captureOpenClawAgentDatabaseExecutionAsync");
+    const settled = createDeferredCore();
+    const options = { workerGuard: {}, maintenanceConfig: maintenancePolicy("7d") };
+    let aliasWritten = false;
+    observeSessionMaintenancePlanningWorker({
+      async afterPrepare() {
+        if (!aliasWritten) {
+          aliasWritten = true;
+          await patchSessionEntryCore(second, () => ({ label: "alias write" }), options);
+          const beforeImmediate = captures.mock.calls.length;
+          await yieldToEventLoop();
+          // Only wait for a second pass if the alias actually started its own executor.
+          if (
+            captures.mock.calls
+              .slice(beforeImmediate)
+              .some(([o, c]) => o.path === second.storePath && c?.expectedIdentity)
+          ) {
+            await racePromiseWithAbortSignal(settled.promise, signal);
+          }
+        }
+      },
+      afterExecute: () => settled.resolve(),
+    });
+    try {
+      await patchSessionEntryCore(first, () => ({ label: "direct write" }), options);
+      const archived = () =>
+        keys.filter(
+          (sessionKey) =>
+            loadSessionEntry({ storePath: first.storePath, sessionKey })?.archiveReason ===
+            "age-retention",
+        ).length;
+      const failures = () =>
+        warn.mock.calls.filter(
+          ([message]) => message === "SQLite automatic session maintenance failed",
+        );
+      await vi.waitFor(
+        () => {
+          expect(releases.mock.calls.some(([pathname]) => pathname === first.storePath)).toBe(true);
+          if (failures().length === 0) {
+            expect(
+              loadSessionEntry({ storePath: first.storePath, sessionKey: keys[keys.length - 1]! })
+                ?.archiveReason,
+            ).toBe("age-retention");
+          }
+        },
+        { timeout: 30_000 },
+      );
+      expect(failures()).toEqual([]);
+      expect(archived()).toBe(keys.length);
+      expect(loadSessionEntry(locked)).toMatchObject({ sessionId: "locked" });
+      expect(loadSessionEntry(locked)?.archivedAt).toBeUndefined();
+      expect(loadSessionEntry(first)?.label).toBe("direct write");
+      expect(loadSessionEntry(second)?.label).toBe("alias write");
+    } finally {
+      protection.release();
+      settled.resolve();
+    }
+  });
+}, 60_000);
 
 it.for(["cold", "warm-cap", "removal"] as const)(
   "runs automatic maintenance row planning off-thread (%s)",
@@ -637,7 +733,7 @@ it("retires the committed MCP generation after a deletion companion rejects", as
         companionReleased = true;
         throw new Error("companion failed after committed deletion");
       });
-    await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+    await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
       { ...databaseOptions, path: database.path },
       [
         {

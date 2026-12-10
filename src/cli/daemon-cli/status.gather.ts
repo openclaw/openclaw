@@ -167,8 +167,11 @@ async function gatherDaemonStatusImpl(
   const loaded = loadState.status === "loaded";
   // An explicit local port or separate process context does not select the
   // native service. Keep that service visible without borrowing its target or auth.
+  // A unit that runs as another non-root account stays visible, but its port, environment,
+  // and credentials belong to that account, not to the inspecting caller.
   const useNativeServiceTargetContext =
     !serviceState.inspectionFailed &&
+    command?.foreignServiceAccount === undefined &&
     localPortOverride === undefined &&
     serviceState.inspectionReason !== "service-manager-unavailable" &&
     isDefaultInstallIdentity(process.env) &&

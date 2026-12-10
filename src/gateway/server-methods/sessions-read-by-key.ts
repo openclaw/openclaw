@@ -48,7 +48,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
     };
     const pins = prepareSessionPinRead(options);
     const presentationOptions = { ...params, personalPins: await pins.read() };
-    const selected = await withReadySessionRows(projection, queries, (read) => {
+    const selection = await withReadySessionRows(projection, queries, (read) => {
       pins.assertCurrent?.();
       sessionMutationAuthorization?.assertCurrent();
       const requestedAgent = resolveRequestedSessionAgentId(
@@ -89,16 +89,27 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         respond(true, { session: null });
         return undefined;
       }
-      if (params.includeNativeSubagents) {
-        return record;
+      const recoverWorktree =
+        record.materialized.row.worktreeState === undefined &&
+        !record.privateSource &&
+        Boolean(record.entry.worktree);
+      if (recoverWorktree || params.includeNativeSubagents) {
+        return { record, entry: record.entry, recoverWorktree };
       }
       respond(true, { session: presentation.present(record, presentationOptions) });
       return undefined;
     });
-    if (!selected) {
+    if (!selection) {
       return;
     }
+    const { record: selected, entry, recoverWorktree } = selection;
     try {
+      if (recoverWorktree) {
+        await projection.recoverMissingWorktree(selected, () => {
+          signal?.throwIfAborted();
+          sessionMutationAuthorization?.assertCurrent();
+        });
+      }
       const readParams = {
         agentId: selected.agentId,
         sessionKey: selected.key,
@@ -107,7 +118,9 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         storePath: selected.storeTarget.storePath,
       };
       // Observe retained work even when its parent's selected runtime has since changed.
-      const owners = captureAgentHarnessLifecycleHooks("readNativeSubagents");
+      const owners = params.includeNativeSubagents
+        ? captureAgentHarnessLifecycleHooks("readNativeSubagents")
+        : [];
       let active = true;
       const assertCurrent = () => {
         signal?.throwIfAborted();
@@ -180,8 +193,8 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
           const current = read.describe(query, selected);
           if (
             !current ||
-            current.entry.sessionId !== selected.entry.sessionId ||
-            current.entry.lifecycleRevision !== selected.entry.lifecycleRevision ||
+            current.entry.sessionId !== entry.sessionId ||
+            current.entry.lifecycleRevision !== entry.lifecycleRevision ||
             (hasOperatorBoundary(client, read.state.policyConfig) &&
               !presentation.sharing.canReadTarget(presentation.target(query)!))
           ) {
@@ -201,7 +214,12 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       respond(
         false,
         undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, "Unable to read native subagents"),
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          params.includeNativeSubagents
+            ? "Unable to read native subagents"
+            : "Unable to describe session",
+        ),
       );
     }
   },

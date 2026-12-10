@@ -9,6 +9,7 @@ import {
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { sleepWithAbort } from "./backoff.js";
 import { retryClawHubRead } from "./clawhub-retry.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -191,7 +192,9 @@ export async function resolveClawHubAuthToken(): Promise<string | undefined> {
 type ClawHubResponse = Awaited<ReturnType<typeof requestClawHub>>;
 
 async function requestClawHub(params: ClawHubRequestParams) {
-  params.signal?.throwIfAborted();
+  // Reads without their own lifetime stop with their caller; accepted writes keep theirs.
+  const signal = params.signal ?? (params.method === "POST" ? undefined : getAsyncWorkSignal());
+  signal?.throwIfAborted();
   if (params.json !== undefined && params.form !== undefined) {
     throw new Error("ClawHub requests cannot contain both JSON and multipart bodies");
   }
@@ -239,7 +242,7 @@ async function requestClawHub(params: ClawHubRequestParams) {
     init.body = params.form;
   }
   const request = async () => {
-    params.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const controller = new AbortController();
     // Fetch rejects with the abort reason; preserve timeout classification for read retries.
     const timeoutError = Object.assign(
@@ -262,9 +265,7 @@ async function requestClawHub(params: ClawHubRequestParams) {
         withTrustedEnvProxyGuardedFetchMode({
           url: url.toString(),
           init,
-          signal: params.signal
-            ? AbortSignal.any([controller.signal, params.signal])
-            : controller.signal,
+          signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
           policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
           auditContext: "clawhub",
         }),
@@ -282,7 +283,7 @@ async function requestClawHub(params: ClawHubRequestParams) {
     return await request();
   }
   return await retryClawHubRead(request, {
-    sleep: params.signal ? (ms) => sleepWithAbort(ms, params.signal) : undefined,
+    sleep: signal ? (ms) => sleepWithAbort(ms, signal) : undefined,
     disposeRetry: async ({ response, releaseDeadline, release }) => {
       releaseDeadline();
       await cancelUnreadResponseBody(response);

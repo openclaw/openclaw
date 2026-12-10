@@ -45,14 +45,8 @@ import {
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
 } from "./model-auth-runtime-shared.js";
-import { isLocalProviderBaseUrl } from "./model-provider-local.js";
+import { EXPLICIT_LOCAL_HOSTNAMES, isLocalProviderBaseUrl } from "./model-provider-local.js";
 import type { ProviderAuthAliasLookupParams } from "./provider-auth-aliases.js";
-
-const MODEL_AUTH_LOCAL_HOST_ALIASES = new Set([
-  "docker.orb.internal",
-  "host.docker.internal",
-  "host.orb.internal",
-]);
 
 export function projectResolvedProfileAuth(params: {
   apiKey: string;
@@ -221,7 +215,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
-    isLocalAuthProviderBaseUrl(customProviderConfig.baseUrl)
+    isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {
       apiKey: customProviderConfig.api === "ollama" ? customKey : CUSTOM_LOCAL_AUTH_MARKER,
@@ -272,17 +266,13 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
   if (authOverride && authOverride !== "api-key") {
     return false;
   }
-  if (
-    (!params.route && (!providerConfig || !isCustomLocalProviderConfig(providerConfig))) ||
-    (providerConfig !== undefined && hasExplicitProviderApiKeyConfig(providerConfig))
-  ) {
+  if (providerConfig && hasExplicitProviderApiKeyConfig(providerConfig)) {
     return false;
   }
   return (
-    typeof route.api === "string" &&
-    route.api.trim().length > 0 &&
+    (params.route ? Boolean(params.route.api?.trim()) : Boolean(providerConfig?.models?.length)) &&
     typeof route.baseUrl === "string" &&
-    isLocalAuthProviderBaseUrl(route.baseUrl)
+    isLocalProviderBaseUrl(route.baseUrl, EXPLICIT_LOCAL_HOSTNAMES)
   );
 }
 
@@ -537,10 +527,6 @@ export function resolveConfiguredAwsSdkProfileAuth(params: {
   };
 }
 
-function isLocalAuthProviderBaseUrl(baseUrl: string): boolean {
-  return isLocalProviderBaseUrl(baseUrl, MODEL_AUTH_LOCAL_HOST_ALIASES);
-}
-
 function hasExplicitProviderApiKeyConfig(providerConfig: ModelProviderConfig): boolean {
   return (
     normalizeOptionalSecretInput(providerConfig.apiKey) !== undefined ||
@@ -598,12 +584,6 @@ export function assertInlineProviderApiKeyUsable(params: {
   const waitMinutes = Math.max(1, Math.ceil(waitMs / 60_000));
   throw new Error(
     `Inline API key for provider "${params.provider}" is temporarily disabled after a provider auth/billing failure. Retry after about ${waitMinutes} minute${waitMinutes === 1 ? "" : "s"}, or switch to a different auth profile/API key.`,
-  );
-}
-
-function isCustomLocalProviderConfig(providerConfig: ModelProviderConfig): boolean {
-  return Boolean(
-    providerConfig.baseUrl?.trim() && providerConfig.api?.trim() && providerConfig.models?.length,
   );
 }
 

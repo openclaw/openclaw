@@ -30,7 +30,7 @@ openclaw-board-document > .board-document {
 }
 
 @media (pointer: coarse) {
-  .board-document__close {
+  .board-document__action {
     min-height: 44px;
   }
 }
@@ -102,4 +102,9 @@ openclaw-board-document > .board-document {
 
 .board-document__state--error {
   color: var(--danger);
+}
+
+.board-document__retry {
+  justify-self: center;
+  color: var(--text);
 }

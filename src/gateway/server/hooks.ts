@@ -370,6 +370,7 @@ export function createGatewayHookDispatcher(params: {
         }
         if (value.wakeMode === "next-heartbeat") {
           await deferHookEvent(params.deferHookWake, {
+            hookAction: "agent",
             text,
             agentId: eventAgentId,
             expectedTarget,

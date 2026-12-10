@@ -1,7 +1,14 @@
 /** The scribes Knowledge can start, their options, and the readable prompts that start, run and repair them. */
 import type { IconName } from "./ui-icons.js";
 
-export type ScribeId = "claim-consolidation" | "conversations" | "granola" | "memory" | "slack";
+export type ScribeId =
+  | "claim-consolidation"
+  | "conversations"
+  | "granola"
+  | "mail"
+  | "memory"
+  | "notion"
+  | "slack";
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
@@ -9,7 +16,10 @@ export type MemorySource = "memory-md" | "daily-notes" | "dreams";
 /** Granola meetings to learn from: the owner's own, or every meeting the account can read. */
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
+export type NotionCoverage = "edited" | "created";
+export type NotionSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
+export type MailSince = "7d" | "30d" | "today";
 export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHTLY_SCHEDULE;
 
 /** Dialog choices for each scribe; the prompts spell them out as settings. */
@@ -17,7 +27,10 @@ export type ScribeOptions = {
   "claim-consolidation": { schedule: ReviewSchedule };
   conversations: { scope: ConversationScope; since: ConversationSince; schedule?: string };
   granola: { meetings: GranolaMeetings; since: GranolaSince; schedule?: string };
+  /** `sent` also lists threads with mail the owner sent, not only mail they received. */
+  mail: { since: MailSince; sent: boolean; schedule?: string };
   memory: { sources: MemorySource[] };
+  notion: { coverage: NotionCoverage; since: NotionSince; schedule?: string };
   /**
    * `userToken` also reads the channels the owner's Slack user token can access; `dms` also reads
    * direct messages and group DMs.
@@ -43,13 +56,17 @@ export type ScribePlugin = {
   name: string;
   catalogPath: string;
   channel?: { id: string; accountPath: string };
+  /**
+   * For a plugin that only guides a command-line tool: what the page can't read and each run
+   * checks first instead (the tool's sign-in and linked accounts).
+   */
+  checkedByRun?: string;
 };
 
 /** Static description of one scribe, shared by the list, detail and start dialog. */
 export type ScribeDefinition = {
   id: ScribeId;
   title: string;
-  blurb: string;
   skill:
     | "knowledge-claim-consolidation"
     | "knowledge-ingest"
@@ -60,12 +77,7 @@ export type ScribeDefinition = {
   /** Plugin whose tools the scribe reads its source through; the page checks it is connected. */
   plugin?: ScribePlugin;
   modes: readonly ScribeMode[];
-  /** Chip text for how often it runs. */
-  cadence: string;
-  /** Row button that opens the start dialog. */
-  startLabel: string;
-  dialogTitle: string;
-  submitLabel: string;
+  requiredTools?: { core: readonly string[]; knowledge: readonly string[] };
 };
 
 /** Schedule an ongoing conversations scribe uses: daily at 4:00 AM in the operator's timezone. */
@@ -74,6 +86,9 @@ export const CONVERSATIONS_SCHEDULE = "0 4 * * *";
 export const GRANOLA_SCHEDULE = "0 10,14,18 * * 1-5";
 /** Schedule an ongoing Slack scribe uses: weekdays at 9:30 AM, 1:30 PM and 5:30 PM. */
 export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
+/** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
+export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
+export const NOTION_SCHEDULE = "0 6 * * *";
 /** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
 /** Nightly review schedule: 3:45 AM, after the default 3:30 AM maintenance relink. */
@@ -83,65 +98,91 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "claim-consolidation",
     title: "Knowledge Consolidation",
-    blurb:
-      "Weekly or nightly, reviews the claims that name no page: files each on its subject page, creates pages for subjects that deserve one, supersedes status snapshots by their outcome, and folds outcomes into page State.",
     skill: "knowledge-claim-consolidation",
     icon: "link",
     tone: "blue",
     modes: ["ongoing"],
-    cadence: "Ongoing",
-    startLabel: "Turn on…",
-    dialogTitle: "Knowledge Consolidation",
-    submitLabel: "Turn on",
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_ontology",
+        "knowledge_records",
+        "knowledge_grep",
+        "knowledge_record",
+        "knowledge_annotate",
+        "knowledge_supersede",
+        "knowledge_withdraw",
+        "knowledge_edit_body",
+        "knowledge_extract_section",
+        "knowledge_save_page",
+        "knowledge_verify",
+      ],
+    },
   },
   {
     id: "conversations",
+    requiredTools: {
+      core: ["skills_read", "sessions_list", "sessions_history"],
+      knowledge: [
+        "knowledge_status",
+        "knowledge_plan_conversations",
+        "knowledge_finish_conversation",
+      ],
+    },
     title: "Learn from conversations",
-    blurb:
-      "Reads your conversations and saves the decisions, preferences, commitments and lessons in them. Run it once, or keep it learning as new conversations finish.",
     skill: "knowledge-ingest",
     icon: "messageSquare",
     tone: "teal",
     modes: ["ongoing", "once"],
-    cadence: "Once or ongoing",
-    startLabel: "Set up…",
-    dialogTitle: "Learn from conversations",
-    submitLabel: "Start",
   },
   {
     id: "granola",
     title: "Learn from Granola",
-    blurb:
-      "Turns your Granola meetings into meeting pages, keeps the people and projects in them up to date, and saves their decisions and commitments. Run it once, or keep it learning as new meetings finish.",
     skill: "knowledge-meeting-ingest",
     icon: "calendarClock",
     tone: "green",
     plugin: { id: "granola", name: "Granola", catalogPath: "openclaw/granola" },
     modes: ["ongoing", "once"],
-    cadence: "Once or ongoing",
-    startLabel: "Set up…",
-    dialogTitle: "Learn from Granola",
-    submitLabel: "Start",
+  },
+  {
+    id: "mail",
+    title: "Learn from Mail",
+    skill: "knowledge-source-ingest",
+    icon: "mail",
+    tone: "amber",
+    plugin: {
+      id: "composio",
+      name: "Composio",
+      catalogPath: "composio/composio",
+      checkedByRun: "the Composio CLI's sign-in and its Gmail link",
+    },
+    modes: ["ongoing", "once"],
   },
   {
     id: "memory",
+    requiredTools: {
+      core: ["skills_read"],
+      knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
+    },
     title: "Learn from Memory",
-    blurb:
-      "Brings what Memory already knows (MEMORY.md, daily notes and Dreaming promotions) into Knowledge, once. Memory itself is left as it is.",
     skill: "knowledge-ingest",
     icon: "brain",
     tone: "amber",
     modes: ["once"],
-    cadence: "One time",
-    startLabel: "Import…",
-    dialogTitle: "Import from Memory",
-    submitLabel: "Start import",
+  },
+  {
+    id: "notion",
+    title: "Learn from Notion",
+    skill: "knowledge-source-ingest",
+    icon: "fileText",
+    tone: "teal",
+    plugin: { id: "notion", name: "Notion", catalogPath: "openclaw/notion" },
+    modes: ["ongoing", "once"],
   },
   {
     id: "slack",
     title: "Learn from Slack",
-    blurb:
-      "Reads the Slack channels your Slack bot is in and saves the decisions, commitments and project news discussed there, keeping the people and projects in them up to date. Run it once, or keep it learning as conversations continue.",
     skill: "knowledge-source-ingest",
     icon: "hash",
     tone: "blue",
@@ -152,10 +193,6 @@ export const SCRIBES: readonly ScribeDefinition[] = [
       channel: { id: "slack", accountPath: "settings/channels" },
     },
     modes: ["ongoing", "once"],
-    cadence: "Once or ongoing",
-    startLabel: "Set up…",
-    dialogTitle: "Learn from Slack",
-    submitLabel: "Start",
   },
 ];
 
@@ -163,7 +200,10 @@ export const SCRIBES: readonly ScribeDefinition[] = [
 export const scribeById = (id: string) => SCRIBES.find((scribe) => scribe.id === id);
 /** Display name of a scribe's conversation; the page finds the session by it. */
 export const scribeLabel = (scribe: ScribeDefinition) => `Scribe · ${scribe.title}`;
-/** declarationKey of the one automation an ongoing scribe creates. */
+/** Name of the automation an ongoing scribe runs on. */
+export const scribeAutomationName = (scribe: ScribeDefinition) =>
+  `Knowledge scribe · ${scribe.title}`;
+/** declarationKey of the one automation an ongoing scribe has per agent. */
 export const scribeDeclarationKey = (id: ScribeId) => `knowledge:scribe:${id}`;
 /**
  * Session target of a scribe's automation: each run is a fresh child session of the scribe's
@@ -172,7 +212,7 @@ export const scribeDeclarationKey = (id: ScribeId) => `knowledge:scribe:${id}`;
  */
 export const SCRIBE_SESSION_TARGET = "current";
 /**
- * chat.send idempotency key for one start attempt in one session. A scribe reuses its
+ * chat.send idempotency key for one once-run attempt in one session. A scribe reuses its
  * conversation across starts, so each attempt (one dialog) gets its own key; retries within
  * the attempt stay deduplicated.
  */
@@ -181,15 +221,17 @@ export const setupIdempotencyKey = (id: ScribeId, sessionKey: string, attempt: s
 
 /**
  * Default dialog choices: conservative (weekly review; active conversations, last 30 days; the
- * owner's Granola meetings, last 7 days; Slack channels the bot is in, last 7 days, without the
- * user token or direct messages).
+ * owner's Granola meetings, last 7 days; Gmail from the last 7 days with the owner's sent mail;
+ * Slack channels the bot is in, last 7 days, without the user token or direct messages).
  */
 export function defaultOptions<Id extends ScribeId>(id: Id): ScribeOptions[Id] {
   const defaults: ScribeOptions = {
     "claim-consolidation": { schedule: REVIEW_WEEKLY_SCHEDULE },
     conversations: { scope: "active", since: "30d", schedule: CONVERSATIONS_SCHEDULE },
     granola: { meetings: "mine", since: "7d", schedule: GRANOLA_SCHEDULE },
+    mail: { since: "7d", sent: true, schedule: MAIL_SCHEDULE },
     memory: { sources: ["memory-md", "daily-notes"] },
+    notion: { coverage: "edited", since: "7d", schedule: NOTION_SCHEDULE },
     slack: { since: "7d", userToken: false, dms: false, schedule: SLACK_SCHEDULE },
   };
   return defaults[id];
@@ -215,6 +257,8 @@ const SCHEDULE_WORDS: Record<string, string> = {
   [CONVERSATIONS_SCHEDULE]: "daily at 4:00 AM",
   [GRANOLA_SCHEDULE]: "weekdays at 10:00 AM, 2:00 PM and 6:00 PM",
   [SLACK_SCHEDULE]: "weekdays at 9:30 AM, 1:30 PM and 5:30 PM",
+  [MAIL_SCHEDULE]: "weekdays at 8:00 AM, 12:00 PM and 4:00 PM",
+  [NOTION_SCHEDULE]: "daily at 6:00 AM",
 };
 const SINCE_WORDS: Record<ConversationSince, string> = {
   "30d": "from the last 30 days",
@@ -236,6 +280,26 @@ const SLACK_SINCE_WORDS: Record<SlackSince, string> = {
   "30d": "from the last 30 days",
   today: "from today on (new messages only)",
 };
+const MAIL_SINCE_WORDS: Record<MailSince, string> = {
+  "7d": "from the last 7 days",
+  "30d": "from the last 30 days",
+  today: "from today on (new mail only)",
+};
+const MAIL_SENT_WORDS = {
+  off: "list only threads with mail the owner received; the owner's replies in them are still read.",
+  on: "also list threads with mail the owner sent, so their own requests and promises are read.",
+} as const;
+const NOTION_SINCE_WORDS: Record<NotionSince, string> = {
+  "7d": "from the last 7 days",
+  "30d": "from the last 30 days",
+  today: "from today on",
+};
+const NOTION_COVERAGE_WORDS: Record<NotionCoverage, string> = {
+  edited:
+    "pages the owner edited (needs a Notion Business or Enterprise plan; on another plan, stop and say so)",
+  created:
+    "pages the owner created, chosen by the owner (misses pages others created that the owner only edited)",
+};
 const SLACK_USER_TOKEN_WORDS = {
   off: "not used; read only channels the Slack bot is a member of.",
   on: "also read every channel the owner's Slack user token can access, when one is configured.",
@@ -255,17 +319,11 @@ export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
   "claim-consolidation": [REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE],
   conversations: [CONVERSATIONS_SCHEDULE],
   granola: [GRANOLA_SCHEDULE],
+  mail: [MAIL_SCHEDULE],
+  notion: [NOTION_SCHEDULE],
 };
 /** An offered cron schedule in words ("weekly, Sundays at 3:45 AM"); undefined for any other. */
 export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORDS[expr];
-
-/** "Runs weekly, Sundays at 3:45 AM UTC (cron `45 3 * * 0`)." for a cron schedule. */
-function scheduleLine(expr: string, timezone: string) {
-  const words = SCHEDULE_WORDS[expr];
-  return words
-    ? `Runs ${words} ${timezone} (cron \`${expr}\`).`
-    : `Runs on cron \`${expr}\`, time zone ${timezone}.`;
-}
 
 // "a, b and c".
 const listWords = (items: string[]) =>
@@ -283,11 +341,20 @@ const CONSOLIDATION_AMOUNTS: Record<ReviewSchedule, { timelines: number; pages: 
 const GRANOLA_MEETINGS_PER_RUN = 4;
 /** Channels with new messages one scheduled Learn from Slack run ingests, within the same ceiling. */
 const SLACK_CHANNELS_PER_RUN = 6;
+/**
+ * Gmail threads one scheduled Learn from Mail run ingests, and the most it triages to find them,
+ * within the same ceiling.
+ */
+const MAIL_THREADS_PER_RUN = 10;
+const MAIL_TRIAGE_PER_RUN = 80;
+const NOTION_CONNECTION = "notion";
+const NOTION_PAGES_PER_RUN = 8;
+const NOTION_FETCHES_PER_RUN = 40;
 /** How a settings line naming a scheduled run's amount begins. */
 const EACH_RUN = "Each run:";
 
-// The settings a scribe's work reads: conversations, Granola meetings, Memory files, Slack
-// channels and how much a scheduled run takes on. Schedules are separate.
+// The settings a scribe's work reads: conversations, Granola meetings, Gmail threads, Memory
+// files, Slack channels and how much a scheduled run takes on. Schedules are separate.
 // `amounts: false` leaves them out, as for a consolidation automation on a custom schedule.
 function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const { options } = setup;
@@ -304,7 +371,18 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
     ];
   }
   if ("sources" in options) {
-    return [`Memory files: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+    return [`Memory sources: ${listWords(options.sources.map((source) => MEMORY_WORDS[source]))}.`];
+  }
+  if ("sent" in options) {
+    return [
+      `Gmail threads: the Gmail account linked in Composio, ${MAIL_SINCE_WORDS[options.since] ?? options.since}, leaving out promotions, social and forums mail.`,
+      `Sent mail: ${MAIL_SENT_WORDS[options.sent ? "on" : "off"]}`,
+      ...(scheduled
+        ? [
+            `${EACH_RUN} ingest ${MAIL_THREADS_PER_RUN} threads, triaging at most ${MAIL_TRIAGE_PER_RUN}.`,
+          ]
+        : []),
+    ];
   }
   if ("userToken" in options) {
     return [
@@ -313,6 +391,17 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
       `Direct messages and group DMs: ${SLACK_DM_WORDS[options.dms ? "on" : "off"]}`,
       ...(scheduled
         ? [`${EACH_RUN} ingest ${SLACK_CHANNELS_PER_RUN} channels with new messages.`]
+        : []),
+    ];
+  }
+  if ("coverage" in options) {
+    return [
+      `Notion connection: the MCP server named ${NOTION_CONNECTION} (the Notion plugin's account).`,
+      `Notion pages: ${NOTION_COVERAGE_WORDS[options.coverage]}, ${NOTION_SINCE_WORDS[options.since] ?? options.since}.`,
+      ...(scheduled
+        ? [
+            `${EACH_RUN} ingest ${NOTION_PAGES_PER_RUN} pages, fetching at most ${NOTION_FETCHES_PER_RUN}.`,
+          ]
         : []),
     ];
   }
@@ -331,8 +420,11 @@ const PURPOSE: Record<ScribeId, string> = {
     "This scribe reads the owner's conversations and saves the decisions, preferences, commitments and lessons in them to Knowledge.",
   granola:
     "This scribe reads the owner's Granola meetings through the Granola plugin and turns each one into a meeting page, updated people and project pages, and the decisions and commitments in it.",
+  mail: "This scribe reads the owner's Gmail, read-only, through the Composio CLI, decides which threads are worth remembering (with the agent's decision model when one is set), and saves their decisions, commitments in both directions and news to Knowledge, keeping the people and projects in them up to date.",
   memory:
     "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
+  notion:
+    "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:
     "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
@@ -345,8 +437,11 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
   granola:
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
+  mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Follow "Learn from Memory" in the "Scribe runs" section of the knowledge-ingest skill, for the Memory files in the settings. Never change Memory files.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
+  notion:
+    'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };
@@ -358,7 +453,10 @@ const COUNTS: Record<ScribeId, string> = {
   conversations: "conversations learned and skipped, claims and pages written",
   granola:
     "meetings ingested, already in Knowledge, left pending and without a transcript, pages and claims written",
+  mail: "threads listed, left out by the prefilter, triaged, skipped, ingested and left for a later run, pages and claims written",
   memory: "files read, items saved, already known and skipped",
+  notion:
+    "pages listed, already read, left out, ingested, failed and left for a later run, days listed only in part, pages and claims written",
   slack:
     "channels read, channels left for a later run, messages read, discussions ingested, pages and claims written",
 };
@@ -369,7 +467,7 @@ const UNATTENDED = "Don't ask questions: nobody is watching this turn.";
  * Wording a run message is generated from; earlier releases generated some of it differently.
  * `work` and `counts` replace a scribe's current work step and closing counts; `rules` are a
  * scribe's extra closing rules after the failure rule; `amounts` adds how much a scheduled
- * consolidation, Granola or Slack run takes on to its settings.
+ * consolidation, Granola, Mail or Slack run takes on to its settings.
  */
 type RunWording = {
   access: string;
@@ -411,6 +509,31 @@ const RUN_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_NEVER_WRITTEN },
   { access: ACCESS_NEVER_WRITTEN, ...GRANOLA_ATTENTION },
   { access: ACCESS_NEVER_WRITTEN, ...GRANOLA_ATTENTION, amounts: true },
+  {
+    access: ACCESS_NEVER_WRITTEN,
+    amounts: true,
+    ...GRANOLA_ATTENTION,
+    work: {
+      conversations:
+        'Read references/learning.md from the knowledge-ingest skill with skills_read. The skill is a document, not a tool to execute. List the sources in the settings with sessions_list. Submit those eligible rows to knowledge_plan_conversations (even an empty list) before reading. Process each returned pending key with sessions_history. "No session found" skips only that key: immediately read the next pending key. For readable messages call knowledge_finish_conversation with their source key, last processed timestamp, and excerpt-backed lessons. Its published receipt saves the lessons and checkpoint together. Do not finish while any readable window lacks its checkpoint.',
+    },
+  },
+  {
+    access: ACCESS_NEVER_WRITTEN,
+    amounts: true,
+    work: {
+      conversations:
+        "Read references/learning.md from the knowledge-ingest skill with skills_read; it is a document, not a tool. List the selected sources with sessions_list and submit every eligible page to knowledge_plan_conversations, even an empty list. Read each pending key with sessions_history using conversationOnly: true and offset pagination. Follow the skill for bounded recovery of narrowed or clipped pages. A missing or still-incomplete source leaves its checkpoint unchanged; continue the other pending keys. Only a completely read window may call knowledge_finish_conversation with its source key, last processed timestamp and excerpt-backed lessons. Its published receipt saves lessons and checkpoint together.",
+    },
+    counts: {
+      conversations: "conversations learned, skipped and incomplete, claims and pages written",
+    },
+    rules: {
+      ...GRANOLA_ATTENTION.rules,
+      conversations:
+        "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.",
+    },
+  },
 ];
 
 // The access step, work step, closing counts and extra rules a wording generates for one scribe.
@@ -437,48 +560,10 @@ const numbered = (steps: string[]) =>
   steps.map((step, i) => `${i + 1}. ${step.replaceAll("\n", "\n   ")}`);
 
 /**
- * Steps that declare an ongoing scribe's one automation in this conversation: clear same-key
- * jobs of other conversations of this agent (carrying a pause over), add, then check the target.
- * Another agent's automations are never touched. `keep` is a repair's condition for leaving a
- * healthy automation alone; `saved` is an update's line for the options it carries over.
- */
-// `enabled` is how the added automation's enabled flag is set: setup keeps a pause, repair turns it on.
-function automationSteps(
-  scribe: ScribeDefinition,
-  schedule: string,
-  enabled: string,
-  keep = "",
-  saved?: string,
-) {
-  const key = scribeDeclarationKey(scribe.id);
-  return [
-    `With the automations tool, list automations for this agent (pass \`agentId\` from Runtime), including disabled ones, and take those with declaration key \`${key}\` whose recorded \`owner.agentId\` is this agent's ID from Runtime. Leave any with another or missing owner agent unchanged; never remove another agent's automation.${keep} Remove each one owned by another conversation, noting whether it was paused. If this conversation owns one whose session target is not \`${SCRIBE_SESSION_TARGET}\`, update its session target to \`${SCRIBE_SESSION_TARGET}\`.`,
-    [
-      "Add the automation with the automations tool:",
-      "- agent: this agent's ID from Runtime",
-      `- name: Knowledge scribe · ${scribe.title}`,
-      `- declaration key: \`${key}\``,
-      `- schedule: ${schedule}`,
-      `- session target: \`${SCRIBE_SESSION_TARGET}\`, so each run starts in a fresh session of this conversation`,
-      "- payload: an agent turn whose message is the run message below, exactly as written inside the fence",
-      saved
-        ? "- delivery and failure alert: as saved on the current automation (below)"
-        : "- delivery: none; failure alert after 2 failed runs",
-      ...(saved ? [saved] : []),
-      `Adding with an existing declaration key updates this conversation's automation in place. ${enabled}`,
-    ].join("\n"),
-    `Get the automation and check that its session target is \`${SCRIBE_SESSION_TARGET}\` and its session key is this conversation's.`,
-  ];
-}
-
-// A run message in a fence, after the prompt that installs it.
-const runMessageBlock = (message: string) => ["Run message:", "", "```text", message, "```"];
-
-/**
  * The message an ongoing scribe's automation sends each run: the work settings, the work step
  * and the closing line. Editing it on the automation changes what later runs do.
  */
-function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
+export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const scribe = scribeById(setup.scribe)!;
   const settings = workSettings(setup, wording, amounts);
   return [
@@ -501,64 +586,36 @@ function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true
 }
 
 /**
- * The message the page sends to start a scribe: what it does, its settings as bullets, and
- * numbered steps. An ongoing scribe declares its automation and carries its run message; a once
- * scribe does the work in this turn. Never includes vault content.
+ * The message the page sends to run a scribe once: what it does, its settings as bullets, and
+ * numbered steps that do the work in this turn. Never includes vault content. An ongoing scribe
+ * sends no setup message: the page declares its automation with the run message itself.
  */
 export function setupPrompt(setup: ScribeSetup) {
   const scribe = scribeById(setup.scribe)!;
-  const schedule =
-    setup.options && "schedule" in setup.options ? setup.options.schedule : undefined;
-  const settings = [
-    ...(setup.mode === "ongoing" && schedule
-      ? [scheduleLine(schedule, setup.timezone)]
-      : ["Runs once, now, in this turn. Nothing is scheduled."]),
-    ...workSettings(setup),
-  ].map((line) => `- ${line}`);
-  const access = accessStep("Starting the scribe again from the Scribes page fixes it.");
-  if (setup.mode === "once") {
-    return [
-      `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
-      "",
-      `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
-      "",
-      "Settings:",
-      ...settings,
-      "",
-      "Steps:",
-      ...numbered([
-        access,
-        WORK[scribe.id],
-        endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
-      ]),
-      "",
-      FAILED,
-      ...(CURRENT_WORDING.rules?.[scribe.id] ? ["", CURRENT_WORDING.rules[scribe.id]!] : []),
-    ].join("\n");
-  }
   return [
-    `Set up the Knowledge scribe "${scribe.title}" in this conversation. ${UNATTENDED}`,
+    `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
     "",
-    `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work on each run.`,
+    `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
     "",
     "Settings:",
-    ...settings,
+    ...[
+      scribe.id === "memory"
+        ? "Runs once. Gateway restart recovery continues eligible turns. Nothing is scheduled."
+        : "Runs once, now, in this turn. Nothing is scheduled.",
+      ...workSettings(setup),
+    ].map((line) => `- ${line}`),
     "",
     "Steps:",
     ...numbered([
-      access,
-      ...automationSteps(
-        scribe,
-        "the cron expression and time zone in the settings",
-        "Pass `enabled: false` only when a removed automation was paused and this conversation had none, so the pause carries over. Otherwise leave `enabled` out: never turn on a paused automation.",
-      ),
-      "Don't start a run from this turn: a run started here is skipped when the turn ends. The Scribes page starts the first run.",
-      `Report the automation's ID and next run time. ${endStep("on", "one sentence: the automation and its next run")}`,
+      ...(scribe.id === "memory"
+        ? []
+        : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
+      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+      endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",
     FAILED,
-    "",
-    ...runMessageBlock(runPrompt(setup)),
+    ...(CURRENT_WORDING.rules?.[scribe.id] ? ["", CURRENT_WORDING.rules[scribe.id]!] : []),
   ].join("\n");
 }
 
@@ -568,6 +625,40 @@ const choicesOf = <K extends string>(table: Record<K, unknown>) =>
   Object.keys(table) as K[];
 
 // Every choice of the settings a run message spells out; a scribe without settings has one.
+/** The scribes whose settings an administrator can change once started: which sources they read. */
+export const EDITABLE_SETTINGS: ReadonlySet<ScribeId> = new Set([
+  "conversations",
+  "granola",
+  "mail",
+  "notion",
+  "slack",
+]);
+
+/** The editable settings in the page's words, or undefined for a scribe without any. */
+export function settingsSummary(options: ScribeOptions[ScribeId]) {
+  if ("scope" in options) {
+    return options.scope === "all" ? "Active and archived conversations" : "Active conversations";
+  }
+  if ("meetings" in options) {
+    return options.meetings === "all" ? "Every meeting you can read" : "Your meetings";
+  }
+  if ("sent" in options) {
+    return options.sent ? "Mail you received and sent" : "Mail you received";
+  }
+  if ("coverage" in options) {
+    return options.coverage === "created"
+      ? "Pages you created (misses pages others created that you only edited)"
+      : "Pages you edited (Business or Enterprise plan)";
+  }
+  if ("userToken" in options) {
+    return [
+      options.userToken ? "Bot and user token channels" : "Bot channels",
+      options.dms ? "direct messages included" : "no direct messages",
+    ].join(", ");
+  }
+  return undefined;
+}
+
 function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
   if (id === "conversations") {
     return (["active", "all"] as const).flatMap((scope) =>
@@ -577,6 +668,16 @@ function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
   if (id === "granola") {
     return choicesOf(GRANOLA_MEETING_WORDS).flatMap((meetings) =>
       choicesOf(GRANOLA_SINCE_WORDS).map((since) => ({ meetings, since })),
+    );
+  }
+  if (id === "mail") {
+    return choicesOf(MAIL_SINCE_WORDS).flatMap((since) =>
+      [true, false].map((sent) => ({ since, sent })),
+    );
+  }
+  if (id === "notion") {
+    return choicesOf(NOTION_COVERAGE_WORDS).flatMap((coverage) =>
+      choicesOf(NOTION_SINCE_WORDS).map((since) => ({ coverage, since })),
     );
   }
   if (id === "slack") {
@@ -592,18 +693,20 @@ function settingsChoices(id: ScribeId): ScribeOptions[ScribeId][] {
 
 /**
  * How an ongoing scribe's run message compares with the one Knowledge generates now.
- * - current: it is the current generated message.
+ * - current: it is the current generated message, generated from `options`.
  * - custom: it differs from every generated message, and nothing in it is wording Knowledge has
  *   since replaced.
- * - outdated: an earlier version generated it unchanged; `current` replaces it.
+ * - outdated: an earlier version generated it unchanged from `options`; `current` replaces it.
  * - differs: it differs from every generated message and still carries wording Knowledge has since
  *   replaced, or keeps the current work step without a run amount the current wording adds, so new run instructions are available (the plugin can't tell who changed it). An update
  *   is available); `current` is what resetting it applies, for the settings the message names
  *   (the defaults when it names none Knowledge generates).
  */
 export type RunMessageCheck =
-  | { state: "current" | "custom" }
-  | { state: "outdated" | "differs"; current: string };
+  | { state: "current"; options: ScribeOptions[ScribeId] }
+  | { state: "outdated"; current: string; options: ScribeOptions[ScribeId] }
+  | { state: "custom" }
+  | { state: "differs"; current: string };
 
 /** The part of an automation's schedule a run message check reads. */
 export type RunSchedule = { kind: string; expr?: string };
@@ -634,10 +737,10 @@ export function checkRunMessage(
     runPrompt({ scribe: id, mode: "ongoing", options, timezone: "UTC" }, wording, amounts);
   for (const options of choices) {
     if (message === generate(options)) {
-      return { state: "current" };
+      return { state: "current", options };
     }
     if (RUN_WORDINGS.slice(0, -1).some((wording) => message === generate(options, wording))) {
-      return { state: "outdated", current: generate(options) };
+      return { state: "outdated", current: generate(options), options };
     }
   }
   // A replaced part counts only where the message lacks its current text (which may contain it).
@@ -696,92 +799,4 @@ export function rescheduledRunMessage(
     CURRENT_WORDING,
     options !== undefined,
   );
-}
-
-/** First words of every repair prompt; the page never forces a first run after one. */
-export const REPAIR_HEADING = "Repair the Knowledge scribe";
-/** First words of every update prompt; the page never forces a first run after one either. */
-export const UPDATE_HEADING = "Update the Knowledge scribe";
-
-/** What a repair or update keeps from the scribe's current automation. */
-export type RepairSource = {
-  schedule: { kind: string; expr?: string; tz?: string };
-  runMessage?: string;
-  /**
-   * Options saved on the automation that a re-declaration would otherwise drop or reset (payload
-   * model or thinking, active hours, pacing, idle-only, trigger, delivery and failure alert), so the
-   * turn passes them on.
-   */
-  saved?: Record<string, unknown>;
-};
-
-/**
- * The message that asks a scribe's conversation to re-declare its automation, keeping its
- * schedule and run message (an unedited one from an earlier version becomes the current one).
- * It does no work.
- * - repair: take the automation over and turn it back on.
- * - update: bring it up to this version (fresh session per run, the given run message) and keep
- *   it paused or on as it is.
- * - reschedule: an update that also moves it to `current.schedule`, a new one, from the page's
- *   Change schedule. A turn in the conversation re-declares it, so the automation keeps
- *   the authority of the owner's authenticated turn; an edit from the page would drop it.
- */
-export function repairPrompt(
-  id: ScribeId,
-  current: RepairSource,
-  purpose: "repair" | "update" | "reschedule" = "repair",
-) {
-  const scribe = scribeById(id)!;
-  const { schedule } = current;
-  const timezone = schedule.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const scheduleSetting =
-    schedule.kind === "cron" && schedule.expr
-      ? scheduleLine(schedule.expr, timezone)
-      : "Keeps the schedule of its current automation.";
-  const check =
-    current.runMessage === undefined
-      ? undefined
-      : checkRunMessage(id, current.runMessage, current.schedule);
-  const runMessage =
-    check?.state === "outdated"
-      ? check.current
-      : (current.runMessage ?? runPrompt(scribeSetup(id, "ongoing", defaultOptions(id), timezone)));
-  const repair = purpose === "repair";
-  const saved =
-    current.saved && Object.keys(current.saved).length
-      ? `- also these options saved on the current automation, exactly as written: \`${JSON.stringify(current.saved)}\`${"toolsAllow" in current.saved ? '. Pass `toolsAllowMode: "exact"` so its tool list stays exactly as saved' : ""}`
-      : undefined;
-  const healthy = `this conversation owns it, its session target is \`${SCRIBE_SESSION_TARGET}\` with this conversation's session key, its message is the run message below`;
-  return [
-    `${repair ? REPAIR_HEADING : UPDATE_HEADING} "${scribe.title}" in this conversation. Don't do its work in this turn. ${UNATTENDED}`,
-    "",
-    purpose === "reschedule"
-      ? "Settings, kept from its current automation except the new schedule:"
-      : "Settings, kept from its current automation:",
-    `- ${scheduleSetting}`,
-    "- Run message: the text below.",
-    "",
-    "Steps:",
-    ...numbered([
-      accessStep("Starting the scribe again from the Scribes page fixes it."),
-      ...automationSteps(
-        scribe,
-        "the schedule in the settings",
-        repair
-          ? "Pass `enabled: true`: a repair turns the scribe back on, even when the scheduler paused it after failed runs."
-          : "Leave `enabled` out: an update keeps a paused automation paused.",
-        repair
-          ? ` If exactly one exists, ${healthy} and it is enabled, leave it as it is and go to the last step.`
-          : purpose === "update"
-            ? ` If exactly one exists and ${healthy}, leave it as it is and go to the last step.`
-            : "",
-        saved,
-      ),
-      endStep("on", `one sentence: what the ${repair ? "repair" : "update"} changed`),
-    ]),
-    "",
-    FAILED,
-    "",
-    ...runMessageBlock(runMessage),
-  ].join("\n");
 }

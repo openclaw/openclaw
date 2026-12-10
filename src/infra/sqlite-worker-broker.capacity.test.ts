@@ -369,7 +369,7 @@ it.for(["before submission", "after descriptor accounting"] as const)(
         return open(...args);
       }
       const [file, flags, mode, callback] = args;
-      if (String(file) === pathname && flags === "wx") {
+      if (String(file) === pathname && flags === "wx+") {
         submitted = true;
       }
       return open(file, flags, mode, callback);

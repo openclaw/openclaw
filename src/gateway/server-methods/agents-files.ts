@@ -29,7 +29,7 @@ import { isMissingPathError } from "../../infra/errors.js";
 import { root, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 import { enqueueWorkspaceFileUpdate } from "./workspace-fs.js";
 
@@ -55,12 +55,13 @@ function resolveAgentWorkspaceFileOrRespondError(
   params: AgentsFilesGetParams,
   respond: RespondFn,
   cfg: OpenClawConfig,
+  client: GatewayClient | null,
 ): {
   agentId: string;
   workspaceDir: string;
   name: string;
 } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
@@ -224,12 +225,12 @@ export const agentFileHandlers: Pick<
   GatewayRequestHandlers,
   "agents.files.list" | "agents.files.get" | "agents.files.set"
 > = {
-  "agents.files.list": async ({ params, respond, context }) => {
+  "agents.files.list": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesListParams, "agents.files.list", respond)) {
       return;
     }
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+    const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
     if (!agentId) {
       return;
     }
@@ -270,7 +271,7 @@ export const agentFileHandlers: Pick<
     );
     respond(true, { agentId, workspace: workspaceDir, files }, undefined);
   },
-  "agents.files.get": async ({ params, respond, context }) => {
+  "agents.files.get": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesGetParams, "agents.files.get", respond)) {
       return;
     }
@@ -278,6 +279,7 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;
@@ -354,7 +356,7 @@ export const agentFileHandlers: Pick<
     }
     respondFile(file);
   },
-  "agents.files.set": async ({ params, respond, context }) => {
+  "agents.files.set": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateAgentsFilesSetParams, "agents.files.set", respond)) {
       return;
     }
@@ -362,6 +364,7 @@ export const agentFileHandlers: Pick<
       params,
       respond,
       context.getRuntimeConfig(),
+      client,
     );
     if (!resolved) {
       return;

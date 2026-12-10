@@ -28,6 +28,7 @@ import { createLazyPromise } from "../shared/lazy-runtime.js";
 import type { AgentRuntimeDelegatedAuthority } from "./agent-runtime-identity-token.js";
 import { resolveApprovalSessionAudienceWithFallback } from "./approval-session-audience.js";
 import { createApprovalWebPushDelivery } from "./approval-web-push.js";
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import {
   createExecApprovalIosPushDelivery,
   createPluginApprovalIosPushDelivery,
@@ -83,6 +84,8 @@ export function createGatewayAuxHandlers(
     hasRunAbortMarker?: (runId: string) => boolean;
     /** Native approval handlers of this Gateway's channel accounts register here. */
     getNativeApprovalRouteCoordinator: () => ApprovalNativeRouteCoordinator | undefined;
+    /** Suppresses chat app approval alerts for a person viewing the session in the Control UI. */
+    isSessionViewedByProfile?: (profileId: string, sessionKey: string) => boolean;
     /** Config-driven default expiry stamp for freshly minted standing grants. */
     resolveGrantDefaultExpiresAtMs?: (nowMs: number) => number | null;
     registerWorkerTurnClaimClosedHandler?: (
@@ -162,6 +165,13 @@ export function createGatewayAuxHandlers(
   const approvalWebPushDelivery = createApprovalWebPushDelivery({
     getRuntimeConfig,
     log: params.log,
+  });
+  const approvalChannelDelivery = createChannelNotificationDestination({
+    getRuntimeConfig,
+    getNativeApprovalRouteCoordinator: params.getNativeApprovalRouteCoordinator,
+    ...(params.isSessionViewedByProfile
+      ? { isViewedByProfile: params.isSessionViewedByProfile }
+      : {}),
   });
   const execApprovalIosPushDelivery = createExecApprovalIosPushDelivery({ log: params.log });
   const loadExecApprovalHandlers = createLazyPromise(
@@ -468,6 +478,7 @@ export function createGatewayAuxHandlers(
     forwardSystemAgentApprovalResolved: execApprovalForwarder.handleSystemAgentApprovalResolved,
     execApprovalIosPushDelivery,
     approvalWebPushDelivery,
+    approvalChannelDelivery,
     pluginApprovalIosPushDelivery,
     pluginApprovalManager,
     placementStandingGrants,
