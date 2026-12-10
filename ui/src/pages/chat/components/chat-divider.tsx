@@ -27,7 +27,7 @@ export type ChatNoticeProps = {
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<Pick<ChatThreadProps, "sessionKey" | "selectedSession">> &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"

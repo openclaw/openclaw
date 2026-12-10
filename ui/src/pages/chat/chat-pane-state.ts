@@ -84,8 +84,7 @@ export function createChatPaneRunRecoveryActions(
     | "connected"
     | "chatRunId"
     | "chatSending"
-    | "chatError"
-    | "lastError"
+    | "handleSendChat"
     | "chatRunError"
     | "chatDismissedRunErrorId"
   >,
@@ -94,7 +93,6 @@ export function createChatPaneRunRecoveryActions(
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
     onStartNewSession?: (summary: string) => Promise<boolean>;
-    retry?: (runId: string, resetAt?: number) => Promise<void>;
   },
 ): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
   const sessionKey = state.sessionKey;
@@ -105,22 +103,18 @@ export function createChatPaneRunRecoveryActions(
     !state.chatRunId &&
     !state.chatSending &&
     options.latestFailedRunId() === runId;
-  const retry = options.retry;
   return {
-    onRetryRun:
-      options.canSend && retry
-        ? (runId, resetAt) => {
-            if (ownsFailure(runId)) {
-              dismissChatError(state);
-              state.chatSending = true;
-              void retry(runId, resetAt).finally(() => {
-                if (options.isCurrent()) {
-                  state.chatSending = false;
-                }
-              });
-            }
+    onRetryRun: options.canSend
+      ? (runId) => {
+          if (ownsFailure(runId)) {
+            // Continue with the existing history, rather than replaying a prompt
+            // whose tools may already have completed side effects.
+            void state.handleSendChat(t("chat.recovery.continuePrompt"), {
+              idempotencyKey: `retry:${runId}`,
+            });
           }
-        : undefined,
+        }
+      : undefined,
     onStartNewSession:
       options.canSend && options.onStartNewSession
         ? (runId, summary) => {

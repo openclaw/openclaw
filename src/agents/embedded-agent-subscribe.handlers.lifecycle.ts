@@ -311,7 +311,9 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
-  let errorObservation: ReturnType<typeof projectChatErrorDetail>;
+  let errorObservation:
+    | (ReturnType<typeof projectChatErrorDetail> & { rateLimitResetAt?: number })
+    | undefined;
   // Terminal delivery does not depend on streamed text alone: when the streamed
   // assistant texts are empty, payload building falls back to the completed
   // assistant message's visible text, so such a turn still reaches the user.
@@ -410,14 +412,16 @@ export function handleAgentEnd(
       failoverReason === "rate_limit"
         ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
         : undefined;
-    errorObservation = projectChatErrorDetail({
-      provider: lastAssistant.provider,
-      model: lastAssistant.model,
-      failoverReason,
+    errorObservation = {
+      ...projectChatErrorDetail({
+        provider: lastAssistant.provider,
+        model: lastAssistant.model,
+        failoverReason,
+        ...observedError,
+        httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
+      }),
       ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
-      ...observedError,
-      httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
-    });
+    };
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
     const safeProvider = sanitizeForConsole(lastAssistant.provider) ?? "unknown";

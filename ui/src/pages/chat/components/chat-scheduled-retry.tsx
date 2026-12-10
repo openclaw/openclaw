@@ -13,6 +13,7 @@ export function createChatRetryTimer(
     | "draft"
     | "draftRevision"
     | "ownsComposer"
+    | "modelSwitching"
     | "selectedSession"
     | "runActive"
     | "sending"
@@ -36,7 +37,10 @@ export function createChatRetryTimer(
         props.draft,
         props.draftRevision,
         props.ownsComposer,
+        props.modelSwitching,
         props.selectedSession?.sessionModelRevision,
+        props.selectedSession?.modelProvider,
+        props.selectedSession?.model,
         props.selectedSession?.status,
         props.selectedSession?.abortedLastRun,
         props.runError?.kind,
@@ -52,20 +56,27 @@ export function createChatRetryTimer(
     return undefined;
   });
   const cancel = () => setArmed(undefined);
-  const retry = (runId: string, resetAt?: number) => {
+  const retry = (runId: string) => {
     cancel();
-    read().onRetryRun?.(runId, resetAt);
+    read().onRetryRun?.(runId);
   };
-  createTimeout(
+  const timeout = createTimeout(
     () => {
       const scheduled = armed();
       if (scheduled) {
-        retry(scheduled.runId, scheduled.resetAt);
+        const remaining = scheduled.resetAt - Date.now();
+        if (remaining > 0) {
+          timeout.schedule(Math.min(remaining, 2_147_483_647));
+        } else {
+          retry(scheduled.runId);
+        }
       }
     },
     () => {
       const scheduled = armed();
-      return scheduled ? Math.max(0, scheduled.resetAt - Date.now()) : undefined;
+      return scheduled
+        ? Math.min(2_147_483_647, Math.max(0, scheduled.resetAt - Date.now()))
+        : undefined;
     },
   );
   const schedule = (runId: string, resetAt: number) => {
@@ -76,6 +87,7 @@ export function createChatRetryTimer(
       props.connected &&
       !props.runActive &&
       !props.sending &&
+      !props.modelSwitching &&
       props.onRetryRun &&
       chatFailureRunId(props.runError, props.selectedSession) === runId &&
       resetAt > Date.now()
@@ -90,7 +102,7 @@ export function createChatRetryTimer(
   };
   return {
     get retryTimer() {
-      return timer();
+      return read().modelSwitching ? undefined : timer();
     },
     get onRetryRun() {
       return read().onRetryRun ? retry : undefined;

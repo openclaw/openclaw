@@ -618,7 +618,7 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
-    const sendRunId = generateUUID();
+    const sendRunId = opts?.idempotencyKey ?? generateUUID();
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),

@@ -12,7 +12,6 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
@@ -29,7 +28,7 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
+import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
@@ -56,21 +55,14 @@ import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { isChatQueuePaused } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
-import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
-import { requestChatSend } from "./chat-send-request.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import { readChatSessionCommands, refreshChatCommands } from "./chat-session-commands.ts";
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
-import {
-  adoptStartedChatRun,
-  chatFailureRunId,
-  hasAbortableSessionRun,
-  hasDirectSessionRun,
-} from "./run-lifecycle.ts";
+import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
@@ -608,31 +600,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           this.state === state && this.connectionGeneration === selectionConnectionGeneration,
         latestFailedRunId: () =>
           chatFailureRunId(state.chatRunError, selectedChatSessionRow(state)),
-        retry: async (runId, resetAt) => {
-          const scope = this.captureConnectionScope();
-          if (!scope || scope.state !== state) {
-            return;
-          }
-          try {
-            const ack = await requestChatSend(scope.state, {
-              message: t("chat.recovery.continuePrompt"),
-              runId: `retry:${runId}`,
-              retry: { runId, ...(resetAt === undefined ? {} : { resetAt }) },
-            });
-            if (!this.isConnectionScopeCurrent(scope)) {
-              return;
-            }
-            if (isTerminalFailureChatSendAck(ack)) {
-              setChatError(scope.state, formatTerminalChatSendAckError(ack, "chat"));
-            } else if (ack.status === "started" || ack.status === "in_flight") {
-              adoptStartedChatRun(scope.state, ack.runId, Date.now());
-            }
-          } catch (error) {
-            if (this.isConnectionScopeCurrent(scope)) {
-              setChatError(scope.state, formatUiError(error));
-            }
-          }
-        },
       }),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,

@@ -1,4 +1,3 @@
-import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Static } from "typebox";
@@ -457,8 +456,6 @@ export const ChatSendParamsSchema = closedObject({
   ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
-  retryOf: Type.Optional(NonEmptyString),
-  retryAt: Type.Optional(Type.Integer({ minimum: 1 })),
   // Resolve the server-configured run preferences for a split Talk turn.
   useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),
@@ -615,7 +612,6 @@ const ChatErrorDetailSchema = closedObject({
   provider: ChatErrorDetailTextSchema,
   model: ChatErrorDetailTextSchema,
   failoverReason: ChatErrorDetailTextSchema,
-  rateLimitResetAt: Type.Optional(Type.Number()),
   providerRuntimeFailureKind: ChatErrorDetailTextSchema,
   providerErrorCode: ChatErrorDetailTextSchema,
   providerErrorType: ChatErrorDetailTextSchema,
@@ -642,7 +638,6 @@ export function projectChatErrorDetail(observation: unknown): ChatErrorDetail | 
     provider: readText(source.provider),
     model: readText(source.model),
     failoverReason: readText(source.failoverReason),
-    rateLimitResetAt: asDateTimestampMs(source.rateLimitResetAt),
     providerRuntimeFailureKind: readText(source.providerRuntimeFailureKind),
     providerErrorCode: readText(source.providerErrorCode),
     providerErrorType: readText(source.providerErrorType),

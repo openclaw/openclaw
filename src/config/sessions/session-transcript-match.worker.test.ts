@@ -6,7 +6,6 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { readSubagentRunAnnounceResultUsing } from "../../agents/subagents/announce/subagent-announce-result.js";
 import { readSessionMessageByIdAsync } from "../../gateway/session-transcript-readers.js";
-import { resolveGatewaySessionTurnModelRef } from "../../gateway/session-utils-store-lineage.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import {
@@ -35,7 +34,7 @@ import type { SessionTranscriptEventMatch } from "./session-history-read.types.j
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
-import { findTranscriptEvent, isSessionRunFailureCurrent } from "./session-transcript-match.js";
+import { findTranscriptEvent } from "./session-transcript-match.js";
 import { hasSessionTranscriptMessage } from "./session-transcript-message-presence.js";
 
 afterEach(() => memorySessionActorOwners.reset());
@@ -514,92 +513,4 @@ it("stops cold matches after verifying the matching archive chunk", () =>
     await expect(hasSessionTranscriptMessage(scope)).resolves.toBe(true);
     await expect(readLatestTranscriptAssistantTextAsync(scope)).resolves.toEqual(expectedLatest);
     expect(staleError).toBeInstanceOf(SessionTranscriptColdError);
-  }));
-
-it("keeps an inherited failed-run selection but rejects a newer model or reset", () =>
-  withOpenClawTestState({ label: "failed-run-model-selection" }, async (state) => {
-    const target = transcriptScope(state, "failed-run-model-selection");
-    const resetAt = Date.now() - 1_000;
-    const parentKey = "agent:main:dashboard:retry-parent";
-    const cfg = {
-      agents: { defaults: { model: "fixture/default" } },
-      session: { store: target.storePath },
-    };
-    await createSessionEntryWithTranscript({ ...target, sessionKey: parentKey }, () => ({
-      ok: true,
-      entry: {
-        sessionId: "retry-parent",
-        updatedAt: 1,
-        providerOverride: "fixture",
-        modelOverride: "original",
-        modelOverrideSource: "user",
-      },
-      transcriptEvents: [],
-    }));
-    const resolveModel = (
-      entry: Parameters<typeof resolveGatewaySessionTurnModelRef>[0]["entry"],
-    ) =>
-      resolveGatewaySessionTurnModelRef({
-        cfg,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        entry,
-      });
-    const entry = {
-      sessionId: target.sessionId,
-      updatedAt: 1,
-      modelProvider: "fixture",
-      model: "original",
-      lastSubmittedModel: { provider: "fixture", model: "original" },
-      parentSessionKey: parentKey,
-    };
-    await createSessionEntryWithTranscript(target, () => ({
-      ok: true,
-      entry,
-      transcriptEvents: [
-        {
-          type: "custom_message",
-          id: "failure",
-          customType: "run-failed-before-reply",
-          details: {
-            runId: "failed-run",
-            cause: {
-              provider: "fixture",
-              failoverReason: "rate_limit",
-              rateLimitResetAt: resetAt,
-            },
-          },
-        },
-      ],
-    }));
-    const read = (deadline: number | undefined = resetAt) =>
-      isSessionRunFailureCurrent({
-        target,
-        resolveModel,
-        runId: "failed-run",
-        resetAt: deadline,
-        assertCurrent: () => {},
-      });
-    expect(await resolveModel(entry)).toEqual({ provider: "fixture", model: "original" });
-    expect(await read()).toBe(true);
-    expect(await read(resetAt - 1)).toBe(false);
-    expect(await read(Date.now() + 60_000)).toBe(false);
-    await replaceSessionEntry(target, {
-      ...entry,
-      providerOverride: "fixture",
-      modelOverride: "replacement",
-      modelOverrideSource: "user",
-    });
-    expect(await read()).toBe(false);
-    expect(
-      await isSessionRunFailureCurrent({
-        target,
-        resolveModel,
-        runId: "failed-run",
-        assertCurrent: () => {},
-      }),
-    ).toBe(true);
-    expect(await loadSessionTranscriptEvents(target)).toEqual([
-      expect.objectContaining({ id: "failure" }),
-    ]);
   }));

@@ -1,7 +1,6 @@
 import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
-import { markSessionAbortTarget } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -33,6 +32,8 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
+import { sessionEventPublicationRows } from "../session-event-prepared-row.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -456,35 +457,6 @@ export function prepareChatSessionAbort(
         return cancel();
       },
       afterParent,
-      recordAbortTarget: async () => {
-        if (
-          !result.aborted &&
-          canRunLifecycleCleanup &&
-          !selectedRunId &&
-          params.stopSource === "client-session" &&
-          params.announceRunStopped &&
-          session?.entry?.status === "failed"
-        ) {
-          const stopped = await markSessionAbortTarget({
-            scope: {
-              agentId: session.agentId,
-              sessionKey: session.canonicalKey,
-              storePath: session.storePath,
-            },
-            expectedTarget: session.entry,
-          });
-          if (stopped?.persisted === false) {
-            throw new Error(stopped.persistenceError ?? "Could not save the Stop request.");
-          }
-          if (stopped?.persisted) {
-            emitSessionsChanged(params.context, {
-              sessionKey: session.canonicalKey,
-              agentId: session.agentId,
-              reason: "abort",
-            });
-          }
-        }
-      },
     } satisfies Omit<SessionStopRequest, "source" | "mutation">;
     stopExecution =
       params.stopSource === "mutation"
@@ -551,6 +523,36 @@ export function prepareChatSessionAbort(
         throw errors.length === 1
           ? errors[0]
           : new AggregateError(errors, "Chat cancellation persistence failed");
+      }
+      const projection = getSessionRowProjection(params.context);
+      if (
+        stopExecution &&
+        !result.aborted &&
+        !result.unauthorized &&
+        !result.error &&
+        !selectedRunId &&
+        params.stopSource === "client-session" &&
+        params.announceRunStopped &&
+        session &&
+        projection
+      ) {
+        await sessionEventPublicationRows(projection).withPreparedExactRows(
+          () => [{ key: session.canonicalKey, agentId: session.agentId }],
+          (rows) => {
+            params.assertCurrent?.();
+            emitSessionsChanged(
+              params.context,
+              {
+                sessionKey: session.canonicalKey,
+                sessionId: session.entry?.sessionId,
+                agentId: session.agentId,
+                reason: "abort",
+              },
+              { preparedPublication: true, sessionRows: rows, accessChanged: false },
+            );
+          },
+          { includeAncestors: true },
+        );
       }
     },
   };

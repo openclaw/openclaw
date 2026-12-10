@@ -10,7 +10,6 @@ import {
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
-import { isSessionRunFailureCurrent } from "../../config/sessions/session-transcript-match.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -36,7 +35,6 @@ import {
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
-import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
@@ -123,39 +121,6 @@ export async function admitChatSend(
     session.sessionRoutingChanged,
     context,
   );
-  const assertRetryCurrent = async () => {
-    if (!p.retryOf) {
-      return;
-    }
-    if (
-      !backingSessionId ||
-      !(await isSessionRunFailureCurrent({
-        target: { agentId, sessionKey, sessionId: backingSessionId, storePath },
-        resolveModel: (currentEntry) =>
-          resolveGatewaySessionTurnModelRef({
-            cfg: context.getRuntimeConfig(),
-            agentId,
-            sessionKey,
-            entry: currentEntry,
-          }),
-        runId: p.retryOf,
-        resetAt: p.retryAt,
-        assertCurrent: assertSessionTargetCurrent,
-      }))
-    ) {
-      throw new Error(
-        "This retry was superseded or its reset time is not due. Review the chat before trying again.",
-      );
-    }
-  };
-  if (p.retryOf) {
-    try {
-      await assertRetryCurrent();
-    } catch (error) {
-      respondChatSendAdmissionError(error, respond);
-      return { ok: false as const };
-    }
-  }
   const cachedMeta = { cached: true, runId: clientRunId };
   const { chatSendTraceAttributes, originatingRoute } = prepareChatSendAdmissionContext(params);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -496,9 +461,6 @@ export async function admitChatSend(
       revalidateAllowed: async () => {
         admissionPhase?.finish();
         using _ = diagnostics?.scope("detail.admission.revalidate");
-        if (p.retryOf) {
-          await assertRetryCurrent();
-        }
         return await commitChatWorkAdmission(acp);
       },
       onInterrupt: (reason) => {

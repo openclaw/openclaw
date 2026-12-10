@@ -426,31 +426,25 @@ describe("failed run recovery actions", () => {
       connected: true,
       chatRunId: null as string | null,
       chatSending: false,
-      lastError: "Earlier request was refused",
-      chatError: "Earlier request was refused",
-      handleSendChat: vi.fn(async () => {}),
+      handleSendChat: vi.fn(async () => {
+        state.chatSending = true;
+      }),
     };
     let current = true;
     const actions = createChatPaneRunRecoveryActions(state, {
       canSend: true,
       isCurrent: () => current,
       latestFailedRunId: () => "run-a",
-      retry: state.handleSendChat,
     });
     actions.onRetryRun?.("old-run");
     expect(state.handleSendChat).not.toHaveBeenCalled();
-    expect(state.chatError).toBe("Earlier request was refused");
     actions.onRetryRun?.("run-a");
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
-    expect(state.chatError).toBeNull();
-    expect(state.lastError).toBeNull();
     state.chatSending = false;
-    state.chatError = "Replacement chat error";
     current = false;
     actions.onRetryRun?.("run-a");
     expect(state.handleSendChat).toHaveBeenCalledOnce();
-    expect(state.chatError).toBe("Replacement chat error");
   });
   it("does not expose actions without their capabilities", () => {
     const state = {
@@ -458,8 +452,6 @@ describe("failed run recovery actions", () => {
       connected: true,
       chatRunId: null,
       chatSending: false,
-      lastError: null,
-      chatError: null,
       handleSendChat: vi.fn(async () => {}),
     };
     expect(
@@ -467,7 +459,6 @@ describe("failed run recovery actions", () => {
         canSend: false,
         isCurrent: () => true,
         latestFailedRunId: () => "run-a",
-        retry: state.handleSendChat,
       }),
     ).toEqual({ onRetryRun: undefined });
   });
