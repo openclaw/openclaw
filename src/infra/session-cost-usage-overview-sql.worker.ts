@@ -183,8 +183,7 @@ type UsageOverviewSqlRefusal =
   | "foreign-keys"
   | "split-quarters"
   | "busy"
-  | "private-sessions"
-  | "unreadable-entries";
+  | "private-sessions";
 
 type ReportRow = {
   kind: string;
@@ -211,16 +210,16 @@ type ReportRow = {
 type OverviewEntry = Pick<SessionEntry, (typeof SESSION_NODE_USAGE_FACT_FIELDS)[number]>;
 
 /**
- * The stored sessions that can own a transcript of `sessionIds`, keyed by session key, or
- * `undefined` when one needs migration. Ownership of those ids over these rows equals ownership
- * over the whole store: every row recording history, and the rows whose current session is one
- * of the ids or one that history claims. Each row's facts pass the canonical admission, as the
- * resident projection reads them; rows with an unreadable identity are skipped, as there.
+ * The stored sessions that can own a transcript of `sessionIds`, keyed by session key.
+ * Ownership of those ids over these rows equals ownership over the whole store: every row
+ * recording history, and the rows whose current session is one of the ids or one that history
+ * claims. Each row's facts pass the canonical admission, as the resident projection reads
+ * them; rows that fail it are skipped.
  */
 function readOverviewEntries(
   db: EngineConnection,
   sessionIds: Iterable<string>,
-): Map<string, OverviewEntry> | undefined {
+): Map<string, OverviewEntry> {
   const entries = new Map<string, OverviewEntry>();
   const decode = (query: ReturnType<typeof sessionNodeUsageFactsQuery>) => {
     for (const row of runStatement(db, query)) {
@@ -230,22 +229,19 @@ function readOverviewEntries(
           admitCanonicalSessionEntry(decodeSessionNodeUsageFacts(row.facts)),
         );
       } catch {
-        // Entries that need migration keep the per-session path and its own handling.
-        return false;
+        continue;
       }
     }
-    return true;
   };
-  if (!decode(sessionNodeUsageFactsQuery("history"))) {
-    return undefined;
-  }
+  decode(sessionNodeUsageFactsQuery("history"));
   const ids = new Set(sessionIds);
   for (const entry of entries.values()) {
     for (const id of entry.usageFamilySessionIds ?? []) {
       ids.add(id);
     }
   }
-  return decode(sessionNodeUsageFactsQuery([...ids])) ? entries : undefined;
+  decode(sessionNodeUsageFactsQuery([...ids]));
+  return entries;
 }
 
 /**
@@ -323,9 +319,6 @@ function readUsageOverviewSqlInDatabase(
     ...keptSources.map((source) => source.session_id),
     ...fileIds,
   ]);
-  if (!stored) {
-    return "unreadable-entries";
-  }
   const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
   const ownersOf = (entries: Record<string, OverviewEntry>) => {
     const { storeByIdentity, familyOwners } = buildUsageSessionOwners(entries, targets);

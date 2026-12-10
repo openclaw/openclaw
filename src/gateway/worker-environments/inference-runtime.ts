@@ -368,9 +368,13 @@ export const executePreparedWorkerInference = async (
           : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
-          ...promptCacheContext,
           api: model.api,
-          sessionId: request.sessionId,
+          agentId: target.agentId,
+          provider: approved.provider,
+          modelId: approved.model,
+          baseUrl: model.baseUrl,
+          authProfileId: prepared.auth.profileId,
+          promptCacheKey: promptCacheContext.promptCacheKey,
         }),
       });
       for await (const event of events) {
