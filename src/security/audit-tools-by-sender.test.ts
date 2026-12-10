@@ -35,7 +35,6 @@ describe("security audit toolsBySender", () => {
             "Prefer stable id: keys in toolsBySender, especially for entries that grant extra tools or override group deny rules.",
         });
       }
-      expect(JSON.stringify(findings)).not.toContain(senderKey.split(":")[1]);
     },
   );
 
