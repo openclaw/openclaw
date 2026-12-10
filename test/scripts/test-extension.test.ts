@@ -359,7 +359,7 @@ it.each([0, 7])("runs bounded parallel groups and stops admission after exit %s"
   ).toBe(true);
 });
 
-posixIt("emits complete native evidence after a failed batch and its passing peer", () => {
+posixIt("shares workers and reports both native batch outcomes", () => {
   const root = realpathSync(tempDirs.make("openclaw-batch-evidence-"));
   const files = scriptFiles(root);
   files.linkModules();
@@ -367,7 +367,8 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
   const config = path.join(root, "vitest.config.mjs");
   writeFileSync(
     config,
-    `export default {root:${JSON.stringify(root)},test:{include:["test/*.test.mjs"],pool:"forks",maxWorkers:1,fileParallelism:false,fsModuleCache:false}};`,
+    `console.log("worker generation:", process[Symbol.for("openclaw.vitest.compiled-subprocess-descriptor")].directory);
+export default {root:${JSON.stringify(root)},test:{include:["test/*.test.mjs"],pool:"forks",maxWorkers:1,fileParallelism:false,fsModuleCache:false}};`,
   );
   for (const [name, body] of [
     ["failed", "throw new Error('accepted failure')"],
@@ -405,6 +406,8 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
       encoding: "utf8",
       env: cleanRunnerEnv({
         CI: "1",
+        OPENCLAW_CI_TEST_RUNTIME: "node",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
         OPENCLAW_EXTENSION_BATCH_PARALLEL: "1",
         OPENCLAW_VITEST_MAX_WORKERS: "1",
       }),
@@ -413,6 +416,13 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
   const output = result.stdout + result.stderr;
   expect(result.status, output).toBe(1);
   expect(result.signal).toBeNull();
+  const generations = Array.from(
+    output.matchAll(/worker generation: ([^\r\n]+)/gu),
+    (match) => match[1]!,
+  );
+  expect(generations).toHaveLength(2);
+  expect(new Set(generations).size).toBe(1);
+  expect(existsSync(generations[0]!)).toBe(false);
   expect(output).toContain(
     '[shard:completion] {"version":1,"planned":2,"completed":2,"invocations":2,"failedInvocations":1}',
   );
