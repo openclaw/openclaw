@@ -93,6 +93,13 @@ function hasMarkdownContentName(node: Node): boolean {
 }
 
 function decorateMarkdownAnchor(node: Element): void {
+  if (node.localName === "openclaw-plugin-reference") {
+    void ensureCustomElementDefined(
+      "openclaw-plugin-reference",
+      () => import("./solid/plugin-reference.tsx"),
+    ).catch(() => undefined);
+    return;
+  }
   if (!(node instanceof HTMLAnchorElement)) {
     return;
   }
@@ -392,7 +399,7 @@ function prepareSanitizedMarkdown(
 }
 
 export function markdownRenderKey(options: MarkdownRenderEnv): string {
-  return `${i18n.getLocale()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.skillReferences)}`;
+  return `${i18n.getLocale()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.pluginReferences)}\0${JSON.stringify(options.skillReferences)}`;
 }
 
 function toPlainTextElement(value: string, options: MarkdownRenderEnv): HTMLDivElement {

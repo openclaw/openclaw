@@ -80,6 +80,7 @@ function collectVisibleText(
         }
         break;
       case "text":
+      case "plugin_reference":
       case "skill_reference":
       case "hex_color":
       case ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE:

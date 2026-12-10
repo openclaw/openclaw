@@ -1,11 +1,16 @@
 import { ConnectErrorDetailCodes } from "@openclaw/gateway-client/browser";
-import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import type {
+  PluginCatalogEntry,
+  PluginsListResult,
+  UsersMentionableResult,
+} from "@openclaw/gateway-protocol";
 import type { StoreSetter } from "solid-js";
 import {
   GatewayRequestError,
   resolveGatewayErrorDetailCode,
 } from "../../../api/gateway-connect-errors.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { rankPluginMentions } from "../../../lib/chat/plugin-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { openMentionInviteDialog } from "../../../lib/openclaw-id/mention-invite-availability.ts";
 import {
@@ -18,12 +23,15 @@ import {
   type MentionIntent,
   type MentionMenuState,
   type MentionPerson,
+  type MentionPluginSource,
   type MentionTarget,
 } from "./chat-composer-mention-menu-state.ts";
 
 type MentionEngineOwner = {
   directory: HumanMentionDirectory | undefined;
+  readonly pluginSource: MentionPluginSource | undefined;
   readonly generation: number;
+  readonly pluginGeneration: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   setState: StoreSetter<MentionMenuState>;
   selectedAvatars: Map<string, string>;
@@ -51,14 +59,117 @@ type MentionResultSnapshot = {
 export function createHumanMentionEngine(owner: MentionEngineOwner) {
   const results = new Map<string, MentionResultSnapshot>();
   const requests = new Map<string, Promise<UsersMentionableResult>>();
+  let pluginCache: { ownerKey: string; entries: readonly PluginCatalogEntry[] } | undefined;
+  let pluginInFlight:
+    | { ownerKey: string; promise: Promise<readonly PluginCatalogEntry[] | null> }
+    | undefined;
+
+  function reconcileSelection(draft: MentionMenuState) {
+    const users = draft.search?.kind === "ready" ? draft.search.result.users : [];
+    const inviteOffset =
+      owner.directory?.inviteNew === true && draft.search?.kind === "ready" ? 1 : 0;
+    const plugins =
+      draft.target?.start === 0 && draft.pluginSearch?.kind === "ready"
+        ? draft.pluginSearch.plugins
+        : [];
+    if (draft.selectedPluginId) {
+      const pluginIndex = plugins.findIndex((plugin) => plugin.id === draft.selectedPluginId);
+      if (pluginIndex >= 0) {
+        draft.index = users.length + inviteOffset + pluginIndex;
+        draft.selectedProfileId = undefined;
+        return;
+      }
+      draft.selectedPluginId = undefined;
+    }
+    if (draft.selectedProfileId) {
+      const userIndex = users.findIndex((user) => user.profileId === draft.selectedProfileId);
+      if (userIndex >= 0) {
+        draft.index = userIndex;
+        return;
+      }
+    }
+    if (users.length > 0) {
+      draft.index = 0;
+      draft.selectedProfileId = users[0]?.profileId;
+      draft.selectedPluginId = undefined;
+      return;
+    }
+    if (inviteOffset > 0) {
+      draft.index = 0;
+      draft.selectedProfileId = undefined;
+      draft.selectedPluginId = undefined;
+      return;
+    }
+    // Only an explicit choice pins a plugin; the default highlight stays on the first row.
+    draft.index = 0;
+    draft.selectedProfileId = undefined;
+    draft.selectedPluginId = undefined;
+  }
 
   function showResults(draft: MentionMenuState, result: UsersMentionableResult) {
-    draft.index = Math.max(
-      0,
-      result.users.findIndex((user) => user.profileId === draft.selectedProfileId),
-    );
-    draft.selectedProfileId = result.users[draft.index]?.profileId;
     draft.search = { kind: "ready", result };
+    reconcileSelection(draft);
+  }
+
+  function showPluginResults(draft: MentionMenuState, entries: readonly PluginCatalogEntry[]) {
+    if (!draft.target || draft.target.start !== 0) {
+      draft.pluginSearch = null;
+      draft.selectedPluginId = undefined;
+      return;
+    }
+    const ranked = rankPluginMentions(entries, draft.target.query);
+    draft.pluginSearch = { kind: "ready", plugins: ranked };
+    reconcileSelection(draft);
+  }
+
+  function requestPlugins(
+    source: MentionPluginSource,
+  ): Promise<readonly PluginCatalogEntry[] | null> {
+    if (pluginCache?.ownerKey === source.ownerKey) {
+      return Promise.resolve(pluginCache.entries);
+    }
+    if (pluginInFlight?.ownerKey === source.ownerKey) {
+      return pluginInFlight.promise;
+    }
+    const ownerKey = source.ownerKey;
+    const promise = source.client
+      .request<PluginsListResult>("plugins.list", {}, { timeoutMs: MENTION_REQUEST_TIMEOUT_MS })
+      .then((result) => {
+        if (owner.pluginSource === source && owner.pluginSource.ownerKey === ownerKey) {
+          pluginCache = { ownerKey, entries: result.plugins };
+        }
+        return result.plugins as readonly PluginCatalogEntry[];
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (pluginInFlight?.promise === promise) {
+          pluginInFlight = undefined;
+        }
+      });
+    pluginInFlight = { ownerKey, promise };
+    return promise;
+  }
+
+  function searchPlugins(draft: MentionMenuState) {
+    const target = draft.target;
+    const source = owner.pluginSource;
+    if (!target || target.start !== 0 || !source) {
+      draft.pluginSearch = null;
+      draft.selectedPluginId = undefined;
+      return;
+    }
+    if (pluginCache?.ownerKey === source.ownerKey) {
+      showPluginResults(draft, pluginCache.entries);
+      return;
+    }
+    draft.pluginSearch = { kind: "loading" };
+    const requestGeneration = owner.pluginGeneration;
+    void requestPlugins(source).then((entries) => {
+      if (requestGeneration !== owner.pluginGeneration || owner.pluginSource !== source) {
+        return;
+      }
+      owner.setState((next) => showPluginResults(next, entries ?? []));
+    });
   }
 
   function cachedResult(query: string) {
@@ -123,6 +234,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
                       ? "accessDenied"
                       : "rejected",
                 };
+                reconcileSelection(next);
               }
             });
           }
@@ -178,6 +290,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           if (requestGeneration === owner.generation && !cached) {
             owner.setState((next) => {
               next.search = { kind: "error", reason: "unavailable" };
+              reconcileSelection(next);
             });
           }
         },
@@ -202,6 +315,56 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     if (draft.target) {
       insert(draft, person, host, draft.target);
     }
+  }
+
+  function selectPlugin(
+    draft: MentionMenuState,
+    plugin: PluginCatalogEntry,
+    host: HumanMentionMenuHost,
+  ) {
+    const textarea = host.getTextarea();
+    const current = textarea?.value ?? host.getDraft();
+    owner.update(
+      draft,
+      textarea ?? { value: current, selectionStart: current.length, selectionEnd: current.length },
+    );
+    if (draft.target?.start === 0) {
+      insertPlugin(draft, plugin, host, draft.target);
+    }
+  }
+
+  function insertPlugin(
+    draft: MentionMenuState,
+    plugin: PluginCatalogEntry,
+    host: HumanMentionMenuHost,
+    target: MentionTarget,
+  ) {
+    const textarea = host.getTextarea();
+    const current = textarea?.value ?? host.getDraft();
+    if (current !== target.value || target.start !== 0) {
+      return false;
+    }
+    const replacement = `@${plugin.id} `;
+    const next = `${current.slice(0, target.start)}${replacement}${current.slice(target.end)}`;
+    const mentions = updateHumanMentions(current, next, host.getMentions(), {
+      value: current,
+      start: target.start,
+      end: target.end,
+      inputType: "insertReplacementText",
+    });
+    host.commitDraft(next, mentions);
+    const caret = target.start + replacement.length;
+    owner.close(draft);
+    const source = owner.pluginSource;
+    queueMicrotask(() => {
+      if (owner.pluginSource !== source || host.getTextarea() !== textarea) {
+        return;
+      }
+      const currentTextarea = host.getTextarea();
+      focusComposerInput(currentTextarea, { preventScroll: true });
+      selectComposerInput(currentTextarea, caret, caret);
+    });
+    return true;
   }
 
   function insert(
@@ -409,12 +572,18 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
 
   return {
     searchPeople,
+    searchPlugins,
     select,
+    selectPlugin,
     inviteNew,
     externalAccess,
     clear() {
       results.clear();
       requests.clear();
+    },
+    clearPlugins() {
+      pluginCache = undefined;
+      pluginInFlight = undefined;
     },
   };
 }

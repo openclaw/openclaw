@@ -12,7 +12,7 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -511,6 +511,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
               ...this.sessionMentionInvitationProps(),
             }
           : undefined,
+      mentionPluginSource:
+        state.connected &&
+        state.client &&
+        nativeConversation &&
+        !sessionParticipationBlocked &&
+        canCallGatewayMethod(gatewaySnapshot, "plugins.list", "operator.read")
+          ? {
+              client: state.client,
+              ownerKey: JSON.stringify([
+                this.context.gateway.connectionRevision,
+                gatewaySnapshot.pluginCapabilities?.generation ?? null,
+              ]),
+            }
+          : undefined,
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,
@@ -562,6 +576,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : undefined,
       sessions: state.sessionsResult,
       ...this.transcriptSessionProps(selectedSession),
+      pluginReferences: this.pluginReferences?.(),
       contextUsage: this.cachedSessionState()?.contextUsage,
       toolOverrides: selectedSession?.toolOverrides,
       incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),

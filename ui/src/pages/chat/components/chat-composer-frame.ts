@@ -165,6 +165,8 @@ export function createChatComposerContext(
   const mentionsUnsupported = props.mentionsUnsupported || goalComposer.active;
   const mentionDirectory =
     props.connected && canCompose && !mentionsUnsupported ? props.mentionDirectory : undefined;
+  const mentionPluginSource =
+    props.connected && canCompose && !goalComposer.active ? props.mentionPluginSource : undefined;
   const getMentions = () => props.getMentions?.() ?? props.mentions ?? [];
   const mentionError =
     getMentions().length > 0 && (mentionsUnsupported || visibleDraft.trimStart().startsWith("/"))
@@ -612,6 +614,7 @@ export function createChatComposerContext(
     state.slashMenu.state,
     state.mentionMenu,
     state.emojiMenu,
+    mentionMenuHost,
   );
 
   return {
@@ -649,6 +652,7 @@ export function createChatComposerContext(
     menus,
     mentionMenuHost,
     mentionDirectory,
+    mentionPluginSource,
     emojiEnabled,
     mentionError,
     skillMenuHost,

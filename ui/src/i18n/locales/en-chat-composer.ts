@@ -251,7 +251,10 @@ const catalog = {
     },
     mentions: {
       menu: "Mention a person",
+      groupPeople: "People",
+      groupPlugins: "Plugins",
       empty: "No people found",
+      emptyPlugins: "No plugins found",
       truncated: "Keep typing to find more people.",
       online: "Online",
       invitePending: "Invited · pending",
