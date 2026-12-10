@@ -137,15 +137,28 @@ describe.each(["chat", "new-session"] as const)(
       expect(fadeWrites).toEqual([]);
       expect(dispatch.mock.calls.filter(([event]) => event.type === "scroll")).toEqual([]);
       focusComposerInput(input);
-      selectComposerInput(input, input.value.length, input.value.length);
+      const tokenStart = input.value.length;
+      selectComposerInput(input, tokenStart, tokenStart);
       await userEvent.keyboard(":smi");
       f.refresh();
       await expect
         .poll(() => document.querySelector('[aria-label="Emoji suggestions"]'))
         .not.toBeNull();
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(true);
+      await expect
+        .poll(
+          () => {
+            const token = editor.coordsAtPos(tokenStart);
+            const bounds = port.getBoundingClientRect();
+            return token !== null && token.bottom > bounds.top && token.top < bounds.bottom;
+          },
+          { message: "The editor has revealed the emoji token before scrolling away" },
+        )
+        .toBe(true);
       expect(port.scrollTop).toBeGreaterThan(0);
+      scroll.mockClear();
       port.scrollTop = 0;
+      await expect.poll(() => scroll.mock.calls.some(([event]) => event.isTrusted)).toBe(true);
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(false);
       port.removeEventListener("scroll", scroll);
     });

@@ -1,16 +1,34 @@
 // Tests payload visibility, threading, and source-send deduplication.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
 import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 
+const { slackThreading } = vi.hoisted(() => ({
+  slackThreading: {
+    active: false,
+    resolveReplyTransport: vi.fn(
+      ({ threadId, replyToId }: { threadId?: string; replyToId?: string }) => ({
+        threadId: null,
+        replyToId: threadId ?? replyToId,
+      }),
+    ),
+  },
+}));
 vi.mock("../../channels/plugins/index.js", () => ({
-  getChannelPlugin: () => undefined,
+  getChannelPlugin: (id: string) =>
+    id === "slack" && slackThreading.active ? { threading: slackThreading } : undefined,
   getLoadedChannelPlugin: () => undefined,
 }));
+
+afterEach(() => {
+  slackThreading.active = false;
+  slackThreading.resolveReplyTransport.mockClear();
+});
 
 function resolve(
   payloads: Parameters<typeof resolveFollowupDeliveryPayloads>[0]["payloads"],
@@ -28,6 +46,109 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 });
 
 describe("resolveFollowupDeliveryPayloads", () => {
+  it.each([
+    { payload: { text: answer }, expectedReply: undefined },
+    { payload: { text: answer, isStatusNotice: true }, expectedReply: threadId },
+    {
+      payload: { text: answer, replyToId: "222.000", replyToTag: true },
+      expectedReply: "222.000",
+    },
+  ])(
+    "preserves explicit replies and notices after a consumed first reply: %j",
+    async ({ payload, expectedReply }) => {
+      const [reply] = await resolve([payload], {
+        originatingChannel: "slack",
+        originatingChatType: "direct",
+        originatingReplyToMode: "first",
+        currentMessageId: threadId,
+        implicitReplyToId: threadId,
+        hasRepliedRef: { value: true },
+      });
+      expect(reply?.replyToId).toBe(expectedReply);
+    },
+  );
+
+  it.each([false, true])(
+    "does not prepare previously sent media when retargeting a Slack final (includes media: %s)",
+    async (includesMedia) => {
+      slackThreading.active = true;
+      const sentMedia = "file:///tmp/previous.png";
+      const prepare = vi.fn(async (payload: ReplyPayload) => payload);
+      const [reply] = await resolve(
+        [{ text: answer, ...(includesMedia ? { mediaUrl: sentMedia } : {}) }],
+        {
+          originatingChannel: "slack",
+          originatingChatType: "direct",
+          originatingReplyToMode: "first",
+          originatingTo: "channel:C1",
+          currentMessageId: threadId,
+          implicitReplyToId: threadId,
+          hasRepliedRef: { value: true },
+          sentTargets: [
+            { tool: "slack", provider: "slack", to: "channel:C1", mediaUrls: [sentMedia] },
+          ],
+          normalizePayload: prepare,
+        },
+      );
+
+      expect(reply?.text).toBe(answer);
+      expect(reply?.replyToId).toBeUndefined();
+      expect(reply?.mediaUrl).toBeUndefined();
+      expect(slackThreading.resolveReplyTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ replyToId: threadId }),
+      );
+      expect(slackThreading.resolveReplyTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: undefined, replyToId: undefined }),
+      );
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0].mediaUrl).toBeUndefined();
+    },
+  );
+
+  it("suppresses an original-thread attachment alias before delivering a Slack final at top level", async () => {
+    slackThreading.active = true;
+    const staged = "file:///tmp/staged.png";
+    const prepare = vi.fn(async (payload: ReplyPayload) =>
+      payload.mediaUrl
+        ? copyReplyPayloadMetadata(payload, { ...payload, mediaUrl: staged, mediaUrls: [staged] })
+        : payload,
+    );
+    const [reply] = await resolve([{ text: answer, mediaUrl: "file:///tmp/source.png" }], {
+      originatingChannel: "slack",
+      originatingChatType: "direct",
+      originatingReplyToMode: "first",
+      originatingTo: "channel:C1",
+      currentMessageId: threadId,
+      implicitReplyToId: threadId,
+      hasRepliedRef: { value: true },
+      sentTargets: [
+        {
+          tool: "slack",
+          provider: "slack",
+          to: "channel:C1",
+          threadId,
+          mediaUrls: ["file:///tmp/previous.png"],
+        },
+      ],
+      normalizePayload: prepare,
+    });
+
+    expect(reply?.text).toBe(answer);
+    expect(reply?.replyToId).toBeUndefined();
+    expect(reply?.mediaUrl).toBeUndefined();
+  });
+
+  it("preserves Telegram first-reply quoting after a message-tool send", async () => {
+    const [reply] = await resolve([{ text: answer }], {
+      originatingChannel: "telegram",
+      originatingReplyToMode: "first",
+      currentMessageId: threadId,
+      implicitReplyToId: threadId,
+      hasRepliedRef: { value: true },
+    });
+    expect(reply?.replyToId).toBe(threadId);
+  });
+
   it("drops payloads without visible content", async () => {
     expect(await resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });

@@ -22,6 +22,73 @@ extension OpenClawChatView {
     }
 }
 
+extension OpenClawChatView {
+    func speechChipIsPreparing(
+        _ speech: OpenClawChatSpeechController,
+        messageID: UUID) -> Bool?
+    {
+        switch speech.phase {
+        case let .preparing(id) where id == messageID:
+            true
+        case let .speaking(id) where id == messageID:
+            false
+        default:
+            nil
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    func listCellContent(
+        _ cell: ChatAssistantListCell,
+        transcript: ChatTranscriptPresentation,
+        inputs: ChatRowPassInputs,
+        isHistorical: Bool) -> some View
+    {
+        if let part = cell.part {
+            self.runPart(
+                part,
+                metadata: transcript.metadata,
+                inputs: inputs,
+                isGrouped: cell.group.runID != nil,
+                answerID: cell.group.answerID,
+                isHistorical: isHistorical)
+        } else {
+            self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
+        }
+    }
+    #endif
+
+    @ViewBuilder
+    func runPart(
+        _ part: ChatAssistantRunGroup.Part,
+        metadata: [UUID: ChatMessageMetadata],
+        inputs: ChatRowPassInputs,
+        isGrouped: Bool,
+        answerID: UUID?,
+        isHistorical: Bool = false) -> some View
+    {
+        switch part {
+        case let .row(row):
+            let content = self.transcriptRow(
+                row,
+                metadata: metadata,
+                inputs: inputs,
+                isGrouped: isGrouped,
+                answerID: answerID,
+                isHistorical: isHistorical)
+            #if os(iOS)
+            content.chatBehaviorProbe(.row(row))
+            #else
+            content.id(row.id).chatBehaviorProbe(.row(row))
+            #endif
+        case let .tool(tool):
+            ChatToolActivityList(items: [ChatToolActivityItem(live: tool)])
+                .padding(.vertical, 4)
+        }
+    }
+}
+
 /// Row inputs read from the view model once per transcript pass, not once per row.
 struct ChatRowPassInputs {
     let contextWindowTokens: Int?

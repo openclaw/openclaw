@@ -135,6 +135,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const deliveryContext = {
     ...resolveFollowupPayloadContext(turn),
     normalizePayload: params.normalizePayload,
+    hasRepliedRef: opts?.hasRepliedRef,
   };
   const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
   if (execution.outcome.kind === "aborted") {

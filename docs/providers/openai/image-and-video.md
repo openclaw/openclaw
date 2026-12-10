@@ -19,6 +19,11 @@ model auth profile; signing in only to a native Codex user home does not supply
 Direct Images API generation and editing preserve provider-reported token usage
 in result metadata, including text/image breakdowns and zero-valued counters.
 
+For the official OpenAI API, `models.providers.openai.baseUrl` accepts both
+`https://api.openai.com` and `https://api.openai.com/v1`. Image generation and
+editing normalize either spelling to `https://api.openai.com/v1`, as chat does.
+Custom endpoint paths stay unchanged.
+
 | Capability                | OpenAI API key                     | Codex OAuth                          |
 | ------------------------- | ---------------------------------- | ------------------------------------ |
 | Model ref                 | `openai/gpt-image-2`               | `openai/gpt-image-2`                 |
@@ -153,8 +158,9 @@ does not first try `OPENAI_API_KEY` or silently fall back to an API key.
 That Responses request runs on `gpt-6-astra`. If your ChatGPT plan rejects that
 model, OpenClaw tries the selected agent’s configured OpenAI chat models (primary,
 then fallbacks). For example, `--agent art` honors `agents.entries.art.model`
-even when `agents.defaults.model` is unset. A known ChatGPT model such as `gpt-6-luna` does not need the
-`openai/` prefix. Configured aliases for OpenAI models also work.
+even when `agents.defaults.model` is unset. When neither the agent nor the defaults
+sets a primary, the retry includes the provider-derived default used by chat.
+A known ChatGPT model such as `gpt-6-luna` does not need the `openai/` prefix. Configured aliases for OpenAI models also work.
 If a chat model includes an account suffix, such as `gpt-6-luna@openai:work`,
 the image retry uses the model name and stays on the account that started the
 image request.

@@ -1,7 +1,13 @@
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  isRenderablePayload,
+  isReplyPayloadStatusNotice,
+  stripImplicitReplyToId,
+} from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
@@ -22,8 +28,9 @@ import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
-  normalizePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   currentMessageId?: string;
+  hasRepliedRef?: { value: boolean };
+  normalizePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -117,28 +124,25 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
           }) ?? []),
     );
     const resolved: ReplyPayload[] = [];
-    for (const payload of sanitizedPayloads) {
-      const deduped = await filterMessagingToolReplyPayload({
+    for (const incomingPayload of sanitizedPayloads) {
+      const taggedPayload = applyReplyTagsToPayload({
+        payload: incomingPayload,
+        replyToMode,
+        currentMessageId: params.currentMessageId,
+        implicitReplyToId: params.implicitReplyToId,
+        replyThreading:
+          params.originatingReplyThreading ??
+          (replyToChannel === "slack" &&
+          (params.originatingChatType === "direct" || params.originatingChatType === "group")
+            ? { implicitCurrentMessage: "allow" }
+            : undefined),
+      });
+      const dedupeParams = {
         payload: applyReplyToMode.preview(
-          setReplyPayloadMetadata(
-            applyReplyTagsToPayload({
-              payload,
-              replyToMode,
-              currentMessageId: params.currentMessageId,
-              implicitReplyToId: params.implicitReplyToId,
-              // Slack threads the first eligible direct or group DM reply, even in batched mode.
-              replyThreading:
-                params.originatingReplyThreading ??
-                (replyToChannel === "slack" &&
-                (params.originatingChatType === "direct" || params.originatingChatType === "group")
-                  ? { implicitCurrentMessage: "allow" }
-                  : undefined),
-            }),
-            {
-              replyDelivery,
-              ...(replyDeliverySource ? { replyDeliverySource } : {}),
-            },
-          ),
+          setReplyPayloadMetadata(taggedPayload, {
+            replyDelivery,
+            ...(replyDeliverySource ? { replyDeliverySource } : {}),
+          }),
         ),
         config: params.cfg,
         messageProvider: replyMessageProvider,
@@ -150,14 +154,60 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         sentMediaUrls: options.sentMediaUrls,
         sentTexts: options.sentTexts,
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
+      };
+      const initialPayload = dedupeParams.payload;
+      const retarget =
+        replyToChannel === "slack" &&
+        replyToMode === "first" &&
+        params.hasRepliedRef?.value &&
+        !isReplyPayloadStatusNotice(initialPayload) &&
+        stripImplicitReplyToId(initialPayload) !== initialPayload;
+      const withoutImplicitTarget = (payload: ReplyPayload) =>
+        setReplyPayloadMetadata(stripImplicitReplyToId(payload), { replyTargetSuppressed: true });
+      const normalizeSentMediaUrls = (sentMediaUrls: string[]) =>
+        normalizeSentMediaUrlsForDedupe({
+          sentMediaUrls,
+          normalizeMediaPaths: params.normalizePayload,
+        });
+
+      let source = initialPayload;
+      if (retarget) {
+        const [original] = filterMessagingToolReplyPayload(dedupeParams);
+        if (!original) {
+          continue;
+        }
+        const [onFinalRoute] = filterMessagingToolReplyPayload({
+          ...dedupeParams,
+          payload: withoutImplicitTarget(original),
+        });
+        if (!onFinalRoute) {
+          continue;
+        }
+        source = copyReplyPayloadMetadata(original, {
+          ...onFinalRoute,
+          replyToId: original.replyToId,
+        });
+      }
+      const prepared = await filterMessagingToolReplyPayload({
+        ...dedupeParams,
+        payload: source,
         preparePayload: params.normalizePayload,
-        normalizeSentMediaUrls: (sentMediaUrls) =>
-          normalizeSentMediaUrlsForDedupe({
-            sentMediaUrls,
-            normalizeMediaPaths: params.normalizePayload,
-          }),
+        normalizeSentMediaUrls,
       });
-      resolved.push(...deduped.filter(isRenderablePayload).map(applyReplyToMode));
+      for (const payload of prepared) {
+        if (!retarget) {
+          if (isRenderablePayload(payload)) {
+            resolved.push(applyReplyToMode(payload));
+          }
+          continue;
+        }
+        const finalParams = { ...dedupeParams, payload: withoutImplicitTarget(payload) };
+        const deliverable =
+          payload.mediaUrl || payload.mediaUrls?.length
+            ? await filterMessagingToolReplyPayload({ ...finalParams, normalizeSentMediaUrls })
+            : filterMessagingToolReplyPayload(finalParams);
+        resolved.push(...deliverable.filter(isRenderablePayload).map(applyReplyToMode));
+      }
     }
     return resolved;
   };
