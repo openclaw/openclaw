@@ -220,8 +220,6 @@ async function resolveProactiveOwnerRoute(
       channelId: plugin.id,
       accountId,
     });
-    // gateway-owner is the local Gateway profile, not a channel user id. Channels
-    // that accept bare ids (Feishu) would otherwise send to it literally.
     if (!ownerId || ownerId === GATEWAY_OWNER_PROFILE_ID) {
       continue;
     }
