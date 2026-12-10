@@ -20,6 +20,7 @@ const { buildBot, workers } = vi.hoisted(() => ({
   buildBot: vi.fn<(options: TelegramBotOptions) => Bot>(),
   workers: [] as { accountId: string; id: number; worker: Worker; exited: boolean }[],
 }));
+// mock-isolation: The loopback bot records deliveries without registering agent handlers.
 vi.mock("./bot.js", () => ({ createTelegramBot: buildBot }));
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
