@@ -1,4 +1,5 @@
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveProfile } from "./config.js";
 import { BrowserError } from "./errors.js";
 import { extensionDeclarations } from "./extension-launch-state.js";
 import type { ResolvedBrowserProfile } from "./profile.types.js";
@@ -30,6 +31,22 @@ export function matchesExtensionBrowserEndpoint(
   cdpUrl: string,
 ): boolean {
   return endpointKey(profile.cdpUrl) === endpointKey(cdpUrl);
+}
+
+export function hostsManagedExtension(
+  state: BrowserServerState,
+  profile: ResolvedBrowserProfile,
+): boolean {
+  for (const name of extensionDeclarations.keys()) {
+    if (name === profile.name) {
+      return true;
+    }
+    const declared = state.profiles.get(name)?.profile ?? resolveProfile(state.resolved, name);
+    if (declared && matchesExtensionBrowserEndpoint(profile, declared.cdpUrl)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function gateFor(runtime: ProfileRuntimeState): { key: string; gate: Gate } {

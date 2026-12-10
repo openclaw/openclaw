@@ -20,7 +20,7 @@ import {
 import type { BrowserActRequest } from "../client-actions.types.js";
 import { BROWSER_ACT_ERROR_CODES, type BrowserActErrorCode } from "../errors.js";
 import { normalizeBrowserEvaluateFunctionSource } from "../evaluate-source.js";
-import { extensionDeclarations } from "../extension-launch-state.js";
+import { hostsManagedExtension } from "../extension-host-state.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { clearSnapshotKeysForTab } from "../snapshot-delta-cache.js";
@@ -76,11 +76,6 @@ function browserEvaluateDisabledMessage(
       ].join("\n");
 }
 
-/** Page scripts stay off wherever a managed extension can place credentials in a page. */
-function profileHostsManagedExtension(profileName: string): boolean {
-  return extensionDeclarations.has(profileName);
-}
-
 export function registerBrowserAgentActRoutes(
   app: BrowserRouteRegistrar,
   ctx: BrowserRouteContext,
@@ -126,7 +121,7 @@ export function registerBrowserAgentActRoutes(
     if (!profileCtx) {
       return;
     }
-    if (runsPageScript && profileHostsManagedExtension(profileCtx.profile.name)) {
+    if (runsPageScript && hostsManagedExtension(ctx.state(), profileCtx.profile)) {
       return jsonActError(
         res,
         403,
@@ -170,7 +165,7 @@ export function registerBrowserAgentActRoutes(
           // Batched waits and evaluations honor the same profile fence as top-level actions.
           const evaluateEnabled =
             ctx.state().resolved.evaluateEnabled &&
-            !profileHostsManagedExtension(profileCtx.profile.name);
+            !hostsManagedExtension(ctx.state(), profileCtx.profile);
           const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
           let verificationDeadline: ReturnType<typeof createExistingSessionDeadline> | undefined;
           const existingSessionCallOptions: ChromeMcpOperationOptions = {
