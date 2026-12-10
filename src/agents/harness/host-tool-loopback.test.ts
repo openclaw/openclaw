@@ -117,12 +117,10 @@ vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
 
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
-const { attachInternalToolResultContentSource } = await import(
-  "../../../packages/agent-core/src/internal-hooks.js"
-);
-const { createAgentTurnTaintState } = await import(
-  "../embedded-agent-runner/run/turn-taint-state.js"
-);
+const { attachInternalToolResultContentSource } =
+  await import("../../../packages/agent-core/src/internal-hooks.js");
+const { createAgentTurnTaintState } =
+  await import("../embedded-agent-runner/run/turn-taint-state.js");
 const untrustedMemoryResult = () =>
   attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
