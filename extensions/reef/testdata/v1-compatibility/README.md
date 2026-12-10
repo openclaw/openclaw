@@ -39,3 +39,5 @@ node scripts/run-vitest.mjs extensions/reef/protocol/identity-envelope.test.ts e
 ~~~
 
 The first three commands belong in the standalone Reef checkout; the fourth belongs in OpenClaw. They are B01–B04 in the fixture's baseline receipts. Baseline failure is a product/setup question, not permission to weaken assertions or fabricate output. The release owner must identify supported baseline and rollback packages, freeze the actual installed entrypoints and client roster, and admit the installed proof through the repository's plugin lifecycle and Package Acceptance workflows. Reuse valid unchanged-input proof. Required review, exact-head build and CI, source trust, real relay/client behavior, installed upgrade/rollback/recovery, and any later protocol decision remain separate gates.
+
+The maintained executable producer and genuine historical/installed lifecycle contract are in [PRODUCER.md](./PRODUCER.md).
