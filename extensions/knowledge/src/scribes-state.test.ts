@@ -697,11 +697,8 @@ describe("scribes state", () => {
     });
     const invoke = vi.fn(async () => ({
       items: [
-        // Earlier turn write: before start (5_000) -> excluded
         { id: "claim-earlier", kind: "claim", at: new Date(1_500).toISOString() },
-        // In-run write: within [5_000, 10_000] -> included
         { id: "claim-in-run", kind: "claim", at: new Date(8_000).toISOString() },
-        // Later turn write: after answer (10_000) -> excluded
         { id: "claim-later", kind: "claim", at: new Date(12_000).toISOString() },
       ],
       nextBefore: null,
@@ -717,6 +714,55 @@ describe("scribes state", () => {
       filter: "write",
       limit: 50,
     });
+  });
+
+  it("keeps walking past an empty projected history page that supplies an olderCursor", async () => {
+    const label = "Scribe · Learn from conversations";
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "cron.list") {
+        return { jobs: [] };
+      }
+      if (method === "sessions.list") {
+        return {
+          sessions:
+            params?.search === label
+              ? [{ key: "s-empty-mid", sessionId: "sid-empty-mid", displayName: label }]
+              : [],
+        };
+      }
+      if (method === "chat.history" && params?.sessionKey === "s-empty-mid") {
+        if (!params.cursor) {
+          return {
+            messages: [{ ...assistant("Scribe status: done — finished"), timestamp: 10_000 }],
+            olderCursor: "c1",
+            hasMore: true,
+          };
+        }
+        if (params.cursor === "c1") {
+          return {
+            messages: [],
+            olderCursor: "c2",
+            hasMore: true,
+          };
+        }
+        if (params.cursor === "c2") {
+          return {
+            messages: [{ ...user("Run the Knowledge scribe"), timestamp: 5_000 }],
+            hasMore: false,
+          };
+        }
+      }
+      return { messages: [] };
+    });
+    const invoke = vi.fn(async () => ({
+      items: [{ id: "claim-after-empty", kind: "claim", at: new Date(8_000).toISOString() }],
+      nextBefore: null,
+    }));
+    const snapshots = await loadScribes({ request } as never, "main", { invoke } as never);
+    const snapshot = snapshots.find((entry) => entry.scribe.id === "conversations")!;
+    expect(snapshot.status).toBe("done");
+    expect(snapshot.savedRecords).toEqual({ count: 1, kind: "claims", morePossible: false });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("keeps status done and leaves savedRecords undefined when session_activity fails", async () => {

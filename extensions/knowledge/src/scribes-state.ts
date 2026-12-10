@@ -396,10 +396,6 @@ async function readHistoryPage(
   };
 }
 
-/**
- * Walk older history pages (bounded) to locate the initiating user message timestamp when a long
- * turn pushed that message out of the latest 100-message page.
- */
 async function findTurnStart(
   host: ScribeReader,
   session: ScribeSession,
@@ -422,9 +418,6 @@ async function findTurnStart(
       return undefined;
     }
     const older = await readHistoryPage(host, session, agentId, next);
-    if (!older.messages.length) {
-      return undefined;
-    }
     const sent = lastSent(older.messages);
     if (sent >= 0) {
       return messageTime(older.messages[sent]);
