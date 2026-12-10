@@ -70,7 +70,6 @@
         "pluginToolsMcpBridge",
         "openClawToolsMcpBridge",
         "nativeToolsMcpBridge",
-        "nativeToolsMcpBridgeIncludeShell",
         "mcpServers"
       ]
     },
@@ -112,9 +111,6 @@
         "type": "boolean"
       },
       "nativeToolsMcpBridge": {
-        "type": "boolean"
-      },
-      "nativeToolsMcpBridgeIncludeShell": {
         "type": "boolean"
       },
       "timeoutSeconds": {
@@ -228,11 +224,6 @@
     "nativeToolsMcpBridge": {
       "label": "Native Chat OpenClaw Tools HTTP MCP Bridge",
       "help": "Default off. When enabled, give native Antigravity chat turns the agent's OpenClaw tools through the Gateway's authenticated MCP loopback, with a per-turn grant. Needs agy 1.5.26 or newer.",
-      "advanced": true
-    },
-    "nativeToolsMcpBridgeIncludeShell": {
-      "label": "Include Gateway Shell Tools in Native HTTP MCP Bridge",
-      "help": "Default off. When enabled alongside nativeToolsMcpBridge, also expose Gateway-mediated exec and process tools (for skills needing Gateway secret egress).",
       "advanced": true
     },
     "timeoutSeconds": {

@@ -34,13 +34,15 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
-import {
-  prepareAntigravityToolsTurn,
-  type AntigravityToolsFacts,
-  type AntigravityToolsTurn,
-} from "./antigravity-tools.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+
+type ToolLoopback = NonNullable<
+  Awaited<
+    ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
+  >
+>;
+const toolServers = new Map<string, string>();
 
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
@@ -50,18 +52,14 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
-  antigravityTools?: {
-    enabled: boolean;
-    includeShell: boolean;
-    env?: { allow?: readonly string[]; block?: readonly string[] };
-  };
-  logger?: { warn?: (message: string) => void; info?: (message: string) => void };
+  nativeTools?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const agentId = input.agentId;
+  const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
   const sessionKey = input.sessionKey;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
@@ -133,8 +131,9 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
-  let toolsTurn: AntigravityToolsTurn | undefined;
-  let toolFacts: AntigravityToolsFacts | undefined;
+  let loopback: ToolLoopback | undefined;
+  let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
+  let toolsBefore: string | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -176,21 +175,38 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
-    const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
-    if (params.antigravityTools) {
-      toolsTurn = await prepareAntigravityToolsTurn({
-        ...params.antigravityTools,
-        hostCapabilities: input.hostCapabilities,
-        resourceKey,
-        command: params.command,
-        cwd: input.cwd ?? input.workspaceDir,
-        assertActive,
-        signal,
-        logger: params.logger,
-      });
-      const existing = toolsTurn.reconnect
-        ? await runtime.findSession({ sessionKey: resourceKey, agent: params.agent, agentId })
-        : undefined;
+    if (params.nativeTools !== undefined) {
+      toolsBefore = toolServers.get(resourceKey);
+      const open = params.nativeTools ? input.hostCapabilities.openToolLoopback : undefined;
+      const oldBearer = toolsBefore?.split(" ")[2];
+      loopback = await open?.({ bearer: oldBearer, excludedTools: ["sessions_yield"] });
+      const served = () =>
+        loopback && `${loopback.url} ${loopback.catalogFingerprint} ${loopback.bearer}`;
+      if (
+        open &&
+        toolsBefore !== undefined &&
+        served() !== toolsBefore &&
+        loopback?.bearer === oldBearer
+      ) {
+        await loopback?.close();
+        assertActive();
+        loopback = await open({ excludedTools: ["sessions_yield"] });
+      }
+      assertActive();
+      const current = served();
+      if (current) {
+        toolServers.delete(resourceKey);
+        toolServers.set(resourceKey, current);
+        if (toolServers.size > 512) {
+          toolServers.delete(toolServers.keys().next().value ?? resourceKey);
+        }
+      } else {
+        toolServers.delete(resourceKey);
+      }
+      const existing =
+        current !== toolsBefore
+          ? await runtime.findSession({ sessionKey: resourceKey, agent: params.agent, agentId })
+          : undefined;
       assertActive();
       if (existing) {
         const owned = { ...existing, bridgeSession: { agentId, sessionKey, native: true } };
@@ -212,8 +228,20 @@ export async function runAcpHarnessAttempt(params: {
         agentId,
         sessionKey,
         native: true,
-        ...(params.antigravityTools?.enabled && toolsTurn
-          ? { mcpServers: toolsTurn.mcpServers }
+        ...(loopback
+          ? {
+              mcpServers: [
+                {
+                  type: "http" as const,
+                  name: "openclaw",
+                  url: loopback.url,
+                  headers: Object.entries(loopback.headers).map(([name, value]) => ({
+                    name,
+                    value,
+                  })),
+                },
+              ],
+            }
           : {}),
       },
       cwd: input.cwd ?? input.workspaceDir,
@@ -328,10 +356,10 @@ export async function runAcpHarnessAttempt(params: {
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
-        toolsTurn?.toolNames.length
+        loopback?.toolNames.length
           ? buildHarnessVisibleReplyGuidance({
               sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: toolsTurn.toolNames.includes("message"),
+              messageToolAvailable: loopback.toolNames.includes("message"),
               currentConversation: {
                 agentSessionKey: sessionKey,
                 currentChannelProvider: input.messageChannel ?? input.messageProvider,
@@ -581,7 +609,7 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
-    toolFacts = await toolsTurn?.drain();
+    toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
@@ -643,7 +671,10 @@ export async function runAcpHarnessAttempt(params: {
     settled = true;
     clearTimeout(timer);
     const clean = !timedOut && !signal.aborted && !cancelled && !failure;
-    toolFacts = (await toolsTurn?.close(clean).catch(() => undefined)) ?? toolFacts;
+    toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
+    if (!clean && (loopback || toolsBefore !== undefined)) {
+      toolServers.set(resourceKey, "");
+    }
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(

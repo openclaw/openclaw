@@ -12,6 +12,7 @@ import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprot
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
 const loadSession = !process.argv.slice(3).includes("--no-session-load");
+const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
@@ -96,7 +97,11 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession, sessionCapabilities: { close: {} } },
+    agentCapabilities: {
+      loadSession,
+      sessionCapabilities: { close: {} },
+      ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+    },
     authMethods: [],
   }))
   .onRequest(methods.agent.session.new, async ({ params: { cwd, mcpServers } }) => {

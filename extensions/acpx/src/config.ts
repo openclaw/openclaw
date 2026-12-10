@@ -214,7 +214,6 @@ export function resolveAcpxPluginConfig(params: {
   const pluginToolsMcpBridge = normalized.pluginToolsMcpBridge === true;
   const openClawToolsMcpBridge = normalized.openClawToolsMcpBridge === true;
   const nativeToolsMcpBridge = normalized.nativeToolsMcpBridge === true;
-  const nativeToolsMcpBridgeIncludeShell = normalized.nativeToolsMcpBridgeIncludeShell === true;
   const mcpServers = resolveConfiguredMcpServers({
     mcpServers: normalized.mcpServers,
     pluginToolsMcpBridge,
@@ -241,7 +240,6 @@ export function resolveAcpxPluginConfig(params: {
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
     nativeToolsMcpBridge,
-    nativeToolsMcpBridgeIncludeShell,
     timeoutSeconds: normalized.timeoutSeconds,
     agentProcessEnvAllow: normalized.agentProcessEnvAllow,
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,

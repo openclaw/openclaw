@@ -105,15 +105,42 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
   });
 }, 25_000);
 
-it("gives a native session its own tool servers instead of the configured ones", async () => {
+const gatewayServer = {
+  type: "http" as const,
+  name: "openclaw",
+  url: "http://127.0.0.1:1/mcp",
+  headers: [{ name: "Authorization", value: "Bearer x" }],
+};
+const userServer = { name: "user-server", command: process.execPath, args: [], env: [] };
+
+it("adds the Gateway tool server to a native session's configured servers", async () => {
+  await withProcessRuntime(
+    "acpx-native-tools",
+    async ({ runtime }) => {
+      const handle = await runtime.ensureSession({
+        ...admissionInput,
+        bridgeSession: { ...admissionTarget, native: true, mcpServers: [gatewayServer] },
+      });
+      expect(await readContext(runtime, handle)).toMatchObject({
+        mcpServers: [userServer, gatewayServer],
+      });
+    },
+    {
+      args: ["--http-mcp"],
+      openclawToolsMcpBridgeEnabled: true,
+      mcpServers: [{ ...userServer, name: "openclaw-tools" }, userServer],
+    },
+  );
+}, 25_000);
+
+it("refuses the Gateway tool server when the agent does not advertise HTTP tool servers", async () => {
   await withFixture(async ({ runtime }) => {
-    const http = { type: "http" as const, name: "openclaw", url: "http://127.0.0.1:1/mcp" };
-    const server = { ...http, headers: [{ name: "Authorization", value: "Bearer x" }] };
-    const handle = await runtime.ensureSession({
-      ...admissionInput,
-      bridgeSession: { ...admissionTarget, native: true, mcpServers: [server] },
-    });
-    expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: [server] });
+    await expect(
+      runtime.ensureSession({
+        ...admissionInput,
+        bridgeSession: { ...admissionTarget, native: true, mcpServers: [gatewayServer] },
+      }),
+    ).rejects.toThrow("need agy 1.5.26 or newer");
   });
 }, 25_000);
 

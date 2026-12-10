@@ -144,15 +144,7 @@ it("resolves the plugin root from shared dist chunk paths", () => {
   expect(resolveAcpxPluginRoot(moduleUrl)).toBe(path.resolve("extensions/acpx"));
 });
 
-it("defaults nativeToolsMcpBridge flags to false and accepts opt-in booleans", () => {
-  expect(resolve()).toMatchObject({
-    nativeToolsMcpBridge: false,
-    nativeToolsMcpBridgeIncludeShell: false,
-  });
-  expect(
-    resolve({ nativeToolsMcpBridge: true, nativeToolsMcpBridgeIncludeShell: true }),
-  ).toMatchObject({
-    nativeToolsMcpBridge: true,
-    nativeToolsMcpBridgeIncludeShell: true,
-  });
+it("defaults nativeToolsMcpBridge to false and accepts an opt-in", () => {
+  expect(resolve()).toMatchObject({ nativeToolsMcpBridge: false });
+  expect(resolve({ nativeToolsMcpBridge: true })).toMatchObject({ nativeToolsMcpBridge: true });
 });
