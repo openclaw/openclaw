@@ -160,11 +160,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         const plugin = resolveOutboundChannelPlugin({ channel, cfg });
         const canonicalAction =
           ((request.action === "send" &&
-            Boolean(
-              plugin?.message?.send?.text ||
-              plugin?.outbound?.sendText ||
-              plugin?.outbound?.sendPayload,
-            )) ||
+            Boolean(plugin?.message?.send?.text || plugin?.outbound?.sendText)) ||
             (request.action === "poll" && Boolean(plugin?.outbound?.sendPoll))) &&
           (!plugin?.actions?.handleAction ||
             plugin.actions.supportsAction?.({ action: request.action }) === false);
