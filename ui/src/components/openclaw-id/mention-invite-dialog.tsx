@@ -133,7 +133,7 @@ export function showMentionInviteDialog(params: {
                     void submit(confirmAdmin());
                   }}
                 >
-                  <p class="ocid-access__hint">
+                  <p id="ocid-mention-invite-help" class="ocid-access__hint">
                     {t("chat.mentions.inviteBody")} {inviteEmailNotice()}
                   </p>
                   <Show when={ownerBrowser() === false}>
@@ -146,6 +146,7 @@ export function showMentionInviteDialog(params: {
                     class="settings-input"
                     type="email"
                     aria-label={t("chat.mentions.inviteEmail")}
+                    aria-describedby="ocid-mention-invite-help"
                     placeholder={t("chat.mentions.inviteEmailPlaceholder")}
                     autocomplete="off"
                     spellcheck="false"

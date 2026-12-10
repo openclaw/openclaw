@@ -121,6 +121,9 @@ describe("Access page", () => {
     picker.value = "person-mia";
     picker.dispatchEvent(new Event("change", { bubbles: true }));
     const input = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+    expect(
+      document.getElementById(input.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toContain("sign-in service");
     input.value = "me+id@example.test";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flush();

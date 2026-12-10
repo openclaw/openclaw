@@ -85,7 +85,7 @@ export function InviteForm(props: {
   return (
     <section class="ocid-access__section" aria-labelledby="ocid-access-invite">
       <h3 id="ocid-access-invite">Invite someone</h3>
-      <p class="ocid-access__hint">
+      <p id="ocid-access-invite-help" class="ocid-access__hint">
         Choose their access, then send them the link. You approve their request here. The link
         expires in 7 days. {inviteEmailNotice()}
       </p>
@@ -140,6 +140,7 @@ export function InviteForm(props: {
                 class="settings-input"
                 type="email"
                 aria-label="Email address to invite"
+                aria-describedby="ocid-access-invite-help"
                 placeholder="name@example.com"
                 autocomplete="off"
                 spellcheck="false"
