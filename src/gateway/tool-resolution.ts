@@ -670,7 +670,6 @@ export async function resolveGatewayScopedTools(
   const bundledTools = (params.bundledTools ?? []).filter(
     (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
   );
-  const bundledToolNames = new Set(bundledTools.map((tool) => normalizeToolPolicyName(tool.name)));
   const candidateTools = bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools;
   const networkWrappedTools =
     surface === "loopback" && onToolOutcome
@@ -678,7 +677,6 @@ export async function resolveGatewayScopedTools(
           onToolOutcome,
           assertExecutionCurrent: assertLoopbackExecutionCurrent,
           skip: new Set(mediatedCodingTools),
-          bundledToolNames,
         })
       : candidateTools;
   const toolsForMessageProvider = filterToolsByMessageProvider(

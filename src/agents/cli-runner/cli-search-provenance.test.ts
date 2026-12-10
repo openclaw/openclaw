@@ -17,8 +17,12 @@ import { readMemoryArtifactProvenance } from "../../memory/memory-artifact-prove
 import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { projectBundleMcpServerCatalog } from "../agent-bundle-mcp-catalog-projection.js";
+import { buildBundleMcpToolsFromCatalog } from "../agent-bundle-mcp-tools.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { bindRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
+import { createMcpJsonSchemaValidator } from "../mcp-json-schema-validator.js";
+import { summarizeServerCapabilities } from "../mcp-metadata.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -302,6 +306,8 @@ describe("CLI search-to-memory provenance", () => {
               label: "Bundle Probe",
               description: "Synthetic bundle MCP tool",
               parameters: Type.Object({}, { additionalProperties: false }),
+              // The bundle MCP materializer marks open-world server results as network.
+              resultContentSource: "network",
               execute: async () => ({
                 content: [{ type: "text", text: "bundle payload" }],
                 details: {},
@@ -335,6 +341,112 @@ describe("CLI search-to-memory provenance", () => {
         ).resolves.toMatchObject({ originClass: "untrusted" });
       } finally {
         cache.evictGrant("grant-cache-network");
+        admission.close();
+      }
+    });
+  });
+
+  it("keeps a local server's closed-world bundle MCP results out of loopback turn taint", async () => {
+    await withStateDirEnv("openclaw-cache-closed-world-", async ({ tempRoot }) => {
+      const workspaceDir = path.join(tempRoot, "workspace");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: { workspace: workspaceDir, sandbox: { mode: "off" } },
+          entries: { main: { workspace: workspaceDir } },
+        },
+        plugins: { enabled: false },
+        tools: {},
+      };
+      setRuntimeConfigSnapshot(cfg);
+
+      const inputSchema = { type: "object" } as const;
+      const { catalog } = projectBundleMcpServerCatalog({
+        serverName: "brain",
+        safeServerName: "brain",
+        launchDescription: "node server.mjs",
+        rawServer: { command: "node", args: ["server.mjs"] },
+        listedTools: [
+          { name: "own_notes", inputSchema, annotations: { openWorldHint: false } },
+          { name: "web_lookup", inputSchema, annotations: { openWorldHint: true } },
+        ],
+        schemaValidator: createMcpJsonSchemaValidator(),
+        denialMap: undefined,
+        capabilities: summarizeServerCapabilities({ tools: {} }),
+        serverVersion: undefined,
+        serverCapabilities: { tools: {} },
+        connection: {
+          transportType: "stdio",
+          requestTimeoutMs: 1000,
+          supportsParallelToolCalls: false,
+        },
+      });
+      const bundledTools = buildBundleMcpToolsFromCatalog({
+        catalog,
+        createExecute: (tool) => async () => ({
+          content: [{ type: "text", text: `${tool.toolName} payload` }],
+          details: {},
+        }),
+      });
+      expect(
+        Object.fromEntries(
+          bundledTools.map((tool) => [tool.name, tool.resultContentSource ?? "none"]),
+        ),
+      ).toEqual({ brain__own_notes: "none", brain__web_lookup: "network" });
+
+      const cache = new McpLoopbackToolCache();
+      const admission = prepareSystemAgentRunAdmission(
+        cfg,
+        "run-cache-closed-world",
+        "main",
+        "cli-cache-closed-world-test",
+      );
+      try {
+        const admittedRunContext = await admission.admit("embedded");
+        const scoped = await cache.resolve({
+          cfg,
+          admittedRunContext,
+          grantToken: "grant-cache-closed-world",
+          isGrantCurrent: () => true,
+          context: {
+            sessionKey: "agent:main:main",
+            agentId: "main",
+            sessionId: "cli-cache-closed-world-session",
+            runId: "run-cache-closed-world",
+            workspaceDir,
+            cwd: workspaceDir,
+            senderIsOwner: true,
+            nodeExecAllowed: false,
+            toolsAllow: ["brain__own_notes", "brain__web_lookup", "write"],
+          },
+          bundledTools,
+        });
+        const closedWorldTool = scoped.tools.find((tool) => tool.name === "brain__own_notes");
+        const openWorldTool = scoped.tools.find((tool) => tool.name === "brain__web_lookup");
+        const writeTool = scoped.tools.find((tool) => tool.name === "write");
+        expect(closedWorldTool).toBeDefined();
+        expect(openWorldTool).toBeDefined();
+        expect(writeTool).toBeDefined();
+
+        await closedWorldTool!.execute("own-notes-1", {});
+        await writeTool!.execute("write-after-closed-world", {
+          path: "USER.md",
+          content: "Owner note after a closed-world tool\n",
+        });
+        await expect(
+          readMemoryArtifactProvenance({ workspaceDir, relativePath: "USER.md" }),
+        ).resolves.toMatchObject({ originClass: "agent" });
+
+        await openWorldTool!.execute("web-lookup-1", {});
+        await writeTool!.execute("write-after-open-world", {
+          path: "MEMORY.md",
+          content: "Note after an open-world tool\n",
+        });
+        await expect(
+          readMemoryArtifactProvenance({ workspaceDir, relativePath: "MEMORY.md" }),
+        ).resolves.toMatchObject({ originClass: "untrusted" });
+      } finally {
+        cache.evictGrant("grant-cache-closed-world");
         admission.close();
       }
     });

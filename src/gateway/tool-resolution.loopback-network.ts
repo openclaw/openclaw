@@ -50,20 +50,24 @@ function wrapLoopbackNetworkTool(
   });
 }
 
-/** Reports a network result to the turn taint owner for each loopback tool that returns outside content. */
+/**
+ * Reports a network result to the turn taint owner for each loopback tool that returns outside content.
+ *
+ * Bundle MCP tools keep the classification the materializer gave them: it marks every server
+ * result as network except a local (stdio) server's `openWorldHint: false` tools and sign-in
+ * bootstraps, so those stay clean here exactly as they do in an embedded run.
+ */
 export function wrapLoopbackNetworkTools(
   tools: readonly AnyAgentTool[],
   params: {
     onToolOutcome: ToolOutcomeObserver;
     assertExecutionCurrent: () => void;
     skip: ReadonlySet<AnyAgentTool>;
-    bundledToolNames: ReadonlySet<string>;
   },
 ): AnyAgentTool[] {
   return tools.map((tool) =>
     !params.skip.has(tool) &&
     (tool.resultContentSource === "network" ||
-      params.bundledToolNames.has(normalizeToolPolicyName(tool.name)) ||
       LOOPBACK_NETWORK_TOOL_NAMES.has(normalizeToolPolicyName(tool.name)))
       ? wrapLoopbackNetworkTool(tool, params.onToolOutcome, params.assertExecutionCurrent)
       : tool,
