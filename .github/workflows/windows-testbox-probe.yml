@@ -15,6 +15,11 @@ on:
         description: Exact product tree
         required: true
         type: string
+      reuse_package:
+        description: Optional exact task-owned self-build artifact binding
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: read
 env:
@@ -22,6 +27,7 @@ env:
 jobs:
   build:
     name: Native candidate build
+    if: ${{ inputs.reuse_package == '' }}
     runs-on: windows-2025
     timeout-minutes: 75
     defaults:
@@ -190,9 +196,60 @@ jobs:
             ${{ runner.temp }}/windows-native-isolation.json
           if-no-files-found: error
           retention-days: 7
+  reuse:
+    name: Qualify retained self-built candidate
+    if: ${{ inputs.reuse_package != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.qualify.outputs.artifact_id }}
+      artifact_digest: ${{ steps.qualify.outputs.artifact_digest }}
+      package_sha256: ${{ steps.qualify.outputs.package_sha256 }}
+      producer_run: ${{ steps.qualify.outputs.producer_run }}
+      producer_attempt: ${{ steps.qualify.outputs.producer_attempt }}
+      producer_controller: ${{ steps.qualify.outputs.producer_controller }}
+    steps:
+      - *controller_checkout
+      - name: Authenticate retained native producer and exact artifact
+        id: qualify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINDING: ${{ inputs.reuse_package }}
+          PRODUCT_HEAD: ${{ inputs.product_head }}
+          PRODUCT_TREE: ${{ inputs.product_tree }}
+          EXPECTED_CONTROLLER: ${{ inputs.target_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          python3 - <<'PYCODE'
+          import json,os,re,subprocess
+          assert os.environ['EXPECTED_CONTROLLER']==os.environ['WORKFLOW_SHA']==subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          b=json.loads(os.environ['BINDING'])
+          approved=json.load(open('scripts/diagnostics/windows-upgrade-approved-producer.json'))
+          assert b==approved,'Only the independently verified task-owned producer is admitted'
+          for k in ('runId','runAttempt','jobId','artifactId'): assert re.fullmatch(r'[1-9][0-9]*',str(b[k])),k
+          for k in ('sourceSha','sourceTree','controller'): assert re.fullmatch(r'[0-9a-f]{40}',b[k]),k
+          assert re.fullmatch(r'[0-9a-f]{64}',b['packageSha256'])
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}',b['artifactDigest'])
+          assert b['sourceSha']==os.environ['PRODUCT_HEAD'] and b['sourceTree']==os.environ['PRODUCT_TREE']
+          def api(path):return json.loads(subprocess.check_output(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+path]))
+          run=api('/actions/runs/'+str(b['runId'])+'/attempts/'+str(b['runAttempt']))
+          assert run['head_sha']==b['controller'] and run['run_attempt']==int(b['runAttempt']) and run['path'].split('@')[0]=='.github/workflows/windows-testbox-probe.yml'
+          job=api('/actions/jobs/'+str(b['jobId']))
+          assert job['run_id']==int(b['runId']) and job['run_attempt']==int(b['runAttempt']) and job['name']=='Native candidate build' and job['conclusion']=='success'
+          artifact=api('/actions/artifacts/'+str(b['artifactId']))
+          assert not artifact['expired'] and artifact['workflow_run']['id']==int(b['runId']) and artifact['digest']==b['artifactDigest'] and artifact['name']==f"native-selfbuilt-candidate-{b['runId']}-{b['runAttempt']}"
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+            for k,v in {'artifact_id':b['artifactId'],'artifact_digest':b['artifactDigest'].split(':')[1],'package_sha256':b['packageSha256'],'producer_run':b['runId'],'producer_attempt':b['runAttempt'],'producer_controller':b['controller']}.items():f.write(f'{k}={v}\n')
+          print('Verified successful task-owned native build job and exact artifact; overall workflow result is not reclassified.')
+          PYCODE
   upgrade:
     name: Native old updater (${{ matrix.baseline }})
-    needs: build
+    needs: [build, reuse]
+    if: ${{ always() && ((needs.build.result == 'success' && needs.reuse.result == 'skipped') || (needs.build.result == 'skipped' && needs.reuse.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -212,34 +269,40 @@ jobs:
       - name: Authenticate same-run producer artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id || needs.reuse.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest || needs.reuse.outputs.artifact_digest }}
+          PRODUCER_RUN: ${{ needs.reuse.outputs.producer_run || github.run_id }}
+          PRODUCER_ATTEMPT: ${{ needs.reuse.outputs.producer_attempt || github.run_attempt }}
         run: |
           $ErrorActionPreference = "Stop"
           $raw = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID"
           if ($LASTEXITCODE -ne 0) { throw "Artifact metadata unavailable" }
           $artifact = ($raw -join "`n") | ConvertFrom-Json
-          $expectedName = "native-selfbuilt-candidate-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          if ($artifact.expired -or $artifact.name -cne $expectedName -or $artifact.workflow_run.id -ne $env:GITHUB_RUN_ID -or $artifact.digest -cne "sha256:$env:ARTIFACT_DIGEST") { throw "Producer artifact differs" }
+          $expectedName = "native-selfbuilt-candidate-$env:PRODUCER_RUN-$env:PRODUCER_ATTEMPT"
+          if ($artifact.expired -or $artifact.name -cne $expectedName -or $artifact.workflow_run.id -ne $env:PRODUCER_RUN -or $artifact.digest -cne "sha256:$env:ARTIFACT_DIGEST") { throw "Producer artifact differs" }
           $artifact | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $env:RUNNER_TEMP 'producer-artifact.json')
       - name: Download same immutable candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          artifact-ids: ${{ needs.build.outputs.artifact_id || needs.reuse.outputs.artifact_id }}
+          run-id: ${{ needs.reuse.outputs.producer_run || github.run_id }}
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/native-candidate
       - name: Verify package binding and prepare native input
         env:
           PRODUCT_HEAD: ${{ inputs.product_head }}
           PRODUCT_TREE: ${{ inputs.product_tree }}
-          PACKAGE_SHA256: ${{ needs.build.outputs.package_sha256 }}
-          CONTROLLER: ${{ github.workflow_sha }}
+          PACKAGE_SHA256: ${{ needs.build.outputs.package_sha256 || needs.reuse.outputs.package_sha256 }}
+          CONTROLLER: ${{ needs.reuse.outputs.producer_controller || github.workflow_sha }}
+          PRODUCER_RUN: ${{ needs.reuse.outputs.producer_run || github.run_id }}
+          PRODUCER_ATTEMPT: ${{ needs.reuse.outputs.producer_attempt || github.run_attempt }}
         run: |
           $ErrorActionPreference = "Stop"
           $directory = Join-Path $env:RUNNER_TEMP 'native-candidate'
           $binding = Get-Content (Join-Path $directory 'native-package.json') -Raw | ConvertFrom-Json
           $tarball = Join-Path $directory 'openclaw-native.tgz'
           $sha = (Get-FileHash $tarball -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($binding.route -cne 'task-owned-native-self-build' -or $binding.runId -ne $env:GITHUB_RUN_ID -or $binding.runAttempt -ne $env:GITHUB_RUN_ATTEMPT -or $binding.controller -cne $env:CONTROLLER -or $binding.sourceSha -cne $env:PRODUCT_HEAD -or $binding.sourceTree -cne $env:PRODUCT_TREE -or $binding.packageSha256 -cne $env:PACKAGE_SHA256 -or $sha -cne $env:PACKAGE_SHA256 -or $binding.build.commit -cne $env:PRODUCT_HEAD -or $binding.sizeBudgetException -ne $true) { throw "Native package identity differs" }
+          if ($binding.route -cne 'task-owned-native-self-build' -or $binding.runId -ne $env:PRODUCER_RUN -or $binding.runAttempt -ne $env:PRODUCER_ATTEMPT -or $binding.controller -cne $env:CONTROLLER -or $binding.sourceSha -cne $env:PRODUCT_HEAD -or $binding.sourceTree -cne $env:PRODUCT_TREE -or $binding.packageSha256 -cne $env:PACKAGE_SHA256 -or $sha -cne $env:PACKAGE_SHA256 -or $binding.build.commit -cne $env:PRODUCT_HEAD -or $binding.sizeBudgetException -ne $true) { throw "Native package identity differs" }
           $candidate = @{packageSourceSha=$binding.sourceSha;sha256=$sha;version=$binding.build.version;buildId=$binding.build.buildId}
           @{head=$binding.sourceSha;tarball=$tarball;candidate=$candidate;binding=$binding} | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $directory 'native-upgrade-input.json')
       - name: Prove unmodified installed old updater before standalone Doctor

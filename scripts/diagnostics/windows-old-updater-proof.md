@@ -24,3 +24,11 @@ Each job uses the maintained fresh-native isolation check and credential-free
 product environment. Build and proof profiles are separate. Jobs have 75-minute
 caps, upgrade has its original 60-minute step cap, no keepalive. Terminal cleanup
 runs before artifact upload; emergency cleanup preserves the failing outcome.
+
+For a harness-only repair, reuse the existing candidate with `reuse_package`
+containing its observed sourceSha, sourceTree, controller, runId, runAttempt,
+jobId, artifactId, artifactDigest and packageSha256. The qualification job checks
+the successful native build job and the exact artifact metadata before any
+Windows cell is allocated. A failed consumer run stays failed; no overall
+Package Acceptance or workflow success is manufactured. Candidate bytes, source
+and build identity are checked again after download.

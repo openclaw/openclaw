@@ -86,7 +86,7 @@ function Cmd([string]$label,[string]$file,[string[]]$arguments,[int]$seconds=180
     $command = (Quote $file) + ' ' + (($arguments | ForEach-Object { Quote $_ }) -join ' ')
     Run $label $env:ComSpec @('/d','/s','/c',('"' + $command + '"')) $seconds
 }
-function Cli([string]$label,[string[]]$arguments,[int]$seconds=180) { Cmd $label $cli $arguments $seconds }
+function Invoke-InstalledCli([string]$label,[string[]]$arguments,[int]$seconds=180) { Cmd $label $cli $arguments $seconds }
 function Json([string]$label) {
     $raw = [IO.File]::ReadAllText((Join-Path $Evidence "$label.stdout.txt")).Trim()
     try { return ($raw | ConvertFrom-Json) } catch {}
@@ -96,7 +96,7 @@ function Json([string]$label) {
 }
 function Rpc([string]$label,[string]$method,[hashtable]$params) {
     $payload = $params | ConvertTo-Json -Depth 8 -Compress
-    Require ((Cli $label @('gateway','call',$method,'--url',"ws://127.0.0.1:$port",'--token',$token,'--params',$payload,'--json','--timeout','10000')) -eq 0) "$label RPC failed"
+    Require ((Invoke-InstalledCli $label @('gateway','call',$method,'--url',"ws://127.0.0.1:$port",'--token',$token,'--params',$payload,'--json','--timeout','10000')) -eq 0) "$label RPC failed"
     Json $label
 }
 function Capture([string]$label) {
@@ -155,7 +155,7 @@ function ServingPackage($proc) {
     throw 'Owned listener has no attributable installed package entry'
 }
 function Healthy([string]$label,$identity) {
-    Require ((Cli "$label-status" @('gateway','status','--json','--timeout','10000')) -eq 0) "$label gateway status failed"
+    Require ((Invoke-InstalledCli "$label-status" @('gateway','status','--json','--timeout','10000')) -eq 0) "$label gateway status failed"
     $status = Json "$label-status"
     Assert "$label.rpc" ($status.rpc.ok -eq $true -and $status.rpc.server.version -ceq $identity.version -and $status.rpc.server.buildId -ceq $identity.buildId) "authenticated exact buildId=$($identity.buildId)"
     $task = NativeTask
@@ -180,7 +180,7 @@ function Preserved([string]$label) {
     Assert "$label.session" ($history.sessionId -ceq $script:seedSessionId -and ($history.messages | ConvertTo-Json -Depth 30 -Compress).Contains($marker)) 'same session ID and baseline-injected transcript marker'
     $file = Rpc "$label-workspace" 'agents.files.get' @{agentId='main';name='USER.md'}
     Assert "$label.workspace" ($file.file.content -ceq $marker -and (Hash (Join-Path $workspace 'USER.md')) -ceq $script:workspaceHash) 'baseline-authored workspace bytes'
-    Require ((Cli "$label-config" @('config','get','gateway','--json')) -eq 0) 'config readback failed'
+    Require ((Invoke-InstalledCli "$label-config" @('config','get','gateway','--json')) -eq 0) 'config readback failed'
     $config = Json "$label-config"
     Assert "$label.config" ($config.mode -ceq 'local' -and $config.bind -ceq 'loopback' -and $config.port -eq $port -and $config.auth.mode -ceq 'token' -and $config.auth.token -ceq $token) 'baseline gateway settings preserved'
 }
@@ -222,6 +222,9 @@ if ($CleanupOnly) {
 }
 
 try {
+    foreach ($helper in @('Step','Save','Hash','Quote','Require','Assert','NativeTask','Listeners','OwnedProcesses','Run','Cmd','Invoke-InstalledCli','Json','Rpc','Capture','Payload','ArchiveIdentity','PackageMatches','ServingPackage','Healthy','Preserved','Cleanup')) {
+        if ((Get-Command $helper).CommandType -ne 'Function') { throw "Harness helper is shadowed: $helper" }
+    }
     $inputRecord = Get-Content -LiteralPath $CandidateInput -Raw | ConvertFrom-Json
     $pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-old-updater-baselines.json') -Raw | ConvertFrom-Json
     $pin = $pins.$Baseline
@@ -270,7 +273,7 @@ try {
     Require ((Cmd 'baseline-install' $npm @('install','--global','--prefix',$prefix,$baselineTarball,'--no-audit','--no-fund') 900) -eq 0) 'Baseline npm installation failed'
     Assert 'baseline.installedBytes' (PackageMatches 'baseline-install' $packageRoot $baselineIdentity) 'installed baseline package, entry and build bytes equal the registry archive'
     Require ((Get-Command openclaw.cmd).Source -ieq $cli -and (Get-Command npm.cmd).Source -ieq $npm) 'PATH does not select the independent prefix and private npm'
-    Require ((Cli 'baseline-version' @('--version')) -eq 0) 'Baseline CLI failed'
+    Require ((Invoke-InstalledCli 'baseline-version' @('--version')) -eq 0) 'Baseline CLI failed'
     Require ([IO.File]::ReadAllText((Join-Path $Evidence 'baseline-version.stdout.txt')) -match [regex]::Escape($Baseline)) 'Baseline CLI version differs'
     Require (-not (Test-Path $state)) 'Build preparation contaminated the proof profile'
     $env:OPENCLAW_PROFILE = $profile
@@ -278,13 +281,13 @@ try {
     $seed = @{gateway=@{mode='local';port=$port;bind='loopback';auth=@{mode='token';token=$token}};agents=@{defaults=@{workspace=$workspace;heartbeat=@{every='0m'}}};logging=@{file=(Join-Path $state 'logs\gateway.log')}}
     $seedPath = Join-Path $root 'seed.json'
     [IO.File]::WriteAllText($seedPath,($seed | ConvertTo-Json -Depth 8),$utf8)
-    Require ((Cli 'baseline-config' @('config','patch','--file',$seedPath)) -eq 0) 'Baseline config API failed'
-    Require ((Cli 'baseline-install-service' @('gateway','install','--force','--port',"$port")) -eq 0) 'Baseline service installation failed'
+    Require ((Invoke-InstalledCli 'baseline-config' @('config','patch','--file',$seedPath)) -eq 0) 'Baseline config API failed'
+    Require ((Invoke-InstalledCli 'baseline-install-service' @('gateway','install','--force','--port',"$port")) -eq 0) 'Baseline service installation failed'
     $task = NativeTask
     Require ($null -ne $task) 'Baseline did not create its native task'
     Capture 'baseline-generated-service'
     if ($task.Xml -notmatch '<LogonType>S4U</LogonType>') {
-        Require ((Cli 'baseline-stop-for-s4u' @('gateway','stop')) -eq 0) 'Cannot stop baseline for S4U fixture preparation'
+        Require ((Invoke-InstalledCli 'baseline-stop-for-s4u' @('gateway','stop')) -eq 0) 'Cannot stop baseline for S4U fixture preparation'
         $stoppedBy = [DateTime]::UtcNow.AddSeconds(30)
         while (@(Listeners).Count -gt 0 -and [DateTime]::UtcNow -lt $stoppedBy) { Start-Sleep -Seconds 1 }
         Require (@(Listeners).Count -eq 0) 'Interactive baseline listener did not stop before S4U preparation'
@@ -301,10 +304,10 @@ try {
         $prepared = NativeTask
         Assert 'baseline.s4uActionPreserved' ([string]$prepared.Definition.Actions.XmlText -ceq $actions) 'Native S4U fixture preparation preserved the published task action'
     }
-    Require ((Cli 'baseline-start-service' @('gateway','start')) -eq 0) 'Baseline service start failed'
+    Require ((Invoke-InstalledCli 'baseline-start-service' @('gateway','start')) -eq 0) 'Baseline service start failed'
     $deadline = [DateTime]::UtcNow.AddSeconds(180)
     do {
-        $code = Cli 'baseline-wait' @('gateway','status','--json','--timeout','10000') 30
+        $code = Invoke-InstalledCli 'baseline-wait' @('gateway','status','--json','--timeout','10000') 30
         if ($code -eq 0) { $status = Json 'baseline-wait'; if ($status.rpc.ok -and $status.rpc.server.buildId -ceq $baselineIdentity.buildId) {
             try {
                 $ready = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/readyz" -Headers @{Authorization="Bearer $token"} -TimeoutSec 10
@@ -324,7 +327,7 @@ try {
     Preserved 'baseline'
     Assert 'baseline.driverUnmodified' (PackageMatches 'baseline-driver' $packageRoot $baselineIdentity) 'real prefix/openclaw.cmd invokes unchanged published package immediately before update'
     $phase = 'published-updater'
-    $updateCode = Cli 'update' @('update','--channel','stable','--tag',$candidateTarball,'--yes','--json') 1800
+    $updateCode = Invoke-InstalledCli 'update' @('update','--channel','stable','--tag',$candidateTarball,'--yes','--json') 1800
     Assert 'upgrade.exitZero' ($updateCode -eq 0) "exit=$updateCode"
     $update = Json 'update'
     $run = if ($update.run) { $update.run } else { $update }

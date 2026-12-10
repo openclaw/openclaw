@@ -1,0 +1,11 @@
+{
+  "runId": 48492693140,
+  "runAttempt": 1,
+  "jobId": 148967252725,
+  "artifactId": 16377096457,
+  "artifactDigest": "sha256:0b38a2727a2af296039605c0f0dcedaff2c6f58ee150b5c7d56bf3d703fb239f",
+  "packageSha256": "5548ef24765665d6de5649f4958a824c3abb33adf1b0536b8544ba68302adebf",
+  "controller": "1ce8da872b49c22ab507a8cc38e76c9d9635fef9",
+  "sourceSha": "fa2c6019da5c4a6be375b24d64e33158678bbb2b",
+  "sourceTree": "527849506cd132af94011c8e263da158d0baa05d"
+}
