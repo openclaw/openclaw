@@ -1,31 +1,33 @@
 import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
-import { isPublishedPairedDeviceTokenExact } from "../infra/device-pairing-publication.js";
+import { getPublishedPairedDeviceTokenGrant } from "../infra/device-pairing-publication.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 
-export type PairedDeviceAccess = {
-  authPolicy?: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
+export type PairedDeviceAccessReference = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
 };
+export type PairedDeviceAccess = PairedDeviceAccessReference & {
+  authPolicy?: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
+};
 
-export function isPairedDeviceAccessCurrent(access: PairedDeviceAccess): boolean {
+export function resolvePairedDeviceAccessGrant(access: PairedDeviceAccessReference) {
   try {
-    return (
-      (!access.authPolicy || isGatewayAuthPolicyCurrent(access.authPolicy)) &&
-      isPublishedPairedDeviceTokenExact(access.identity, "operator", access.scopes)
-    );
+    const grant = getPublishedPairedDeviceTokenGrant(access.identity, "operator", access.scopes);
+    return grant?.person && !isGatewayAuthPolicyCurrent(grant.person.authPolicy) ? null : grant;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export async function preparePairedDeviceAccess(access: PairedDeviceAccess): Promise<boolean> {
+export async function preparePairedDeviceAccess(
+  access: PairedDeviceAccessReference,
+): Promise<boolean> {
   await loadPairedDevicePairingStoreRecordReadOnly(access.identity.deviceId);
-  return isPairedDeviceAccessCurrent(access);
+  return resolvePairedDeviceAccessGrant(access) !== null;
 }
 
 export async function verifyGatewayDeviceToken(

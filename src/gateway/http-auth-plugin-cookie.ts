@@ -26,7 +26,10 @@ import {
 } from "./ingress-attribution.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
-import { isPairedDeviceAccessCurrent, preparePairedDeviceAccess } from "./person-device-token.js";
+import {
+  preparePairedDeviceAccess,
+  resolvePairedDeviceAccessGrant,
+} from "./person-device-token.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
 
 const preparedCookieIdentities = new WeakMap<IncomingMessage, string | null>();
@@ -77,6 +80,32 @@ function readControlUiPluginCookieRequest(
   if (grants.some((grant) => grant.profileId !== profileId)) {
     return null;
   }
+  return { cfg, grants, profileId };
+}
+
+function resolveControlUiPluginCookieRequest(
+  req: IncomingMessage,
+  selected: ReturnType<typeof readControlUiPluginCookieRequest>,
+) {
+  if (!selected) {
+    return null;
+  }
+  const { cfg, grants, profileId } = selected;
+  for (const grant of grants) {
+    const access = grant.pairedDeviceAccess;
+    if (!access) {
+      continue;
+    }
+    const current = resolvePairedDeviceAccessGrant(access);
+    if (!current || (current.person && current.person.profileId !== profileId)) {
+      return null;
+    }
+    grant.pairedDeviceAccess = {
+      identity: access.identity,
+      scopes: access.scopes,
+      ...(current.person ? { authPolicy: current.person.authPolicy } : {}),
+    };
+  }
   const personalIngress = grants.some((grant) => grant.pairedDeviceAccess?.authPolicy)
     ? prepareGatewayIngressAttribution({
         req,
@@ -92,7 +121,13 @@ export async function prepareControlUiPluginCookieRequest(
   req: IncomingMessage,
   params: { requestPath: string; authGeneration: string | undefined; res: ServerResponse },
 ) {
-  const selected = readControlUiPluginCookieRequest(req, params);
+  const decoded = readControlUiPluginCookieRequest(req, params);
+  for (const grant of decoded?.grants ?? []) {
+    if (grant.pairedDeviceAccess && !(await preparePairedDeviceAccess(grant.pairedDeviceAccess))) {
+      return null;
+    }
+  }
+  const selected = resolveControlUiPluginCookieRequest(req, decoded);
   if (selected?.personalIngress?.kind === "unattributable-proxy") {
     return null;
   }
@@ -117,11 +152,6 @@ export async function prepareControlUiPluginCookieRequest(
         : null,
     );
   }
-  for (const grant of selected?.grants ?? []) {
-    if (grant.pairedDeviceAccess && !(await preparePairedDeviceAccess(grant.pairedDeviceAccess))) {
-      return null;
-    }
-  }
   if (
     !getRemoteControlUiIngressContext(req) &&
     selected?.profileId &&
@@ -136,7 +166,10 @@ export function authorizeControlUiPluginCookieRequest(
   req: IncomingMessage,
   params: { requestPath: string; authGeneration: string | undefined; res?: ServerResponse },
 ) {
-  const selected = readControlUiPluginCookieRequest(req, params);
+  const selected = resolveControlUiPluginCookieRequest(
+    req,
+    readControlUiPluginCookieRequest(req, params),
+  );
   if (!selected) {
     return null;
   }
@@ -160,13 +193,6 @@ export function authorizeControlUiPluginCookieRequest(
     ) {
       return null;
     }
-  }
-  if (
-    grants.some(
-      (grant) => grant.pairedDeviceAccess && !isPairedDeviceAccessCurrent(grant.pairedDeviceAccess),
-    )
-  ) {
-    return null;
   }
   const ingress = getRemoteControlUiIngressContext(req);
   const principal = ingress?.resolvePrincipal();

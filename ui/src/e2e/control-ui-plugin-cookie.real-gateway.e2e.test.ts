@@ -7,7 +7,7 @@ import { listControlUiPluginCatalog } from "../../../src/gateway/control-ui-plug
 import type { GatewayServer } from "../../../src/gateway/server-public.js";
 import { approveDevicePairing } from "../../../src/infra/device-pairing-approval.js";
 import { deviceAuthTokenForWire } from "../../../src/infra/device-pairing-token-utils.js";
-import { ensureDeviceToken } from "../../../src/infra/device-pairing-tokens.js";
+import { ensureDeviceToken, revokeDeviceToken } from "../../../src/infra/device-pairing-tokens.js";
 import { requestDevicePairing } from "../../../src/infra/device-pairing.js";
 import { ensureCanonicalUserProfileForEmail } from "../../../src/state/user-profile-writes.js";
 import { createOpenClawTestState } from "../../../src/test-utils/openclaw-test-state.js";
@@ -207,6 +207,42 @@ suite.define(() => {
         authorizationSent: false,
       });
       expect(outcome.nameValueBytes).toBeLessThanOrEqual(4096);
+      const uncachedAsset = () =>
+        page.evaluate(async (url) => {
+          const response = await fetch(url, { cache: "no-store" });
+          return { status: response.status, body: await response.text() };
+        }, assetUrl);
+      const proxyHeaders = (user: string) => ({
+        "x-forwarded-for": "192.0.2.10",
+        "x-forwarded-proto": "http",
+        "x-forwarded-user": user,
+        "x-openclaw-scopes": "",
+      });
+      await page.setExtraHTTPHeaders(proxyHeaders(users[1]!));
+      const switched = await uncachedAsset();
+      expect(switched.status).toBe(403);
+      expect(switched.body).not.toBe(source);
+      await page.setExtraHTTPHeaders(proxyHeaders(users[0]!));
+      const restored = await uncachedAsset();
+      expect(restored).toEqual({ status: 200, body: source });
+      await page.setExtraHTTPHeaders({});
+      expect(
+        await revokeDeviceToken({ deviceId: "personal-cookie-browser", role: "operator" }),
+      ).toMatchObject({ ok: true });
+      const revoked = await uncachedAsset();
+      expect(revoked.status).toBe(401);
+      expect(revoked.body).not.toBe(source);
+      const receipt = {
+        ...outcome,
+        switchedStatus: switched.status,
+        restoredStatus: restored.status,
+        revokedStatus: revoked.status,
+      };
+      await writeFile(
+        path.join(suite.artifactDir, "personal-plugin-cookie.json"),
+        JSON.stringify(receipt, null, 2) + "\n",
+      );
+      console.log("personal-plugin-cookie-lifetime", JSON.stringify(receipt));
     });
   });
 });
