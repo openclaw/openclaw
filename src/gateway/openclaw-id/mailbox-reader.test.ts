@@ -11,7 +11,13 @@ import {
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { applyMailboxMessage, startMailboxReader, type MailboxSink } from "./mailbox-reader.js";
+import { createDiscoveryClient } from "./discovery-client.js";
+import {
+  applyMailboxMessage,
+  createMailboxSink,
+  startMailboxReader,
+  type MailboxSink,
+} from "./mailbox-reader.js";
 import {
   linkedClaw,
   memoryStore,
@@ -41,6 +47,41 @@ describe("mailbox reader callbacks", () => {
   afterEach(() => {
     reader?.stop();
     vi.useRealTimers();
+  });
+
+  it("acknowledges a wrong-email redemption with the sender's message ID", async () => {
+    const claw = await linkedClaw();
+    const invite = await ownerInvite(claw, { email: "invited@example.test" });
+    await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+    const { message } = await redemptionMail({
+      ...invite,
+      clawId: claw.clawId,
+      accountId: "other",
+      email: "other@example.test",
+    });
+    const ack = Promise.withResolvers<URLSearchParams>();
+    reader = startMailboxReader({
+      clawId: claw.clawId,
+      cursor: null,
+      sink: createMailboxSink(claw.authority, claw.clawId),
+      client: createDiscoveryClient({
+        baseUrl: "https://discovery.example.test",
+        signer: await generateEd25519Signer(),
+        fetchImpl: async (input) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/ack")) {
+            ack.resolve(url.searchParams);
+            return new Response(null, { status: 204 });
+          }
+          return url.searchParams.has("after")
+            ? new Promise<Response>(() => {})
+            : Response.json({ messages: [message], cursor: "1" });
+        },
+      }),
+      onEffects: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    expect((await ack.promise).getAll("incorrect_email")).toEqual([message.message_id]);
   });
 
   it("reports the first read and each recovery as connected, and refusals with their message", async () => {
@@ -82,7 +123,7 @@ describe("mailbox reader callbacks", () => {
       code: "seq_conflict",
       detail: "expected seq 3",
     });
-    expect(client.ackMail).toHaveBeenCalledWith("c1", "2");
+    expect(client.ackMail).toHaveBeenCalledWith("c1", "2", []);
   });
 
   it("quietly accepts an approved browser replay after reload and diagnoses new keys", async () => {
@@ -160,7 +201,7 @@ describe("mailbox reader callbacks", () => {
     );
     expect(write).not.toHaveBeenCalled();
     expect(authority.current()).toBe(before);
-    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed");
+    expect(ackMail).toHaveBeenCalledExactlyOnceWith(claw.clawId, "replayed", []);
     expect(log.warn).toHaveBeenCalledTimes(1);
     const warning = log.warn.mock.calls[0]?.[0];
     expect(warning).toContain(`invite_id=${invite.inviteId}`);

@@ -149,6 +149,7 @@ export function startMailboxReader(params: {
           connected = true;
           params.onConnected?.();
         }
+        const incorrectEmail: string[] = [];
         for (const message of batch.messages) {
           if (controller.signal.aborted) {
             return;
@@ -158,6 +159,12 @@ export function startMailboxReader(params: {
             params.sink,
             async (result) => {
               if (!result.ok) {
+                if (
+                  message.payload.kind === "invite_redemption" &&
+                  result.code === "incorrect_email"
+                ) {
+                  incorrectEmail.push(message.message_id);
+                }
                 const detail =
                   message.payload.kind === "invite_redemption" && result.code === "invite_used"
                     ? `: ${result.detail}`
@@ -182,7 +189,7 @@ export function startMailboxReader(params: {
           );
         }
         if (batch.messages.length > 0 && !controller.signal.aborted) {
-          await params.client.ackMail(params.clawId, batch.cursor);
+          await params.client.ackMail(params.clawId, batch.cursor, incorrectEmail);
           await params.sink.saveCursor(batch.cursor);
         }
         cursor = batch.cursor;

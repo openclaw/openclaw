@@ -214,13 +214,17 @@ the Gateway's current seq in decimal (`parseSeqConflictRef`). Discovery delivers
 device of the claw's owner account, in the control lane. The Gateway sends every other event
 through its owner-notification path.
 
-There is no per-redemption success/refusal response to the redeeming browser. A mailbox ACK
-only settles delivery; `redemption_resolved` carries an invite reference, not an outcome.
-Although the generic notice recipient validator permits a device fingerprint for that hint,
-it does not define a redeeming-browser outcome contract. An approved same-account/key replay
-is therefore accepted silently; a refused reused invite is diagnosed in Gateway logs. Clients
-must confirm admission from the current membership snapshot rather than treat mailbox
-submission as a fresh pending request.
+A mailbox ACK settles delivery. If the Gateway verifies the invite proof and the signed-in
+account's verified email differs from the invited address, the ACK includes the original
+message ID in a signed `incorrect_email` query parameter (repeated for each such message).
+The sending browser can check `GET /v1/session/invite-redemptions/{message_id}` with its
+claw-scoped session and device signature until the original message expires. Discovery returns
+`{ "code": "incorrect_email" }` for that sender's refusal and 204 when it has no result for
+that sender. The response contains neither email address.
+
+`redemption_resolved` is an owner notice carrying an invite reference. Approved same-account/key
+replays are accepted silently, and refused reused invites are diagnosed in Gateway logs.
+Clients confirm admission from the current membership snapshot.
 
 The Gateway accepts only `GATEWAY_MAILBOX_KINDS` (`invite_redemption`, `root_statement`,
 `node_redemption`, `member_recovery`, `revocation`, `member_browser_request`) from the mailbox. A browsing-device-signed

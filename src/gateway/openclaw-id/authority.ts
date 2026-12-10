@@ -625,9 +625,21 @@ export function createOpenClawIdAuthority(
           if (events.length > 0) {
             await commit(current);
           }
-          return result.ok
-            ? { ok: true, status: result.status, events }
-            : { ok: false, code: result.code, detail: result.detail };
+          if (result.ok) {
+            return { ok: true, status: result.status, events };
+          }
+          if (result.code === "audience_mismatch" && sender.email) {
+            const parsed = parseStatement(input, "InviteRedemption");
+            if (
+              parsed.ok &&
+              parsed.statement.body.account_id === sender.account_id &&
+              current.authority.invites[parsed.statement.body.invite_id]?.cap.audience.kind ===
+                "email"
+            ) {
+              return { ok: false, code: "incorrect_email", detail: result.detail };
+            }
+          }
+          return { ok: false, code: result.code, detail: result.detail };
         }
         const inviteId = parseStatement(input, "InviteRedemption");
         const display = (value: string | null | undefined) =>

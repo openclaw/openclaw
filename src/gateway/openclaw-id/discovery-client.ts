@@ -147,8 +147,10 @@ export function createDiscoveryClient(params: {
         signal,
         waitSeconds * 1000 + REQUEST_DEADLINE_MS,
       ),
-    ackMail: (clawId: string, cursor: string) =>
-      call<void>("ackMail", { claw_id: clawId }, { cursor }),
+    ackMail: (clawId: string, cursor: string, incorrectEmail: string[] = []) => {
+      const query = new URLSearchParams(incorrectEmail.map((id) => ["incorrect_email", id]));
+      return call<void>("ackMail", { claw_id: clawId }, { cursor }, query.size ? `?${query}` : "");
+    },
     /**
      * Unlinks a claw for good with its K_gw-signed ClawUnlink. The statement is the credential,
      * so it can be sent after this computer cleared the claw's link.
