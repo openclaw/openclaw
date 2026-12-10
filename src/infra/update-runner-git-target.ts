@@ -372,9 +372,20 @@ async function resolveChannelTag(
   return selectChannelTag(tags, channel);
 }
 
+export function selectGitReleaseRemote(
+  remotes: string[],
+  trackedRemote: string,
+): string | undefined {
+  if (remotes.includes(trackedRemote)) {
+    return trackedRemote;
+  }
+  return remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined;
+}
+
 export async function fetchGitUpdateTarget(params: {
   root: string;
   channel: UpdateChannel;
+  releaseTag?: string;
   devTarget?: DevUpdateTarget;
   name: string;
   step: (name: string, argv: string[], cwd: string) => RunStepOptions;
@@ -455,16 +466,7 @@ export async function fetchGitUpdateTarget(params: {
         .toSorted((left, right) => right.length - left.length)
         .find((candidate) => remoteRef.startsWith(`${candidate}/`))
     : undefined;
-  // Detached release checkouts retain tracking config; a fork's origin can be tag-less.
-  // Otherwise prefer origin, then the sole remote; multiple remotes need explicit tracking.
-  const tagRemote =
-    trackedRemote && remotes.includes(trackedRemote)
-      ? trackedRemote
-      : remotes.includes("origin")
-        ? "origin"
-        : remotes.length === 1
-          ? remotes[0]
-          : undefined;
+  const tagRemote = selectGitReleaseRemote(remotes, trackedRemote);
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -571,6 +573,7 @@ export async function fetchGitUpdateTarget(params: {
   }
   // Only the release authority may replace shared tag refs. Disable pruning
   // even when Git config enables it, so operator-only tags survive.
+  const ref = `refs/tags/${params.releaseTag ?? "*"}`;
   const tags = await runStep(
     work(
       "git-fetch-tags",
@@ -579,7 +582,7 @@ export async function fetchGitUpdateTarget(params: {
       "--no-prune",
       "--no-prune-tags",
       tagRemote,
-      "+refs/tags/*:refs/tags/*",
+      `+${ref}:${ref}`,
     ),
   );
   return {

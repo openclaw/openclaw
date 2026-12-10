@@ -269,6 +269,12 @@ it("does not redirect an implicit Git update because a package channel was saved
   expect(legacy).not.toHaveBeenCalled();
 });
 
+it("passes the requested release to the Git updater", async () => {
+  facts.kind = "git";
+  await updateCommand({ ...options(), tag: "v2026.12.7" });
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ tag: "v2026.12.7" }));
+});
+
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",
   async (owner) => {

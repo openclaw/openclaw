@@ -147,7 +147,11 @@ export async function previewUpdateCommand(params: {
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
     } else if (target.updateInstallKind === "git") {
-      actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
+      actions.push(
+        target.releaseTag
+          ? `Prepare Git release ${target.releaseTag}`
+          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+      );
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
@@ -179,8 +183,8 @@ export async function previewUpdateCommand(params: {
     );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
-    if (opts.tag && target.updateInstallKind === "git") {
-      notes.push("--tag applies to npm installs only; git updates ignore it.");
+    if (opts.tag && target.updateInstallKind === "git" && !target.releaseTag) {
+      notes.push("Git updates use --tag only with an exact release version.");
     }
     if (target.fallbackToLatest) {
       notes.push("Beta channel resolves to latest for this run (fallback).");
@@ -305,6 +309,7 @@ export async function preflightUpdateCommandSchemas(params: {
   channel: UpdateChannel;
   requestedChannel?: UpdateChannel | null;
   devTarget?: DevUpdateTarget;
+  releaseTag?: string;
   packageTargetSchemaVersions?: OpenClawSchemaVersions;
   packageTargetVersion?: string;
   packageInstallSpec?: string | null;
@@ -402,6 +407,7 @@ export async function preflightUpdateCommandSchemas(params: {
               timeoutMs: updateStepTimeoutMs,
               channel,
               devTarget,
+              releaseTag: params.releaseTag,
             })
           : {
               // A no-op keeps the installed runtime, even if registry metadata describes an older build.

@@ -28,7 +28,11 @@ import {
 import { buildUpdateCommandRunner } from "../../infra/update-runner-command.js";
 import { updateGitRelease } from "../../infra/update-runner-git-release.js";
 import { readGitTargetSchemaVersions } from "../../infra/update-runner-git-schema.js";
-import { readBranchName, selectChannelTag } from "../../infra/update-runner-git-target.js";
+import {
+  readBranchName,
+  selectChannelTag,
+  selectGitReleaseRemote,
+} from "../../infra/update-runner-git-target.js";
 import type {
   CommandRunner as UpdateRunnerCommandRunner,
   UpdateRunnerOptions,
@@ -140,16 +144,30 @@ function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
 }
 
 async function resolveCurrentRemoteTagRevision(
-  params: GitInspectionParams & { channel: Exclude<UpdateChannel, "dev" | "extended-stable"> },
+  params: GitInspectionParams & {
+    channel: Exclude<UpdateChannel, "dev" | "extended-stable">;
+    releaseTag?: string;
+  },
 ): Promise<{ revision?: string; metadataUnreadable?: string }> {
   const remoteList = await runReadOnlyGitCommand({ ...params, args: ["remote"] });
   if (remoteList?.code !== 0) {
     return { metadataUnreadable: "could not inspect configured Git remotes" };
   }
-  const remotes = remoteList.stdout
+  let remotes = remoteList.stdout
     .split("\n")
     .map((value) => value.trim())
     .filter(Boolean);
+  if (params.releaseTag) {
+    const tracked = await runReadOnlyGitCommand({
+      ...params,
+      args: ["config", "--get", `branch.${DEV_BRANCH}.remote`],
+    });
+    if (!tracked || (tracked.code !== 0 && tracked.code !== 1)) {
+      return { metadataUnreadable: "could not inspect the Git release remote" };
+    }
+    const remote = selectGitReleaseRemote(remotes, tracked.stdout.trim());
+    remotes = remote ? [remote] : [];
+  }
   if (remotes.length === 0) {
     return { metadataUnreadable: "could not resolve a remote for the selected Git release" };
   }
@@ -157,7 +175,7 @@ async function resolveCurrentRemoteTagRevision(
   for (const remote of remotes) {
     const result = await runReadOnlyGitCommand({
       ...params,
-      args: ["ls-remote", "--tags", remote, "refs/tags/v*"],
+      args: ["ls-remote", "--tags", "--", remote, `refs/tags/${params.releaseTag ?? "v"}*`],
     });
     const remoteTags = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
     if (!remoteTags) {
@@ -171,9 +189,10 @@ async function resolveCurrentRemoteTagRevision(
       tagRevisions.set(tag, revision);
     }
   }
-  const tag = selectChannelTag([...tagRevisions.keys()], params.channel);
-  return tag
-    ? { revision: tagRevisions.get(tag) }
+  const tag = params.releaseTag ?? selectChannelTag([...tagRevisions.keys()], params.channel);
+  const revision = tag && tagRevisions.get(tag);
+  return revision
+    ? { revision }
     : { metadataUnreadable: "could not resolve the selected Git release tag" };
 }
 
@@ -182,6 +201,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   timeoutMs: number;
   channel: UpdateChannel;
   devTarget?: DevUpdateTarget;
+  releaseTag?: string;
 }): Promise<{
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
@@ -198,12 +218,14 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   if (params.channel === "extended-stable") {
     return { metadataUnreadable: "extended-stable is unavailable for Git updates" };
   }
-  if (params.channel !== "dev") {
+  const tagChannel = params.releaseTag ? "stable" : params.channel;
+  if (tagChannel !== "dev") {
     const resolved = await resolveCurrentRemoteTagRevision({
       runCommand,
       root: params.root,
       timeoutMs: params.timeoutMs,
-      channel: params.channel,
+      channel: tagChannel,
+      releaseTag: params.releaseTag,
     });
     if (resolved.metadataUnreadable) {
       return { metadataUnreadable: resolved.metadataUnreadable };

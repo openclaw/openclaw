@@ -238,10 +238,11 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
-  const explicit = params.sha ?? params.tag;
+  const explicit = params.sha ?? (params.tag && `refs/tags/${params.tag}`);
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
+    releaseTag: params.tag,
     ...(params.sha ? { devTarget: { mode: "detached" as const, ref: params.sha } } : {}),
     name: "fetch",
     step,

@@ -17,6 +17,7 @@ import { readPackageName, readPackageVersion } from "../../infra/package-json.js
 import { resolvePackageReleaseSlotForRootSync } from "../../infra/package-release-slot-path.js";
 import { normalizePackageTagInput } from "../../infra/package-tag.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { parseOpenClawReleaseVersion } from "../../infra/semver.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import { fetchNpmTagVersion } from "../../infra/update-check.js";
 import {
@@ -171,6 +172,19 @@ export const DEFAULT_PACKAGE_NAME = "openclaw";
 
 export function normalizeTag(value?: string | null): string | null {
   return normalizePackageTagInput(value, [DEFAULT_PACKAGE_NAME]);
+}
+
+export function resolveGitReleaseTag(
+  opts: Pick<UpdateCommandOptions, "sha" | "tag">,
+): string | undefined {
+  const version = opts.tag?.trim().replace(/^v/u, "");
+  if (!version || !parseOpenClawReleaseVersion(version)) {
+    return undefined;
+  }
+  if (opts.sha) {
+    throw new Error("Choose either --tag or --sha for a Git update.");
+  }
+  return `v${version}`;
 }
 
 export { readPackageName, readPackageVersion };
