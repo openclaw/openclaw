@@ -310,8 +310,6 @@ export async function searchWorkspaceEntries(
       continue;
     }
     if (listing.skipped.length > 0) {
-      // An unaddressable entry can hold another filename match, so an open search
-      // must not be presented as workspace-wide unique.
       for (const result of results) {
         result.truncated ||= result.open;
       }

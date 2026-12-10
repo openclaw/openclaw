@@ -122,7 +122,6 @@ async function listDirectorySkippingInvalidEntryNames(
   workspaceRoot: LocalWorkspaceRoot,
   browserPath: string,
 ): Promise<WorkspaceListing> {
-  // Re-admit the requested path under the root's own read policy before any raw read.
   await workspaceRoot.stat(browserPath);
   const directory = await workspaceRoot.resolve(browserPath);
   const identity = await readDirectoryIdentity(directory);
