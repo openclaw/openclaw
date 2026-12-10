@@ -35,7 +35,7 @@ import {
   type ToolOutputSelection,
   selectToolOutputSchema,
 } from "./schema/tool-output-schema.js";
-import { bindDispatchedPartialReadPoll } from "./shell-call-receipt.js";
+import { bindDispatchedSearchPoll } from "./shell-call-receipt.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -762,12 +762,7 @@ export class ToolSearchRuntime {
         options?.parentToolCallId &&
         entry.source === "openclaw" &&
         entry.sourceName === "core"
-        ? bindDispatchedPartialReadPoll(
-            callResult,
-            options.parentToolCallId,
-            acceptedResult,
-            toolCallId,
-          )
+        ? bindDispatchedSearchPoll(callResult, options.parentToolCallId, acceptedResult, toolCallId)
         : callResult;
     } finally {
       // Nested executors can reject after raw success; only outer acceptance owns the summary.

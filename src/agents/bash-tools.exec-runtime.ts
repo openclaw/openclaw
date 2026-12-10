@@ -79,6 +79,7 @@ import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { openPrivateTempFileStream, type SpillOwner } from "./sessions/tools/private-temp-file.js";
+import { bindSearchLaunch } from "./shell-call-receipt.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 import {
   getGatewayToolCallerIdentity,
@@ -618,6 +619,13 @@ export async function runExecProcess({
       ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
       : undefined;
     secretEgressGrant = grant;
+    const launchEnv = (sandboxed: boolean, grantEnv?: Record<string, string>) => {
+      const env = resolveExecLaunchEnv(input.env, sandboxed, grantEnv);
+      if (input.mode !== "anchored-shell") {
+        bindSearchLaunch(session, input.mode, input.argv, input.cwd, env);
+      }
+      return env;
+    };
     try {
       if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
@@ -625,7 +633,7 @@ export async function runExecProcess({
           session,
           {
             ...input,
-            env: resolveExecLaunchEnv(input.env, false),
+            env: launchEnv(false),
             assertCurrent,
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
@@ -638,7 +646,7 @@ export async function runExecProcess({
         withoutGatewayToolCallerIdentity(() =>
           supervisor.spawn({
             ...input,
-            env: resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env),
+            env: launchEnv(Boolean(opts.sandbox), grant?.env),
             onCancel: (reason) => {
               cancelReason ??= reason;
               beginSandboxTermination();

@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
@@ -6,11 +7,42 @@ import {
   bindShellResultObservation,
   type ShellCallReceipt,
 } from "../config/sessions/transcript-shell-receipt.js";
-import type { ProcessSession } from "./bash-process-registry.js";
+import { processSessionInstanceId, type ProcessSession } from "./bash-process-registry.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { isMutatingToolCall } from "./tool-mutation.js";
 
-const partialReadPolls = new WeakMap<object, string>();
+export type SearchPoll = {
+  kind: "partial" | "timeout" | "completed";
+  key: string;
+  at: number;
+  process: string;
+};
+const launchKeys = new WeakMap<ProcessSession, string>();
+
+export function bindSearchLaunch(
+  session: ProcessSession,
+  mode: "child" | "pty",
+  argv: readonly string[],
+  cwd: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): void {
+  if (env && !isMutatingToolCall("exec", { command: session.command })) {
+    launchKeys.set(
+      session,
+      sha256Hex(
+        JSON.stringify([
+          mode,
+          argv,
+          cwd,
+          Object.keys(env)
+            .toSorted()
+            .map((k) => [k, env[k]]),
+        ]),
+      ),
+    );
+  }
+}
+const searchPolls = new WeakMap<object, SearchPoll & { callId: string }>();
 const processReceipts = new WeakMap<ProcessSession, ShellCallReceipt>();
 
 export function bindShellProcess(
@@ -33,40 +65,62 @@ export function markShellPollResult<T extends object>(
   if (!isShellCleanupCertain(session)) {
     return result;
   }
-  if (
-    session.exitReason === "overall-timeout" &&
-    partialStdout &&
-    !isMutatingToolCall("exec", { command: session.command }) &&
-    !getInternalToolResultProvenance(result)
-  ) {
-    return markPartialReadPoll(result, pollCallId);
-  }
   const receipt = processReceipts.get(session);
-  return receipt && hasObservedExit(session)
-    ? bindShellResultObservation(result, { ...receipt, callId: pollCallId })
-    : result;
+  const exited = hasObservedExit(session);
+  if (receipt && exited) {
+    bindShellResultObservation(result, { ...receipt, callId: pollCallId });
+  }
+  const completed = exited && session.terminalStatus === "completed" && session.exitCode === 0;
+  const timedOut =
+    session.exitReason === "overall-timeout" &&
+    !getInternalToolResultProvenance(result) &&
+    !isMutatingToolCall("exec", { command: session.command });
+  if (!timedOut && !(completed && launchKeys.has(session))) {
+    return result;
+  }
+  const process = processSessionInstanceId(session);
+  const key = JSON.stringify([
+    launchKeys.get(session) ?? process,
+    session.startedByRunId ?? receipt?.runId ?? session.id,
+    session.scopeKey,
+    session.sessionKey,
+    session.agentId,
+    session.sandboxContainerName,
+    session.cwd,
+    session.command.trim(),
+  ]);
+  return bindSearchPoll(result, pollCallId, {
+    process,
+    kind: completed ? "completed" : partialStdout ? "partial" : "timeout",
+    key,
+    at: completed ? session.startedAt : (session.endedAt ?? Date.now()),
+  });
 }
 
-function markPartialReadPoll<T extends object>(result: T, callId: string): T {
-  const proof = {};
-  partialReadPolls.set(proof, callId);
-  return attachInternalToolResultProvenance(result, proof);
+function bindSearchPoll<T extends object>(result: T, callId: string, poll: SearchPoll): T {
+  const token = getInternalToolResultProvenance(result) ?? {};
+  searchPolls.set(token, { ...poll, callId });
+  return attachInternalToolResultProvenance(result, token);
 }
 
-export function bindDispatchedPartialReadPoll<T extends object>(
+export function bindDispatchedSearchPoll<T extends object>(
   dispatch: T,
   parentCallId: string,
   result: unknown,
   toolCallId: string,
 ): T {
-  return isPartialReadPoll(result, toolCallId)
-    ? markPartialReadPoll(dispatch, parentCallId)
-    : dispatch;
+  const poll = readSearchPoll(result, toolCallId);
+  return poll ? bindSearchPoll(dispatch, parentCallId, poll) : dispatch;
 }
 
-export function isPartialReadPoll(result: unknown, callId: string | undefined): boolean {
-  const proof = result && typeof result === "object" && getInternalToolResultProvenance(result);
-  return Boolean(proof && callId && partialReadPolls.get(proof) === callId);
+export function readSearchPoll(
+  result: unknown,
+  callId: string | undefined,
+): SearchPoll | undefined {
+  const token =
+    result && typeof result === "object" ? getInternalToolResultProvenance(result) : undefined;
+  const poll = token && searchPolls.get(token);
+  return poll && poll.callId === callId ? poll : undefined;
 }
 
 export function isShellCleanupCertain(

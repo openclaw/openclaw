@@ -11,7 +11,7 @@ import { projectPluginMessageDeliveryFact } from "./embedded-agent-message-deliv
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { extractToolErrorMessage } from "./embedded-agent-tool-results.js";
 import { resolveToCwd } from "./sessions/tools/path-utils.js";
-import { isPartialReadPoll } from "./shell-call-receipt.js";
+import { readSearchPoll, type SearchPoll } from "./shell-call-receipt.js";
 import {
   isToolCallDispatcherName,
   stripOpenClawMcpToolPrefix,
@@ -75,7 +75,8 @@ export function createToolTerminalObserver(
   cronCwd?: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
-  let partialRead: ToolErrorSummary | undefined;
+  const timedOutReads = new Map<string, { failure: ToolErrorSummary; poll: SearchPoll }>();
+  const retryStarts = new Map<string, number>();
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
   const unresolvedReads = new Map<string, ToolErrorSummary>();
@@ -140,6 +141,13 @@ export function createToolTerminalObserver(
     const executedToolName = normalizeToolPolicyName(
       isDispatch ? (coreTargetName ?? "") : invocationName,
     );
+    const poll =
+      cronCwd && executionStarted && executedToolName === "process"
+        ? readSearchPoll(observation.result, observation.toolCallId)
+        : undefined;
+    if (poll?.kind === "completed" && observation.outcome === "success") {
+      retryStarts.set(poll.key, Math.max(retryStarts.get(poll.key) ?? -Infinity, poll.at));
+    }
     const dispatchCall = isDispatch && cronCwd ? readDispatchCall(executedArguments) : undefined;
     const fileArgs =
       dispatchCall && "input" in dispatchCall ? asRecord(dispatchCall.input) : executedArguments;
@@ -213,15 +221,11 @@ export function createToolTerminalObserver(
         unresolvedPublications.set(conflicted, failure);
       } else if (readTarget && !failure.unknownTool) {
         unresolvedReads.set(readTarget, failure);
-      } else if (
-        cronCwd &&
-        executionStarted &&
-        !mutatingAction &&
-        !failure.middlewareError &&
-        executedToolName === "process" &&
-        isPartialReadPoll(observation.result, observation.toolCallId)
-      ) {
-        partialRead = failure;
+      } else if (!mutatingAction && !failure.middlewareError && poll && poll.kind !== "completed") {
+        const prior = timedOutReads.get(poll.process);
+        if (!prior || (prior.poll.kind === "timeout" && poll.kind === "partial")) {
+          timedOutReads.set(poll.process, { failure, poll });
+        }
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
@@ -250,18 +254,26 @@ export function createToolTerminalObserver(
     ) {
       lastToolError = undefined;
     }
-    if (
+    const checkpoint =
+      timedOutReads.size > 0 &&
       cronCwd &&
-      partialRead &&
-      !partialRead.checkpointedRead &&
       !preservesFailure &&
       executionStarted &&
       observation.outcome === "success" &&
-      savedCheckpoint(executedToolName, filePath, targetResult, cronCwd)
-    ) {
-      partialRead = { ...partialRead, checkpointedRead: true };
+      savedCheckpoint(executedToolName, filePath, targetResult, cronCwd);
+    let partialRead: ToolErrorSummary | undefined;
+    for (const [process, read] of timedOutReads) {
+      if ((retryStarts.get(read.poll.key) ?? -Infinity) >= read.poll.at) {
+        timedOutReads.delete(process);
+        continue;
+      }
+      if (checkpoint && read.poll.kind === "partial" && !read.failure.checkpointedRead) {
+        read.failure = { ...read.failure, checkpointedRead: true };
+      }
+      if (!partialRead || !read.failure.checkpointedRead) {
+        partialRead = read.failure;
+      }
     }
-
     const unresolved =
       unresolvedPublications.values().next().value ??
       unresolvedReads.values().next().value ??
