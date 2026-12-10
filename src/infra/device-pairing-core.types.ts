@@ -1,4 +1,3 @@
-import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import type {
   DeviceAuthToken,
   DevicePairingPendingRequest,
@@ -7,6 +6,7 @@ import type {
 } from "./device-pairing.types.js";
 
 export type PairedDeviceTokenIdentity = { deviceId: string; key: string };
+export type RetiredPairedDeviceToken = { role: string; identity: PairedDeviceTokenIdentity };
 
 export type NodePairingGeneration = {
   nodeId: string;
@@ -92,7 +92,7 @@ export type ApproveDevicePairingResult =
   | null;
 
 export type DevicePairingApprovalOptions = {
-  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
+  onTokensRetired?: (tokens: RetiredPairedDeviceToken[]) => void;
   callerScopes?: readonly string[];
   accessMetadata?: DevicePairingAccessMetadata;
   approvedVia?: Extract<
