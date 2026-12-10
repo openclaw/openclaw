@@ -1,3 +1,4 @@
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
@@ -10,15 +11,27 @@ export function deliveryPlacementMatchesContext(
   placement: DeliveryPlacementEvidence | undefined,
   context: { channel: string; to: string; threadId?: string | number | null },
 ): boolean {
+  if (!placement) {
+    return true;
+  }
+  if (placement.invalid || placement.channels.some((channel) => channel !== context.channel)) {
+    return false;
+  }
+  const targets = placement.targets.length ? placement.targets : [context.to];
+  const threads = placement.threads.length ? placement.threads : [context.threadId];
   const expectedTarget = normalizeTargetForProvider(context.channel, context.to);
-  return (
-    !placement ||
-    (!placement.invalid &&
-      placement.channels.every((channel) => channel === context.channel) &&
-      placement.targets.every(
-        (target) => normalizeTargetForProvider(context.channel, target) === expectedTarget,
-      ) &&
-      placement.threads.every((thread) => thread === String(context.threadId ?? "").trim()))
+  return targets.every((to) =>
+    threads.every(
+      (threadId) =>
+        deliveryRoutesShareConversation({
+          channel: context.channel,
+          left: { to: context.to, threadId: context.threadId, transport: true },
+          right: { to, threadId, transport: true },
+          allowMissingRightThread: placement.threads.length === 0,
+        }) ??
+        (normalizeTargetForProvider(context.channel, to) === expectedTarget &&
+          String(threadId ?? "").trim() === String(context.threadId ?? "").trim()),
+    ),
   );
 }
 

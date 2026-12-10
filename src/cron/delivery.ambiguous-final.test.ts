@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import { sendDurableMessageBatchCore } from "../channels/message/runtime.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { seedDeliveryQueueEntry } from "../infra/delivery-queue-sqlite.test-support.js";
 import { projectDeliveryQueueTerminalEntry } from "../infra/delivery-queue-sqlite.types.js";
@@ -24,6 +25,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
@@ -282,6 +284,145 @@ describe("automation results after an ambiguous transport failure", () => {
       });
       expect(channel.attempts()).toBe(mode === "replay" ? 5 : 1);
       expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+    },
+  );
+
+  it.each([
+    { mode: "live", chat: "987654", thread: 71, requestThread: 71, confirmed: true },
+    { mode: "replay", chat: "987654", thread: 71, requestThread: 71, confirmed: true },
+    { mode: "replay", chat: "987655", thread: 71, requestThread: 71, confirmed: false },
+    { mode: "live", chat: "987654", thread: 72, requestThread: 71, confirmed: false },
+    { mode: "live", chat: "987654", thread: undefined, requestThread: undefined, confirmed: true },
+    {
+      mode: "replay",
+      chat: "987654",
+      thread: undefined,
+      requestThread: undefined,
+      confirmed: true,
+    },
+    { mode: "live", chat: "987655", thread: undefined, requestThread: undefined, confirmed: false },
+    {
+      mode: "live",
+      chat: "987654:topic:72",
+      thread: undefined,
+      requestThread: undefined,
+      confirmed: false,
+    },
+  ] as const)(
+    "confirms Telegram topic route for $mode chat=$chat thread=$thread without replay",
+    async ({ mode, chat, thread, requestThread, confirmed }) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "api.ts",
+      });
+      let attempts = 0;
+      const outbound: ChannelOutboundAdapter = {
+        deliveryMode: "direct",
+        sendText: async ({ onPlatformSendDispatch }) => {
+          if (mode === "replay" && attempts++ < 4) {
+            throw new PlatformMessageNotDispatchedError("connect ECONNREFUSED", {
+              cause: undefined,
+            });
+          }
+          if (mode === "live") {
+            attempts++;
+          }
+          await onPlatformSendDispatch?.();
+          return {
+            channel: "telegram",
+            messageId: "1",
+            target: { kind: "chat", id: chat },
+            receipt: {
+              primaryPlatformMessageId: "1",
+              platformMessageIds: ["1"],
+              parts: [
+                {
+                  platformMessageId: "1",
+                  kind: "text",
+                  index: 0,
+                  ...(thread === undefined ? {} : { threadId: String(thread) }),
+                },
+              ],
+              ...(thread === undefined ? {} : { threadId: String(thread) }),
+              sentAt: Date.now(),
+            },
+          };
+        },
+      };
+      const plugin = {
+        ...telegramPlugin,
+        outbound,
+        message: createChannelMessageAdapterFromOutbound({ id: "telegram", outbound }),
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      const storePath = path.join(fixtures.tmpDir(), "cron", "jobs.json");
+      const startedAt = Date.now();
+      job.agentId = "main";
+      job.state = {
+        lastRunAtMs: startedAt,
+        lastRunStatus: "ok",
+        lastDelivered: false,
+        lastDeliveryStatus: "unknown",
+      };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const handle = claimCronRunReceiptForTest(storePath, job, startedAt);
+      await recordCronRun({
+        storeKey: handle.storeKey,
+        jobId: job.id,
+        runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}`,
+        agentId: "main",
+        startedAt,
+        endedAt: startedAt + 1,
+        status: "failed",
+        detail: {
+          kind: "cron-run",
+          storeKey: handle.storeKey,
+          status: "ok",
+          completionStatus: "failed",
+          delivered: false,
+          deliveryStatus: "unknown",
+        },
+      });
+      const sendTopic = () =>
+        sendCronAnnouncePayloadStrict({
+          deps: {},
+          cfg: {},
+          agentId: "main",
+          jobId: job.id,
+          target: { channel: "telegram", to: "987654:topic:71", threadId: requestThread },
+          payload: { text: "Backups finished." },
+          abortSignal: new AbortController().signal,
+          completion: { job, runStartedAt: startedAt, deliveryAttemptFence: receiptFence(handle) },
+        });
+      if (mode === "replay") {
+        await expect(withoutWaiting(sendTopic())).rejects.toThrow("connect ECONNREFUSED");
+        vi.setSystemTime(Date.now() + 600_001);
+        expect(
+          await recoverPendingDeliveries({
+            cfg: {},
+            stateDir: fixtures.tmpDir(),
+            deliver: deliverOutboundPayloadsInternal,
+            log: { info() {}, warn() {}, error() {} },
+          }),
+        ).toMatchObject({ recovered: 1, failed: 0 });
+      } else if (confirmed) {
+        expect(await withoutWaiting(sendTopic())).toMatchObject({ status: "sent" });
+      } else {
+        await expect(withoutWaiting(sendTopic())).rejects.toThrow("could not be confirmed");
+      }
+      expect((await loadCronStore(storePath)).jobs[0]?.state.lastDelivered).toBe(confirmed);
+      const [history] = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+      expect(history?.detail).toMatchObject({
+        delivered: confirmed,
+        completionStatus: confirmed ? "succeeded" : "failed",
+      });
+      expect(await withoutWaiting(sendTopic())).toMatchObject({
+        status: confirmed ? "sent" : "suppressed",
+      });
+      expect(attempts).toBe(mode === "replay" ? 5 : 1);
       expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
     },
   );
