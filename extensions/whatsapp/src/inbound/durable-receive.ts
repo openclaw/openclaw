@@ -6,7 +6,7 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
-import type { GroupHistorySnapshot } from "openclaw/plugin-sdk/reply-history";
+import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -35,6 +35,10 @@ type WhatsAppDurableInboundPayload = {
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {
   message: WAMessage;
 };
+
+export type GroupHistorySnapshot = NonNullable<
+  NonNullable<GetReplyOptions["pendingGroupHistory"]>["restored"]
+>;
 
 export type WhatsAppIngressMetadata = { groupHistory?: Record<string, GroupHistorySnapshot> };
 

@@ -510,13 +510,15 @@ export async function processMessage(params: {
           ...replyPlan,
           replyOptions: {
             ...replyPlan.replyOptions,
-            admittedGroupHistory,
-            ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
+            ...(visibleRows &&
+            turnAdmission.kind === "dispatch" &&
+            (historyLimit > 0 || admittedGroupHistory !== undefined)
               ? {
                   pendingGroupHistory: {
                     owner: groupHistoryOwner(params.groupHistories),
                     key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
                     limit: historyLimit,
+                    restored: admittedGroupHistory,
                     capture: ingressHistory
                       ? (history) => {
                           const checkpoint = ingressHistory.capture(

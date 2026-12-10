@@ -210,7 +210,6 @@ export type GroupHistorySnapshot = {
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
 export type GetReplyOptions = {
-  admittedGroupHistory?: GroupHistorySnapshot;
   /** Process-local quiet history, distinct from this request. Only matched, rendered rows
    * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
   pendingGroupHistory?: {
@@ -221,6 +220,7 @@ export type GetReplyOptions = {
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
     capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
+    restored?: GroupHistorySnapshot;
   };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;

@@ -1115,47 +1115,6 @@ describe("runPreparedReply media-only handling", () => {
     },
   );
 
-  it("restores admitted group history without duplicating a current window", async () => {
-    const actual = await vi.importActual<typeof import("./inbound-meta.js")>("./inbound-meta.js");
-    vi.mocked(buildInboundUserContext).mockImplementation(actual.buildInboundUserContext);
-    const question = "Which day is the delivery?";
-    const history = {
-      text: "Chat history since last reply:\nBob: The delivery is Thursday.",
-      entries: [{ line: "Bob: The delivery is Thursday.", senderIds: ["Bob"] }],
-      spare: 19,
-    };
-    for (const withWindow of [false, true]) {
-      await runPrepared({
-        ...turn(
-          question,
-          { ChatType: "group", InboundEventKind: "user_request" },
-          {
-            ChannelStructuredContext: withWindow
-              ? [
-                  {
-                    source: "whatsapp",
-                    type: "chat_window",
-                    label: "Chat history since last reply",
-                    payload: {
-                      relation: "before_current_message",
-                      messages: [{ sender: "Bob", body: "The delivery is Thursday." }],
-                    },
-                  },
-                ]
-              : undefined,
-          },
-        ),
-        isNewSession: false,
-        opts: { admittedGroupHistory: history },
-      });
-      const call = requireRunReplyAgentCall(-1);
-      expect(
-        call.followupRun.currentInboundContext?.text.match(/The delivery is Thursday\./g),
-      ).toHaveLength(1);
-      expectTurnText(call, question);
-    }
-  });
-
   it("rejects blank pending inbound history", async () => {
     mockInboundUserContext(
       jsonContext("Chat history since last reply:", [

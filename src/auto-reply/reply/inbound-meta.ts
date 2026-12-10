@@ -324,11 +324,7 @@ export function buildInboundUserContext(
   envelope?: EnvelopeFormatOptions,
   sessionEntry?: SessionEntry,
   pending?: GetReplyOptions["pendingGroupHistory"],
-): {
-  text: string;
-  hasHistory: boolean;
-  pendingGroupHistory?: QueuedGroupHistory;
-} {
+): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
   const blocks: string[] = [];
   let hasHistory = false;
   const appendJsonContext = (label: string, payload: unknown) => {
@@ -620,6 +616,23 @@ export function buildInboundUserContext(
         pendingGroupHistory.text = historyText;
       }
       hasHistory = true;
+    }
+  }
+
+  const restored = !hasHistory ? pending?.restored : undefined;
+  if (restored) {
+    if (restored.text) {
+      blocks.push(restored.text);
+      hasHistory = true;
+    }
+    if (pendingGroupHistory) {
+      const capacity = pendingGroupHistory.own.length + pendingGroupHistory.spare;
+      pendingGroupHistory.own = [...restored.entries];
+      pendingGroupHistory.spare = Math.max(
+        0,
+        Math.min(capacity, restored.entries.length + restored.spare) - restored.entries.length,
+      );
+      pendingGroupHistory.text = restored.text;
     }
   }
 

@@ -480,27 +480,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             ? opts?.pendingGroupHistory
             : undefined,
         );
-    const retainedGroupHistory =
-      isInternalEvent || context?.hasHistory ? undefined : opts?.admittedGroupHistory;
-    if (retainedGroupHistory && context?.pendingGroupHistory) {
-      const history = context.pendingGroupHistory;
-      const limit = history.own.length + history.spare;
-      history.own = [...retainedGroupHistory.entries];
-      history.spare = Math.max(
-        0,
-        Math.min(limit, history.own.length + retainedGroupHistory.spare) - history.own.length,
-      );
-      history.text = retainedGroupHistory.text;
-    }
     return {
       pendingGroupHistory: context?.pendingGroupHistory,
       activeGoalContext: formatActiveGoalContext(inboundContextSessionEntry),
-      hasInboundHistory: Boolean(context?.hasHistory || retainedGroupHistory?.text),
+      hasInboundHistory: context?.hasHistory ?? false,
       inboundUserContext: isInternalEvent
         ? ""
-        : [attributionPrompt(), context?.text, retainedGroupHistory?.text]
-            .filter(Boolean)
-            .join("\n\n"),
+        : [attributionPrompt(), context?.text].filter(Boolean).join("\n\n"),
     };
   };
   let { activeGoalContext, inboundUserContext, hasInboundHistory, pendingGroupHistory } =

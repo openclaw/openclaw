@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import type { WAMessage } from "baileys";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
-import type { GroupHistorySnapshot } from "openclaw/plugin-sdk/reply-history";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -12,6 +11,7 @@ import {
 } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
+  type GroupHistorySnapshot,
   type WhatsAppIngressAdmission,
   type WhatsAppIngressMetadata,
 } from "./durable-receive.js";
