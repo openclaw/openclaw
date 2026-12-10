@@ -1,6 +1,7 @@
 import type { MediaKind } from "@openclaw/media-core/constants";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
+import { readAgentMentionSpans, type AgentReference } from "../../lib/chat/agent-references.ts";
 import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
@@ -31,6 +32,7 @@ type LocalUserMessageInput = {
   workContext?: ChatWorkContext;
   attachments?: readonly ChatAttachment[];
   mentions?: readonly HumanMention[];
+  agentMentions?: readonly AgentReference[];
   createdAt: number;
   pending?: {
     error?: string;
@@ -122,6 +124,7 @@ export function buildLocalUserMessage(
   if (!content.length) {
     return null;
   }
+  const agentMentions = readAgentMentionSpans(text, input.agentMentions);
   const { mentions } = trimHumanMentions(input.text, input.mentions);
   const target = input.displayTargetRunId ?? input.steerTargetRunId;
   const waiting = input.waitingForInjection || input.displayTargetRunId;
@@ -148,6 +151,7 @@ export function buildLocalUserMessage(
           }
         : {}),
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),
+      ...(agentMentions ? { agentMentions } : {}),
       ...(mentions ? { humanMentions: mentions } : {}),
       ...(input.sender?.id ? { senderId: input.sender.id } : {}),
       ...(input.sender?.identity ? { senderIdentity: input.sender.identity } : {}),
