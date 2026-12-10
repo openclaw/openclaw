@@ -1,3 +1,4 @@
+import { isRecord } from "../utils.js";
 import type { PluginManifestRecipe } from "./manifest-types.js";
 
 const MAX_RECIPES = 16;
@@ -17,29 +18,24 @@ export function validatePluginManifestRecipes(
   const recipes: PluginManifestRecipe[] = [];
   const seen = new Set<string>();
   for (const entry of value) {
-    const { kind, version, id, spec } = (entry ?? {}) as Record<string, unknown>;
+    const { kind, version, id, spec } = isRecord(entry) ? entry : {};
     if (typeof kind !== "string" || kind.length > 64 || !KIND.test(kind)) {
       return { ok: false, error: "kind must be a dotted lowercase name" };
     }
-    if (!Number.isSafeInteger(version) || (version as number) < 1) {
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
       return { ok: false, error: "version must be a positive integer" };
     }
     if (typeof id !== "string" || !ID.test(id) || seen.has(`${kind} ${id}`)) {
       return { ok: false, error: "id must be a short lowercase id, unique within its kind" };
     }
-    if (
-      typeof spec !== "object" ||
-      spec === null ||
-      Array.isArray(spec) ||
-      JSON.stringify(spec).length > MAX_SPEC_LENGTH
-    ) {
+    if (!isRecord(spec) || JSON.stringify(spec).length > MAX_SPEC_LENGTH) {
       return {
         ok: false,
         error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters`,
       };
     }
     seen.add(`${kind} ${id}`);
-    recipes.push({ kind, version: version as number, id, spec: spec as Record<string, unknown> });
+    recipes.push({ kind, version, id, spec });
   }
   return { ok: true, recipes };
 }
