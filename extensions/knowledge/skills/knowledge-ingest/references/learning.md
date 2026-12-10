@@ -77,15 +77,17 @@ owner's time zone).
    milliseconds, not the session activity time), and `lessons`. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
-   array. Never call it for an unread or missing source. The operation publishes
-   the new claims and this window's checkpoint in the same batch. It supplies
-   the mutation UUID. Inspect and recover an uncertain receipt before moving on.
+   array. Never call it for an unread or missing source, or one whose complete
+   history contains zero messages across all pages. Count the empty source as
+   skipped and leave its checkpoint unchanged. The operation publishes the new
+   claims and the window's checkpoint in the same batch. It supplies the mutation
+   UUID. Inspect and recover an uncertain receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Its items count as zero new writes in this run. Continue with the next window or the
    next listed source. Only report success after every pending key has either
-   a published checkpoint covering the messages read or a genuine missing
-   history response.
+   a published checkpoint covering the messages read, a genuine missing
+   history response, or a complete empty history counted as skipped.
 
 ### Learn from Memory
 
