@@ -200,6 +200,7 @@ it("requires live shard report evidence for each selected file", () => {
 it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [
