@@ -200,7 +200,6 @@ export async function retireSubagentObligationsInContext(
   if (
     retirement &&
     !retirement.keepsCohort &&
-    !retirement.wake.pauseNotice &&
     retirement.wake.requesterYieldBatch &&
     runId &&
     !listSubagentRunsForRequester(entry.requesterSessionKey, {

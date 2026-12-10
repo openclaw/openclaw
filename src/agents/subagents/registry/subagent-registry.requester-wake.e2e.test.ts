@@ -780,7 +780,11 @@ describe("requester settle wake product flow", () => {
     },
   );
 
-  it.each(["missed", "retired"] as const)("settles after its last %s wake", async (outcome) => {
+  it.each([
+    { outcome: "missed", pauseNotice: false },
+    { outcome: "retired", pauseNotice: false },
+    { outcome: "retired", pauseNotice: true },
+  ])("last $outcome wake (notice=$pauseNotice)", async ({ outcome, pauseNotice }) => {
     const context = createGatewayContext();
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
@@ -827,6 +831,21 @@ describe("requester settle wake product flow", () => {
           reason: "killed",
           suppressTaskDelivery: true,
         });
+        if (pauseNotice && child === last) {
+          const stopped = registry.getSubagentRunByRunId(child.runId)!;
+          await registry.addSubagentRunForTests({
+            ...stopped,
+            requesterSettleWake: {
+              ...stopped.requesterSettleWake!,
+              pauseNotice: { acknowledgment: "Waiting for direction" },
+            },
+          });
+          expect(registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake).toMatchObject({
+            requesterYieldBatch: true,
+            requesterRunId: runId,
+            pauseNotice: { acknowledgment: "Waiting for direction" },
+          });
+        }
         await registry.retireSubagentObligations(
           registry.getSubagentRunByRunId(child.runId)!,
           () => {},
@@ -842,6 +861,11 @@ describe("requester settle wake product flow", () => {
       if (outcome === "missed") {
         expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject(
           child === first ? { lifecycleRunId: runId } : { status: "done", lastRunId: runId },
+        );
+      }
+      if (pauseNotice && child === last) {
+        process.stdout.write(
+          `A2A_RETIRED_NOTICE_PROOF ${JSON.stringify({ wakeCleared: registry.getSubagentRunByRunId(child.runId)?.requesterSettleWake === undefined, deliveries: delivered.mock.calls.length, releases: release.mock.calls.length, sourceAborted: signal.aborted })}\n`,
         );
       }
       await vi.waitFor(() => {
