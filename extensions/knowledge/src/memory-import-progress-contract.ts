@@ -85,55 +85,96 @@ const monthWords = [
   "November",
   "December",
 ];
-const months = monthWords.map((name) => name.slice(0, 3) + "(?:" + name.slice(3) + ")?").join("|");
-const writtenDate = new RegExp(
-  `\\b(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+(${months})|(${months})\\.?\\s+(?:(\\d{1,2})(?:st|nd|rd|th)?[,]?\\s+)?)\\s*(\\d{4})\\b`,
-  "gi",
+const monthName = monthWords
+  .map((word) => (word.length === 3 ? word : word.slice(0, 3) + "(?:" + word.slice(3) + ")?"))
+  .join("|");
+const dateExpression = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_-])(?:(?<qualifier>in the year|the year|year|as of|on|in|at|during|since|before|after|until|from|by)\s+)?` +
+    String.raw`(?:(?<iso>\d{4}-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)|` +
+    String.raw`(?:(?<dayFirst>\d{1,2})(?:st|nd|rd|th)?\s+(?<monthLast>${monthName})\.?|(?<monthFirst>${monthName})\.?(?:\s+(?<dayLast>\d{1,2})(?:st|nd|rd|th)?,?)?)\s+(?<calendarYear>\d{4})|(?<year>\d{4}))(?![\p{L}\p{N}_-])`,
+  "giu",
 );
+
+function datedAssertion(text: string, occurrence: string) {
+  let matched = false;
+  let conflict = false;
+  let offset = 0;
+  const words: string[] = [];
+  for (const match of text.matchAll(dateExpression)) {
+    const g = match.groups;
+    if (!g) {
+      continue;
+    }
+    let date = g.iso;
+    const name = (g.monthFirst ?? g.monthLast)?.toLowerCase();
+    if (g.calendarYear && name) {
+      const month = monthWords.findIndex((word) => word.toLowerCase().startsWith(name)) + 1;
+      const day = g.dayFirst ?? g.dayLast;
+      date =
+        g.calendarYear +
+        "-" +
+        String(month).padStart(2, "0") +
+        (day ? "-" + day.padStart(2, "0") : "");
+    } else if (!date && g.qualifier && !["on", "at"].includes(g.qualifier.toLowerCase())) {
+      date = g.year;
+    }
+    if (!date) {
+      continue;
+    }
+    const supports =
+      (isOccurrencePeriod(date) || validSourceDate(date)) &&
+      (date === occurrence ||
+        (occurrence.length <= 10 &&
+          date.startsWith(occurrence) &&
+          /^[-T]/.test(date.slice(occurrence.length))) ||
+        (date.length > 10 && occurrence.length > 10 && sameTemporalDate(date, occurrence)));
+    if (!supports) {
+      conflict = true;
+      continue;
+    }
+    matched = true;
+    words.push(text.slice(offset, match.index));
+    offset = match.index + match[0].length;
+  }
+  words.push(text.slice(offset));
+  const assertion = words
+    .join(" ")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s,.;:!?]+/gu, " ")
+    .trim();
+  return { assertion, matched, conflict };
+}
 
 function citedOccurrence(value: string, excerpt: string, statement: string): boolean {
   if (!isOccurrencePeriod(value) && !validSourceDate(value)) {
     return false;
   }
-  const sentences = [
-    ...new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(excerpt),
-  ].map((part) => part.segment);
-  const citation =
-    sentences.length === 1
-      ? excerpt
-      : (sentences.find((sentence) => sentence.includes(statement)) ??
-        (excerpt.includes(statement) ? statement : ""));
-
-  const dates = new Set<string>();
-  for (const match of citation.matchAll(
-    /(?<![\p{L}\p{N}_-])\d{4}(?:-\d{2}(?:-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?)?)?(?![\p{L}\p{N}_-])/gu,
+  const claimDate = datedAssertion(statement, value);
+  if (claimDate.conflict) {
+    return false;
+  }
+  if (claimDate.matched && excerpt.includes(statement)) {
+    return true;
+  }
+  if (!claimDate.assertion) {
+    return false;
+  }
+  const supports = (quote: string) => {
+    const source = datedAssertion(quote, value);
+    return source.matched && !source.conflict && source.assertion === claimDate.assertion;
+  };
+  if (supports(excerpt)) {
+    return true;
+  }
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(
+    excerpt,
   )) {
-    dates.add(match[0]);
-  }
-  for (const match of citation.matchAll(writtenDate)) {
-    const word = match[2] ?? match[3],
-      year = match[5];
-    if (!word || !year) {
-      continue;
+    if (segment !== excerpt && supports(segment)) {
+      return true;
     }
-    const month = monthWords.findIndex((name) => name.toLowerCase().startsWith(word.toLowerCase()));
-    const period = `${year}-${String(month + 1).padStart(2, "0")}`;
-    dates.delete(year);
-    const day = match[1] ?? match[4];
-    dates.add(day ? `${period}-${day.padStart(2, "0")}` : period);
   }
-  return (
-    dates.size > 0 &&
-    [...dates].every(
-      (date) =>
-        (validSourceDate(date) || isOccurrencePeriod(date)) &&
-        (date === value ||
-          (value.length <= 10 &&
-            date.startsWith(value) &&
-            /^[-T]/.test(date.slice(value.length))) ||
-          (value.length > 10 && date.length > 10 && sameTemporalDate(date, value))),
-    )
-  );
+  return false;
 }
 
 export function importClaimOccurrence(

@@ -416,6 +416,27 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   }
 });
 
+it("keeps the final assertion of a padded original discoverable in an ordinary record read", async () => {
+  const marker = "Cedarregister",
+    seal = "The final seal for Cedarregister is Sealsparrow.";
+  const text = [
+    "The field register for Cedarregister lists the following labels.",
+    ...Array.from({ length: 8 }, (_, i) => `Label ${i}${"　".repeat(730)}cupboard`),
+    seal,
+  ].join("\n");
+  const row = { id: "padded", text, createdAt: 1700000000000, category: "fact" };
+  const { f, run, hits } = await registerMemoryImport(() => ({ entries: [row] }));
+  await run({ operation: "import", file: { path: "lancedb" } });
+  const found = await hits(marker);
+  const inspected = await Promise.all(
+    found.map(async (hit: { record: { id: string } }) =>
+      f.tool("knowledge_record", { id: hit.record.id, maxChars: 1000 }),
+    ),
+  );
+  expect(inspected.some((record) => record.record.text?.includes(seal))).toBe(true);
+  expect((await hits("Sealsparrow")).length).toBeGreaterThan(0);
+});
+
 it("keeps the released workspace tool surface when there is no LanceDB source", async () => {
   const f = await register();
   const params = () =>
@@ -457,6 +478,31 @@ it("preserves the occurrence precision supported by the cited workspace passage"
     const [hit] = await hits(query);
     const detail = await f.ui("record_detail", { id: hit.record.id, metadataView: "full" });
     expect(detail.record.metadata.occurred_at).toBe(date);
+  }
+});
+
+it("attaches an occurrence only to the source assertion that it dates", async () => {
+  const { f, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+  const other = "the Maple group meets at noon.";
+  const code = "The Birch locker code is 2026.";
+  const excerpt = "The Tuesday group met on 2026-12-10 and " + other + " " + code;
+  await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
+  const [file] = (await check("workspace")).files;
+  await run({
+    operation: "complete",
+    file,
+    result: {
+      excerpt,
+      items: [
+        { kind: "event", text: other, occurred_at: "2026-12-10" },
+        { kind: "fact", text: code, occurred_at: "2026" },
+      ],
+    },
+  });
+  for (const term of ["Maple", "Birch"]) {
+    const [hit] = await hits(term);
+    const detail = await f.ui("record_detail", { id: hit.record.id, metadataView: "full" });
+    expect.soft(detail.record.metadata.occurred_at).toBeUndefined();
   }
 });
 

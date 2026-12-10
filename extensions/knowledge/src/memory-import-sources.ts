@@ -4,12 +4,12 @@ import path from "node:path";
 import { openRootFile, root } from "openclaw/plugin-sdk/file-access-runtime";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { truncateUtf16Safe, truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
-import { BODY_INPUT_MAX_CHARS } from "./limits.js";
+import { TEXT_PAGE_DEFAULT_CHARS } from "./limits.js";
 import {
   MemoryImportPath,
   LanceDbImportPage,
@@ -252,6 +252,38 @@ export async function listLanceDbImportSources(
   return { files: [], lanceDbStatus: "failed" };
 }
 
+function* savedMemoryParts(text: string) {
+  if (
+    text.length <= TEXT_PAGE_DEFAULT_CHARS &&
+    Buffer.byteLength(text) <= REMEMBER_EXCERPT_MAX_BYTES
+  ) {
+    yield { offset: 0, body: text, range: {} };
+    return;
+  }
+  function* passage(start: number, end: number, firstLine: number, lastLine: number) {
+    for (let offset = start; offset < end;) {
+      const window = truncateUtf16Safe(text.slice(offset, end), TEXT_PAGE_DEFAULT_CHARS);
+      const body = truncateUtf8Prefix(window, REMEMBER_EXCERPT_MAX_BYTES);
+      yield { offset, body, range: { start_line: firstLine, end_line: lastLine } };
+      offset += body.length;
+    }
+  }
+  const claimSize =
+    RememberInput.properties.items.items.properties.text.maxLength ?? TEXT_PAGE_DEFAULT_CHARS;
+  let start = 0,
+    firstLine = 1,
+    line = 1;
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/gu)) {
+    if (match.index > start && match.index + match[0].length - start > claimSize) {
+      yield* passage(start, match.index, firstLine, line - 1);
+      start = match.index;
+      firstLine = line;
+    }
+    line++;
+  }
+  yield* passage(start, text.length, firstLine, line - 1);
+}
+
 async function savedMemoryPublication(
   runtime: StoreRuntime,
   access: VaultAccess,
@@ -331,16 +363,14 @@ export async function importLanceDbMemories(
           throw new Error("Knowledge has not retained the complete original memory.");
         }
         ontologyFingerprint ??= (await runtime.client.call("catalog", access)).ontologyFingerprint;
-        for (let offset = 0; offset < row.text.length;) {
+        for (const { offset, body, range } of savedMemoryParts(row.text)) {
           signal?.throwIfAborted();
-          const body = truncateUtf16Safe(row.text.slice(offset), BODY_INPUT_MAX_CHARS);
           const end = offset + body.length;
           const partId =
             end === row.text.length
               ? requestId
               : publicationRequestId(JSON.stringify([requestId, offset]));
           if (partId !== requestId && (await savedMemoryPublication(runtime, access, partId))) {
-            offset = end;
             continue;
           }
           const publication = await runtime.client.call("createClaim", access, {
@@ -357,7 +387,7 @@ export async function importLanceDbMemories(
                   : "fact",
               assertion_origin: "source",
               attribution,
-              evidence: [original.evidence],
+              evidence: [{ ...original.evidence, ...range }],
             },
           });
           if (publication.state !== "published") {
@@ -365,7 +395,6 @@ export async function importLanceDbMemories(
               `Knowledge has not confirmed the original memory. Check request ${partId}.`,
             );
           }
-          offset = end;
         }
         return false;
       });
