@@ -263,6 +263,55 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expect(taskAction("/End", "/Run")).toBe(false);
   });
 
+  test.for(["exited", "alive", "unavailable"] as const)(
+    "restarts only when the supervisor is confirmed %s after graceful Gateway exit",
+    async (state, { env, stdout }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const supervisorPid = 5151;
+      let stopping = false;
+      let sawSupervisor = false;
+      readGatewayOwnerLease.mockImplementation(() => (stopping ? undefined : GATEWAY_OWNER));
+      readWindowsProcessStartTimeSync.mockImplementation((pid) =>
+        pid === supervisorPid ? (sawSupervisor ? null : 200) : GATEWAY_OWNER.startedAt,
+      );
+      mockGracefulStop(() => {
+        stopping = true;
+      });
+      mockProcessCommands((exe, args) => {
+        if (exe.endsWith("tasklist.exe")) {
+          if (!args?.includes(`PID eq ${supervisorPid}`)) {
+            return spawnSyncResult("No tasks");
+          }
+          if (!sawSupervisor) {
+            sawSupervisor = true;
+            return spawnSyncResult(processList(supervisorPid));
+          }
+          return state === "alive"
+            ? spawnSyncResult(processList(supervisorPid))
+            : spawnSyncResult("No tasks", state === "exited" ? 0 : 1);
+        }
+        return jsonResult([
+          {
+            ProcessId: supervisorPid,
+            CommandLine: INSTALLED_GATEWAY_COMMAND_LINE + " --task-supervisor",
+          },
+          { ProcessId: GATEWAY_OWNER.pid, CommandLine: INSTALLED_GATEWAY_COMMAND_LINE },
+        ]);
+      });
+
+      const restart = restartScheduledTask({ env, stdout });
+      if (state === "exited") {
+        await expect(restart).resolves.toMatchObject(settledTask(false));
+        expect(taskAction("/Run")).toBe(true);
+        expect(taskAction("/End")).toBe(false);
+      } else {
+        await expect(restart).rejects.toThrow("Gateway ownership changed; restart unverified");
+        expectNoNativeMutation();
+      }
+      expect(killedOwner()).toBe(false);
+    },
+  );
+
   test("preserves a reused legacy PID before native task termination", async ({ env, stdout }) => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     mockLingeringGatewayListener(4242);

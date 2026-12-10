@@ -131,13 +131,12 @@ export class SessionFollowupCompletion<
   }
 
   static recordPreparedReply(
-    runId: string | undefined,
+    runId: string,
     sessionKey: string | undefined,
     payloads: ReplyPayload[],
   ) {
-    const owner = runId ? state.executions.get(runId) : undefined;
+    const owner = state.executions.get(runId);
     if (owner?.request.sourceReply && owner.request.targetSessionKey === sessionKey) {
-      owner.assertExecutionCurrent(owner.execution.runId);
       owner.execution.payloads = payloads;
     }
   }

@@ -265,6 +265,56 @@ describe("Logbook request ownership", () => {
     expect(model.state.todayPending).toBe(false);
   });
 
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "retires Ask on date change (return to original=%s, old reply refused=%s)",
+    async (back, refuse) => {
+      const today = "2026-07-04";
+      const previous = "2026-07-03";
+      const old = createDeferred<{ answer: string }>();
+      const fresh = createDeferred<{ answer: string }>();
+      const request = vi.fn((method: string, params: unknown) => {
+        if (method !== "logbook.ask") {
+          return Promise.resolve(dayResponse(method, today, "Selected timeline"));
+        }
+        return (params as { question: string }).question === "Original question"
+          ? old.promise
+          : fresh.promise;
+      });
+      const model = createModel(request);
+      await model.load();
+      const retired = model.ask("Original question");
+      await model.load({ day: previous });
+      if (back) {
+        await model.load({ day: today });
+      }
+      const current = model.ask("Current question");
+      expect(current).toBeDefined();
+      expect(model.ask("Duplicate question")).toBeUndefined();
+      expect(request.mock.calls.filter(([method]) => method === "logbook.ask")).toEqual([
+        ["logbook.ask", { day: today, question: "Original question" }],
+        ["logbook.ask", { day: back ? today : previous, question: "Current question" }],
+      ]);
+      if (refuse) {
+        old.reject(new Error("Retired refusal"));
+      } else {
+        old.resolve({ answer: "Retired answer" });
+      }
+      await retired;
+      expect(model.state.askLoading).toBe(true);
+      expect(model.state.error).toBeNull();
+      expect(model.state.askAnswer).toBeNull();
+      fresh.resolve({ answer: "Current answer" });
+      await current;
+      expect(model.state.askLoading).toBe(false);
+      expect(model.state.askAnswer).toBe("Current answer");
+    },
+  );
+
   it("does not poll from a render discarded before settlement", () => {
     const request = vi.fn(async () => null);
     const dispose = createRoot((disposeRoot) => {

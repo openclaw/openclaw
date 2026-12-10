@@ -56,7 +56,6 @@ import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../run
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { normalizeSentMediaUrlsForDelivery } from "../delivery-evidence-values.js";
 import { isNestedAgentLane } from "../lanes.js";
-import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import {
   createAgentCommandDeliveryGuard,
   createRestartOnlyAbortSignal,
@@ -590,13 +589,10 @@ export async function deliverAgentCommandResult(
     if (opts.json && strictFailure) {
       writeRuntimeJson(runtime, formatAgentCommandJsonEnvelope(deliveryResult));
     }
-    const preparedPayloads = projectOutboundPayloadPlanForDelivery(outboundPayloadPlan);
-    SessionFollowupCompletion.recordPreparedReply(
-      opts.runId,
-      opts.sessionKey,
-      selectSourceDeliverablePayloads(preparedPayloads, opts),
+    params.onDeliveryResult?.(
+      deliveryResult,
+      projectOutboundPayloadPlanForDelivery(outboundPayloadPlan),
     );
-    params.onDeliveryResult?.(deliveryResult, preparedPayloads);
     return deliveryResult;
   };
   if (strictPreDeliveryError) {

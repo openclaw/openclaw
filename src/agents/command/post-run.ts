@@ -1,4 +1,5 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -34,6 +35,7 @@ import {
   prepareSessionMaintenanceRequest,
   type SessionMaintenanceRequest,
 } from "../session-maintenance/run.js";
+import { SessionFollowupCompletion } from "../subagents/completion/session-followup-completion.js";
 import { persistAssistantTranscriptRepairRecord } from "./assistant-transcript-repair.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import {
@@ -500,7 +502,15 @@ export async function finalizeEmbeddedAgentCommand(params: {
         params.opts.abortSignal?.throwIfAborted();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
       }),
-      onDeliveryResult: (delivered: AgentCommandDeliveryResult) => {
+      onDeliveryResult: (
+        delivered: AgentCommandDeliveryResult,
+        preparedPayloads: ReplyPayload[],
+      ) => {
+        SessionFollowupCompletion.recordPreparedReply(
+          runId,
+          sessionKey,
+          selectSourceDeliverablePayloads(preparedPayloads, params.opts),
+        );
         const deliveryStatus = delivered.deliveryStatus;
         if (deliveryStatus) {
           terminal.metadata.terminalDelivery = {

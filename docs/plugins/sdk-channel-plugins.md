@@ -508,9 +508,8 @@ when initialization must finish before the child runs.
       The yield notification is not a terminal reply: keep the task open and ignore
       its waiting acknowledgment. The host retains callback custody, runs successor
       turns without a separate outbound send, and delivers the eventual terminal
-      batch to the same callback. `onPreparedAgentRunStart` also identifies resumed
-      executions. Forward the source service's abort signal so shutdown releases
-      any outstanding result custody.
+      batch to the same callback. Forward the source service's abort signal so shutdown
+      releases any outstanding result custody.
 
       `replyOptions.onFollowupQueueDisposition` reports terminal queue-cap rejection
       (`queue-cap` or `queue-cap-new`) and eviction (`queue-cap-old`) for the original

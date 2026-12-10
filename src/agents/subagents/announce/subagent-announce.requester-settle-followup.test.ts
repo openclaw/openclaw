@@ -27,7 +27,7 @@ useRequesterSettleDispatchFixture();
 beforeEach(() => setRuntimeConfigSnapshot({}));
 afterEach(() => clearRuntimeConfigSnapshot());
 
-it.each([false, true])("continues only the final partition (source=%s)", async (sourceOwned) => {
+it("continues a followup only with the partition that leaves no cohort member working", async () => {
   const context = createContext();
   const batchRunIds = ["running-child", "settled-child"];
   const done = settledChild();
@@ -54,14 +54,6 @@ it.each([false, true])("continues only the final partition (source=%s)", async (
     requesterAgentId: "main",
     targetAgentId: "main",
     targetSessionKey: REQUESTER_KEY,
-    ...(sourceOwned
-      ? {
-          sourceReply: {
-            onStarted() {},
-            async onYielded() {},
-          },
-        }
-      : {}),
     custody: {
       signal: new AbortController().signal,
       release() {},
@@ -98,8 +90,4 @@ it.each([false, true])("continues only the final partition (source=%s)", async (
   };
   await expect(wake(running)).resolves.toBe(true);
   expect(successors).toEqual([false, true]);
-  expect(deliver.mock.calls.map(([request]) => request.completionTarget)).toEqual([
-    undefined,
-    sourceOwned ? "parent" : undefined,
-  ]);
 });

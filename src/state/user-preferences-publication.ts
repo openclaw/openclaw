@@ -15,7 +15,7 @@ type PreferenceChange = { profileId: string; keys: readonly string[] };
 type PreferencePublication = {
   sidebarOrders: Map<string, { aliases: ReadonlySet<string>; order: Promise<readonly string[]> }>;
   revision: object;
-  pending: Set<Promise<void>>;
+  pending: Map<Promise<void>, PreferenceChange | undefined>;
   readers: Set<Promise<void>>;
 };
 const publications = resolveGlobalSingleton(
@@ -34,10 +34,22 @@ const publications = resolveGlobalSingleton(
 function publication(key: string): PreferencePublication {
   let current = publications.get(key);
   if (!current) {
-    current = { sidebarOrders: new Map(), revision: {}, pending: new Set(), readers: new Set() };
+    current = { sidebarOrders: new Map(), revision: {}, pending: new Map(), readers: new Set() };
     publications.set(key, current);
   }
   return current;
+}
+
+function affectsSidebarOrder(
+  change: PreferenceChange | undefined,
+  profileId: string,
+  aliases: ReadonlySet<string>,
+) {
+  return (
+    !change ||
+    (change.keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY) &&
+      (profileId === change.profileId || aliases.has(change.profileId)))
+  );
 }
 
 /** Only the preference owner retains this read-through projection; no read writes user data. */
@@ -48,12 +60,24 @@ export function readPublishedSidebarOrder(
   load: () => Promise<readonly string[]>,
 ) {
   admission.assertCurrent();
-  const entries = publication(admission.identity.key).sidebarOrders;
+  const current = publication(admission.identity.key);
+  const entries = current.sidebarOrders;
   const existing = entries.get(profileId);
   if (existing) {
     return existing.order;
   }
-  const order = load().catch((error: unknown) => {
+  const order = (async () => {
+    while (current.pending.size) {
+      const pending = [...current.pending].flatMap(([settled, change]) =>
+        affectsSidebarOrder(change, profileId, aliases) ? [settled] : [],
+      );
+      if (pending.length === 0) {
+        break;
+      }
+      await Promise.all(pending);
+    }
+    return load();
+  })().catch((error: unknown) => {
     if (entries.get(profileId)?.order === order) {
       entries.delete(profileId);
     }
@@ -102,7 +126,7 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
       return;
     }
     for (const [id, snapshot] of current.sidebarOrders) {
-      if (id === change.profileId || snapshot.aliases.has(change.profileId)) {
+      if (affectsSidebarOrder(change, id, snapshot.aliases)) {
         current.sidebarOrders.delete(id);
       }
     }
@@ -110,7 +134,7 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
   invalidateSidebar();
   const settled = createDeferredCore();
   current.revision = {};
-  current.pending.add(settled.promise);
+  current.pending.set(settled.promise, change);
   return () => {
     invalidateSidebar();
     current.revision = {};
@@ -122,7 +146,7 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
 export async function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAdmission) {
   const current = publication(admission.identity.key);
   while (current.pending.size) {
-    await Promise.all(current.pending);
+    await Promise.all(current.pending.keys());
   }
   admission.assertCurrent();
   const revision = current.revision;

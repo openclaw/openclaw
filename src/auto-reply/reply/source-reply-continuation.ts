@@ -6,12 +6,14 @@ import { SessionFollowupCompletion } from "../../agents/subagents/completion/ses
 import type { FollowupReply } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
-import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
-export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: string) {
+export function prepareSourceReplyContinuation(
+  params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts">,
+  runId: string,
+) {
   const source = params.followupRun.queuedFollowupReplyDisposition;
   const channel = params.followupRun.originatingChannel;
   const sessionKey = params.sessionKey ?? params.followupRun.run.sessionKey;
@@ -32,20 +34,24 @@ export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: s
     custody: {
       signal,
       assertCurrent: () => signal.throwIfAborted(),
-      release: () => releaseCallbacks?.(),
+      release: () => undefined,
     },
     sourceReply: {
-      onStarted: (id) =>
-        notifyPreparedAgentRunStart(params.followupRun.runObservers, {
-          runId: id,
-          transcriptStart: null,
-        }),
       onYielded: async (id) => {
         releaseCallbacks ??= params.followupRun[replyCallbackCustody]?.retain();
         await source.deliver.onYielded?.(id);
       },
     },
   });
+  const closeCompletion = () => {
+    try {
+      completion.close();
+    } finally {
+      const release = releaseCallbacks;
+      releaseCallbacks = undefined;
+      release?.();
+    }
+  };
   completion.markAccepted(runId);
   let transferred = false;
   return {
@@ -68,13 +74,19 @@ export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: s
             status: "error",
             error: formatErrorMessage(error),
           }));
+          if (signal.aborted) {
+            return;
+          }
           const terminal = reply && buildAgentRunTerminalOutcomeFromWaitResult(reply);
           const classification = terminal && classifyAgentRunTerminalOutcome(terminal);
           await source.deliver({
             kind: "queued-followup",
             runId: completion.runId,
             originatingChannel: channel,
-            payloads: classification === "success" ? (reply?.payloads ?? []) : [],
+            payloads:
+              classification === "success" && params.followupRun.sourceReplySendPolicy !== "deny"
+                ? (reply?.payloads ?? [])
+                : [],
             completion:
               classification === "success"
                 ? { kind: "completed" }
@@ -83,7 +95,7 @@ export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: s
                   : { kind: "failed", error: reply?.error ?? "Agent run failed" },
           });
         } finally {
-          completion.close();
+          closeCompletion();
         }
       }).catch((error: unknown) =>
         defaultRuntime.error?.(`source reply continuation: ${formatErrorMessage(error)}`),
@@ -92,7 +104,7 @@ export function prepareSourceReplyContinuation(params: AgentTurnParams, runId: s
     close() {
       completion.finishExecution(runId);
       if (!transferred) {
-        completion.close();
+        closeCompletion();
       }
     },
   };

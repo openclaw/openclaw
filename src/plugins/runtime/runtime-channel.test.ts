@@ -1,9 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  getFollowupForCohort,
+  promoteFollowupYield,
+  SessionFollowupCompletion,
+} from "../../agents/subagents/completion/session-followup-completion.js";
+import type { FollowupCompletionOwner } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
+import { prepareSourceReplyContinuation } from "../../auto-reply/reply/source-reply-continuation.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { LegacyPluginSdkResourceHost } from "../legacy-sdk-resource-host.js";
@@ -128,6 +138,109 @@ describe("inbound dispatch", () => {
     };
   }
 
+  it.each(["suppressed", "failed"] as const)(
+    "settles a retained source through its SDK callback (%s)",
+    async (outcome) => {
+      const { owner, delivered, dispatch } = createOwnedInboundFixture();
+      const runId = randomUUID();
+      const resumedRunId = randomUUID();
+      const sessionKey = "agent:main:owned-channel:direct:test";
+      const entries = [
+        createSubagentRunRecord({
+          runId: randomUUID(),
+          requesterSessionKey: sessionKey,
+          endedAt: Date.now(),
+          outcome: { status: "ok" },
+          requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+        }),
+      ];
+      let completion: FollowupCompletionOwner | undefined;
+      let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
+      Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
+      dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
+        const options: InternalGetReplyOptions | undefined = turn.replyOptions;
+        if (!options?.onQueuedFollowupReplyBatch) {
+          throw new Error("Source callback is missing");
+        }
+        continuation = prepareSourceReplyContinuation(
+          {
+            followupRun: {
+              ...createQueueTestRun(
+                {
+                  prompt: "Delegate the request",
+                  originatingChannel: "owned-channel",
+                  queuedFollowupReplyDisposition: {
+                    kind: "deliver",
+                    deliver: options.onQueuedFollowupReplyBatch,
+                  },
+                },
+                { sessionKey, agentId: "main" },
+              ),
+              sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
+              [replyCallbackCustody]: options[replyCallbackCustody],
+            },
+          },
+          runId,
+        );
+        promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
+        completion = getFollowupForCohort(entries);
+        await continuation?.settle({
+          runId,
+          outcome: {
+            kind: "settled",
+            status: "ok",
+            result: { payloads: [], meta: { durationMs: 0, yielded: true } },
+            resolved: { provider: "openai", model: "test" },
+            fallback: { exhausted: false, attempts: [] },
+            autoCompactionCount: 0,
+          },
+        });
+        continuation?.close();
+        return { status: "handled" };
+      });
+      try {
+        await dispatch();
+        if (!completion) {
+          throw new Error("Yield did not retain its completion owner");
+        }
+        expect(owner.hasRetainedConsumers).toBe(true);
+        if (outcome === "failed") {
+          completion.close(new Error("Continuation failed before settlement"));
+        } else {
+          const successor = completion.successor(entries, resumedRunId, () => undefined);
+          await completion.prepareSuccessor(successor);
+          completion.adopt(successor);
+          completion.markAccepted(resumedRunId);
+          SessionFollowupCompletion.recordPreparedReply(resumedRunId, sessionKey, [
+            { text: "Private answer" },
+          ]);
+          await completion.settle(resumedRunId, { status: "ok" });
+          completion.finishExecution(resumedRunId);
+        }
+        await vi.waitFor(() =>
+          expect(delivered).toHaveBeenCalledExactlyOnceWith({
+            kind: "queued-followup",
+            runId: outcome === "failed" ? runId : resumedRunId,
+            originatingChannel: "owned-channel",
+            payloads: [],
+            completion:
+              outcome === "failed"
+                ? {
+                    kind: "failed",
+                    error: expect.stringContaining("Continuation failed before settlement"),
+                  }
+                : { kind: "completed" },
+          }),
+        );
+        await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
+      } finally {
+        completion?.close();
+        continuation?.close();
+        await owner.dispose();
+      }
+    },
+  );
+
   it("removes event custody before invoking the host-bound reply dispatcher", async () => {
     const callback = vi.fn();
     const dispatch = vi.fn(async () => ({
@@ -215,11 +328,6 @@ describe("inbound dispatch", () => {
 
   it.each([false, true])("owns queued callback lifetime (observer=%s)", async (observerOnly) => {
     const { owner, delivered, dispatch } = createOwnedInboundFixture(observerOnly);
-    const yielded = vi.fn();
-    Object.assign(delivered, {
-      ownsCompletion: (channel: string | undefined) => channel === "owned-channel",
-      onYielded: yielded,
-    });
     let settle: (() => void | Promise<void>) | undefined;
     dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
       const options: InternalGetReplyOptions | undefined = turn.replyOptions;
@@ -245,21 +353,12 @@ describe("inbound dispatch", () => {
       const callback = observerOnly
         ? () => queued.replyOptions?.onModelSelected?.(model)
         : () => queued.replyOptions?.onQueuedFollowupReplyBatch?.(batch);
-      const reply = queued.replyOptions?.onQueuedFollowupReplyBatch;
-      if (!observerOnly) {
-        expect(reply?.ownsCompletion?.("owned-channel")).toBe(true);
-        await reply?.onYielded?.("queued-run");
-        expect(yielded).toHaveBeenCalledExactlyOnceWith("queued-run");
-      }
       await callback();
       expect(owner.hasRetainedConsumers).toBe(true);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(observerOnly ? model : batch);
       await settle?.();
       expect(owner.hasRetainedConsumers).toBe(false);
       expect(callback).toThrow("consumer is closed");
-      if (!observerOnly) {
-        expect(() => reply?.onYielded?.("queued-run")).toThrow("consumer is closed");
-      }
       settle = undefined;
     } finally {
       await settle?.();

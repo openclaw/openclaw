@@ -387,6 +387,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       observeResult,
       callerIdentity,
       hookContext: hookContextForOperation(options),
+      toolMetadata: lifetime.toolMetadata,
       abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
       workspaceReadiness: workspaceReadiness.readiness,
     });
@@ -605,6 +606,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
                   {
                     ...formatHarnessApprovalPresentation(request),
                     ...(request.detail !== undefined ? { detail: request.detail } : {}),
+                    ...(request.reviewEvidence !== undefined
+                      ? { reviewEvidence: request.reviewEvidence }
+                      : {}),
                     severity: request.severity,
                     toolName: request.toolName,
                     toolCallId: request.toolCallId,

@@ -273,8 +273,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     !pauseNotice && waitForRequesterDescendants(facts, frozen, params.onDescendantsPending);
   // A followup caller awaits one reply, so only the partition that leaves nothing pending
   // continues it; earlier partitions wake the requester as ordinary settle turns.
-  const cohortFollowup = pauseNotice ? undefined : getFollowupForCohort(settledBatch);
-  const followup = pendingMembers.length > 0 ? undefined : cohortFollowup;
+  const followup =
+    pauseNotice || pendingMembers.length > 0 ? undefined : getFollowupForCohort(settledBatch);
   const readRequesterRun = (
     continuationRunId?: string,
     matchesContinuation?: (entry: SubagentRunRecord, continuationRunId: string) => boolean,
@@ -612,10 +612,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             sourceReceiptAdmission,
             controllerInput: reservedInput,
             onAccepted: acceptDispatch,
-            onExecutionStarted: () => {
-              acceptDispatch();
-              cohortFollowup?.request.sourceReply?.onStarted(directIdempotencyKey);
-            },
+            onExecutionStarted: acceptDispatch,
             onBeforeDispatch: async () => {
               await params.transitionBatch(
                 settledBatch,
@@ -670,9 +667,6 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
         );
       } finally {
         await waitForRequesterDelivery?.();
-        if (pendingMembers.length > 0) {
-          await cohortFollowup?.request.sourceReply?.onYielded(directIdempotencyKey);
-        }
       }
     } catch (error) {
       retireUnadoptedInput();

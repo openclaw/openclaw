@@ -2,10 +2,7 @@ import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
 import type { AgentWaitResult } from "../../run-wait.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
-export type FollowupReply = AgentWaitResult & {
-  replyText?: string;
-  payloads?: ReplyPayload[];
-};
+export type FollowupReply = AgentWaitResult & { replyText?: string; payloads?: ReplyPayload[] };
 type FollowupCustody = {
   run<T>(work: () => T): T;
   /** Re-enters the sending turn's requester, when one was retained, for that person's next turn. */
@@ -34,7 +31,6 @@ export type FollowupCompletionRequest = Pick<FollowupRequest, "runId" | "targetS
   custody: Omit<FollowupCustody, "run" | "runWithRequester"> &
     Partial<Pick<FollowupCustody, "run" | "runWithRequester">>;
   sourceReply?: {
-    onStarted: (runId: string) => void;
     onYielded: (runId: string) => Promise<void>;
   };
 };

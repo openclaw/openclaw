@@ -370,10 +370,15 @@ function collectReplyDisposition(
         ownsCompletion: deliver?.ownsCompletion,
         onYielded: deliver?.onYielded
           ? async (runId: string) => {
-              await Promise.all([
-                ...terminalRecipients.map((recipient) => recipient.onYielded?.(runId)),
-                deliver.onYielded?.(runId),
-              ]);
+              const results = await Promise.allSettled(
+                [...terminalRecipients, deliver].map(async (recipient) =>
+                  recipient.onYielded?.(runId),
+                ),
+              );
+              const failure = results.find((result) => result.status === "rejected");
+              if (failure) {
+                throw failure.reason;
+              }
             }
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
