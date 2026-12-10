@@ -592,6 +592,19 @@ describe("public ClawHub Template catalog", () => {
     await expectCode(previewContent("instruction", "assets/icon.png"), "clawhub_preview_not_text");
   });
 
+  it("extracts the verified release while the informational audit is pending", async () => {
+    const audit = Promise.withResolvers<typeof matchingSecurity>();
+    mocks.security.mockReturnValueOnce(audit.promise);
+    const detail = readClawHubTemplateDetail({ packageName, version });
+    try {
+      await vi.waitFor(() => expect(mocks.extract).toHaveBeenCalledOnce());
+    } finally {
+      audit.resolve(matchingSecurity);
+      await detail;
+    }
+    expect((await detail).security?.auditUrl).toBe(matchingSecurity.securityAuditUrl);
+  });
+
   it("starts exact-release reads together and reuses their artifact metadata", async () => {
     const gate = Promise.withResolvers<Awaited<ReturnType<typeof mocks.detail>>>();
     mocks.detail.mockReturnValueOnce(gate.promise);

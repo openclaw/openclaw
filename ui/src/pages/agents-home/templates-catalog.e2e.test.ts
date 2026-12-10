@@ -537,7 +537,8 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
 
   it.each([false, true])("reads and collapses the full SOUL.md (inline: %s)", async (inline) => {
     const { page, gateway } = await fixture();
-    const markdown = "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)";
+    const markdown =
+      "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)";
     await gateway.setMethodResponse("templates.catalog.detail", {
       detail: {
         ...workflowOperator,

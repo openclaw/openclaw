@@ -217,7 +217,12 @@ function TemplateContents(props: { view: TemplatesCatalogViewProps }) {
               </h2>
               <code class="templates-personality__file">{file.name}</code>
             </div>
-            <TemplatePersonality view={props.view} name={file.name} excerpt={file.excerpt ?? ""} markdown={contents().personalityMarkdown} />
+            <TemplatePersonality
+              view={props.view}
+              name={file.name}
+              excerpt={file.excerpt ?? ""}
+              markdown={contents().personalityMarkdown}
+            />
           </section>
         )}
       </Show>

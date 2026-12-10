@@ -1,5 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading, onSettled, Repeat, Reveal, Show } from "solid-js";
+import {
+  createMemo,
+  Errored,
+  For,
+  latest,
+  Loading,
+  onSettled,
+  Repeat,
+  Reveal,
+  Show,
+} from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import {
   CatalogDiscoveryChip,

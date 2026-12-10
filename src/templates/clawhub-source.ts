@@ -236,12 +236,11 @@ export async function readClawHubTemplateDetail(
     }),
   );
   try {
-    const [pkg, release, download, version, security] = await Promise.all([
+    const [pkg, release, download, version] = await Promise.all([
       packagePromise,
       releasePromise,
       downloadPromise,
       versionPromise,
-      securityPromise,
     ]);
     if (release.package?.name !== pkg.name || release.package.family !== "template") {
       throw new ClawHubSourceError(
@@ -271,6 +270,8 @@ export async function readClawHubTemplateDetail(
         artifact: { package: release.package, version, artifact: release.version.artifact },
       },
     );
+    // The audit annotates the rail; it need not hold up verified archive extraction.
+    const security = await securityPromise;
     return {
       ...projectCatalogEntry({ ...pkg, icon: release.version.icon }, params.baseUrl),
       version,
