@@ -4,6 +4,7 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { withoutRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -54,13 +55,17 @@ import {
   type QueuedFollowupReplyBatch,
 } from "./queue/types.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
+import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
+import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
@@ -125,6 +130,33 @@ export function createFollowupTyping(
     keepalive: opts?.typingKeepalive ?? true,
     log: defaultRuntime.log,
   });
+}
+
+export function createFollowupAdmissionTyping(
+  defaults: FollowupRunnerParams,
+): (turn?: AdmittedFollowupTurn) => Promise<void> {
+  return async (turn) => {
+    if (!turn) {
+      return;
+    }
+    bindReplyOperationTyping(turn.operation, defaults.typing);
+    const roomEvent = turn.queued.currentInboundEventKind === "room_event";
+    const progressAllowed =
+      turn.sendPolicy === "allow" &&
+      !roomEvent &&
+      (defaults.opts?.progressRequiresReply !== true ||
+        isRequiredReplyExpectation(resolveFollowupReplyExpectation(turn)));
+    const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
+    await createTypingSignaler({
+      typing: defaults.typing,
+      mode:
+        !progressAllowed || defaults.typingMode === "never"
+          ? "never"
+          : quietUntilText
+            ? "message"
+            : defaults.typingMode,
+    }).signalRunStart();
+  };
 }
 
 export function createFollowupRunner(
@@ -223,6 +255,7 @@ export function createFollowupRunner(
         onOperationOwned: (owned) => {
           operation = owned;
         },
+        signalRunStart: createFollowupAdmissionTyping(defaults),
       });
       if (admission.kind === "skipped") {
         operation = admission.operation;
@@ -466,6 +499,8 @@ export function createFollowupRunner(
         disposition = { kind: "retry", error };
       }
     } finally {
+      defaults.typing.markRunComplete();
+      defaults.typing.markDispatchIdle();
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       if (
         disposition.kind === "retry" &&
@@ -659,8 +694,6 @@ export function createFollowupRunner(
         await admittedTurn?.releaseSourceAdmission?.();
       } finally {
         operation?.complete();
-        defaults.typing.markRunComplete();
-        defaults.typing.markDispatchIdle();
       }
     }
 
