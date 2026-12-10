@@ -276,6 +276,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
       recommended: Type.Boolean(),
       /** true: verified; false: definitively logged out; absent: unknown. */
       credentials: Type.Optional(Type.Boolean()),
+      rerunSetup: Type.Optional(Type.Boolean()),
       icon: Type.Optional(SetupInferenceHttpsUrl),
       website: Type.Optional(SetupInferenceHttpsUrl),
     }),

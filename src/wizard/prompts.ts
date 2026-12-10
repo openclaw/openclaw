@@ -42,7 +42,6 @@ type WizardTextParams = {
 type WizardConfirmParams = {
   message: string;
   initialValue?: boolean;
-  checkbox?: { label: string; hint: string };
   layout?: "inline" | "vertical";
   navigation?: WizardPromptNavigation;
 };

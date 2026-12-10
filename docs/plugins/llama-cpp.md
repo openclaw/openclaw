@@ -377,21 +377,22 @@ custom models remain subject to the source's checksum and runtime verification.
 
 Some catalog models have a small matching speed-up model that lets them finish
 answers faster. When the selected model and this machine qualify, managed setup
-first asks to install the model, then offers the speed-up model as a separate,
-optional step: a checkbox ("Also add the speed-up model") in the Control UI and
-a yes/no question ("Also install the speed-up model?") in the CLI. Both show
-what it still needs to download and how much graphics card memory the model and
-helper use together. Answers can be worded slightly differently from the model
-running alone.
+first asks to install the model, then asks a separate yes/no question: "Also
+install the speed-up model?" It says that the model then runs on the NVIDIA
+graphics card instead of the CPU, what it still needs to download, and how much
+graphics card memory the model and helper use together. Answers can be worded
+slightly differently from the model running alone.
 
 This is the only place to turn it on or off: run managed setup again and change
 the answer. In the Control UI, choose **Set up model** for the managed local
-server, which stays available while a llama.cpp model is the current model. The
-question starts at the current choice. Both answers take effect when setup
+server, which stays available while the managed llama.cpp server is installed.
+The question starts at the current choice. Both answers take effect when setup
 finishes, without a manual restart, and the previous server, with its memory,
-stops by itself after 10 idle minutes. Turning it off keeps the downloaded
-files, so turning it back on does not download them again. If the download
-fails, setup says so and continues without the helper.
+stops by itself after 10 idle minutes. Setup keeps your own edits to the managed
+preset and removes only the lines it wrote; a line you changed counts as yours.
+Turning it off keeps the downloaded files, so turning it back on does not
+download them again. If the graphics card runtime or the helper cannot be
+installed, setup says so and finishes with the model alone on the CPU.
 
 The initial combination is Muse Glimmer 30B Q4_K_M with its DFlash2 Q4_K_M
 helper, on Linux x64 with a single NVIDIA L40S. Turning the helper on also moves

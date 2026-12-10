@@ -787,9 +787,12 @@ export async function prepareManagedLlamaServer(params: {
     ? path.join(path.dirname(defaultPreset), `models-${randomUUID()}.ini`)
     : defaultPreset;
   const initialContents =
-    params.isolated && params.mediaModels
+    params.isolated && (params.mediaModels || configuredPreset)
       ? await fsp.readFile(defaultPreset, "utf8").catch((error: unknown) => {
-          if (!configuredPreset && asOptionalRecord(error)?.code === "ENOENT") {
+          if (
+            (!configuredPreset || !params.mediaModels) &&
+            asOptionalRecord(error)?.code === "ENOENT"
+          ) {
             return undefined;
           }
           throw error;

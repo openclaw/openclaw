@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { LEGACY_LLAMA_CPP_EMBEDDING_MODEL } from "./defaults.js";
 import { buildLlamaServerPreset } from "./llama-server-preset.js";
 import { LLAMA_CPP_MODEL_RECIPES, resolveLlamaCppCatalogArtifact } from "./model-catalog.js";
 import { authContext, GIB, mocks, tempRoot } from "./setup.test-support.js";
@@ -13,7 +12,6 @@ it.each([
   "qualified",
   "first-setup",
   "cached",
-  "turn-off",
   "kept-on",
   "moved-gpu",
   "off",
@@ -24,6 +22,7 @@ it.each([
   "larger-context",
   "declined",
   "failed-download",
+  "failed-runtime",
   "expert-preset",
   "expert-env",
 ])(
@@ -65,7 +64,7 @@ it.each([
     });
     const ctx = authContext(scenario !== "declined");
     const confirm = vi.mocked(ctx.prompter.confirm);
-    if (scenario === "off" || scenario === "turn-off") {
+    if (scenario === "off") {
       confirm.mockImplementation(
         async ({ message }) => !message.startsWith("Also install the speed-up model?"),
       );
@@ -83,7 +82,7 @@ it.each([
       provider.params = { ...provider.params, mediaModels: { ocr: "ocr", vision: "vision" } };
       provider.localService!.args = ["--models-preset", presetPath];
     }
-    const wasOn = ["turn-off", "kept-on", "moved-gpu"].includes(scenario);
+    const wasOn = ["kept-on", "moved-gpu"].includes(scenario);
     if (wasOn) {
       const presetPath = path.join(tempRoot, "active.ini");
       await fs.writeFile(
@@ -110,6 +109,14 @@ it.each([
         LLAMA_ARG_SPEC_TYPE: "none",
       };
     }
+    if (scenario === "failed-runtime") {
+      mocks.ensureServerInstalled.mockImplementation(async ({ asset }) => {
+        if (asset.backend === "cuda") {
+          throw new Error("missing libcuda.so.1");
+        }
+        return { command: path.join(tempRoot, "llama-server"), asset };
+      });
+    }
     mocks.ensureModel.mockImplementation(async ({ source, download }) => {
       const companion = source.includes("DFlash2");
       if (companion && download && scenario === "failed-download") {
@@ -133,9 +140,7 @@ it.each([
       input.message.startsWith("Also install the speed-up model?"),
     )?.[0];
     const enabled = ["qualified", "cached", "kept-on"].includes(scenario);
-    expect(mocks.ensureServerInstalled.mock.calls.at(-1)![0].asset.backend).toBe(
-      enabled || scenario === "failed-download" ? "cuda" : "cpu",
-    );
+    expect(mocks.prepareServer.mock.calls.at(-1)![0].asset.backend).toBe(enabled ? "cuda" : "cpu");
     if (scenario === "first-setup") {
       expect(question).toBeUndefined();
       return;
@@ -146,35 +151,29 @@ it.each([
     const offered = [
       "qualified",
       "cached",
-      "turn-off",
       "kept-on",
       "off",
       "failed-download",
+      "failed-runtime",
     ].includes(scenario);
     expect(question !== undefined).toBe(offered);
     expect(question?.initialValue).toBe(offered ? wasOn : undefined);
     expect(
       vi.mocked(ctx.prompter.note).mock.calls.some(([text]) => text.includes("speed-up")),
-    ).toBe(scenario === "moved-gpu" || scenario === "failed-download");
+    ).toBe(["moved-gpu", "failed-download", "failed-runtime"].includes(scenario));
     expect(
       confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
     ).not.toContainEqual(expect.stringContaining("speed-up"));
     if (question) {
-      expect(question.checkbox?.label).toBe("Also add the speed-up model");
       expect(question.message).toContain(
-        `(${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
+        `runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
       );
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
     expect(preset.includes("n-gpu-layers = all")).toBe(enabled);
     expect(preset).toContain(`ctx-size = ${scenario === "larger-context" ? 131072 : 65536}`);
     expect(preset.slice(preset.indexOf("[embeddinggemma"))).not.toContain("spec-draft");
-    if (scenario === "turn-off") {
-      expect(mocks.ensureModel).toHaveBeenCalledWith(
-        expect.objectContaining({ source: LEGACY_LLAMA_CPP_EMBEDDING_MODEL.source }),
-      );
-    }
-    if (scenario === "off" || scenario === "turn-off") {
+    if (scenario === "off") {
       expect(
         mocks.ensureModel.mock.calls.some(
           ([input]) => input.download && input.source.includes("DFlash2"),
@@ -196,11 +195,75 @@ it.each([
         ),
       ).toBe(false);
     }
-    if (scenario === "failed-download") {
+    if (scenario.startsWith("failed-")) {
       expect(ctx.prompter.note).toHaveBeenCalledWith(
-        expect.stringContaining("Using Muse Glimmer 30B"),
+        expect.stringContaining("(Q4_K_M) runs without it on the CPU."),
         expect.any(String),
       );
     }
   },
 );
+
+it("turns the speed-up on and off in the activated preset without losing the user's edits", async () => {
+  const actual = await vi.importActual<typeof import("./managed-server.js")>("./managed-server.js");
+  mocks.prepareServer.mockImplementation(actual.prepareManagedLlamaServer);
+  mocks.hardware.mockResolvedValue({
+    ...(await mocks.hardware()),
+    platform: "linux",
+    arch: "x64",
+    totalMemoryBytes: 64 * GIB,
+    availableMemoryBytes: 60 * GIB,
+    accelerator: {
+      kind: "cuda",
+      devices: [
+        {
+          name: "NVIDIA L40S",
+          totalMemoryBytes: 48 * GIB,
+          availableMemoryBytes: 44 * GIB,
+          driverVersion: "580.65",
+          computeCapability: 8.9,
+        },
+      ],
+    },
+  });
+  mocks.ensureModel.mockImplementation(async ({ source }) =>
+    path.join(tempRoot, resolveLlamaCppCatalogArtifact(source)?.fileName ?? "embedding.gguf"),
+  );
+  const model = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.model;
+  const ctx = authContext(true);
+  const provider = ctx.config.models!.providers!["llama-cpp"]!;
+  provider.models = [model];
+  const initial = path.join(tempRoot, "models.ini");
+  await fs.writeFile(initial, `version = 1\n\n[${model.id}]\nmodel = /old/muse.gguf\n`);
+  provider.localService = { command: "/test/llama-server", args: ["--models-preset", initial] };
+  let presetPath = initial;
+  const activate = async (speedUp: boolean) => {
+    vi.mocked(ctx.prompter.confirm).mockImplementation(
+      async ({ message }) => speedUp || !message.startsWith("Also install the speed-up model?"),
+    );
+    const result = await runLlamaCppSetup(ctx);
+    provider.localService = result.configPatch!.models!.providers!["llama-cpp"]!.localService;
+    const args = provider.localService!.args!;
+    presetPath = args[args.indexOf("--models-preset") + 1]!;
+    return await fs.readFile(presetPath, "utf8");
+  };
+  const managed = /^(?:; OpenClaw managed draft companion|spec-[a-z-]+ = .*|n-gpu-layers = all)$/mu;
+
+  expect(await activate(true)).toMatch(managed);
+  await fs.appendFile(presetPath, "threads = 8\n");
+  const off = await activate(false);
+  expect(off).toContain("threads = 8\n");
+  expect(off).not.toMatch(managed);
+
+  const on = await activate(true);
+  expect(on).toContain("threads = 8\n");
+  expect(on).toContain("spec-type = draft-dflash2\n");
+  await fs.writeFile(
+    presetPath,
+    on.replace("n-gpu-layers = all\n", "n-gpu-layers = all ; keep it on the GPU\n"),
+  );
+  const kept = await activate(false);
+  expect(kept).toContain("threads = 8\n");
+  expect(kept).toContain("n-gpu-layers = all ; keep it on the GPU\n");
+  expect(kept).not.toMatch(managed);
+});

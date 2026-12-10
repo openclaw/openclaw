@@ -14,7 +14,6 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildLlamaCppAuthProfileRemovalPatch } from "./auth-config.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -254,6 +253,7 @@ export async function detectLlamaCppSetup(ctx: ProviderAppGuidedSetupContext) {
       return {
         modelRef: `${LLAMA_CPP_PROVIDER_ID}/${candidate.model.id}`,
         detail: "Managed llama.cpp server ready",
+        rerunSetup: true,
       };
     }
   }
@@ -367,7 +367,9 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     if (!target?.draft) {
       return plan;
     }
-    const activePresetPath = resolveLlamaCppPresetPath(managedExisting?.localService);
+    const activePresetPath =
+      resolveLlamaCppPresetPath(managedExisting?.localService) ??
+      (mediaModels ? resolveManagedLlamaServerPaths(asset).presetPath : undefined);
     const activePreset = activePresetPath
       ? await fs
           .readFile(
@@ -397,25 +399,8 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       }
       return plan;
     }
-    const configuredPresetPath = mediaModels ? activePresetPath : undefined;
-    const inheritedPresetPath = mediaModels
-      ? (configuredPresetPath ?? resolveManagedLlamaServerPaths(asset).presetPath)
-      : undefined;
-    const inheritedPreset = inheritedPresetPath
-      ? await fs
-          .readFile(
-            path.resolve(managedExisting?.localService?.cwd ?? process.cwd(), inheritedPresetPath),
-            { encoding: "utf8", signal: ctx.signal },
-          )
-          .catch((error: unknown) => {
-            if (!configuredPresetPath && asOptionalRecord(error)?.code === "ENOENT") {
-              return undefined;
-            }
-            throw error;
-          })
-      : undefined;
     if (
-      hasLlamaCppDraftOverride(inheritedPreset, candidate.model.id, {
+      hasLlamaCppDraftOverride(activePreset, candidate.model.id, {
         args: mediaModels ? managedExisting?.localService?.args : undefined,
         env: { ...process.env, ...managedExisting?.localService?.env },
       })
@@ -603,13 +588,9 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   }
   if (plan.kind === "chat" && plan.draft) {
     plan.draft.enabled = await ctx.prompter.confirm({
-      message: `Also install the speed-up model? (${plan.draft.cost})`,
-      checkbox: { label: "Also add the speed-up model", hint: plan.draft.cost },
+      message: `Also install the speed-up model? ${plan.candidate.model.name} then runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
       initialValue: plan.draft.enabled,
     });
-    if (plan.draft.enabled) {
-      asset = plan.draft.asset;
-    }
   }
 
   const progress = ctx.prompter.progress(
@@ -639,6 +620,12 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       let draftPath: string | undefined;
       if (plan.draft?.enabled) {
         try {
+          await ensureLlamaServerInstalled({
+            asset: plan.draft.asset,
+            signal: ctx.signal,
+            onProgress: (status) =>
+              progress.update(formatDownloadProgress("llama.cpp graphics card runtime", status)),
+          });
           draftPath =
             plan.draft.cachedPath ??
             (await ensureLlamaCppModel({
@@ -649,10 +636,11 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
               onProgress: (status) =>
                 progress.update(formatDownloadProgress("matching speed-up model", status)),
             }));
+          asset = plan.draft.asset;
         } catch (error) {
           ctx.signal?.throwIfAborted();
           await ctx.prompter.note(
-            `Could not prepare the matching speed-up model: ${error instanceof Error ? error.message : String(error)} Using ${plan.candidate.model.name} alone.`,
+            `Could not prepare the speed-up model: ${error instanceof Error ? error.message : String(error)} ${plan.candidate.model.name} runs without it on the CPU.`,
             "Local model speed-up unavailable",
           );
         }
@@ -691,10 +679,11 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
         : plan.kind === "chat"
           ? plan.candidate.provider.models.map((model) => model.id)
           : [],
-      // Keep media's one-model residency when later setup replaces its router.
-      ...(mediaModels
-        ? { mediaModels: [], modelsMax: 1, localService: managedExisting?.localService }
+      ...(mediaModels || plan.kind === "chat"
+        ? { localService: managedExisting?.localService }
         : {}),
+      // Keep media's one-model residency when later setup replaces its router.
+      ...(mediaModels ? { mediaModels: [], modelsMax: 1 } : {}),
       embeddingModelPath,
       asset,
       isolated: true,

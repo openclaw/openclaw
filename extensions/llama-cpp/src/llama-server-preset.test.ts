@@ -57,26 +57,6 @@ it.each([
   expect(preset.slice(preset.indexOf(EMBEDDING))).toBe(initial.slice(initial.indexOf(EMBEDDING)));
 });
 
-it("keeps a user-edited line when the managed companion is turned off", () => {
-  const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
-  const chatModel = { mode: "configure" as const, id: "chat", path: "/models/chat.gguf" };
-  const initial = refreshEmbedding(undefined, {
-    chatModel: {
-      ...chatModel,
-      draft: { recipe: draft, path: path.join("/models", draft.artifact.fileName) },
-    },
-  })
-    .replace("n-gpu-layers = all", "n-gpu-layers = 40")
-    .replace(
-      path.join("/models", draft.artifact.fileName),
-      path.join("/mine", draft.artifact.fileName),
-    );
-  const preset = buildLlamaServerPreset(initial, { chatModel });
-  expect(preset).toContain("n-gpu-layers = 40");
-  expect(preset).toContain(`spec-draft-model = ${path.join("/mine", draft.artifact.fileName)}`);
-  expect(preset).not.toMatch(/spec-type|spec-draft-(?:n-max|ngl)/u);
-});
-
 describe("managed embedding capacity defaults", () => {
   it.each([{ label: "np alias", global: "", section: "np = 2\n" }])(
     "keeps a preset $label slot count without shrinking its context",

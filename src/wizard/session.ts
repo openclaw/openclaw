@@ -185,7 +185,6 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
         type: "confirm",
         message: params.message,
         initialValue: params.initialValue,
-        ...(params.checkbox ? { options: [{ value: true, ...params.checkbox }] } : {}),
         executor: "client",
       });
       // Answers cross the wire as unknown values; truthy strings are not consent.
