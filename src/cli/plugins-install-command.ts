@@ -205,6 +205,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
             runWithLocalPluginState("install", (assertCurrent) =>
               installManagedPlugin({
                 ...installParams,
+                clawhubInstallSource: "openclaw-cli",
                 beforePersistentApply: () => {
                   assertCurrent();
                   installParams.beforePersistentApply?.();
