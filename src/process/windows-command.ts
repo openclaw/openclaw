@@ -86,8 +86,6 @@ function resolveWindowsCommandFromCwdOrPath(params: {
     .map((entry) => (path.isAbsolute(entry) ? entry : path.resolve(cwd, entry)));
   // Bare names search PATH only. Requiring an explicit relative path prevents
   // an untrusted child cwd from shadowing installed tools such as git or node.
-  // Pass the prepared entries as a list: a Windows directory name may itself
-  // contain a semicolon, and re-joining would split it into bogus entries.
   return resolveExecutableFromPathEnv(params.command, pathEntries, params.env, {
     includeExtensionless: false,
   });
