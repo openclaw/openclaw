@@ -65,8 +65,9 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
       ],
     };
     const otherExcerpt = "Separate minutes confirm the opening.";
-    context.hasUserMessageExcerpt = (excerpt: string) =>
-      [input.excerpt, otherExcerpt].includes(excerpt);
+    const retainedExcerpt = "The planning board recorded the opening.";
+    const excerpts = [input.excerpt, retainedExcerpt, otherExcerpt];
+    context.hasUserMessageExcerpt = (excerpt: string) => excerpts.includes(excerpt);
     const saved = await tool("knowledge_remember", input);
     const id = saved.items[0].id;
     expect((await tool("knowledge_record", { id })).record.date).toBe("2025-01");
@@ -166,11 +167,8 @@ it.each(["same", "copy", "shadowed", "unkeyed", "incomplete", "stale digest"] as
     const owner = toolContext(f.api);
     owner.tool.toolBindings = { knowledge_finish_conversation: () => through };
     const lesson = { kind: "event" as const, text: input.items[0]!.text, occurred_at: "2025-01" };
-    const retainedExcerpt = "The planning board recorded the opening.";
     const retained = await resave(retainedExcerpt);
-    const lessons = [input.excerpt, retainedExcerpt, otherExcerpt].map((excerpt) =>
-      Object.assign({ excerpt }, lesson),
-    );
+    const lessons = excerpts.map((excerpt) => Object.assign({ excerpt }, lesson));
     const finished = await createKnowledgeService(f.api).finish_conversation(
       { sessionKey, through, lessons },
       owner,
