@@ -7,6 +7,7 @@ import { createConfigIO } from "../config/io.factory.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { runAuthProfileMigration } from "../flows/doctor-auth-health.js";
+import { isContainerEnvironment } from "../infra/container-environment.js";
 import type { ExecApprovalsFile } from "../infra/exec-approvals-core.js";
 import {
   saveExecApprovals,
@@ -23,6 +24,10 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 const note = vi.hoisted(() => vi.fn());
 const pluginRegistry = vi.hoisted(() => ({ list: [] as unknown[] }));
 const listReadOnlyChannelPluginsForConfigAsyncMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../infra/container-environment.js", () => ({
+  isContainerEnvironment: vi.fn(),
+}));
 
 // mock-isolation: Capture Doctor warnings without rendering terminal UI.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
@@ -53,6 +58,7 @@ import { collectSecurityWarnings, noteSecurityWarnings } from "./doctor-security
 
 describe("noteSecurityWarnings gateway exposure", () => {
   beforeEach(() => {
+    vi.mocked(isContainerEnvironment).mockReturnValue(false);
     note.mockClear();
     listReadOnlyChannelPluginsForConfigAsyncMock.mockReset();
     listReadOnlyChannelPluginsForConfigAsyncMock.mockImplementation(() => pluginRegistry.list);
@@ -70,6 +76,23 @@ describe("noteSecurityWarnings gateway exposure", () => {
       expect(lastMessage()).toContain(part);
     }
   }
+
+  it.each([
+    { name: "local container", container: true, mode: "local", exposed: true },
+    { name: "local host", container: false, mode: "local", exposed: false },
+    { name: "remote config", container: true, mode: "remote", exposed: false },
+  ] as const)("checks the unset bind for a $name", async ({ container, mode, exposed }) => {
+    vi.mocked(isContainerEnvironment).mockReturnValue(container);
+    const findings = await collectSecurityWarnings({
+      gateway: { mode, auth: { mode: "token", token: "synthetic-gateway-token" } },
+    });
+    const finding = findings.find(({ checkId }) => checkId === "gateway.bind_network_accessible");
+    if (exposed) {
+      expect(finding).toMatchObject({ detail: expect.stringContaining('assuming "auto"') });
+    } else {
+      expect(finding).toBeUndefined();
+    }
+  });
 
   it.each([
     { name: "resolved env shorthand", token: "${GATEWAY_AUTH_TOKEN_FAKE_A}", plaintext: false },

@@ -1,8 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type { GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import { resolveGatewayProbeAuthSafe } from "../gateway/probe-auth.js";
+import { isContainerEnvironment } from "../infra/container-environment.js";
 import { collectDeepProbeFindings } from "./audit-deep-probe-findings.js";
 import { collectSmallModelRiskFindings } from "./audit-extra.summary.js";
 import {
@@ -13,6 +14,12 @@ import {
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
 import { collectAuditModelRefs } from "./audit-model-refs.js";
 import { runSecurityAuditCore } from "./audit.js";
+
+vi.mock("../infra/container-environment.js", () => ({
+  isContainerEnvironment: vi.fn(),
+}));
+
+beforeEach(() => vi.mocked(isContainerEnvironment).mockReturnValue(false));
 
 const audit = (cfg: OpenClawConfig) => collectGatewayConfigFindings(cfg, cfg, {});
 const auth = { mode: "token", token: "very-long-browser-token-0123456789" } as const;
@@ -32,6 +39,49 @@ function dangerousFlags(findings: ReturnType<typeof collectGatewayConfigFindings
 }
 
 describe("security audit gateway exposure findings", () => {
+  it.each([
+    { name: "container", container: true, gateway: {}, bind: "auto" },
+    { name: "host", container: false, gateway: {}, bind: "loopback" },
+    { name: "remote config", container: true, gateway: { mode: "remote" }, bind: "loopback" },
+    {
+      name: "Tailscale Serve",
+      container: true,
+      gateway: { tailscale: { mode: "serve" } },
+      bind: "loopback",
+    },
+    {
+      name: "Tailscale Funnel",
+      container: true,
+      gateway: { tailscale: { mode: "funnel" } },
+      bind: "loopback",
+    },
+  ] as const)("scores an unset bind like $bind for $name", async ({ container, gateway, bind }) => {
+    vi.mocked(isContainerEnvironment).mockReturnValue(container);
+    const config: OpenClawConfig = {
+      gateway: {
+        ...gateway,
+        auth: { mode: "none" },
+        controlUi: { allowedOrigins: ["*"] },
+        tools: { allow: ["sessions_spawn"] },
+      },
+      discovery: { mdns: { mode: "full" } },
+    };
+    const run = (cfg: OpenClawConfig) =>
+      runSecurityAuditCore({ config: cfg, env: {}, includeFilesystem: false, plugins: [] });
+    const expected = await run({ ...config, gateway: { ...config.gateway, bind } });
+    const actual = await run(config);
+    const severityByCheck = (report: typeof actual) =>
+      report.findings.map(({ checkId, severity }) => ({ checkId, severity }));
+    expect(severityByCheck(actual)).toEqual(severityByCheck(expected));
+    expect(actual.findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "gateway.control_ui.allowed_origins_wildcard",
+        severity: bind === "auto" ? "critical" : "warn",
+        detail: expect.stringContaining(`assuming "${bind}"`),
+      }),
+    );
+  });
+
   it("warns when the MCP Apps bridge is enabled", () => {
     const cfg: OpenClawConfig = { mcp: { apps: { enabled: true } } };
     expect(audit(cfg)).toContainEqual(

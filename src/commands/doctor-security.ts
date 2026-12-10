@@ -22,6 +22,7 @@ import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { collectChannelSecurityFindingsCore } from "../security/audit-channel.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import { collectExecFilesystemPolicyDriftHits } from "../security/exec-filesystem-policy.js";
+import { resolveGatewayDiagnosticBind } from "../security/gateway-diagnostic-bind.js";
 
 function collectImplicitHeartbeatDirectPolicyWarnings(cfg: OpenClawConfig): SecurityAuditFinding[] {
   return [
@@ -262,12 +263,10 @@ export async function collectSecurityWarnings(
 
   // Network exposure needs auth proof before doctor can treat non-loopback bind as intentional.
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
-  const gatewayBind = (cfg.gateway?.bind ?? "loopback") as string;
+  const { mode: gatewayBind, assumption } = resolveGatewayDiagnosticBind(cfg.gateway);
   const customBindHost = cfg.gateway?.customBindHost?.trim();
   const bindModes: GatewayBindMode[] = ["auto", "lan", "loopback", "custom", "tailnet"];
-  const bindMode = bindModes.includes(gatewayBind as GatewayBindMode)
-    ? (gatewayBind as GatewayBindMode)
-    : undefined;
+  const bindMode = bindModes.includes(gatewayBind) ? gatewayBind : undefined;
   const resolvedBindHost = bindMode
     ? await resolveGatewayBindHost(bindMode, customBindHost)
     : "0.0.0.0";
@@ -313,7 +312,7 @@ export async function collectSecurityWarnings(
         severity: "critical",
         title: "CRITICAL",
         detail: [
-          `Gateway bound to ${bindDescriptor} without authentication.`,
+          `Gateway bound to ${bindDescriptor} without authentication.${assumption}`,
           "Anyone on your network (or internet if port-forwarded) can fully control your agent.",
         ].join("\n"),
         remediation: [
@@ -328,7 +327,7 @@ export async function collectSecurityWarnings(
         severity: "warn",
         title: "WARNING",
         detail: [
-          `Gateway bound to ${bindDescriptor} (network-accessible).`,
+          `Gateway bound to ${bindDescriptor} (network-accessible).${assumption}`,
           "Use strong authentication credentials and keep them private.",
         ].join("\n"),
         remediation: saferRemoteAccessLines.join("\n"),
