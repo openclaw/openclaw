@@ -85,18 +85,18 @@ it("releases comparison projections while idle sessions still own their replay h
     immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
   });
   const identity = { apiKey: "test-key", baseUrl: "https://example.test/v1", headers: {} };
-  const histories = Array.from({ length: 12 }, (_, session) =>
-    [0, 1].map(() =>
-      Array.from({ length: 6 }, (_, turn) =>
+  const histories = Array.from({ length: 12 }, (_, session) => {
+    const makeHistory = () =>
+      Array.from({ length: 6 }, (_entry, turn) =>
         freezeJsonSnapshot({
           role: "user" as const,
           content: `history ${session}:${turn}`,
           retentionProbe: true,
           optional: undefined,
         }),
-      ),
-    ),
-  );
+      );
+    return [makeHistory(), makeHistory()] as const;
+  });
   const projections: WeakRef<object>[] = [];
   const observed = new WeakSet<object>();
   const hasOwn = Object.hasOwn;
@@ -111,11 +111,11 @@ it("releases comparison projections while idle sessions still own their replay h
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     runWithAiTransportHost(host, () => {
-      for (const [session, replayCopies] of histories.entries()) {
+      for (const [session, [firstHistory, secondHistory]] of histories.entries()) {
         const scope = claimConversationProviderState(`comparison-retention-${session}`);
         let previousResponseId: string | undefined;
-        for (const turn of replayCopies[0]!.keys()) {
-          const history = replayCopies[turn % replayCopies.length]!;
+        for (const turn of firstHistory.keys()) {
+          const history = turn % 2 === 0 ? firstHistory : secondHistory;
           const request = {
             model: "fixture",
             input: [{ role: "user" as const, content: "rebuilt" }, ...history.slice(0, turn + 1)],
@@ -133,6 +133,8 @@ it("releases comparison projections while idle sessions still own their replay h
     expect(projections.length).toBeGreaterThanOrEqual(120);
     vi.runOnlyPendingTimers();
     runWithAiTransportHost(host, () => {
+      const idleHistory = histories[0]?.[1];
+      assert.ok(idleHistory);
       const scope = claimConversationProviderState("comparison-retention-0");
       const claim = claimOpenAIResponsesHttpContinuation({
         ...identity,
@@ -141,7 +143,7 @@ it("releases comparison projections while idle sessions still own their replay h
           model: "fixture",
           input: [
             { role: "user", content: "rebuilt" },
-            ...histories[0]![1]!,
+            ...idleHistory,
             { role: "user", content: "after idle" },
           ],
         },
