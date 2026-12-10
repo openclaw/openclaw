@@ -15,6 +15,11 @@ const STATE_SCHEMA_MODULES = [
     exportName: "WORKBOARD_POSTGRES_SCHEMA_SQL",
   },
   {
+    modulePath: "extensions/workboard/src/workboard-postgres-schema-v4.ts",
+    schemaPath: "extensions/workboard/src/workboard-schema-v4.postgres.sql",
+    exportName: "WORKBOARD_POSTGRES_SCHEMA_V4_SQL",
+  },
+  {
     modulePath: "extensions/team-reports/src/store-postgres-schema.ts",
     schemaPath: "extensions/team-reports/src/team-reports-schema.postgres.sql",
     exportName: "TEAM_REPORTS_POSTGRES_SCHEMA_SQL",

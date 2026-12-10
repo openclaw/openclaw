@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -5,14 +6,18 @@ import {
   openEngineStore,
   withEngineStoreAdmission,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { readSqliteDatabaseWriteTokenForPath } from "openclaw/plugin-sdk/sqlite-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { Client, type QueryResultRow } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { WorkboardPublicationApprovals } from "./publication-approval.js";
+import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import { unwrapWorkboardSqliteResult } from "./sqlite-store-errors.js";
 import { createWorkboardDatabase } from "./sqlite-store-schema.js";
 import { workboardEngineSchema } from "./store-engine-schema.js";
-import { workboardTestDatabaseInput } from "./test/database-config.js";
+import { WorkboardStore } from "./store.js";
+import { createWorkboardSqliteStores, workboardTestDatabaseInput } from "./test/database-config.js";
 import { openPostgresFixture } from "./test/postgres-fixture.js";
 import { SCHEMA_VERSION } from "./workboard-schema.js";
 
@@ -75,6 +80,51 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     schemas.add(schema);
     return { fixture, schema, close };
   }
+
+  it("consumes a shared publication approval once across two PostgreSQL Workboard instances", async () => {
+    const dbPath = databasePath();
+    const owner = await openDatabase(dbPath);
+    const workerModuleUrl = resolveRuntimeWorkerUrl(workboardSqliteBackendEntrypoint);
+    const storesA = createWorkboardSqliteStores({ dbPath, workerModuleUrl });
+    const storesB = createWorkboardSqliteStores({ dbPath, workerModuleUrl });
+    const workboardA = new WorkboardStore(storesA.cards, storesA);
+    const workboardB = new WorkboardStore(storesB.cards, storesB);
+    const close = async () => {
+      await Promise.all([workboardA.close(), workboardB.close()]);
+      await Promise.all([storesA.close(), storesB.close()]);
+      await owner.close();
+    };
+    owners.push({ close });
+
+    const card = await workboardA.create({ title: "Shared approval race" });
+    await workboardA.claim(card.id, { ownerId: "worker", ttlSeconds: 60 });
+    const claimed = await workboardA.get(card.id);
+    const issuer = new WorkboardPublicationApprovals(workboardA.publicationApprovals);
+    const consumerA = new WorkboardPublicationApprovals(workboardA.publicationApprovals);
+    const consumerB = new WorkboardPublicationApprovals(workboardB.publicationApprovals);
+    const bindings = {
+      cardId: card.id,
+      channel: "instagram",
+      assetSha256: "e".repeat(64),
+      revision: "pg-race-r1",
+    };
+    const issued = await issuer.issue(bindings, claimed!.metadata!.claim!, 30);
+    const approvalTable = quoteIdentifier(owner.schema) + ".workboard_publication_approvals";
+    const issuedRows = await rows<{ grant_hash: string }>(
+      "SELECT grant_hash FROM " + approvalTable,
+    );
+    expect(issuedRows).toEqual([
+      { grant_hash: createHash("sha256").update(issued.grant).digest("hex") },
+    ]);
+    const outcomes = await Promise.allSettled([
+      consumerA.consume(issued.grant, bindings, () => {}),
+      consumerB.consume(issued.grant, bindings, () => {}),
+    ]);
+    expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const stored = await rows<{ grant_hash: string }>("SELECT grant_hash FROM " + approvalTable);
+    expect(stored).toHaveLength(0);
+  });
 
   const insertBoard = (id: string) => ({
     sql: "INSERT INTO workboard_boards (id, created_at, updated_at) VALUES (?, ?, ?)",

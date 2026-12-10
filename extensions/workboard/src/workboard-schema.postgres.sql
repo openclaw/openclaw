@@ -201,6 +201,18 @@ CREATE TABLE "workboard_notification_subscriptions" (
   PRIMARY KEY ("id")
 );
 
+CREATE TABLE "workboard_publication_approvals" (
+  "grant_hash" text COLLATE "C" NOT NULL,
+  "card_id" text COLLATE "C" NOT NULL,
+  "claim_json" text COLLATE "C" NOT NULL,
+  "claim_expires_at" bigint NOT NULL,
+  "channel" text COLLATE "C" NOT NULL,
+  "asset_sha256" text COLLATE "C" NOT NULL,
+  "revision" text COLLATE "C" NOT NULL,
+  "expires_at" bigint NOT NULL,
+  PRIMARY KEY ("grant_hash")
+);
+
 CREATE TABLE "workboard_schema_migrations" (
   "id" text COLLATE "C" NOT NULL,
   "applied_at" bigint NOT NULL,

@@ -1,9 +1,20 @@
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const WORKBOARD_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS workboard_schema_migrations (
       id TEXT PRIMARY KEY,
       applied_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS workboard_publication_approvals (
+      grant_hash TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL,
+      claim_json TEXT NOT NULL,
+      claim_expires_at INTEGER NOT NULL,
+      channel TEXT NOT NULL,
+      asset_sha256 TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS workboard_boards (

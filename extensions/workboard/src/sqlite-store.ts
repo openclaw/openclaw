@@ -146,6 +146,10 @@ export function createWorkboardSqliteStores(options: {
       delete: bindOperation("attachments.delete", true),
       entries: bindOperation("attachments.entries"),
     },
+    publicationApprovals: {
+      issue: bindOperation("publicationApprovals.issue", true),
+      consume: bindOperation("publicationApprovals.consume", true),
+    },
     close() {
       sealed = true;
       closing ??= Promise.resolve()
