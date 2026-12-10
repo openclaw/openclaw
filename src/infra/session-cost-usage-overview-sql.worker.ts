@@ -181,7 +181,6 @@ type UsageOverviewSqlMatched = Pick<
 type UsageOverviewSqlRefusal =
   | "no-fact-columns"
   | "foreign-keys"
-  | "shared-session-ids"
   | "split-quarters"
   | "busy"
   | "private-sessions"
@@ -301,25 +300,13 @@ function readUsageOverviewSqlInDatabase(
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
   const agentPrefix = `agent:${params.agentId}:`;
   const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
-  /* kysely-allow-raw: eligibility counts over the usage discovery population. */
-  const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
-    [
-      "foreign-keys",
+  /* kysely-allow-raw: eligibility count over the usage discovery population. */
+  if (
+    one(
       sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
-    ],
-  ];
-  // Aliases sharing a session id (a cron job and its run) resolve through
-  // `buildUsageSessionOwners`; a restricted view resolves them among its visible rows only.
-  if (params.viewer) {
-    refusals.push([
-      "shared-session-ids",
-      sql`SELECT count(*) - count(DISTINCT current_session_id) AS count FROM session_nodes`,
-    ]);
-  }
-  for (const [refusal, query] of refusals) {
-    if (one(query) > 0) {
-      return refusal;
-    }
+    ) > 0
+  ) {
+    return "foreign-keys";
   }
 
   const windowRows = run<{ session_id: string; mtime_ms: number }>(
@@ -339,12 +326,19 @@ function readUsageOverviewSqlInDatabase(
   if (!stored) {
     return "unreadable-entries";
   }
-  const store = Object.fromEntries(stored);
   const targets = new Map([...stored.keys()].map((key) => [key, { agentId: params.agentId }]));
-  const { storeByIdentity, familyOwners } = buildUsageSessionOwners(store, targets);
-  const owners = params.grouping === "family" ? familyOwners : storeByIdentity;
-  // Rows of every owner decide ownership; the operator's view keeps the rows it may see.
+  const ownersOf = (entries: Record<string, OverviewEntry>) => {
+    const { storeByIdentity, familyOwners } = buildUsageSessionOwners(entries, targets);
+    return { familyOwners, owners: params.grouping === "family" ? familyOwners : storeByIdentity };
+  };
+  const everyOwner = ownersOf(Object.fromEntries(stored));
+  // A restricted view resolves each session among the rows it may see, as the session filter
+  // does: aliases sharing a session id (a cron job and its run) settle on the visible one.
   const visible = params.viewer && new Set(params.viewer.visibleKeys);
+  const store = Object.fromEntries(
+    visible ? [...stored].filter(([key]) => visible.has(key)) : stored,
+  );
+  const { owners, familyOwners } = visible ? ownersOf(store) : everyOwner;
   const rowIds = new Map<string, number>();
   const rowKeys: string[] = [];
   const memberRows = new Map<string, number>();
@@ -364,9 +358,7 @@ function readUsageOverviewSqlInDatabase(
     const identity = usageSessionIdentity(params.agentId, session_id);
     const owner = owners.get(identity);
     if (owner) {
-      if (!visible || visible.has(owner.key)) {
-        memberRows.set(session_id, rowOf(owner.key));
-      }
+      memberRows.set(session_id, rowOf(owner.key));
     } else if (!visible) {
       const rowId = rowOf(`agent:${params.agentId}:${session_id}`);
       const history = familyOwners.get(identity);
@@ -393,14 +385,18 @@ function readUsageOverviewSqlInDatabase(
   const coveredFiles = params.files.flatMap((file) =>
     file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
   );
-  // A counted file joins the row of the session that owns its id (`null` when the operator
-  // may not see that row); an ownerless file counts like a deleted session.
+  // A counted file joins the row of the session that owns its id (`null` when only a row the
+  // operator may not see owns it); an ownerless file counts like a deleted session.
   const ownerRowOf = (sessionId: string | null | undefined) => {
-    const owner = sessionId && owners.get(usageSessionIdentity(params.agentId, sessionId));
-    if (!owner) {
+    if (!sessionId) {
       return undefined;
     }
-    return !visible || visible.has(owner.key) ? rowOf(owner.key) : null;
+    const identity = usageSessionIdentity(params.agentId, sessionId);
+    const owner = owners.get(identity);
+    if (owner) {
+      return rowOf(owner.key);
+    }
+    return everyOwner.owners.has(identity) ? null : undefined;
   };
   const fileRows = files.map((file) => ownerRowOf(file.sessionId));
   // Recorded history a live family still claims joins that family's row.
