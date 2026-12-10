@@ -1,6 +1,7 @@
 import {
   execRequestAbortSignal,
   forkExecRequestOwners,
+  withExecRequestOwners,
   readExecRequestOwners,
   retainExecRequestProcess,
 } from "../infra/exec-request-context.js";
@@ -74,9 +75,11 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
-  const parentOwners = parent.accessLossOwners ?? readExecRequestOwners(parent);
-  const owners = forkExecRequestOwners(parentOwners);
+  const requestOwners = readExecRequestOwners(parent);
+  const accessLossOwners = forkExecRequestOwners(parent.accessLossOwners);
+  const owners = accessLossOwners ?? requestOwners;
   const session = createProcessSession({
+    ...withExecRequestOwners({}, requestOwners),
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
@@ -97,7 +100,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
-    accessLossOwners: owners,
+    accessLossOwners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
@@ -142,7 +145,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     session.requestCancelled = true;
     markCancellationRequested(session);
     const settlement = session.adopted!.stop().then(() => {});
-    retainExecRequestProcess(parentOwners, settlement);
+    retainExecRequestProcess(parent.accessLossOwners, settlement);
     retainExecRequestProcess(owners, settlement);
   };
   signal?.addEventListener("abort", cancel, { once: true });

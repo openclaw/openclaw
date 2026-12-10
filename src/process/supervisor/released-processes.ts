@@ -4,6 +4,7 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
 import { readCommandProcessStartTime } from "../command-process-identity.js";
+import { killProcessTree } from "../kill-tree.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { ReleasedProcess } from "./types.js";
 
@@ -20,6 +21,7 @@ type AdoptedProcess = ReleasedProcess & {
   startTime?: number | Promise<number | undefined>;
   onExit: () => void;
   stopping?: Promise<StopOutcome>;
+  terminationTree?: ReturnType<typeof killProcessTree>;
 };
 
 const state = resolveGlobalSingleton<{
@@ -47,9 +49,10 @@ function startTimeOf(pid: number): number | undefined | Promise<number | undefin
 }
 
 /** Undefined means inspection could not prove either the recorded process or its exit. */
-async function isSameLiveProcess(
-  entry: Pick<AdoptedProcess, "pid" | "startTime">,
-): Promise<boolean | undefined> {
+async function isSameLiveProcess(entry: AdoptedProcess): Promise<boolean | undefined> {
+  if (entry.terminationTree) {
+    return !entry.terminationTree.exited();
+  }
   const startTime = await entry.startTime;
   if (await isPidDefinitelyDeadAsync(entry.pid)) {
     return false;
@@ -92,7 +95,7 @@ export type StopOutcome = { status: "stopped" } | { status: "uncertain"; reason:
 
 const KILL_CONFIRM_TIMEOUT_MS = 2_000;
 
-async function waitForExit(entry: Pick<AdoptedProcess, "pid" | "startTime">, timeoutMs: number) {
+async function waitForExit(entry: AdoptedProcess, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs;
   while ((await isSameLiveProcess(entry)) !== false && Date.now() < deadline) {
     await sleep(100);
@@ -101,7 +104,37 @@ async function waitForExit(entry: Pick<AdoptedProcess, "pid" | "startTime">, tim
 }
 
 /** SIGTERM, then SIGKILL after the cancel grace; each signal re-checks process identity. */
-async function terminate(entry: Pick<AdoptedProcess, "pid" | "startTime">): Promise<StopOutcome> {
+async function terminate(entry: AdoptedProcess): Promise<StopOutcome> {
+  if (process.platform === "linux") {
+    const live = await isSameLiveProcess(entry);
+    if (live === false) {
+      return { status: "stopped" };
+    }
+    if (live === undefined) {
+      return { status: "uncertain", reason: "process identity unavailable" };
+    }
+    if (entry.terminationTree) {
+      entry.terminationTree.force();
+    } else {
+      entry.terminationTree = killProcessTree(entry.pid, {
+        detached: false,
+        graceMs: GRACEFUL_CANCEL_TIMEOUT_MS,
+      });
+    }
+    const tree = entry.terminationTree;
+    if (!tree) {
+      return { status: "uncertain", reason: "process tree identity unavailable" };
+    }
+    const deadline = Date.now() + GRACEFUL_CANCEL_TIMEOUT_MS + KILL_CONFIRM_TIMEOUT_MS;
+    while (!tree.exited() && Date.now() < deadline) {
+      await sleep(100);
+    }
+    if (tree.exited()) {
+      return { status: "stopped" };
+    }
+    tree.force();
+    return { status: "uncertain", reason: "process tree did not exit after SIGKILL" };
+  }
   // "sent", "gone", or the reason the signal failed.
   const signal = async (
     name: NodeJS.Signals,

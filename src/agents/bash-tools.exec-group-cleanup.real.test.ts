@@ -863,9 +863,9 @@ it.skipIf(process.platform === "win32")(
   30_000,
 );
 
-it.skipIf(process.platform === "win32")(
-  "access loss stops only the named person's adopted survivor",
-  async () => {
+it.skipIf(process.platform === "win32").each(["request Stop", "access loss"])(
+  "%s stops only the selected adopted survivor",
+  async (cause) => {
     const cwd = tempDirs.make("exec-access-loss-survivor-");
     const scopeKey = "agent:main:access-loss-survivor";
     await withEnvAsync(testEnv(cwd, "access-loss-survivor"), async () => {
@@ -898,12 +898,14 @@ it.skipIf(process.platform === "win32")(
       };
       const selected = await launch("selected");
       const unrelated = await launch("unrelated");
-      expect(captureExecRequestCancellation({ runId: "selected" }).cancel()).toBe(false);
-      const stopped = captureExecRequestCancellation(
-        {},
-        (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
-        { includeIndependentServices: true },
-      );
+      const stopped =
+        cause === "request Stop"
+          ? captureExecRequestCancellation({ runId: "selected" })
+          : captureExecRequestCancellation(
+              {},
+              (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
+              { includeIndependentServices: true },
+            );
       expect(stopped.cancel()).toBe(true);
       await stopped.settle();
       expect(await waitFor(() => !isPidAlive(selected))).toBe(true);
@@ -911,4 +913,61 @@ it.skipIf(process.platform === "win32")(
     });
   },
   120_000,
+);
+
+it.skipIf(process.platform !== "linux")(
+  "stops descendants created after a survivor was adopted",
+  async () => {
+    const cwd = tempDirs.make("exec-late-descendant-");
+    const scopeKey = "agent:main:exec-late-descendant";
+    const script = path.join(cwd, "parent.cjs");
+    const trigger = path.join(cwd, "spawn");
+    const childPidFile = path.join(cwd, "child.pid");
+    await fs.writeFile(
+      script,
+      `
+const fs = require("node:fs");
+const timer = setInterval(() => {
+  if (!fs.existsSync(process.argv[2])) return;
+  clearInterval(timer);
+  const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+  fs.writeFileSync(process.argv[3], String(child.pid));
+}, 10);
+`,
+    );
+    await withEnvAsync(testEnv(cwd), async () => {
+      const result = await hostExec(cwd, scopeKey).execute("late-child", {
+        command: `${node} ${quote(script)} ${quote(trigger)} ${quote(childPidFile)} >/dev/null 2>&1 & echo PID=$!`,
+      });
+      const parent = firstPid(aggregated(result.details));
+      await fs.writeFile(trigger, "start");
+      let child = 0;
+      await vi.waitFor(
+        async () => {
+          child = Number(await fs.readFile(childPidFile, "utf8"));
+          expect(child).toBeGreaterThan(1);
+        },
+        { timeout: 5_000 },
+      );
+      started.push(child);
+      const realKill = process.kill.bind(process);
+      using denied = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (pid === child && signal !== 0 && signal !== undefined) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        return realKill(pid, signal);
+      });
+      await expect(stopSessionExecProcesses([scopeKey], () => {})).rejects.toThrow(
+        /cleanup is still draining/,
+      );
+      expect(isPidAlive(parent)).toBe(false);
+      expect(isPidAlive(child)).toBe(true);
+      expect(runningIn(scopeKey).find((session) => session.pid === parent)?.cleanupUncertain).toBe(
+        true,
+      );
+      denied.mockRestore();
+      await stopSessionExecProcesses([scopeKey], () => {});
+      expect(await waitFor(() => !isPidAlive(parent) && !isPidAlive(child))).toBe(true);
+    });
+  },
 );

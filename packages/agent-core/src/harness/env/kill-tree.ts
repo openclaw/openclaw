@@ -76,8 +76,9 @@ export function killProcessTree(
   }
 
   let forceRequested = false;
+  let gone = false;
   const force = () => {
-    if (forceRequested) {
+    if (gone || (forceRequested && !processTree)) {
       return;
     }
     forceRequested = true;
@@ -110,7 +111,6 @@ export function killProcessTree(
   if (!attachedLinuxTree) {
     forceTimer.unref();
   }
-  let gone = false;
   const exited = () => {
     gone ||= useGroupKill
       ? !isProcessAlive(-pid)

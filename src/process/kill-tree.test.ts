@@ -498,8 +498,16 @@ describe("killProcessTree", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(killSpy).toHaveBeenCalledWith(childPid, "SIGKILL");
     expect(killSpy).not.toHaveBeenCalledWith(rootPid, "SIGKILL");
+    termination?.force();
+    expect(
+      killSpy.mock.calls.filter(([pid, signal]) => pid === childPid && signal === "SIGKILL"),
+    ).toHaveLength(2);
     childAlive = false;
     expect(termination?.exited()).toBe(true);
+    termination?.force();
+    expect(
+      killSpy.mock.calls.filter(([pid, signal]) => pid === childPid && signal === "SIGKILL"),
+    ).toHaveLength(2);
   });
 
   it("retires attached-tree escalation once the root and child exit after SIGTERM", async () => {
