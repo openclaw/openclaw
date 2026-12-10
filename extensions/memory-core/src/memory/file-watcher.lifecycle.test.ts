@@ -195,6 +195,36 @@ describe("Memory observation lifecycle", () => {
     expect(observer.observations).toHaveLength(4);
   });
 
+  it("keeps the shared baseline for covered patterns and refreshes it for a new pattern", async () => {
+    const extra = state.path("shared", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    const subscribe = (agentId: string, patterns: string[]) =>
+      start({ agentId, extraPaths: patterns.map((pattern) => ({ path: extra, pattern })) });
+    const a = "a/*.md";
+    const b = "b/*.md";
+    await subscribe("owner", [a, b]);
+    const entry = observer.observations.find((observation) =>
+      observation.options.scopes.some(
+        (scope) => path.resolve(observation.root.rootDir, scope.path) === extra,
+      ),
+    )!;
+    const joinAndLeave = async (agentId: string, patterns: string[]) => {
+      const peer = await subscribe(agentId, patterns);
+      const joined = entry.setScopes.mock.calls.length;
+      await peer.watcher.close();
+      return [joined, entry.setScopes.mock.calls.length];
+    };
+
+    const reversed = await joinAndLeave("reversed", [b, a]);
+    const subset = await joinAndLeave("subset", [a]);
+    const changed = await joinAndLeave("changed", ["c/*.md"]);
+    expect({ reversed, subset, changed }).toEqual({
+      reversed: [0, 0],
+      subset: [0, 0],
+      changed: [1, 2],
+    });
+  });
+
   it("retains the shared baseline when a text-only peer joins an image watcher", async () => {
     const { entry, ...first } = await start({ images: true });
     const peer = await start({ agentId: "peer" });
