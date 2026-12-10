@@ -138,6 +138,43 @@ describe("message-normalizer", () => {
     },
   );
 
+  it("keeps the downscaled marker on managed image blocks", () => {
+    const sources = (block: Record<string, unknown>) =>
+      normalizeMessage({ role: "assistant", timestamp: 1, content: [block] }).content.flatMap(
+        (item) => (item.type === "image" ? item.sources : []),
+      );
+    const managed = { type: "image", url: "/media/chart", artifactId: "chart-artifact" };
+
+    expect(sources({ ...managed, downscaled: true })).toEqual([
+      expect.objectContaining({ artifactId: "chart-artifact", downscaled: true }),
+    ]);
+    expect(sources(managed)[0]).not.toHaveProperty("downscaled");
+  });
+
+  it("drops the Gateway's tagged downscale notice from assistant text only", () => {
+    const answer = { type: "text", text: "Here is the report." };
+    const notice = {
+      type: "text",
+      text: "[Image warning] report.png exceeded gateway dimension/pixel limits and was resized from 1080×5780 to 765×4094.",
+      openclawDownscaleNotice: true,
+    };
+    const texts = (role: string) =>
+      normalizeMessage({ role, timestamp: 1, content: [answer, notice] }).content.flatMap((item) =>
+        item.type === "text" ? [item.text] : [],
+      );
+
+    expect(texts("assistant")).toEqual([answer.text]);
+    expect(texts("user")).toEqual([answer.text, notice.text]);
+    // Messages saved before the tag existed keep their untagged notice.
+    expect(
+      normalizeMessage({
+        role: "assistant",
+        timestamp: 1,
+        content: [answer, { type: "text", text: notice.text }],
+      }).content.flatMap((item) => (item.type === "text" ? [item.text] : [])),
+    ).toEqual([answer.text, notice.text]);
+  });
+
   it("degrades missing transcript entries to an empty unknown message", () => {
     expect(normalizeMessage(undefined)).toMatchObject({ role: "unknown", content: [] });
     expect(isToolResultMessage(undefined)).toBe(false);

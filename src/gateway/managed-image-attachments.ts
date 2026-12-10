@@ -1154,8 +1154,12 @@ export async function createManagedOutgoingMediaBlocks(params: {
               height: resized.height,
               sizeBytes: replacement.size,
             };
+            // Clients that read `downscaled` on the image show their own label and skip this
+            // tagged text; it stays as the disclosure for clients that don't, such as the
+            // native apps.
             resizeWarning = {
               type: "text",
+              openclawDownscaleNotice: true,
               text:
                 `[Image warning] ${label} exceeded gateway dimension/pixel limits and was resized from ` +
                 `${metadata.width}×${metadata.height} to ${resized.width}×${resized.height}.`,
@@ -1227,6 +1231,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
           ...(durationMs !== undefined ? { durationMs } : {}),
           ...(mediaKind === "video" && width !== undefined ? { width } : {}),
           ...(mediaKind === "video" && height !== undefined ? { height } : {}),
+          ...(resizeWarning ? { downscaled: true } : {}),
         });
         if (resizeWarning) {
           blocks.push(resizeWarning);

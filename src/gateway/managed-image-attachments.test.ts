@@ -126,6 +126,7 @@ function expectManagedImageBlock(
   expect(blocks).toHaveLength(1);
   const block = requireBlock(blocks);
   expect(block).toMatchObject({ type: "image", alt });
+  expect(block).not.toHaveProperty("downscaled");
   expect(block.url).toContain("/api/chat/media/outgoing/agent%3Amain%3Amain/");
   expect(block.openUrl).toContain("/full");
   expect(block.url).toBe(block.openUrl);
@@ -653,7 +654,7 @@ describe("createManagedOutgoingImageBlocks", () => {
     }
   });
 
-  it("reports display dimensions in resize warnings for orientation 6", async () => {
+  it("marks a downscaled image and tags its display-dimension notice for orientation 6", async () => {
     const jpeg = await resizeToJpeg({
       buffer: createSolidPngBuffer(200, 120, { r: 24, g: 64, b: 128 }),
       maxSide: 200,
@@ -686,12 +687,14 @@ describe("createManagedOutgoingImageBlocks", () => {
       filename: "generated-poster.jpg",
       mediaId: expect.stringMatching(/\.jpg$/),
     });
-    expect(blocks).toHaveLength(2);
-    expect(blocks[0]?.type).toBe("image");
-    expect(requireBlock(blocks, 1)).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("resized from 120×200 to "),
-    });
+    expect(blocks).toEqual([
+      expect.objectContaining({ type: "image", downscaled: true }),
+      {
+        type: "text",
+        openclawDownscaleNotice: true,
+        text: expect.stringContaining("resized from 120×200 to "),
+      },
+    ]);
   });
 
   it("returns an error block for malformed media data URLs and keeps later media", async () => {

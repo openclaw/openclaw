@@ -353,6 +353,14 @@
   max-height: none;
 }
 
+.chat-image-badge {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  white-space: nowrap;
+}
+
 .chat-image-actions {
   display: block;
   position: absolute;

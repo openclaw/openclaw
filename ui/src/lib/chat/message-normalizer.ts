@@ -72,6 +72,9 @@ function normalizeImageContentBlock(
         image[key] = value;
       }
     }
+    if (item.downscaled === true) {
+      image.downscaled = true;
+    }
     return { type: "image", sources: [image], inlineSlot: true };
   }
   if (item.type === "image_url") {
@@ -588,7 +591,9 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
           (type === "input_text" && (role === "user" || isAssistantMessage)) ||
           (type === "output_text" && isAssistantMessage))
       ) {
-        return isAssistantMessage && item.openclawFallback === true
+        // The image block's `downscaled` label replaces the Gateway's text fallback for it.
+        return isAssistantMessage &&
+          (item.openclawFallback === true || item.openclawDownscaleNotice === true)
           ? []
           : normalizeText(text, true);
       }

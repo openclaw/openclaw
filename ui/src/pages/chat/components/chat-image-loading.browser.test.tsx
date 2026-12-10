@@ -240,6 +240,61 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
     },
   );
 
+  it("labels downscaled images under their preview", async () => {
+    const container = mount(500);
+    const sizes = [
+      [765, 4094],
+      [4000, 2250],
+      [1200, 800],
+    ] as const;
+    const fetchMock = vi.fn();
+    for (const [width, height] of sizes) {
+      fetchMock.mockResolvedValueOnce(svgResponse(width, height));
+    }
+    vi.stubGlobal("fetch", fetchMock);
+    const images = projectMessageMedia(
+      {},
+      sizes.map(([width, height], index) => ({
+        type: "image" as const,
+        sources: [
+          {
+            ...outgoingImage(`image-${index}.png`, width, height),
+            ...(index < 2 ? { downscaled: true as const } : {}),
+          },
+        ],
+      })),
+    ).images;
+    drawImages(container, { images, role: "assistant" });
+    await waitForFast(() => expect(container.querySelectorAll("img")).toHaveLength(3));
+    await decodeImages(container);
+    const [narrow, wide, plain] = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
+    for (const tile of [narrow!, wide!]) {
+      const badge = tile.querySelector<HTMLElement>(".chat-image-badge")!;
+      expect(badge.textContent).toBe("Downscaled");
+      expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        tile.querySelector(".chat-image-surface")!.getBoundingClientRect().bottom,
+      );
+    }
+    expect(plain!.querySelector(".chat-image-badge")).toBeNull();
+  });
+
+  it("keeps the downscaled disclosure when a thumbnail fetch fails", async () => {
+    const container = mount(500);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 })));
+    drawImages(container, {
+      images: [{ ...outgoingImage("report.png", 765, 4094), downscaled: true as const }],
+      nextMessage: true,
+    });
+    await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
+    const card = attachmentCard(container)!;
+    expect(card.querySelector(".chat-assistant-attachment-card__status-meta")!.textContent).toBe(
+      "Downscaled · Preview unavailable",
+    );
+    expect(
+      frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
+    ).not.toBeNull();
+  });
+
   it("replaces a legacy immutable thumbnail rendition before loading its preview", async () => {
     const container = mount(500);
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/thumbnail?v=2`;

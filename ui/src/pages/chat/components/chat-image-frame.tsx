@@ -115,7 +115,13 @@ export function ImageFrame(props: {
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
             retryTarget={image().fileName?.trim() || image().alt?.trim()}
-            badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
+            badge={
+              props.model.previewUnavailable
+                ? image().downscaled
+                  ? t("chat.imageLightbox.downscaledBadge")
+                  : ""
+                : t("chat.attachments.unavailable")
+            }
             reason={
               props.model.previewUnavailable
                 ? t("chat.attachments.previewUnavailable")
@@ -156,6 +162,9 @@ export function ImageFrame(props: {
             </Show>
           </button>
         </span>
+        <Show when={image().downscaled}>
+          <span class="chat-image-badge">{t("chat.imageLightbox.downscaledBadge")}</span>
+        </Show>
       </Show>
       <Show when={!pending() && hasFileActions()}>
         <ChatImageActions
