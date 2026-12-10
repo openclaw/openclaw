@@ -135,32 +135,35 @@ describe("Slack native command argument menus", () => {
     (harness.ctx as { dispatchReplyFromConfig?: unknown }).dispatchReplyFromConfig = undefined;
   });
 
-  it("delivers native /login block replies before the command finishes", async () => {
-    const loginFinished = createDeferred<void>();
-    const codeDelivered = createDeferred<void>();
+  it.each([
+    ["login", ""],
+    ["usage", "cost"],
+  ])("delivers the interim /%s reply before the command finishes", async (name, text) => {
+    const commandFinished = createDeferred<void>();
+    const interimDelivered = createDeferred<void>();
     deliverSlackSlashRepliesMock.mockImplementation(async (params: unknown) => {
       const replies = (params as SlashReplies).replies;
-      if (replies.some((reply) => reply.text === "Use code ABCD")) {
-        codeDelivered.resolve();
+      if (replies.some((reply) => reply.text === "Interim result")) {
+        interimDelivered.resolve();
       }
     });
     dispatchMock.mockImplementation(async ({ dispatcherOptions: { deliver } }: DispatchParams) => {
-      await deliver({ text: "Use code ABCD" }, { kind: "block" });
-      await loginFinished.promise;
-      await deliver({ text: "Codex login complete." }, { kind: "final" });
+      await deliver({ text: "Interim result" }, { kind: "block" });
+      await commandFinished.promise;
+      await deliver({ text: "Final result." }, { kind: "final" });
       return { counts: { final: 1, tool: 0, block: 1 } };
     });
 
-    const runPromise = runCommandHandler(command("login"));
-    await codeDelivered.promise;
-    expectDelivery(1, [{ text: "Use code ABCD" }]);
+    const runPromise = runCommandHandler(command(name), { text });
+    await interimDelivered.promise;
+    expectDelivery(1, [{ text: "Interim result" }]);
 
-    loginFinished.resolve();
+    commandFinished.resolve();
     await runPromise;
-    expectDelivery(2, [{ text: "Codex login complete." }]);
+    expectDelivery(2, [{ text: "Final result." }]);
   });
 
-  it("batches non-login block streams with the terminal reply", async () => {
+  it("batches ordinary block streams with the terminal reply", async () => {
     dispatchMock.mockImplementation(async ({ dispatcherOptions: { deliver } }: DispatchParams) => {
       for (let index = 1; index <= 5; index += 1) {
         await deliver({ text: `progress ${String(index)}` }, { kind: "block" });

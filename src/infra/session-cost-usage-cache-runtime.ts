@@ -5,6 +5,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { recentUsageCostWindow } from "../shared/usage-calendar.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -193,14 +194,12 @@ export async function loadCostUsageSummary(params: {
   config?: OpenClawConfig;
   agentId: string;
 }): Promise<CostUsageSummary> {
-  const now = Date.now();
-  const defaultStart = new Date(now);
-  defaultStart.setDate(defaultStart.getDate() - 29);
+  const window = recentUsageCostWindow();
   return loadAggregateCostUsageSummary(
     {
       ...params,
-      startMs: params.startMs ?? defaultStart.getTime(),
-      endMs: params.endMs ?? now,
+      startMs: params.startMs ?? window.startMs,
+      endMs: params.endMs ?? window.endMs,
     },
     true,
   );

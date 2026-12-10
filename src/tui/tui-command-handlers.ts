@@ -708,6 +708,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           const result = await client.runUsageCostCommand(selection);
           if (isCurrent()) {
             chatLog.addSystem(result.text);
+            tui.requestRender();
+            const update = await result.readUpdate?.();
+            if (update && isCurrent()) {
+              chatLog.addSystem(update);
+              tui.requestRender();
+            }
           }
         } catch (err) {
           reportCurrentSessionError(isCurrent, "usage cost failed", err);

@@ -44,6 +44,8 @@ describe("getTelegramSequentialKey", () => {
     // Approval cannot queue behind the run waiting on it.
     [messageContext({ text: "/approve exec:def456 allow-once" }), "telegram:123:control"],
     [{ message: forumMessage("/new sync tars") }, "telegram:-100:topic:5907"],
+    [messageContext({ text: "/usage cost" }), "telegram:123:usage-cost:1"],
+    [messageContext({ text: "/usage full" }), "telegram:123"],
     [messageContext({ text: "/btw what is the time?" }), "telegram:123:btw:1"],
     [callback(654, "tga1:p:o:signed-approval"), "telegram:654:approval"],
     [callback(321, "tgq1:ask_0123456789abcdef0123456789abcdef:2"), "telegram:321:question"],

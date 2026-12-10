@@ -128,6 +128,21 @@ export function isTelegramControlLaneText(params: {
   );
 }
 
+export function getTelegramSideCommand(rawText: string | undefined, botUsername?: string) {
+  const options = botUsername ? { botUsername } : undefined;
+  if (isBtwRequestText(rawText, options)) {
+    return "btw";
+  }
+  if (
+    rawText &&
+    /^\s*\/usage(?:\s|@|:)/iu.test(rawText) &&
+    /^\/usage\s+cost$/iu.test(normalizeCommandBody(rawText, options))
+  ) {
+    return "usage-cost";
+  }
+  return undefined;
+}
+
 function getTelegramSequentialMessage(ctx: TelegramSequentialKeyContext): Message | undefined {
   return (
     ctx.message ??
@@ -169,11 +184,12 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   if (isTelegramControlLaneText({ rawText, botUsername })) {
     return `${chatLane}:control`;
   }
-  if (isBtwRequestText(rawText, botUsername ? { botUsername } : undefined)) {
+  const sideCommand = getTelegramSideCommand(rawText, botUsername);
+  if (sideCommand) {
     const messageId = msg?.message_id;
     return typeof chatId === "number" && typeof messageId === "number"
-      ? `${chatLane}:btw:${messageId}`
-      : `${chatLane}:btw`;
+      ? `${chatLane}:${sideCommand}:${messageId}`
+      : `${chatLane}:${sideCommand}`;
   }
   const callbackData = ctx.update?.callback_query?.data;
   if (hasTelegramQuestionCallbackPrefix(callbackData)) {

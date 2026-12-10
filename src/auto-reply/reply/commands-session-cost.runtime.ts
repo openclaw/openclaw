@@ -3,8 +3,16 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import {
+  loadCostUsageSummary,
+  loadCostUsageSummaryFromCache,
+  loadSessionCostSummary,
+  type CostUsageSummary,
+  type SessionCostSummary,
+} from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
+import { recentUsageCostWindow } from "../../shared/usage-calendar.js";
+import { sleep } from "../../utils/sleep.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
 
@@ -54,11 +62,46 @@ export async function loadCurrentSessionCostSummary(params: SessionCostTarget) {
   });
 }
 
-export async function formatSessionUsageCostSummary(params: SessionCostTarget): Promise<string> {
+export async function getSessionUsageCostReport(params: SessionCostTarget) {
   const agentId = resolveSessionCostAgentId(params);
-  const sessionSummary = await loadCurrentSessionCostSummary(params);
-  const summary = await loadCostUsageSummary({ config: params.cfg, agentId });
+  const session = await loadCurrentSessionCostSummary(params);
+  const query = { config: params.cfg, agentId, ...recentUsageCostWindow() };
+  const today = new Date(query.endMs).toLocaleDateString("en-CA");
+  const initial = await loadCostUsageSummary(query);
+  const text = formatSessionUsageCostSummary(session, initial, today);
+  if (!initial.cacheStatus || initial.cacheStatus.status === "fresh") {
+    return { text };
+  }
+  return {
+    text,
+    async readUpdate(signal?: AbortSignal): Promise<string | undefined> {
+      try {
+        for (const delayMs of [5_000, 10_000]) {
+          await sleep(delayMs, signal);
+          const updated = await loadCostUsageSummaryFromCache(query);
+          if (updated.cacheStatus?.status === "fresh") {
+            const latestSession =
+              session?.staleSince !== undefined || (!session && params.sessionEntry?.sessionId)
+                ? await loadCurrentSessionCostSummary(params)
+                : session;
+            return signal?.aborted
+              ? undefined
+              : formatSessionUsageCostSummary(latestSession, updated, today);
+          }
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    },
+  };
+}
 
+function formatSessionUsageCostSummary(
+  sessionSummary: SessionCostSummary | null,
+  summary: CostUsageSummary,
+  todayKey: string,
+): string {
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens
     ? formatTokenCount(sessionSummary.totalTokens)
@@ -74,7 +117,6 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
       ? `Session ${sessionCost ?? "n/a"}${sessionSuffix}${sessionTokens ? ` · ${sessionTokens} tokens` : ""}`
       : "Session n/a";
 
-  const todayKey = new Date().toLocaleDateString("en-CA");
   const todayEntry = summary.daily.find((entry) => entry.date === todayKey);
   const todayCost = formatUsd(todayEntry?.totalCost);
   const todaySuffix = (todayEntry?.missingCostEntries ?? 0) > 0 ? " (partial)" : "";
@@ -84,7 +126,6 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
   const last30Suffix = summary.totals.missingCostEntries > 0 ? " (partial)" : "";
   const last30Line = `Last 30d ${last30Cost ?? "n/a"}${last30Suffix}`;
 
-  // Only the date-range rows use aggregate freshness; the session total is loaded separately.
   const cachePrefix = formatCostUsageCachePrefix(summary.cacheStatus);
   return `💸 Usage cost\n${sessionLine}\n${cachePrefix}${todayLine}\n${last30Line}`;
 }

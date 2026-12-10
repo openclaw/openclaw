@@ -799,17 +799,15 @@ export class EmbeddedTuiBackend implements TuiBackend {
         key: opts.sessionKey,
         ...(opts.agentId ? { agentId: opts.agentId } : {}),
       });
-    const { formatSessionUsageCostSummary } =
+    const { getSessionUsageCostReport } =
       await import("../auto-reply/reply/commands-session-cost.runtime.js");
-    return {
-      text: await formatSessionUsageCostSummary({
-        cfg,
-        sessionKey: canonicalKey,
-        agentId,
-        sessionEntry: entry,
-        storePath,
-      }),
-    };
+    return getSessionUsageCostReport({
+      cfg,
+      sessionKey: canonicalKey,
+      agentId,
+      sessionEntry: entry,
+      storePath,
+    });
   }
 
   private abortSessionRuns(params: { sessionKey: string; agentId?: string }) {

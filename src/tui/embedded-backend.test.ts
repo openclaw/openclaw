@@ -59,7 +59,7 @@ const steerSessionControllerOperationMock = vi.fn();
 const claimPendingEmbeddedAgentQuestionAnswerMock = vi.fn();
 const getSessionControllerOperationMock = vi.fn();
 const runBtwSideQuestionMock = vi.fn();
-const formatSessionUsageCostSummaryMock = vi.fn();
+const getSessionUsageCostReportMock = vi.fn();
 const updateSessionStoreMock = vi.fn();
 const applySessionPatchProjectionMock = vi.fn();
 const projectSessionsPatchEntryMock = vi.fn();
@@ -162,7 +162,7 @@ vi.mock("../agents/btw.js", () => ({
 }));
 
 vi.mock("../auto-reply/reply/commands-session-cost.runtime.js", () => ({
-  formatSessionUsageCostSummary: (...args: unknown[]) => formatSessionUsageCostSummaryMock(...args),
+  getSessionUsageCostReport: (...args: unknown[]) => getSessionUsageCostReportMock(...args),
 }));
 
 vi.mock("../infra/agent-events.js", () => ({
@@ -412,8 +412,8 @@ describe("EmbeddedTuiBackend", () => {
     getSessionControllerOperationMock.mockReset();
     getSessionControllerOperationMock.mockReturnValue(undefined);
     runBtwSideQuestionMock.mockReset();
-    formatSessionUsageCostSummaryMock.mockReset();
-    formatSessionUsageCostSummaryMock.mockResolvedValue("💸 Usage cost\nSession $1.23");
+    getSessionUsageCostReportMock.mockReset();
+    getSessionUsageCostReportMock.mockResolvedValue({ text: "💸 Usage cost\nSession $1.23" });
     updateSessionStoreMock.mockReset();
     updateSessionStoreMock.mockImplementation(
       async (_storePath: string, update: (store: Record<string, unknown>) => unknown) =>
@@ -1097,7 +1097,7 @@ describe("EmbeddedTuiBackend", () => {
         input.sessionKey,
         input.agentId ? { agentId: input.agentId } : undefined,
       );
-      expect(formatSessionUsageCostSummaryMock).toHaveBeenCalledWith({
+      expect(getSessionUsageCostReportMock).toHaveBeenCalledWith({
         cfg,
         sessionKey: "global",
         agentId: owner,

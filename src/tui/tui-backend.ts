@@ -218,8 +218,8 @@ export type TuiBackend = {
   runGoalCommand?: (
     opts: TuiGoalCommandOptions,
   ) => Promise<{ text: string; continuationPrompt?: string }>;
-  runUsageCostCommand?: (opts: {
-    sessionKey: string;
-    agentId?: string;
-  }) => Promise<{ text: string }>;
+  runUsageCostCommand?: (opts: { sessionKey: string; agentId?: string }) => Promise<{
+    text: string;
+    readUpdate?: (signal?: AbortSignal) => Promise<string | undefined>;
+  }>;
 };

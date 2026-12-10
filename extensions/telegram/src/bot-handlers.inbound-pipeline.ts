@@ -1,9 +1,6 @@
 import type { Context } from "grammy";
 import type { Message } from "grammy/types";
-import {
-  isAbortRequestText,
-  isBtwRequestText,
-} from "openclaw/plugin-sdk/command-primitives-runtime";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatByteSize } from "openclaw/plugin-sdk/number-runtime";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
@@ -52,7 +49,7 @@ import {
 import type { TelegramGetChat } from "./bot/types.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
-import { isTelegramControlLaneText } from "./sequential-key.js";
+import { getTelegramSideCommand, isTelegramControlLaneText } from "./sequential-key.js";
 
 // The child file logger never reaches stdout, where container operators look.
 const mediaLog = createSubsystemLogger("telegram/media");
@@ -230,7 +227,7 @@ export function createTelegramInboundPipeline({
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
       const bypassTextBuffer =
         isTelegramControlLaneText({ rawText: messageText, botUsername }) ||
-        isBtwRequestText(messageText, { botUsername });
+        Boolean(getTelegramSideCommand(messageText, botUsername));
       const abortControlAuthorized =
         isAbortControlMessage && senderId
           ? resolveTelegramCommandIngressAuthorization({

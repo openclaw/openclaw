@@ -1,6 +1,12 @@
 import type { UsageCivilDays, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { getUtcCalendarTimeMs } from "./iso-time.js";
 
+export function recentUsageCostWindow(endMs = Date.now()) {
+  const start = new Date(endMs);
+  start.setDate(start.getDate() - 29);
+  return { startMs: start.getTime(), endMs };
+}
+
 export function includesUsageDay(date: string, days?: UsageCivilDays): boolean {
   return !days || (date >= days.from && date <= days.through);
 }

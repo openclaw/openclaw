@@ -17,6 +17,7 @@ const loadSessionCostSummaryMock = vi.hoisted(() =>
   vi.fn<() => Promise<SessionCostSummary | null>>(),
 );
 const loadCostUsageSummaryMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
+const loadCachedCostMock = vi.hoisted(() => vi.fn<() => Promise<CostUsageSummary>>());
 type FastModeStateMockResult = {
   mode: boolean | "auto" | undefined;
   enabled: boolean;
@@ -38,6 +39,7 @@ vi.mock("../../agents/agent-scope.js", async () => {
 vi.mock("../../infra/session-cost-usage.js", () => ({
   loadSessionCostSummary: loadSessionCostSummaryMock,
   loadCostUsageSummary: loadCostUsageSummaryMock,
+  loadCostUsageSummaryFromCache: loadCachedCostMock,
 }));
 
 vi.mock("../../agents/fast-mode.js", async () => {
@@ -141,6 +143,50 @@ describe("handleUsageCommand", () => {
       expect.objectContaining({ agentId: "target" }),
     );
   });
+
+  it.each(["fresh", "failed"] as const)(
+    "shows partial costs while the refresh runs and handles a %s reread",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const report = { updatedAt: Date.now(), days: 30, daily: [] };
+        loadCostUsageSummaryMock.mockResolvedValueOnce({
+          ...report,
+          totals: buildCostTotals({ totalCost: 1 }),
+          cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 1 },
+        });
+        if (outcome === "failed") {
+          loadCachedCostMock.mockRejectedValueOnce(new Error("refresh unavailable"));
+        } else {
+          loadCachedCostMock.mockResolvedValueOnce({
+            ...report,
+            totals: buildCostTotals({ totalCost: 3 }),
+            cacheStatus: { status: "fresh", cachedFiles: 2, pendingFiles: 0, staleFiles: 0 },
+          });
+        }
+        const onBlockReply = vi.fn();
+        const answer = handleUsageCommand(
+          buildUsageParams(undefined, { opts: { onBlockReply } }),
+          true,
+        );
+        await vi.waitFor(() =>
+          expect(onBlockReply).toHaveBeenCalledWith(
+            expect.objectContaining({ text: expect.stringContaining("Last 30d $1.00") }),
+          ),
+        );
+        await vi.runAllTimersAsync();
+        const correction = (await answer)?.reply;
+        if (outcome === "fresh") {
+          expect(correction?.text).toContain("Last 30d $3.00");
+        } else {
+          expect(correction).toBeUndefined();
+        }
+        expect(onBlockReply).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps the current agent for an unqualified global session key", async () => {
     const params = buildUsageParams(undefined, { agentId: "other", sessionKey: "global" });
