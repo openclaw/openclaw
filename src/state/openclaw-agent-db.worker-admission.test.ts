@@ -6,11 +6,17 @@ import path from "node:path";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyAgentDatabaseReaderRequest } from "../infra/agent-database-readers.js";
 import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
+import {
+  getSqliteDatabaseAdmissionIdentityForPath,
+  readSqliteDatabaseCleanClose,
+  retireSqliteDatabaseAdmissionForPath,
+  revokeSqliteDatabaseAdmissionsForPath,
+} from "../infra/sqlite-database-admission.js";
 import { getAdmittedSqliteSchemaFacts as schemaFacts } from "../infra/sqlite-schema-facts.js";
 import type { SqliteWorkerExecutionAuthority } from "../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
@@ -29,6 +35,7 @@ import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { runWithAgentCreationClaim } from "./agent-creation-claim.js";
 import { AgentDatabaseSchemaAdmissionChangedError } from "./agent-database-admission-error.js";
+import { createAgentDeletionDatabaseCleanup } from "./agent-deletion-cleanup.js";
 import { completeAgentDeletionJournalInDatabase } from "./agent-deletion-journal.js";
 import {
   assertNoOpenClawAgentDatabaseLeases,
@@ -58,7 +65,10 @@ import {
   AgentDatabaseExecutionLifetime,
 } from "./openclaw-agent-execution-authority.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
-import { captureOpenClawAgentDatabaseExecution as captureExecution } from "./openclaw-agent-execution.js";
+import {
+  captureOpenClawAgentDatabaseExecution as captureExecution,
+  prepareOpenClawAgentDatabaseExecution,
+} from "./openclaw-agent-execution.js";
 import { expectRow, readRow } from "./openclaw-state-db-fixtures.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -66,6 +76,7 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -251,6 +262,83 @@ it("keeps a worker recreation private until its host creation claim joins native
   expectRow(reader, "SELECT state_json FROM auth_profile_state WHERE state_key='created'", {
     state_json: "{}",
   });
+});
+
+it("keeps retired agent SQLite descriptors closed across probes while allowing deletion cleanup and creation-claim revival", async () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-retired-lifecycle-") };
+  const options = { agentId: "alpha", env };
+  const pathname = agentPath(options);
+  await prepareOpenClawAgentDatabaseExecution(options, () => {});
+  await writeAgent(options, (database) => {
+    database.db.exec("INSERT INTO auth_profile_state VALUES ('before-retire', '{}', 1)");
+  });
+  await closeAgent(pathname);
+  retireSqliteDatabaseAdmissionForPath(pathname);
+  await applyAgentDatabaseReaderRequest({
+    kind: "close",
+    deleted: true,
+    agentId: options.agentId,
+    candidates: [{ path: pathname }],
+  });
+  try {
+    expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
+    expect(getSqliteDatabaseAdmissionIdentityForPath(pathname)).toBeUndefined();
+
+    await expect(prepareOpenClawAgentDatabaseExecution(options, () => {})).rejects.toThrow(
+      "Agent database target changed before write admission",
+    );
+    expect(getSqliteDatabaseAdmissionIdentityForPath(pathname)).toBeUndefined();
+
+    const deletion = beginAgentDeletionJournal(
+      {
+        operationId: "retire-keep-db",
+        deleteFiles: false,
+        agentId: options.agentId,
+        agentDir: path.dirname(pathname),
+        workspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
+        sessionsDir: path.join(env.OPENCLAW_STATE_DIR, "sessions"),
+      },
+      { env },
+    );
+    const runCleanup = createAgentDeletionDatabaseCleanup({
+      agentId: options.agentId,
+      statePath: resolveOpenClawStateSqlitePath(env),
+      assertAdmission: () => {},
+      withCommit: (commit) => commit(),
+      assertCurrent: () => {},
+      assertJournal: () => options.agentId,
+    });
+    await runCleanup({ agentId: options.agentId, path: pathname }, async () => {
+      await writeAgent(options, (database) => {
+        database.db.exec("DELETE FROM auth_profile_state WHERE state_key = 'before-retire'");
+      });
+    });
+    await closeAgent(pathname);
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    expect(readSqliteDatabaseCleanClose(pathname)).toBe(false);
+    expect(getSqliteDatabaseAdmissionIdentityForPath(pathname)).toBeUndefined();
+
+    runOpenClawStateWriteTransaction(
+      (database) =>
+        completeAgentDeletionJournalInDatabase(database, deletion.agentId, deletion.operationId),
+      { env },
+    );
+
+    await runWithAgentCreationClaim(options, async () => {
+      await prepareOpenClawAgentDatabaseExecution(options, () => {});
+      await writeAgent(options, (database) => {
+        database.db.exec("INSERT INTO auth_profile_state VALUES ('recreated', '{}', 2)");
+      });
+    });
+    expect(() => assertNoOpenClawAgentDatabaseLeases(options.agentId, { env })).not.toThrow();
+    using reader = openNodeSqliteDatabase(pathname, { readOnly: true });
+    expectRow(reader, "SELECT state_json FROM auth_profile_state WHERE state_key='recreated'", {
+      state_json: "{}",
+    });
+  } finally {
+    retireSqliteDatabaseAdmissionForPath(pathname);
+    await applyAgentDatabaseReaderRequest({ kind: "revive", agentIds: [options.agentId] });
+  }
 });
 
 it("admits cold storage in its worker and lends facts to every later native handle", async () => {

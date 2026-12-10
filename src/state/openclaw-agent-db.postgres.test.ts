@@ -281,7 +281,7 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     }
   });
 
-  it("reads a retained transcript snapshot after another thread publishes its schema", async () => {
+  it("hydrates a transcript snapshot through beginEngineStoreReadSnapshot after another thread publishes its schema", async () => {
     const agentId = "late-placement";
     const target = await createSession("late-placement-first-turn", agentId);
     await owners.appendTranscriptMessage(target, {
@@ -303,7 +303,14 @@ describe.skipIf(!connection)("PostgreSQL agent database owner", () => {
     try {
       worker.postMessage(relay.port, [relay.port]);
       const [first] = await once(worker, "message");
-      expect(first).toEqual({ messages: 1 });
+      expect(first).toEqual({
+        kind: "full",
+        eventCount: 2,
+        texts: [
+          expect.stringContaining('"type":"session"'),
+          expect.stringContaining("first turn after placement"),
+        ],
+      });
       admit(() =>
         owners.admitAgentEngineSearchExtensions(
           writer.db,

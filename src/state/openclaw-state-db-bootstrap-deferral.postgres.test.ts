@@ -4,6 +4,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { mergeWorkspaceSetupStateInDatabase } from "../agents/workspace-state-store.worker.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { openPostgresEngineTestStore } from "../infra/database-engine/engine-store.test-support.js";
 import { inspectDatabasePort } from "../infra/database-engine/port.worker.js";
@@ -222,4 +223,79 @@ describe.skipIf(!connection)("PostgreSQL shared state bootstrap deferral upgrade
       }
     },
   );
+
+  it("merges workspace setup state on PostgreSQL without running SQLite column DDL", async () => {
+    const directory = tempDirs.make("state-bootstrap-merge-");
+    const pathname = path.join(directory, "state", "openclaw.sqlite");
+    const workspaceDir = path.join(directory, "workspace");
+    fs.mkdirSync(path.dirname(pathname), { recursive: true });
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: directory,
+      OPENCLAW_CONFIG_PATH: path.join(directory, "openclaw.json"),
+    };
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ database: { engine: "postgres", postgres: { connection } } }),
+    );
+    const client = new pg.Client({ connectionString: connection });
+    await client.connect();
+    installPostgresStateFixture(connection!, schemaPrefix);
+    let namespace: string | undefined;
+    try {
+      const first = withEngineStoreAdmission(() =>
+        runOpenClawStateWriteTransaction(
+          (database) => {
+            if (database.db instanceof PostgresSyncConnection) {
+              namespace = database.db.schema;
+            }
+            return mergeWorkspaceSetupStateInDatabase(
+              database,
+              workspaceDir,
+              { bootstrapSeededAt: "2026-07-16T01:00:00.000Z", bootstrapDeferred: true },
+              1_000,
+            );
+          },
+          { path: pathname, env },
+        ),
+      );
+      expect(first).toEqual({
+        version: 1,
+        bootstrapSeededAt: "2026-07-16T01:00:00.000Z",
+        bootstrapDeferred: true,
+      });
+      const second = withEngineStoreAdmission(() =>
+        runOpenClawStateWriteTransaction(
+          (database) =>
+            mergeWorkspaceSetupStateInDatabase(
+              database,
+              workspaceDir,
+              { setupCompletedAt: "2026-07-16T02:00:00.000Z" },
+              2_000,
+            ),
+          { path: pathname, env },
+        ),
+      );
+      expect(second).toEqual({
+        version: 1,
+        bootstrapSeededAt: "2026-07-16T01:00:00.000Z",
+        bootstrapDeferred: true,
+        setupCompletedAt: "2026-07-16T02:00:00.000Z",
+      });
+      const persisted = await client.query(
+        `SELECT bootstrap_seeded_at, bootstrap_deferred::int, setup_completed_at FROM "${namespace}".workspace_setup_state`,
+      );
+      expect(persisted.rows).toEqual([
+        {
+          bootstrap_seeded_at: "2026-07-16T01:00:00.000Z",
+          bootstrap_deferred: 1,
+          setup_completed_at: "2026-07-16T02:00:00.000Z",
+        },
+      ]);
+    } finally {
+      closeOpenClawStateDatabaseForTest();
+      await cleanupPostgresStateFixture(client, pathname, namespace);
+    }
+  });
 });
