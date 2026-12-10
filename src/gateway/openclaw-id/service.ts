@@ -618,43 +618,8 @@ export function createOpenClawIdService(params: {
     });
   };
 
-  async function registerMemberInvite(
-    channel: Channel | undefined,
-    input: InviteRegistration,
-    signal: AbortSignal,
-    admittedOwner?: OpenClawIdAuthority,
-  ) {
-    if (!channel) {
-      return refusal("not_direct", "invites are registered from an owner device on this claw");
-    }
-    const currentIssuer = () => {
-      const config = params.getConfig();
-      return !closed && isOpenClawIdEnabled(config) ? config?.issuerUrl : undefined;
-    };
-    const issuer = input.returning === "invite_token" ? currentIssuer() : undefined;
-    const owner = admittedOwner ?? (await getAuthority());
-    const result = await owner.registerInvite(input, channel);
-    if (!result.ok) {
-      return result;
-    }
-    const { registeredCap: cap, ...accepted } = result;
-    await applyEvents(result.events);
-    const inviteToken =
-      cap.audience.kind === "email"
-        ? await requestInviteComparison(
-            issuer,
-            cap.audience.value,
-            cap.expires_at,
-            signal,
-            () => currentIssuer() === issuer,
-          )
-        : undefined;
-    return { ...accepted, inviteToken };
-  }
-
   // Serves the tunnel API (owner devices behind the loader) over the authority.
   const handleTunnelApi: TunnelApiHandler = async (req, res, peerKey) => {
-    const signal = lifecycle.signal;
     const { handleTunnelApiRequest } = await import("./tunnel-api.js");
     const owner = await getAuthority();
     await handleTunnelApiRequest(req, res, peerKey, {
@@ -662,7 +627,13 @@ export function createOpenClawIdService(params: {
       membership: async (key) => (await owner.memberView(key)) ?? (await owner.ownerView(key)),
       prepareOwnerCheck: (key) => owner.prepareOwnerPeerCheck(key),
       submit: async (statement) => applyResult(await owner.submit(statement, "tunnel")),
-      registerInvite: (input) => registerMemberInvite("tunnel", input, signal, owner),
+      registerInvite: async (input) => {
+        const result = await owner.registerInvite(input, "tunnel");
+        if (result.ok) {
+          await applyEvents(result.events);
+        }
+        return result;
+      },
       seq: async () => (await owner.load())?.authority?.seq ?? 0,
       registerNodeInvite: async (input, isCallerOwner) => {
         const result = await owner.registerNodeInvite(input, "tunnel", isCallerOwner);
@@ -862,8 +833,35 @@ export function createOpenClawIdService(params: {
      * Registers an owner-signed InviteCap with its proof key. Only directly from an
      * owner device (tunnel or loopback); Discovery never sees the proof key.
      */
-    registerInvite: (channel: Channel | undefined, input: InviteRegistration) =>
-      registerMemberInvite(channel, input, lifecycle.signal),
+    async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
+      if (!channel) {
+        return refusal("not_direct", "invites are registered from an owner device on this claw");
+      }
+      const signal = lifecycle.signal;
+      const currentIssuer = () => {
+        const config = params.getConfig();
+        return !closed && isOpenClawIdEnabled(config) ? config?.issuerUrl : undefined;
+      };
+      const issuer = input.returning === "invite_token" ? currentIssuer() : undefined;
+      const owner = await getAuthority();
+      const result = await owner.registerInvite(input, channel);
+      if (!result.ok) {
+        return result;
+      }
+      const { registeredCap: cap, ...accepted } = result;
+      await applyEvents(result.events);
+      const inviteToken =
+        cap.audience.kind === "email"
+          ? await requestInviteComparison(
+              issuer,
+              cap.audience.value,
+              cap.expires_at,
+              signal,
+              () => currentIssuer() === issuer,
+            )
+          : undefined;
+      return { ...accepted, inviteToken };
+    },
 
     /** Registers a signed, single-use node invitation without generating or signing credentials. */
     async registerNodeInvite(

@@ -31,11 +31,10 @@ export type TunnelApiOwner = {
   submit: (statement: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   /** Registers an owner-signed InviteCap with its proof key. */
   registerInvite: (input: {
-    returning?: "invite_token";
     cap: unknown;
     proofKey: Uint8Array;
     existingProfileId?: string;
-  }) => Promise<(AuthorityAccepted & { inviteToken?: string }) | AuthorityRefusal>;
+  }) => Promise<AuthorityAccepted | AuthorityRefusal>;
   /** Registers an owner-signed NodeInviteCap with its proof key. */
   registerNodeInvite: (
     input: {
@@ -121,17 +120,13 @@ function routeOf(url: string | undefined): Route | undefined {
 async function answerWrite(
   res: ServerResponse,
   owner: TunnelApiOwner,
-  result: (AuthorityAccepted & { inviteToken?: string }) | AuthorityRefusal,
+  result: AuthorityAccepted | AuthorityRefusal,
 ): Promise<void> {
   if (!result.ok) {
     sendError(res, refusalStatus(result.code), result.code, result.detail);
     return;
   }
-  sendJson(res, 200, {
-    status: result.status,
-    seq: await owner.seq(),
-    ...(result.inviteToken ? { inviteToken: result.inviteToken } : {}),
-  });
+  sendJson(res, 200, { status: result.status, seq: await owner.seq() });
 }
 
 /** True when the request path belongs to the tunnel API. */
@@ -220,11 +215,6 @@ export async function handleTunnelApiRequest(
   await answerWrite(
     res,
     owner,
-    await owner.registerInvite({
-      cap: body.cap,
-      proofKey,
-      ...profile,
-      ...(body.returning === "invite_token" ? { returning: "invite_token" } : {}),
-    }),
+    await owner.registerInvite({ cap: body.cap, proofKey, ...profile }),
   );
 }
