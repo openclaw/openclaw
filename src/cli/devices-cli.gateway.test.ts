@@ -1,9 +1,11 @@
 // Real CLI scope selection, Gateway handlers, and token storage with in-process transport.
 // Authentication mode is supplied by the fixture; device scope grants use the real verifier.
+import { createServer } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resetConfigRuntimeState } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayClientOptions } from "../gateway/client.js";
 import { authorizeOperatorScopesForMethod } from "../gateway/method-scopes.js";
 import { deviceHandlers } from "../gateway/server-methods/devices.js";
@@ -27,6 +29,7 @@ import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { registerDevicesCli } from "./devices-cli.js";
 
 const transport = vi.hoisted(() => ({
@@ -36,6 +39,7 @@ const transport = vi.hoisted(() => ({
     >(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
   activeOwner: vi.fn<() => Promise<GatewayLockIdentity | undefined>>(),
+  readConfig: vi.fn<() => OpenClawConfig>(),
 }));
 
 vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
@@ -44,10 +48,8 @@ vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
 }));
 
 vi.mock("../config/gateway-dispatch-config.js", () => ({
-  readGatewayDispatchConfig: () => ({ gateway: { auth: { mode: "none" } } }),
-  readGatewayDispatchConfigWithShellEnvFallback: async () => ({
-    gateway: { auth: { mode: "none" } },
-  }),
+  readGatewayDispatchConfig: transport.readConfig,
+  readGatewayDispatchConfigWithShellEnvFallback: async () => transport.readConfig(),
 }));
 
 vi.mock("../runtime.js", async (importOriginal) => ({
@@ -90,6 +92,7 @@ beforeAll(() => roots.setup());
 beforeEach(async () => {
   vi.clearAllMocks();
   transport.activeOwner.mockResolvedValue(undefined);
+  transport.readConfig.mockReturnValue({ gateway: { auth: { mode: "none" } } });
   vi.stubEnv("OPENCLAW_STATE_DIR", await roots.make());
 });
 afterEach(() => {
@@ -305,6 +308,55 @@ it("resolves PostgreSQL before a device-list fallback can open local state", asy
     }
   });
 });
+
+it.each(["list", "approve"] as const)(
+  "%s without credentials falls back only after the local listener stops",
+  async (command) => {
+    const deviceId = "offline-device";
+    const { request } = await requestDevicePairing({
+      deviceId,
+      publicKey: "offline-public-key",
+      role: "operator",
+      scopes: ["operator.read"],
+    });
+    for (const name of [
+      "OPENCLAW_GATEWAY_TOKEN",
+      "OPENCLAW_GATEWAY_PASSWORD",
+      "OPENCLAW_GATEWAY_URL",
+      "OPENCLAW_GATEWAY_PORT",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
+    const port = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createServer((socket) => socket.destroy()),
+    });
+    transport.readConfig.mockReturnValue({ gateway: { mode: "local", port: port.claim.port } });
+    const args = command === "list" ? ["list", "--json"] : ["approve", request.requestId, "--json"];
+    try {
+      try {
+        await expect(run(...args)).rejects.toThrow(
+          "requires credentials before opening a websocket",
+        );
+        expect(transport.runtime.writeJson).not.toHaveBeenCalled();
+        expect(await getPendingDevicePairing(request.requestId)).toMatchObject({ deviceId });
+      } finally {
+        await port.releaseListener();
+      }
+      await run(...args);
+      if (command === "list") {
+        expect(transport.runtime.writeJson).toHaveBeenCalledWith(
+          expect.objectContaining({ pending: [expect.objectContaining({ deviceId })] }),
+        );
+      } else {
+        expect(await getPendingDevicePairing(request.requestId)).toBeNull();
+        expect(await getPairedDevice(deviceId)).toMatchObject({ scopes: ["operator.read"] });
+      }
+    } finally {
+      await port.claim.release();
+    }
+  },
+);
 
 it.each(["live", "offline", "uncertain"] as const)(
   "approval fallback preserves %s Gateway ownership",
