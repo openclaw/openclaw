@@ -41,6 +41,7 @@ actor GatewayConnection: Observable {
     }
 
     nonisolated static let operatorClientCaps = [
+        "approval-explanations",
         OpenClawGatewayClientCapability.agentKind,
         OpenClawGatewayClientCapability.inlineWidgets,
         OpenClawGatewayClientCapability.personalSessionPins,

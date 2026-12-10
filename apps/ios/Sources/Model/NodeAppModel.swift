@@ -181,6 +181,7 @@ final class NodeAppModel {
         fileprivate(set) var pluginId: String?
         fileprivate(set) var toolName: String?
         fileprivate(set) var pluginSeverity: String?
+        fileprivate(set) var explanation: OpenClawApprovalExplanation?
         // Discovery provenance is transient: cached approvals must rediscover their
         // source under the current operator before contributing session attention.
         var attentionSource: ApprovalAttentionSource?
@@ -189,7 +190,7 @@ final class NodeAppModel {
         private enum CodingKeys: String, CodingKey {
             case id, kind, gatewayStableID, commandText, commandPreview, warningText
             case allowedDecisions, host, nodeId, agentId, expiresAtMs
-            case descriptionText, pluginId, toolName, pluginSeverity
+            case descriptionText, pluginId, toolName, pluginSeverity, explanation
         }
 
         var allowsAllowOnce: Bool {
@@ -202,6 +203,15 @@ final class NodeAppModel {
 
         var allowsDeny: Bool {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
+        }
+
+        /// The chat card answers once; a permanent rule takes the extra step of the review.
+        var cardDecisions: [ApprovalDecision] {
+            [.deny, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+        }
+
+        var reviewDecisions: [ApprovalDecision] {
+            [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
         }
 
         func matches(approvalID: String, gatewayStableID: String) -> Bool {
@@ -5379,6 +5389,7 @@ extension NodeAppModel {
                 OpenClawGatewayClientCapability.chatVideoUpload,
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
+                "approval-explanations",
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
                 GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
@@ -8622,6 +8633,18 @@ extension NodeAppModel {
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description)
         }
+        do {
+            switch snapshot.presentation {
+            case let .exec(value):
+                prompt.explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            case let .plugin(value):
+                prompt.explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            case let .systemAgent(value):
+                prompt.explanation = try value.explanation.map { try OpenClawApprovalExplanation(projection: $0) }
+            }
+        } catch {
+            return nil
+        }
         prompt.createdAtMs = Double(snapshot.createdatms)
         return self.makeExecApprovalPrompt(prompt)
     }
@@ -9036,7 +9059,7 @@ extension NodeAppModel {
         gatewayStableID: String) -> ExecApprovalPromptFetchOutcome
     {
         do {
-            let result = try JSONDecoder().decode(ApprovalGetResult.self, from: response)
+            let result = try OpenClawApprovalExplanation.decodeResult(ApprovalGetResult.self, from: response)
             switch result.approval {
             case let .pending(snapshot):
                 guard let prompt = Self.makeExecApprovalPrompt(
@@ -9099,6 +9122,15 @@ extension NodeAppModel {
 
     func dismissPendingExecApprovalPrompt(approvalId: String) {
         self.clearPendingExecApprovalPromptIfMatches(approvalId)
+    }
+
+    /// Any pending approval of the current operator can be reviewed; a system-agent change also needs admin.
+    func approvalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
+        if prompt.kind == ApprovalKind.systemAgent.rawValue {
+            return self.systemApprovalReviewItem(for: prompt)
+        }
+        guard self.currentApprovalSource(for: prompt) != nil else { return nil }
+        return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
     }
 
     func systemApprovalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
@@ -9283,15 +9315,17 @@ extension NodeAppModel {
                         source: .gateway,
                         gatewayStableID: context.gatewayStableID)
                 }
-            } else if let result = try? JSONDecoder().decode(ApprovalResolveResult.self, from: response),
-                      let terminal = Self.makeExecApprovalTerminalResult(
-                          from: result.approval,
-                          expectedApprovalID: approvalID),
-                      terminal.kind == approvalKind,
-                      Self.isValidUnifiedExecApprovalResolveAck(
-                          result: result,
-                          terminal: terminal,
-                          attemptedDecision: approvalDecision)
+            } else if let result = try? OpenClawApprovalExplanation.decodeResult(
+                ApprovalResolveResult.self,
+                from: response),
+                let terminal = Self.makeExecApprovalTerminalResult(
+                    from: result.approval,
+                    expectedApprovalID: approvalID),
+                terminal.kind == approvalKind,
+                Self.isValidUnifiedExecApprovalResolveAck(
+                    result: result,
+                    terminal: terminal,
+                    attemptedDecision: approvalDecision)
             {
                 return await self.applyCanonicalExecApprovalTerminal(
                     terminal,
@@ -10482,7 +10516,7 @@ extension NodeAppModel {
         approvalID: String,
         gatewayStableID: String = "test-gateway") throws -> ExecApprovalPrompt?
     {
-        let result = try JSONDecoder().decode(ApprovalGetResult.self, from: Data(json.utf8))
+        let result = try OpenClawApprovalExplanation.decodeResult(ApprovalGetResult.self, from: Data(json.utf8))
         guard case let .pending(snapshot) = result.approval else { return nil }
         return self.makeExecApprovalPrompt(
             from: snapshot,
@@ -10495,7 +10529,7 @@ extension NodeAppModel {
         approvalID: String) throws
         -> (applied: Bool, status: String, decision: String?, text: String)?
     {
-        let result = try JSONDecoder().decode(ApprovalResolveResult.self, from: Data(json.utf8))
+        let result = try OpenClawApprovalExplanation.decodeResult(ApprovalResolveResult.self, from: Data(json.utf8))
         guard let terminal = self.makeExecApprovalTerminalResult(
             from: result.approval,
             expectedApprovalID: approvalID)
@@ -10514,7 +10548,7 @@ extension NodeAppModel {
         approvalID: String,
         attemptedDecision: ApprovalDecision) throws -> Bool
     {
-        let result = try JSONDecoder().decode(ApprovalResolveResult.self, from: Data(json.utf8))
+        let result = try OpenClawApprovalExplanation.decodeResult(ApprovalResolveResult.self, from: Data(json.utf8))
         guard let terminal = self.makeExecApprovalTerminalResult(
             from: result.approval,
             expectedApprovalID: approvalID)
@@ -10530,7 +10564,7 @@ extension NodeAppModel {
         approvalID: String,
         attemptedDecision: ApprovalDecision) async throws -> Bool
     {
-        let result = try JSONDecoder().decode(ApprovalResolveResult.self, from: Data(json.utf8))
+        let result = try OpenClawApprovalExplanation.decodeResult(ApprovalResolveResult.self, from: Data(json.utf8))
         guard let terminal = Self.makeExecApprovalTerminalResult(
             from: result.approval,
             expectedApprovalID: approvalID)

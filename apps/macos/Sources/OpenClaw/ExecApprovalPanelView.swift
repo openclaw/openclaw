@@ -1,4 +1,5 @@
 import AppKit
+import OpenClawChatUI
 import SwiftUI
 
 struct ExecApprovalPanelView: View {
@@ -17,6 +18,13 @@ struct ExecApprovalPanelView: View {
             self.header
             VStack(alignment: .leading, spacing: 18) {
                 self.commandCard
+                if let explanation = self.request.explanation {
+                    ScrollView {
+                        OpenClawApprovalExplanationView(explanation: explanation, isPending: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 160)
+                }
                 self.context
             }
             .padding(.horizontal, 24)

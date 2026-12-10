@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -33,7 +34,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -255,6 +256,15 @@ extension SettingsProTab {
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let explanation = pendingApproval.explanation {
+                    Text(verbatim: pendingApproval.commandText)
+                        .font(pendingApproval.kind == "exec" ? OpenClawType.mono : OpenClawType.subhead)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    OpenClawApprovalExplanationView(
+                        explanation: explanation,
+                        isPending: self.appModel.pendingExecApprovalPromptResolvedText == nil)
                 }
                 if let errorText = self.appModel.pendingExecApprovalPromptErrorText {
                     Text(errorText)

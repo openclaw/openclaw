@@ -584,3 +584,20 @@ it("discloses one entry's fields and omits missing ones", async () => {
   flush();
   expect(full!.querySelector("dl")).toBeNull();
 });
+
+it("retains owner explanation in expanded history without pending denial advice", async () => {
+  const item = terminal("explained", Date.now());
+  item.presentation.explanation = {
+    origin: "Scheduled task",
+    actionClass: "run",
+    denyConsequence: "The command will not run",
+  };
+  const p = createPage({ history: () => Promise.resolve({ items: [item] }) });
+  await p.waitText(historyTable, "echo explained");
+  p.page.querySelector<HTMLButtonElement>(".approval-log__summary")!.click();
+  await waitForSolid(() =>
+    expect(p.page.querySelector(".approval-explanation")?.textContent).toContain("Scheduled task"),
+  );
+  expect(p.page.querySelector(".approval-explanation")?.textContent).not.toContain("If you deny");
+  expect(p.page.querySelector(".approval-explanation")?.textContent).not.toContain("Agent says");
+});

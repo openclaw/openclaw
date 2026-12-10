@@ -3,6 +3,7 @@ import { createSystemAgentChangeRequest } from "../infra/approval-handler.test-h
 import type { SystemAgentApprovalRequest } from "../infra/system-agent-approvals.js";
 import {
   buildChannelApprovalResolvedText,
+  buildChannelApprovalExpiredText,
   type ResolvedApprovalView,
 } from "./approval-handler-runtime.js";
 import {
@@ -81,4 +82,33 @@ describe("approval terminal presentation", () => {
       }),
     ).toBe("❌ OpenClaw change denied. No change was made.");
   });
+});
+
+it("retains explanation on terminal receipts without a prospective denial instruction", () => {
+  const request: SystemAgentApprovalRequest = {
+    approvalKind: "system-agent",
+    id: "system-agent:explained",
+    createdAtMs: 1,
+    expiresAtMs: 1000,
+    request: createSystemAgentChangeRequest("session-explained"),
+  };
+  const view = systemAgentView({
+    explanation: {
+      origin: "Parent-session request",
+      actionClass: "write",
+      denyConsequence: "This change will not be applied",
+    },
+  });
+  const resolved = buildChannelApprovalResolvedText({
+    request,
+    resolved: { id: request.id, decision: "deny", ts: 1 },
+    view,
+  });
+  const expired = buildChannelApprovalExpiredText({ request, view: { ...view, phase: "expired" } });
+  for (const text of [resolved, expired]) {
+    expect(text).toContain("Origin: Parent\\-session request");
+    expect(text).toContain("Action: write");
+    expect(text).not.toContain("If you deny");
+    expect(text).not.toContain("Agent says");
+  }
 });

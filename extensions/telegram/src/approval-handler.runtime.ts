@@ -12,6 +12,7 @@ import {
   formatExecApprovalExpiresIn,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { ExecApprovalPendingReplyParams } from "openclaw/plugin-sdk/approval-reply-runtime";
+import { buildApprovalPendingReplyPayload } from "openclaw/plugin-sdk/approval-runtime";
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,
@@ -130,7 +131,15 @@ function buildPendingPayload(params: {
     });
     const buttons = decisionButtons.length > 0 ? [decisionButtons] : [];
     return {
-      text: lines.join("\n"),
+      text:
+        buildApprovalPendingReplyPayload({
+          approvalKind: "system-agent",
+          approvalId: params.request.id,
+          approvalSlug: params.request.id.slice(0, 8),
+          allowedDecisions: view.actions.map((action) => action.decision),
+          text: lines.join("\n"),
+          explanation: view.explanation,
+        }).text ?? "",
       buttons: reviewUrl ? [[{ text: "Review in OpenClaw", url: reviewUrl }], ...buttons] : buttons,
     };
   }
@@ -140,12 +149,14 @@ function buildPendingPayload(params: {
       ? buildPluginApprovalPendingReplyPayload({
           request: params.request as PluginApprovalRequest,
           nowMs: params.nowMs,
+          explanation: params.view.explanation,
         })
       : buildExecApprovalPendingReplyPayload({
           approvalId: params.request.id,
           approvalSlug: params.request.id.slice(0, 8),
           approvalCommandId: params.request.id,
           warningText: execView?.warningText ?? undefined,
+          explanation: execView?.explanation,
           command: execView?.commandText ?? "",
           cwd: execView?.cwd ?? undefined,
           host: execView?.host === "node" ? "node" : "gateway",

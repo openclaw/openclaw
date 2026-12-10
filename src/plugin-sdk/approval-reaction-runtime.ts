@@ -1,6 +1,7 @@
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { sanitizeForPromptLiteral } from "../agents/sanitize-for-prompt.js";
 import { formatApprovalDisplayPath } from "../infra/approval-display-paths.js";
+import { formatApprovalExplanationLines } from "../infra/approval-explanation-text.js";
 import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import { normalizeApprovalRequest, type ChannelApprovalKind } from "../infra/approval-types.js";
 import { buildPendingApprovalView } from "../infra/approval-view-model.js";
@@ -435,6 +436,10 @@ function buildApprovalReactionPromptText(params: {
     details.push(`**Full id:** \`${view.approvalId}\``);
     sections.push(details.join("\n"));
   }
+  const explanation = formatApprovalExplanationLines(view.explanation, true);
+  if (explanation.length > 0) {
+    sections.push(explanation.join("\n"));
+  }
   if (params.reactionHint) {
     sections.push(params.reactionHint);
   }
@@ -527,7 +532,10 @@ export function buildApprovalReactionPendingContent(params: {
       reactionPayload,
       manualFallbackPayload: withoutPresentation({
         ...payload,
-        text: replaceApprovalIdPlaceholder(payload.text, request.id),
+        text: [
+          replaceApprovalIdPlaceholder(payload.text, request.id),
+          ...formatApprovalExplanationLines(params.view.explanation, true),
+        ].join("\n"),
       }),
     };
   }
@@ -561,6 +569,7 @@ export function buildApprovalReactionPendingContent(params: {
         approvalSlug: request.id.slice(0, 8),
         approvalCommandId: request.id,
         warningText: params.view.warningText ?? undefined,
+        explanation: params.view.explanation,
         ask: params.view.ask ?? null,
         agentId: params.view.agentId ?? null,
         allowedDecisions: reactionPayload.allowedDecisions,

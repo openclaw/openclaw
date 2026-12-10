@@ -99,11 +99,27 @@ struct StatusApprovalCard: View {
                 }
             }
 
-            Text(self.request.preview)
-                .font(.caption.monospaced())
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            if self.request.explanation != nil {
+                ScrollView {
+                    Text(verbatim: self.request.preview)
+                        .font(.caption.monospaced())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 120)
+            } else {
+                Text(self.request.preview)
+                    .font(.caption.monospaced())
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            if let warning = self.request.warningText {
+                Text(verbatim: warning).font(.caption).foregroundStyle(.orange)
+            }
+            if let explanation = self.request.explanation {
+                OpenClawApprovalExplanationView(explanation: explanation, isPending: true)
+            }
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)

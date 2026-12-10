@@ -116,6 +116,32 @@ function renderCard(
 }
 
 describe("exec approval card", () => {
+  it.each([undefined, "mobile"] as const)(
+    "shows owner explanation on the %s command card without changing actions",
+    (presentation) => {
+      const request = approval({
+        kind: "exec",
+        request: {
+          command: "git status\ngit diff",
+          allowedDecisions: ["allow-once", "deny"],
+          explanation: {
+            agentPurpose: "<b>Inspect</b> changes",
+            origin: "Build task",
+            actionClass: "run",
+            denyConsequence: "The command will not run",
+          },
+        },
+      });
+      renderCard(request, "inline", presentation);
+      expect(text(".exec-approval-command")).toBe("git status\ngit diff");
+      expect(text(".approval-explanation")).toContain("Agent says (not verified)");
+      expect(text(".approval-explanation")).toContain("<b>Inspect</b> changes");
+      expect(container.querySelector(".approval-explanation b")).toBeNull();
+      expect(text(".approval-explanation")).toContain("If you deny");
+      expect(container.textContent).not.toContain("Always allow");
+    },
+  );
+
   beforeEach(async () => {
     await i18n.setLocale("en");
     container = document.createElement("div");

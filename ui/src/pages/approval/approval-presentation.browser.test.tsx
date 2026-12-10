@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import type { PendingApprovalSnapshot } from "../../../../packages/gateway-protocol/src/index.js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { resolveRenderedColors, type RenderedColor } from "../../test-helpers/rendered-colors.ts";
@@ -84,4 +84,64 @@ it.each(["light", "dark"] as const)("keeps Allow once readable in %s mode", asyn
   ).toBeGreaterThanOrEqual(4.5);
   await userEvent.click(allow);
   expect(resolveApproval).toHaveBeenCalledExactlyOnceWith("allow-once");
+});
+
+it("shows owner explanation as secondary text without granting additional decisions", async () => {
+  root.dataset.theme = "light";
+  root.dataset.themeMode = "light";
+  const resolveApproval = vi.fn(async () => {});
+  const approval: PendingApprovalSnapshot = {
+    id: "exec:explanation-proof",
+    urlPath: "/approve/exec%3Aexplanation-proof",
+    status: "pending",
+    createdAtMs: 1000,
+    expiresAtMs: 60000,
+    presentation: {
+      kind: "exec",
+      commandText: "git status --short\ngit diff --stat",
+      warningText: "Review the full command before approving.",
+      explanation: {
+        agentPurpose: "Inspect changes before running tests",
+        origin: "Scheduled task",
+        actionClass: "run",
+        denyConsequence: "This command will not run. Work already completed is not undone.",
+      },
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  };
+  const view = mountSolid(() => (
+    <section class="approval-page">
+      <div class="approval-page__card">
+        <ApprovalContent
+          approval={approval}
+          page={{
+            read: () => ({
+              resolutionOrigin: "observed",
+              requestError: null,
+              systemAgentEvidence: null,
+              systemAgentEvidenceUnavailable: false,
+            }),
+            setHeading: () => {},
+            hasApprovalGrantAccess: () => true,
+            hasGatewayConnection: () => true,
+            resolvingDecision: () => null,
+            resolveApproval,
+          }}
+          retry={() => null}
+        />
+      </div>
+    </section>
+  ));
+  unmount = view.unmount;
+  await expect.element(view.getByRole("button", { name: "Allow once" })).toBeEnabled();
+  await page.screenshot();
+  await expect.element(view.getByText("Agent says (not verified)", { exact: true })).toBeVisible();
+  expect(view.container.textContent).toContain("Inspect changes before running tests");
+  expect(view.container.textContent).toContain("If you deny");
+  expect(view.container.querySelector(".approval-page__preview")?.textContent).toBe(
+    "git status --short\ngit diff --stat",
+  );
+  expect(view.container.querySelectorAll("[data-decision]")).toHaveLength(2);
+  await userEvent.click(view.getByRole("button", { name: /^Deny$/ }));
+  expect(resolveApproval).toHaveBeenCalledExactlyOnceWith("deny");
 });

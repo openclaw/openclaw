@@ -270,3 +270,31 @@ describe("exec approval reply helpers", () => {
     expect(payload.channelData).toEqual({ execApprovalUnavailable: { reason } });
   });
 });
+
+it("keeps the full command and policy primary while showing unverified agent context", () => {
+  const options = pendingOptions({
+    command: "echo first\necho last",
+    warningText: "Review the full operation.",
+    allowedDecisions: ["allow-once", "deny"],
+  });
+  const plain = buildExecApprovalPendingReplyPayload(options);
+  const explained = buildExecApprovalPendingReplyPayload({
+    ...options,
+    explanation: {
+      agentPurpose: "Check **files** <b>locally</b>",
+      origin: "Build task",
+      actionClass: "read",
+      denyConsequence: "This command will not run.",
+    },
+  });
+  expect(explained.text).toContain("Agent says (not verified):");
+  expect(explained.text).toContain(String.raw`Check \*\*files\*\* \<b\>locally\<\/b\>`);
+  expect(explained.text).toContain("Origin: Build task");
+  expect(explained.text).toContain("Action: read");
+  expect(explained.text).toContain("If you deny: This command will not run");
+  expect(explained.text).toContain("echo first\necho last");
+  expect(explained.text).toContain("Review the full operation.");
+  expect(explained.presentation).toEqual(plain.presentation);
+  expect(explained.channelData).toEqual(plain.channelData);
+  expect(plain.text).not.toContain("Agent says");
+});

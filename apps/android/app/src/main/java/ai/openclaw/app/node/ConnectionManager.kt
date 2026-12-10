@@ -150,6 +150,7 @@ class ConnectionManager internal constructor(
           add(USAGE_REFRESHING_CLIENT_CAPABILITY)
           add(MODEL_SELECTION_POLICY_CLIENT_CAPABILITY)
           // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
+          add("approval-explanations")
           add("presence-deltas")
           add("health-summary")
           add("question-form-message")

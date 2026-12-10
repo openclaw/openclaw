@@ -631,6 +631,7 @@ private func pendingHandoffDiagnostic(
             OpenClawGatewayClientCapability.chatVideoUpload,
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
+            "approval-explanations",
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,

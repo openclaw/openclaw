@@ -10,6 +10,7 @@ import type {
 import { t } from "../lib/reactive/i18n.ts";
 import { shortenOpaqueIdRuns } from "../lib/session-display.ts";
 import type { JSX as SolidJSX } from "../types/solid-elements.d.ts";
+import { ApprovalExplanation } from "./approval-explanation.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
@@ -152,68 +153,74 @@ export function ExecApprovalBody(props: {
   const destination = () =>
     props.request.host === "node" && (props.nodeDisplayName || props.request.nodeId);
   return (
-    <div class="exec-approval-terminal">
-      <div class="exec-approval-shell mono">
-        <Show when={destination() || props.request.cwd}>
-          <div class="exec-approval-prompt">
-            <Show when={destination()}>
-              <span>
-                <span class="sr-only">{t("execApproval.labels.host")}: </span>
-                <ExecApprovalHost request={props.request} nodeDisplayName={props.nodeDisplayName} />
-              </span>
-            </Show>
-            <Show when={props.request.cwd}>
-              <span class="exec-approval-cwd muted">
-                <span class="sr-only">{t("execApproval.labels.directory")}: </span>
-                {formatApprovalDisplayPath(props.request.cwd!)}
-              </span>
-            </Show>
+    <>
+      <div class="exec-approval-terminal">
+        <div class="exec-approval-shell mono">
+          <Show when={destination() || props.request.cwd}>
+            <div class="exec-approval-prompt">
+              <Show when={destination()}>
+                <span>
+                  <span class="sr-only">{t("execApproval.labels.host")}: </span>
+                  <ExecApprovalHost
+                    request={props.request}
+                    nodeDisplayName={props.nodeDisplayName}
+                  />
+                </span>
+              </Show>
+              <Show when={props.request.cwd}>
+                <span class="exec-approval-cwd muted">
+                  <span class="sr-only">{t("execApproval.labels.directory")}: </span>
+                  {formatApprovalDisplayPath(props.request.cwd!)}
+                </span>
+              </Show>
+            </div>
+          </Show>
+          <div class="exec-approval-command-line">
+            <span class="exec-approval-sigil" aria-hidden="true">
+              $
+            </span>
+            <ExecApprovalCommand request={props.request} />
           </div>
-        </Show>
-        <div class="exec-approval-command-line">
-          <span class="exec-approval-sigil" aria-hidden="true">
-            $
-          </span>
-          <ExecApprovalCommand request={props.request} />
         </div>
-      </div>
-      <Show
-        when={
-          props.lastError ||
-          props.request.host ||
-          props.request.resolvedPath ||
-          props.request.ask ||
-          props.request.security ||
-          props.request.scope?.kind === "standing-grant" ||
-          (props.variant === "modal" && props.request.sessionKey)
-        }
-      >
-        <Popover
-          id={detailsId}
-          label={t("execApproval.requestDetails")}
-          triggerTitle={t("execApproval.requestDetails")}
-          trigger={<Icon name="info" />}
-          triggerClass={[
-            "oc-icon-button oc-icon-button--28 exec-approval-info",
-            { "exec-approval-info--error": Boolean(props.lastError) },
-          ]}
-          class="exec-approval-details"
-          placement="top-end"
-          positionAnchor={props.positionAnchor}
+        <Show
+          when={
+            props.lastError ||
+            props.request.host ||
+            props.request.resolvedPath ||
+            props.request.ask ||
+            props.request.security ||
+            props.request.scope?.kind === "standing-grant" ||
+            (props.variant === "modal" && props.request.sessionKey)
+          }
         >
-          <div class="exec-approval-meta">
-            <ExecApprovalHostDetails
-              request={props.request}
-              nodeDisplayName={props.nodeDisplayName}
-            />
-            <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
-            {props.variant === "modal"
-              ? renderMetaRow(t("execApproval.labels.session"), props.request.sessionKey)
-              : undefined}
-          </div>
-        </Popover>
-      </Show>
-    </div>
+          <Popover
+            id={detailsId}
+            label={t("execApproval.requestDetails")}
+            triggerTitle={t("execApproval.requestDetails")}
+            trigger={<Icon name="info" />}
+            triggerClass={[
+              "oc-icon-button oc-icon-button--28 exec-approval-info",
+              { "exec-approval-info--error": Boolean(props.lastError) },
+            ]}
+            class="exec-approval-details"
+            placement="top-end"
+            positionAnchor={props.positionAnchor}
+          >
+            <div class="exec-approval-meta">
+              <ExecApprovalHostDetails
+                request={props.request}
+                nodeDisplayName={props.nodeDisplayName}
+              />
+              <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
+              {props.variant === "modal"
+                ? renderMetaRow(t("execApproval.labels.session"), props.request.sessionKey)
+                : undefined}
+            </div>
+          </Popover>
+        </Show>
+      </div>
+      <ApprovalExplanation explanation={props.request.explanation} pending />
+    </>
   );
 }
 
@@ -300,6 +307,7 @@ export function MobileExecApprovalBody(props: {
           </Show>
         </div>
       </details>
+      <ApprovalExplanation explanation={props.request.explanation} pending />
     </>
   );
 }
@@ -316,6 +324,7 @@ export function renderPluginBody(active: ExecApprovalRequest, variant: "inline" 
           {active.pluginDetail}
         </pre>
       ) : undefined}
+      <ApprovalExplanation explanation={active.request.explanation} pending />
       {variant === "modal" && active.request.sessionKey
         ? renderDetails(renderMetaRow(t("execApproval.labels.session"), active.request.sessionKey))
         : undefined}

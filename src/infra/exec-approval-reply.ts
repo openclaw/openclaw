@@ -5,6 +5,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { isWellFormedApprovalId } from "../../packages/gateway-protocol/src/schema/approval-id.js";
+import type { ApprovalExplanation } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ReplyPayload } from "../auto-reply/types.js";
 import type {
   MessagePresentation,
@@ -14,6 +15,7 @@ import type {
 import { formatHumanList } from "../shared/human-list.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { formatApprovalDisplayPath } from "./approval-display-paths.js";
+import { formatApprovalExplanationLines } from "./approval-explanation-text.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
@@ -50,6 +52,7 @@ export type TypedApprovalActionDescriptor = ExecApprovalActionDescriptor & {
 };
 
 export type ExecApprovalPendingReplyParams = {
+  explanation?: ApprovalExplanation;
   warningText?: string;
   approvalId: string;
   approvalSlug: string;
@@ -326,7 +329,7 @@ export function buildExecApprovalPendingReplyPayload(
   if (!allowedDecisions.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
-  const info: string[] = [];
+  const info: string[] = formatApprovalExplanationLines(params.explanation, true);
   info.push(`Host: ${params.host}`);
   if (params.nodeId) {
     info.push(`Node: ${params.nodeId}`);

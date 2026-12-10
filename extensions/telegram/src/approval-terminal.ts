@@ -4,6 +4,7 @@ import type {
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import {
+  buildApprovalResolvedReplyPayload,
   buildSystemAgentApprovalResolvedText,
   formatApprovalDecisionLabel,
 } from "openclaw/plugin-sdk/approval-runtime";
@@ -46,8 +47,19 @@ function truncateApprovalId(value: string): string {
   );
 }
 
-function finalizeTerminalText(lines: string[]): string {
-  return truncateApprovalText(lines.join("\n"), TELEGRAM_APPROVAL_TERMINAL_MAX_CHARS);
+function finalizeTerminalText(
+  lines: string[],
+  approvalId: string,
+  explanation?: ResolvedApprovalView["explanation"],
+): string {
+  const payload = buildApprovalResolvedReplyPayload({
+    approvalId,
+    approvalSlug: approvalId.slice(0, 8),
+    text: lines.join("\n"),
+    explanation,
+    explanationFormat: "plain",
+  });
+  return truncateApprovalText(payload.text ?? "", TELEGRAM_APPROVAL_TERMINAL_MAX_CHARS);
 }
 
 function appendApprovalSubject(
@@ -70,14 +82,25 @@ export function buildTelegramCanonicalApprovalTerminalText(params: {
   const approval = params.result.approval;
   if (approval.presentation?.kind === "system-agent" && params.result.applied) {
     if (approval.status === "allowed") {
-      return `✅ OpenClaw change approved. Applying: ${truncateDetail(approval.presentation.description)}`;
+      return finalizeTerminalText(
+        [
+          `✅ OpenClaw change approved. Applying: ${truncateDetail(approval.presentation.description)}`,
+        ],
+        approval.id || params.fallbackApprovalId,
+        approval.presentation.explanation,
+      );
     }
-    return {
+    const outcome = {
       cancelled:
         "⚠️ OpenClaw change was cancelled because its run ended. No change was made. Retry.",
       denied: "❌ OpenClaw change denied. No change was made.",
       expired: "⏱️ OpenClaw change expired. No change was made.",
     }[approval.status];
+    return finalizeTerminalText(
+      [outcome],
+      approval.id || params.fallbackApprovalId,
+      approval.presentation.explanation,
+    );
   }
   const approvalId = approval.id || params.fallbackApprovalId;
   const lines = [
@@ -94,7 +117,7 @@ export function buildTelegramCanonicalApprovalTerminalText(params: {
       subject.kind === "exec" ? undefined : subject.description.trim(),
     );
   }
-  return finalizeTerminalText(lines);
+  return finalizeTerminalText(lines, approvalId, approval.presentation?.explanation);
 }
 
 /** Render a truthful receipt for a legacy callback without a canonical snapshot. */
@@ -116,7 +139,7 @@ export function buildTelegramLegacyApprovalTerminalText(params: {
             "It may have been resolved, expired, or require a different authorized approval surface.",
           ];
   lines.push(`ID: ${truncateApprovalId(params.approvalId)}`);
-  return finalizeTerminalText(lines);
+  return finalizeTerminalText(lines, params.approvalId);
 }
 
 /** Render a neutral terminal receipt for malformed callbacks in the reserved namespace. */
@@ -127,10 +150,16 @@ export function buildTelegramInvalidApprovalTerminalText(): string {
 /** Render a canonical native resolved event while retaining safe request context. */
 export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalView): string {
   if (view.approvalKind === "system-agent") {
-    return buildSystemAgentApprovalResolvedText({
-      ...view,
-      operationSummary: truncateDetail(view.operationSummary),
-    });
+    return finalizeTerminalText(
+      [
+        buildSystemAgentApprovalResolvedText({
+          ...view,
+          operationSummary: truncateDetail(view.operationSummary),
+        }),
+      ],
+      view.approvalId,
+      view.explanation,
+    );
   }
   const label = view.approvalKind === "exec" ? "Exec" : "Plugin";
   const lines = [
@@ -146,7 +175,11 @@ export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalVi
 /** Render a canonical native expiration event while retaining safe request context. */
 export function buildTelegramNativeExpiredApprovalText(view: ExpiredApprovalView): string {
   if (view.approvalKind === "system-agent") {
-    return "⏱️ OpenClaw change expired. No change was made.";
+    return finalizeTerminalText(
+      ["⏱️ OpenClaw change expired. No change was made."],
+      view.approvalId,
+      view.explanation,
+    );
   }
   const label = view.approvalKind === "exec" ? "Exec" : "Plugin";
   const lines = [`⏱️ ${label} approval expired`, "Recorded result: Expired"];
@@ -164,5 +197,5 @@ function finalizeNativeApprovalText(
     view.approvalKind === "exec" ? (view.commandPreview ?? view.commandText) : view.title,
     view.approvalKind === "exec" ? undefined : view.description?.trim(),
   );
-  return finalizeTerminalText(lines);
+  return finalizeTerminalText(lines, view.approvalId, view.explanation);
 }

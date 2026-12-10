@@ -77,6 +77,77 @@ function pluginPresentation(
 }
 
 describe("plugin-sdk/approval-renderers", () => {
+  const explanation = {
+    agentPurpose: "**Inspect** <b>files</b>",
+    origin: "Scheduled task",
+    actionClass: "read" as const,
+    denyConsequence: "This command will not run.",
+  };
+
+  it("adds escaped pending explanations without changing the offered decisions", () => {
+    const payload = buildApprovalPendingReplyPayload({
+      approvalKind: "system-agent",
+      approvalId: "system:explained",
+      approvalSlug: "system:e",
+      text: "Review this change",
+      allowedDecisions: ["deny"],
+      explanation,
+    });
+    expect(payload.text).toBe(
+      [
+        "Review this change",
+        String.raw`Agent says (not verified): \*\*Inspect\*\* \<b\>files\<\/b\>`,
+        "Origin: Scheduled task",
+        "Action: read",
+        "If you deny: This command will not run\\.",
+      ].join("\n"),
+    );
+    expect(payload.presentation).toEqual(commandPresentation("system:explained", "deny"));
+    expect(payload.channelData?.execApproval).toEqual({
+      approvalId: "system:explained",
+      approvalSlug: "system:e",
+      approvalKind: "system-agent",
+      agentId: undefined,
+      sessionKey: undefined,
+      allowedDecisions: ["deny"],
+      state: "pending",
+    });
+  });
+
+  it("keeps resolved explanations literal for plain-text transports and omits prospective denial", () => {
+    const payload = buildApprovalResolvedReplyPayload({
+      approvalId: "exec:explained",
+      approvalSlug: "exec:e",
+      text: "Approval denied",
+      explanation,
+      explanationFormat: "plain",
+    });
+    expect(payload.text).toBe(
+      [
+        "Approval denied",
+        "Agent says (not verified): **Inspect** <b>files</b>",
+        "Origin: Scheduled task",
+        "Action: read",
+      ].join("\n"),
+    );
+    expect(payload.presentation).toBeUndefined();
+    expect(payload.channelData?.execApproval).toEqual(resolvedMetadata("exec:explained", "exec:e"));
+  });
+
+  it.each([
+    { name: "command", build: buildPluginApprovalPendingReplyPayload },
+    { name: "typed", build: buildTypedPluginApprovalPendingReplyPayload },
+  ])("carries explanation through the $name plugin payload builder", ({ build }) => {
+    const payload = build({
+      ...pendingRequest("plugin:explained", ["deny"]),
+      explanation,
+    });
+    expect(payload.text).toContain("Agent says (not verified):");
+    expect(payload.text).toContain("If you deny: This command will not run");
+    expect(payload.channelData?.execApproval).toEqual(
+      pendingMetadata("plugin:e", ["deny"], "plugin:explained"),
+    );
+  });
   it("preserves command controls when shipped approvalKind metadata is supplied", () => {
     expect(
       buildApprovalPendingReplyPayload({

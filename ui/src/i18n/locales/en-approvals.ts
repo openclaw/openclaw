@@ -3,6 +3,12 @@ import { en } from "./en.ts";
 
 const enApprovals = {
   execApproval: {
+    explanation: {
+      agentPurpose: "Agent says (not verified)",
+      origin: "Origin",
+      action: "Action",
+      deny: "If you deny",
+    },
     watcherApprovalScope:
       "Approval applies to this saved watcher. Source changes or reactivation may require approval again.",
     startWatcher: "Start watching",
