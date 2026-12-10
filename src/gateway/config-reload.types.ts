@@ -7,6 +7,20 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 
+export type ApplySnapshotOptions = {
+  pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
+  onRuntimeCommitted?: () => void;
+  assertInvokerOwned?: () => void;
+};
+
+export type GatewaySourceOnlyConfigSnapshot = {
+  hash: string | null;
+  config: OpenClawConfig;
+  sourceConfig: OpenClawConfig;
+  reapplyRuntimeOverlays: GatewayConfigReloadTransactionOwnership["reapplyRuntimeOverlays"];
+  runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
+};
+
 export type GatewayConfigReloadCandidate = {
   config: OpenClawConfig;
   compareConfig: OpenClawConfig;
@@ -36,6 +50,7 @@ export type GatewayConfigReloadTransactionOwnership = {
   reapplyRuntimeOverlays: (config: OpenClawConfig) => OpenClawConfig;
   runtimeEnv?: NonNullable<ConfigWriteNotification["preparedCandidate"]>["runtimeEnv"];
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
+  supersededSignal?: AbortSignal;
 };
 
 export type PluginInstallRecords = Record<string, PluginInstallRecord>;
@@ -78,6 +93,7 @@ export type GatewayConfigReloaderOptions = {
   onConfigRevisionApplied?: (hash: string) => void;
   /** Reads the same restart owner that fences publication of the applied revision. */
   hasOutstandingGatewayRestart?: () => boolean;
+  hasDeferredHotReload?: () => boolean;
   /** Retires rejected lifecycle work after any newer config transaction is accepted. */
   onConfigAccepted?: (
     nextConfig: OpenClawConfig,

@@ -128,6 +128,7 @@ import {
   createConfigWriteListenerRef,
   createManagedReloadAuthFixture,
   createManagedRestartSequenceConfigs,
+  createStableReloadOwnership,
   createConfigWriteNotification,
   createRecordedChannelHandlers,
   createCronRestartPlan,
@@ -155,6 +156,7 @@ import { registerGatewaySupersededReloadTests } from "./server-reload-handlers.s
 import { createGatewayReloadHandlers as createGatewayReloadHandlersImpl } from "./server-reload-hot.js";
 import { createManagedReloadSecretHandlers } from "./server-reload-managed-secrets.js";
 import { startManagedGatewayConfigReloader as startManagedGatewayConfigReloaderImpl } from "./server-reload-managed.js";
+import { registerQueuedConfigWriteReloadTests } from "./server-reload-queued-writes.test-support.js";
 import {
   enforceSharedGatewaySessionGenerationForConfigWrite,
   SharedGatewaySessionGenerationState,
@@ -1859,17 +1861,7 @@ describe("gateway hot reload model state", () => {
         hasPendingModelRuntimeReload: handlers.hasPendingModelRuntimeReload,
       });
       // This unit scenario injects a stable config owner; lease custody has separate integration proof.
-      const ownership: Parameters<typeof managed.onHotReload>[2] = {
-        isCurrent: () => true,
-        hasNewerSourceObservation: () => false,
-        checkpoint: async () => {},
-        withRestartPreparation: async (run) => await run(ownership),
-        markRuntimeCommitted: vi.fn(),
-        publishRuntimeEnv: vi.fn(),
-        commitRuntimeEnv: vi.fn(),
-        rollbackRuntimeEnv: vi.fn(),
-        reapplyRuntimeOverlays: (config) => config,
-      };
+      const ownership = createStableReloadOwnership();
       try {
         const reload = managed.onHotReload(
           createCronRestartPlan(),
@@ -4466,6 +4458,12 @@ describe("deferred channel reload lifecycle cancellation", () => {
       }
     },
   );
+
+  registerQueuedConfigWriteReloadTests({
+    createConfig: whatsappConfig,
+    installChannel: installWhatsAppReloadPlugin,
+    startManagedGatewayConfigReloader,
+  });
 
   it("finishes committed runtime work before settling its receipt", async () => {
     const initialConfig = whatsappConfig();

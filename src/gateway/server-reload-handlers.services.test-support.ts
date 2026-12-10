@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import * as modelRuntime from "../agents/prepared-model-runtime.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
@@ -12,7 +13,6 @@ import {
   makePluginReloadResult,
   type ReloadTestFactories,
 } from "./server-reload-handlers.config.test-support.js";
-import * as modelRuntime from "./server-reload-model-runtime-scope.js";
 
 export function registerGatewayTargetedServiceReloadTests({
   createGatewayReloadHandlers,
@@ -117,7 +117,7 @@ export function registerGatewayTargetedServiceReloadTests({
         const events: string[] = [];
         let modelsSettled = false;
         const refreshModels = vi
-          .spyOn(modelRuntime, "refreshModelRuntimeAfterHotReload")
+          .spyOn(modelRuntime, "refreshPreparedModelRuntimeSnapshots")
           .mockImplementation(async () => {
             await Promise.resolve();
             modelsSettled = true;

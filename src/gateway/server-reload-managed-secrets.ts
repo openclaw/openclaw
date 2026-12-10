@@ -116,7 +116,16 @@ export function createManagedReloadSecretHandlers(options: {
     transactionOwnership,
     sourceConfig,
   ) => {
-    if (options.hasPendingModelRuntimeReload()) {
+    const activeConfig = getActiveSecretsRuntimeSnapshotState()?.config;
+    if (
+      options.hasPendingModelRuntimeReload() ||
+      (activeConfig &&
+        !isDeepStrictEqual(activeConfig, nextConfig) &&
+        isDeepStrictEqual(
+          prepareRuntimeCandidate(activeConfig, sourceConfig, transactionOwnership),
+          nextConfig,
+        ))
+    ) {
       await onHotReload(buildGatewayReloadPlan([]), nextConfig, transactionOwnership, sourceConfig);
       return { rollback: async () => {} };
     }
@@ -392,6 +401,9 @@ export function createManagedReloadSecretHandlers(options: {
           isCurrent: transactionOwnership.isCurrent,
           hasNewerSourceObservation: transactionOwnership.hasNewerSourceObservation,
           checkpoint: transactionOwnership.checkpoint,
+          ...(transactionOwnership.supersededSignal
+            ? { supersededSignal: transactionOwnership.supersededSignal }
+            : {}),
           assertInvokerOwned: transactionOwnership.assertInvokerOwned,
           ...(transactionOwnership.runtimeEnv
             ? { runtimeEnv: transactionOwnership.runtimeEnv.env }

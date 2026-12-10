@@ -76,3 +76,26 @@ export async function disposeMcpRuntimesWithTimeout(params: {
     params.onWarn(`${label} exceeded ${params.timeoutMs}ms; continuing`);
   }
 }
+
+export async function settleUnlessSuperseded(
+  work: Promise<void>,
+  supersededSignal: AbortSignal | undefined,
+): Promise<"settled" | "superseded"> {
+  if (!supersededSignal) {
+    await work;
+    return "settled";
+  }
+  if (supersededSignal.aborted) {
+    return "superseded";
+  }
+  let onAbort!: () => void;
+  const superseded = new Promise<"superseded">((resolve) => {
+    onAbort = () => resolve("superseded");
+    supersededSignal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work.then(() => "settled" as const), superseded]);
+  } finally {
+    supersededSignal.removeEventListener("abort", onAbort);
+  }
+}
