@@ -8,6 +8,7 @@ import { git, initializeGitFixture } from "../agents/worktrees/git-fixture.test-
 import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
 import { clearConfigCache } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import * as gitExec from "../infra/git-exec.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -150,15 +151,15 @@ test.each(["clean", "ownership failure"] as const)(
     testState.sessionStorePath = storePath;
     const sessionId = scenario === "clean" ? "worktree-clean-session" : "worktree-retry-session";
     const sessionKey = `agent:main:${sessionId}`;
-    await writeSessionStore({
-      entries: {
-        [sessionKey]: {
-          sessionId,
-          updatedAt: Date.now(),
-          pendingWorktree: { name, workspace, baseRef: "HEAD", baseCommit, titleSource: "" },
-        },
+    await writeSessionStore({ entries: {} });
+    replaceSessionEntrySync(
+      { storePath, agentId: "main", sessionKey },
+      {
+        sessionId,
+        updatedAt: Date.now(),
+        pendingWorktree: { name, workspace, baseRef: "HEAD", baseCommit, titleSource: "" },
       },
-    });
+    );
     const execute = gitExec.executeGitCommand;
     let checkout: string | undefined;
     using probe = vi
@@ -197,7 +198,7 @@ test.each(["clean", "ownership failure"] as const)(
           (frame) =>
             frame.event === "chat" &&
             frame.payload?.runId === runId &&
-            ["error", "final"].includes(frame.payload?.state),
+            (frame.payload?.state === "error" || frame.payload?.state === "final"),
         );
         void terminal.catch(() => undefined);
         const started = await rpcReq(socket, "chat.send", {
