@@ -100,9 +100,9 @@ describe("resolveOpenClawToolsFsPolicy", () => {
     expect(resolveOpenClawToolsFsPolicy({ cfg: {}, agentId: "main" })).toEqual({
       workspaceOnly: false,
     });
-    expect(
-      resolveOpenClawToolsFsPolicy(policy({ fs: { workspaceOnly: false } })),
-    ).toEqual({ workspaceOnly: false });
+    expect(resolveOpenClawToolsFsPolicy(policy({ fs: { workspaceOnly: false } }))).toEqual({
+      workspaceOnly: false,
+    });
   });
 
   it("lets an explicit session permission mode decide and pins its root", () => {
