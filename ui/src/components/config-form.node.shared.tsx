@@ -118,7 +118,9 @@ export function ConfigFieldHelp(props: {
             </Show>
             <For each={props.context ?? []}>{(text) => <p>{text}</p>}</For>
             <Show when={props.defaultValue !== undefined}>
-              <p>{t("configForm.defaultValue", { value: props.defaultValue! })}</p>
+              <p class="settings-section__help-default">
+                {t("configForm.defaultValue", { value: props.defaultValue! })}
+              </p>
             </Show>
           </div>
         </Popover>
