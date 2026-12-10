@@ -43,7 +43,7 @@ test("fresh setup saves the assistant's welcome before any user or model turn", 
     expect(sessionKey).not.toBe("agent:main:main");
     expect(await list()).toMatchObject({
       ok: true,
-      payload: { sessions: [{ key: sessionKey, displayName: "Welcome to OpenClaw" }] },
+      payload: { sessions: [{ key: sessionKey, displayName: "🦞 Welcome to OpenClaw" }] },
     });
     expect(await rpcReq(ws, "openclaw.setup.welcome", {})).toMatchObject({
       ok: true,

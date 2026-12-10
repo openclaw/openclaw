@@ -156,7 +156,7 @@ See [AI connection options](/start/onboarding#ai-connection-options) below for l
 local models, and custom endpoints.
 </Step>
 <Step title="Start chatting">
-On a fresh setup, verifying a primary model opens **Welcome to OpenClaw**, a saved
+On a fresh setup, verifying a primary model opens **🦞 Welcome to OpenClaw**, a saved
 conversation with Molty, your default assistant. OpenClaw gives the default
 agent that name and the lobster avatar unless you named it during setup. Molty
 introduces itself without a model request. You can type immediately or return to the conversation from the

@@ -288,5 +288,9 @@ export const MOLTY_IDENTITY = {
 
 export function firstRunWelcomeCopy(locale: Locale, agentName: string): FirstRunWelcomeCopy {
   const copy = welcomeCopy[locale];
-  return { ...copy, intro: copy.intro.replace("{name}", () => agentName) };
+  return {
+    ...copy,
+    title: `🦞 ${copy.title}`,
+    intro: copy.intro.replace("{name}", () => agentName),
+  };
 }
