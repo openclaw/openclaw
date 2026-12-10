@@ -6,25 +6,11 @@ import {
   cronRunRecordToScriptRunResult,
   cronRunRecordToTriggerEval,
 } from "../run-history-detail.js";
-import { createCronExecutionId } from "../run-id.js";
+import { createCronExecutionId, receiptIdFromCronRunId } from "../run-id.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import { readCronRunRecordsInDatabase } from "../store/run-history.kernel.js";
 import type { CronRunRecord, CronJsonValue as JsonValue } from "../store/run-history.types.js";
 import type { CronRunStatus } from "../types.js";
-
-function receiptIdFromCronRunId(
-  taskRunId: string | undefined,
-  jobId: string,
-  startedAt: number,
-): string | undefined {
-  const prefix = `${createCronExecutionId(jobId, startedAt)}:`;
-  if (!taskRunId?.startsWith(prefix)) {
-    return undefined;
-  }
-  // Receipt-backed IDs use the first discriminator; optional public IDs follow
-  // it. Legacy public/random discriminators must still match a real receipt row.
-  return taskRunId.slice(prefix.length).split(":", 1)[0] || undefined;
-}
 
 function findLatestCronRunForRecovery(
   records: readonly CronRunRecord[],

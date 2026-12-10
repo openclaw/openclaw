@@ -1,12 +1,12 @@
-import type { DeliveryQueueDatabase } from "../../infra/delivery-queue-sqlite-bound.js";
-import { inspectDeliveryQueueReceiptInDatabase } from "../../infra/delivery-queue-sqlite.kernel.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "../../infra/outbound/delivery-queue-namespaces.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
-import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import type { CronJob } from "../types.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
+import {
+  confirmCronRunHistoryDeliveryInDatabase,
+  hasCompletedCronDeliveryInDatabase,
+} from "./run-history.kernel.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 
@@ -39,6 +39,12 @@ export function settleCronDeliveryInDatabase(
   if (!receipt) {
     return undefined;
   }
+  confirmCronRunHistoryDeliveryInDatabase(database, {
+    receiptId: cronRunReceiptId,
+    storeKey: receipt.store_key,
+    jobId: receipt.job_id,
+    startedAtMs: receipt.started_at_ms,
+  });
   const row = loadCronRows(database, receipt.store_key, new Set([receipt.job_id]))[0];
   const job = row ? loadedCronStoreFromRows([row]).store.jobs[0] : undefined;
   if (!job || !applyConfirmedCronDelivery(job, receipt.started_at_ms)) {
@@ -53,30 +59,15 @@ export function restoreCompletedCronDeliveryInDatabase(
   job: CronJob,
   startedAtMs: number,
   expectedReceiptId: string | undefined,
+  storeKey: string,
 ): void {
-  if (!expectedReceiptId) {
-    return;
-  }
-  const runId = createCronExecutionId(job.id, startedAtMs);
-  const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${runId}`;
-  const candidates = executeSqliteQuerySync(
-    database.db,
-    getNodeSqliteKysely<DeliveryQueueDatabase>(database.db)
-      .selectFrom("delivery_queue_entries")
-      .select(["queue_name", "id"])
-      .where("queue_name", "in", OUTBOUND_EXECUTABLE_QUEUE_NAMES)
-      .where("id", ">=", `${prefix}:`)
-      .where("id", "<", `${prefix};`)
-      .where("status", "=", "completed"),
-  ).rows;
   if (
-    candidates.some(({ queue_name, id }) => {
-      const receipt = inspectDeliveryQueueReceiptInDatabase(database, {
-        queueName: queue_name,
-        id,
-        includePending: false,
-      });
-      return receipt.status === "completed" && receipt.cronRunReceiptId === expectedReceiptId;
+    expectedReceiptId &&
+    hasCompletedCronDeliveryInDatabase(database.db, {
+      receiptId: expectedReceiptId,
+      storeKey,
+      jobId: job.id,
+      startedAtMs,
     })
   ) {
     applyConfirmedCronDelivery(job, startedAtMs);

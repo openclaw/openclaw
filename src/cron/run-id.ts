@@ -10,3 +10,14 @@ export const DIRECT_CRON_DELIVERY_COMPLETION_RETENTION = {
 export function createCronExecutionId(jobId: string, startedAt: number): string {
   return `cron:${jobId}:${startedAt}`;
 }
+
+export function receiptIdFromCronRunId(
+  taskRunId: string | undefined,
+  jobId: string,
+  startedAt: number,
+): string | undefined {
+  const prefix = `${createCronExecutionId(jobId, startedAt)}:`;
+  return taskRunId?.startsWith(prefix)
+    ? taskRunId.slice(prefix.length).split(":", 1)[0] || undefined
+    : undefined;
+}

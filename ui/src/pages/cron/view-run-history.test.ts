@@ -156,6 +156,7 @@ describe("cron view run history", () => {
         createRun({
           ts: 2,
           summary: "Report ready",
+          completionStatus: "unknown",
           deliveryStatus: "unknown",
           deliveryError: "Send returned no message id",
         }),
@@ -171,7 +172,9 @@ describe("cron view run history", () => {
     const [failed, uncertain, copied] = container.querySelectorAll(".cron-run-entry");
     expect(entryText(failed, "delivery-error")).toBe("Delivery failed: Telegram chat not found");
     expect(entryText(uncertain, "delivery-error")).toBe("Delivery: Send returned no message id");
-    expect(entryText(uncertain, "facts")).toContain("Unknown");
+    expect(entryText(uncertain, "status")).toBe("Delivery unconfirmed");
+    expect(uncertain?.getAttribute("data-tone")).toBe("muted");
+    expect(entryText(uncertain, "facts")).toBe("Completed");
     expect(copied?.querySelector(".cron-run-entry__delivery-error")).toBeNull();
   });
 

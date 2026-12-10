@@ -28,11 +28,16 @@ import {
   buildDirectCronDeliveryIdempotencyKey,
   readDirectCronDeliveryReceipt,
 } from "./isolated-agent/delivery-dispatch-policy.js";
-import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
+import { cronRunRecordStoreKey } from "./run-history-detail.js";
+import { projectCronRunHistoryPage } from "./run-history.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { loadCronStore, saveCronStore } from "./store.js";
+import { cronStoreKey } from "./store/key.js";
+import { recordCronRun } from "./store/run-history.js";
 import { readCronRunRecordsInDatabase } from "./store/run-history.kernel.js";
+import type { CronRunHistoryWrite } from "./store/run-history.types.js";
 import {
   claimCronRunReceiptForTest,
   finishCronRunReceiptAsync,
@@ -198,12 +203,14 @@ describe("automation results after an ambiguous transport failure", () => {
 
   it.each([
     "scoped-matching",
+    "successful",
     "newer-check",
     "inline-recovery",
     "legacy-pending",
     "legacy-pending-before-startup",
     "roundtrip-before-startup",
     "newer",
+    "ack-before-history",
     "removed",
     "incomplete",
     "cancelled",
@@ -218,17 +225,22 @@ describe("automation results after an ambiguous transport failure", () => {
     const incomplete = current.startsWith("incomplete");
     const legacy = current.startsWith("legacy");
     const roundtrip = current === "roundtrip-before-startup";
+    const completedExecution = current === "successful" || current === "ack-before-history";
+    const executionError = completedExecution
+      ? undefined
+      : "cron: job interrupted by gateway restart";
+    const deliveryError = executionError ?? "Destination unavailable";
     job.agentId = "main";
     job.enabled = false;
     job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
     job.state = {
       lastRunAtMs: startedAt,
-      lastRunStatus: "error",
-      lastStatus: "error",
-      lastError: "cron: job interrupted by gateway restart",
+      lastRunStatus: completedExecution ? "ok" : "error",
+      lastStatus: completedExecution ? "ok" : "error",
+      lastError: executionError,
       lastDelivered: false,
-      lastDeliveryStatus: "unknown",
-      lastDeliveryError: "cron: job interrupted by gateway restart",
+      lastDeliveryStatus: completedExecution ? "not-delivered" : "unknown",
+      lastDeliveryError: deliveryError,
     };
     if (startup) {
       job.state = { runningAtMs: startedAt };
@@ -249,6 +261,45 @@ describe("automation results after an ambiguous transport failure", () => {
       claimCronRunReceiptForTest(otherStore, otherJob, startedAt);
     }
     const otherBefore = otherStore ? await loadCronStore(otherStore) : undefined;
+    const historyDetail = {
+      kind: "cron-run",
+      storeKey: cronStoreKey(storePath),
+      status: completedExecution ? "ok" : "error",
+      completionStatus: "failed",
+      delivered: false,
+      deliveryStatus: completedExecution ? "not-delivered" : "unknown",
+      deliveryError,
+      runId: "public-request",
+      runAtMs: startedAt,
+      durationMs: 1,
+    };
+    const historyWrite: CronRunHistoryWrite = {
+      storeKey: cronStoreKey(storePath),
+      jobId: job.id,
+      runId: `${createCronExecutionId(job.id, startedAt)}:${handle.receiptId}:public-request`,
+      agentId: "main",
+      startedAt,
+      endedAt: startedAt + 1,
+      status: "failed",
+      error: executionError,
+      summary: "Backups finished: 3 of 3 hosts, 41 GB.",
+      detail: historyDetail,
+    };
+    const otherHistoryWrite = otherStore
+      ? {
+          ...historyWrite,
+          storeKey: cronStoreKey(otherStore),
+          detail: { ...historyDetail, storeKey: cronStoreKey(otherStore) },
+        }
+      : undefined;
+    const history = () => readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
+    if (!startup && current !== "ack-before-history") {
+      await recordCronRun(historyWrite);
+    }
+    if (otherHistoryWrite) {
+      await recordCronRun(otherHistoryWrite);
+    }
+    const historyBefore = history();
     const fence = receiptFence(handle);
     const controller = new AbortController();
     const channel = register(
@@ -299,12 +350,12 @@ describe("automation results after an ambiguous transport failure", () => {
     if (!startup) {
       await finishCronRunReceiptAsync({
         handle,
-        status: "interrupted",
+        status: completedExecution ? "ok" : "interrupted",
         finishedAtMs: startedAt + 1,
-        error: "cron: job interrupted by gateway restart",
+        error: executionError,
       });
     }
-    if (current === "newer") {
+    if (current === "newer" || current === "ack-before-history") {
       job.state.lastRunAtMs = startedAt + 1000;
       job.state.lastDeliveryError = "newer run failed";
       await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
@@ -386,21 +437,25 @@ describe("automation results after an ambiguous transport failure", () => {
       if (ackFirst) {
         await cron.start();
       }
+      if (current === "ack-before-history") {
+        await recordCronRun(historyWrite);
+      }
       const after = await cron.readJob(job.id);
       if (
         current === "scoped-matching" ||
+        current === "successful" ||
         current === "newer-check" ||
         current === "inline-recovery" ||
         (startup && !incomplete && !legacy && !roundtrip)
       ) {
         expect(after?.state).toMatchObject({
           lastRunAtMs: startedAt,
-          lastRunStatus: "error",
-          lastError: "cron: job interrupted by gateway restart",
+          lastRunStatus: completedExecution ? "ok" : "error",
           lastDelivered: true,
           lastDeliveryStatus: "delivered",
         });
         expect(after?.enabled).toBe(false);
+        expect(after?.state.lastError).toBe(executionError);
         expect(after?.state.lastDeliveryError).toBeUndefined();
         expect((await loadCronStore(storePath)).jobs[0]?.state).toEqual(after?.state);
       } else if (startup) {
@@ -414,14 +469,55 @@ describe("automation results after an ambiguous transport failure", () => {
       if (current === "newer-check") {
         expect(after?.state.runningAtMs).toBe(startedAt + 1000);
       }
-      if (startup) {
-        const history = readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
-        expect(history).toHaveLength(1);
-        expect(history[0]).toMatchObject({
-          status: "failed",
-          error: "cron: job interrupted by gateway restart",
+      const delivered = !incomplete && !legacy && !roundtrip && current !== "cancelled";
+      const records = history();
+      expect(records).toHaveLength(otherStore ? 2 : 1);
+      const ownHistory = records.filter(
+        (row) => cronRunRecordStoreKey(row) === historyWrite.storeKey,
+      );
+      expect(ownHistory).toHaveLength(1);
+      const [entry] = projectCronRunHistoryPage(ownHistory, {
+        storeKey: historyWrite.storeKey,
+      }).entries;
+      expect(entry).toMatchObject({
+        status: completedExecution ? "ok" : "error",
+        completionStatus: completedExecution && delivered ? "succeeded" : "failed",
+        error: executionError,
+        delivered,
+        deliveryStatus: delivered ? "delivered" : historyDetail.deliveryStatus,
+        deliveryError: delivered ? undefined : deliveryError,
+      });
+      expect(ownHistory[0]).toMatchObject({
+        status: completedExecution && delivered ? "succeeded" : "failed",
+        error: executionError,
+      });
+      for (const previous of historyBefore) {
+        const updated = records.find((row) => row.id === previous.id);
+        const own = cronRunRecordStoreKey(previous) === historyWrite.storeKey;
+        expect(updated).toEqual({
+          ...previous,
+          status: delivered && own && completedExecution ? "succeeded" : previous.status,
+          detail:
+            delivered && own
+              ? {
+                  ...historyDetail,
+                  completionStatus: completedExecution ? "succeeded" : "failed",
+                  delivered: true,
+                  deliveryStatus: "delivered",
+                  deliveryError: undefined,
+                }
+              : previous.detail,
         });
-        expect(history[0]?.detail).toMatchObject({ delivered: false, deliveryStatus: "unknown" });
+      }
+      if (current === "scoped-matching") {
+        await recordCronRun(historyWrite);
+        if (otherHistoryWrite) {
+          await recordCronRun(otherHistoryWrite);
+        }
+        expect(history()).toEqual(records);
+        const attempts = channel.attempts();
+        expect((await recover()).recovered).toBe(0);
+        expect(channel.attempts()).toBe(attempts);
       }
     } finally {
       cron.stop();

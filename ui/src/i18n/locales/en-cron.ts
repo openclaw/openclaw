@@ -183,6 +183,7 @@ const enCron = {
       deliveryDelivered: "Delivered",
       deliveryNotDelivered: "Not delivered",
       deliveryUnknown: "Unknown",
+      deliveryUnconfirmed: "Delivery unconfirmed",
       deliveryNotRequested: "No delivery requested",
     },
     form: {
