@@ -119,6 +119,7 @@ async function readRequestJson(request: http.IncomingMessage): Promise<unknown> 
 }
 
 type MatrixFixture = {
+  client: MatrixClient;
   senders: ReturnType<typeof registeredSenders>;
   context: Pick<ChannelOutboundContext, "cfg" | "to" | "deps" | "mediaLocalRoots">;
   pendingText: (
@@ -211,6 +212,7 @@ async function withMatrixFixture(
     };
     try {
       await run({
+        client: resolvedClient,
         senders,
         context,
         pendingText: (text, options) => pending(senders.sendText({ ...context, text, ...options })),
@@ -435,45 +437,37 @@ describe("registered Matrix sender currentness", () => {
 
   it.each([false, true])("preserves a queued send with legacy follower=%s", async (legacy) => {
     await withMatrixFixture(registration, async ({ pendingText, handlers, timeline, pause }) => {
-      const firstRoom = legacy ? "!aware:example.org" : ROOM_ID;
-      const secondRoom = legacy ? "!legacy:example.org" : ROOM_ID;
+      const room = legacy ? "!legacy-shared:example.org" : ROOM_ID;
       const firstId = legacy ? "$aware-accepted" : "$first-accepted";
       const secondId = legacy ? "$legacy-accepted" : "$second-accepted";
       const firstCaller = new AbortController();
       const secondCaller = new AbortController();
       const firstResponse = pause();
       handlers.timeline = async ({ response, path, index }) => {
-        if (index === 1 && path.includes(`/rooms/${firstRoom}/`)) {
-          await firstResponse.wait();
-          respondJson(response, { event_id: firstId });
-        } else if (path.includes(`/rooms/${secondRoom}/`)) {
-          respondJson(response, { event_id: secondId });
-        } else {
+        if (!path.includes(`/rooms/${room}/`)) {
           throw new Error(`unexpected queued room: ${path}`);
         }
+        if (index === 1) {
+          await firstResponse.wait();
+          respondJson(response, { event_id: firstId });
+        } else {
+          respondJson(response, { event_id: secondId });
+        }
       };
-      const sendSpy = legacy
-        ? vi.spyOn(MatrixJsClient.prototype, "sendMessage")
-        : vi.spyOn(MatrixClient.prototype, "sendMessage");
+      const sendSpy = vi.spyOn(MatrixClient.prototype, "sendMessage");
       const first = pendingText("first sender", {
-        to: firstRoom,
+        to: room,
         ...guardedCaller(firstCaller),
         onPlatformSendDispatch: async () => {},
       });
       await waitForBoundary(firstResponse.entered, first, "the first timeline request");
       const second = pendingText("second sender", {
-        to: secondRoom,
+        to: room,
         ...(legacy
           ? {}
           : { ...guardedCaller(secondCaller), onPlatformSendDispatch: async () => {} }),
       });
-      if (legacy) {
-        await expect
-          .poll(queueForRoom(observedSdkClient(sendSpy), secondRoom))
-          .toEqual([firstRoom, secondRoom]);
-      } else {
-        await expect.poll(() => sendSpy.mock.calls.length).toBe(2);
-      }
+      await expect.poll(() => sendSpy.mock.calls.length).toBe(2);
       expect(timeline).toHaveLength(1);
       firstCaller.abort(new Error("first Matrix caller retired after request acceptance"));
       firstResponse.release();
@@ -481,62 +475,125 @@ describe("registered Matrix sender currentness", () => {
       expectAccepted(firstResult, firstId);
       expectAccepted(secondResult, secondId);
       expect(timeline).toHaveLength(2);
-      expect(timeline[0]).toContain(`/rooms/${firstRoom}/`);
-      expect(timeline[1]).toContain(`/rooms/${secondRoom}/`);
+      expect(timeline[0]).toContain(`/rooms/${room}/`);
+      expect(timeline[1]).toContain(`/rooms/${room}/`);
     });
   });
 
+  it(`${registration} preserves a same-room callback-free SDK follower queued behind a held message`, async () => {
+    await withMatrixFixture(
+      registration,
+      async ({ client, pendingText, handlers, timeline, pending, pause }) => {
+        const room = "!sdk-follower:example.org";
+        const firstCaller = new AbortController();
+        const firstResponse = pause();
+        const redactions: string[] = [];
+        handlers.request = ({ request, response, path }) => {
+          if (request.method === "PUT" && path.includes(`/rooms/${room}/redact/`)) {
+            redactions.push(path);
+            request.resume();
+            respondJson(response, { event_id: "$redaction-accepted" });
+            return true;
+          }
+          return false;
+        };
+        handlers.timeline = async ({ response, path }) => {
+          if (!path.includes(`/rooms/${room}/`)) {
+            throw new Error(`unexpected held room: ${path}`);
+          }
+          await firstResponse.wait();
+          respondJson(response, { event_id: "$held-accepted" });
+        };
+        const sdkSend = vi.spyOn(MatrixJsClient.prototype, "sendMessage");
+        const first = pendingText("held sender", {
+          to: room,
+          ...guardedCaller(firstCaller),
+          onPlatformSendDispatch: async () => {},
+        });
+        await waitForBoundary(firstResponse.entered, first, "the held timeline request");
+        const redaction = pending(client.redactEvent(room, "$target-event", "cleanup"));
+        const queuedTypes = () =>
+          observedSdkClient(sdkSend)
+            .getScheduler()
+            ?.getQueueForEvent(
+              new MatrixEvent({
+                room_id: room,
+                type: "m.room.message",
+                content: { msgtype: "m.text", body: "fixture" },
+              }),
+            )
+            ?.map((queued) => queued.getType());
+        await expect.poll(queuedTypes).toEqual(["m.room.message", "m.room.redaction"]);
+        expect(redactions).toEqual([]);
+        firstCaller.abort(new Error("first Matrix caller retired after request acceptance"));
+        firstResponse.release();
+        const [firstResult, redactionResult] = await Promise.all([first, redaction]);
+        expectAccepted(firstResult, "$held-accepted");
+        expect(redactionResult.error).toBeUndefined();
+        expect(redactionResult.value).toBe("$redaction-accepted");
+        expect(timeline).toHaveLength(1);
+        expect(redactions).toHaveLength(1);
+        expect(redactions[0]).toContain(`/rooms/${room}/redact/$target-event/`);
+      },
+    );
+  });
+
   it.each([false, true])(
-    `${registration} preserves global FIFO after a rate-limited caller with canceled=%s`,
+    `${registration} preserves per-room FIFO after a rate-limited caller while another room progresses with canceled=%s`,
     async (canceled) => {
       await withMatrixFixture(registration, async ({ pendingText, handlers, timeline, pause }) => {
         const firstRoom = "!first:example.org";
-        const secondRoom = "!second:example.org";
-        const thirdRoom = "!third:example.org";
+        const otherRoom = "!other:example.org";
         const firstCaller = new AbortController();
         const secondCaller = new AbortController();
         const thirdCaller = new AbortController();
+        const otherCaller = new AbortController();
         const cancellation = new Error("first Matrix caller canceled before its SDK retry");
         const firstResponse = pause();
         const secondResponse = pause();
-        let firstRoomAttempts = 0;
+        let firstRoomRequests = 0;
         const requestOrder: string[] = [];
         const survivorResults: string[] = [];
         handlers.timeline = async ({ response, path }) => {
-          const room = [firstRoom, secondRoom, thirdRoom].find((id) =>
-            path.includes(`/rooms/${id}/`),
-          );
-          if (!room) {
+          if (path.includes(`/rooms/${otherRoom}/`)) {
+            requestOrder.push("other");
+            respondJson(response, { event_id: "$other-accepted" });
+            return;
+          }
+          if (!path.includes(`/rooms/${firstRoom}/`)) {
             throw new Error(`unexpected survivor room: ${path}`);
           }
-          requestOrder.push(room);
-          if (room === firstRoom) {
-            firstRoomAttempts += 1;
-            if (firstRoomAttempts === 1) {
-              await firstResponse.wait();
-              respondJson(
-                response,
-                {
-                  errcode: "M_LIMIT_EXCEEDED",
-                  error: "fixture rate limit",
-                  retry_after_ms: 1,
-                },
-                429,
-              );
-              return;
-            }
-          } else if (room === secondRoom) {
-            await secondResponse.wait();
+          firstRoomRequests += 1;
+          if (firstRoomRequests === 1) {
+            requestOrder.push("first-1");
+            await firstResponse.wait();
+            respondJson(
+              response,
+              {
+                errcode: "M_LIMIT_EXCEEDED",
+                error: "fixture rate limit",
+                retry_after_ms: 1,
+              },
+              429,
+            );
+            return;
           }
-          respondJson(response, {
-            event_id:
-              room === firstRoom
-                ? "$first-retried"
-                : room === secondRoom
-                  ? "$second-accepted"
-                  : "$third-accepted",
-          });
+          if (!canceled && firstRoomRequests === 2) {
+            requestOrder.push("first-2");
+            respondJson(response, { event_id: "$first-retried" });
+            return;
+          }
+          const secondAttemptIndex = canceled ? 2 : 3;
+          if (firstRoomRequests === secondAttemptIndex) {
+            requestOrder.push("second");
+            await secondResponse.wait();
+            respondJson(response, { event_id: "$second-accepted" });
+            return;
+          }
+          requestOrder.push("third");
+          respondJson(response, { event_id: "$third-accepted" });
         };
+        const clientSend = vi.spyOn(MatrixClient.prototype, "sendMessage");
         const sdkSend = vi.spyOn(MatrixJsClient.prototype, "sendMessage");
         const first = pendingText("first sender awaiting retry", {
           to: firstRoom,
@@ -544,28 +601,35 @@ describe("registered Matrix sender currentness", () => {
           onPlatformSendDispatch: async () => {},
         });
         await waitForBoundary(firstResponse.entered, first, "the first timeline request");
-        const second = pendingText("current sender in another room", {
-          to: secondRoom,
+        const second = pendingText("second sender in the same room", {
+          to: firstRoom,
           signal: secondCaller.signal,
           onPlatformSendDispatch: async () => {},
           onDeliveryResult: () => {
-            survivorResults.push(secondRoom);
+            survivorResults.push("second");
           },
         });
-        const queuedRooms = queueForRoom(observedSdkClient(sdkSend), secondRoom);
-        await expect.poll(() => queuedRooms()?.includes(secondRoom) ?? false).toBe(true);
-        const third = pendingText("next current sender in a third room", {
-          to: thirdRoom,
+        await expect.poll(() => clientSend.mock.calls.length).toBe(2);
+        const third = pendingText("third sender in the same room", {
+          to: firstRoom,
           signal: thirdCaller.signal,
           onPlatformSendDispatch: async () => {},
           onDeliveryResult: () => {
-            survivorResults.push(thirdRoom);
+            survivorResults.push("third");
           },
         });
-        await expect.poll(queuedRooms).toEqual([firstRoom, secondRoom, thirdRoom]);
-        expect(requestOrder).toEqual([firstRoom]);
+        await expect.poll(() => clientSend.mock.calls.length).toBe(3);
+        const queuedInFirstRoom = queueForRoom(observedSdkClient(sdkSend), firstRoom);
+        expect(queuedInFirstRoom()).toEqual([firstRoom]);
+        const otherResult = await pendingText("concurrent sender in another room", {
+          to: otherRoom,
+          signal: otherCaller.signal,
+          onPlatformSendDispatch: async () => {},
+        });
+        expectAccepted(otherResult, "$other-accepted");
+        expect(requestOrder).toEqual(["first-1", "other"]);
         expect(survivorResults).toEqual([]);
-        expect(timeline).toHaveLength(1);
+        expect(timeline).toHaveLength(2);
         if (canceled) {
           firstCaller.abort(cancellation);
         }
@@ -577,23 +641,22 @@ describe("registered Matrix sender currentness", () => {
           expectAccepted(firstResult, "$first-retried");
         }
         await waitForBoundary(secondResponse.entered, second, "the first survivor request");
-        await expect.poll(queuedRooms).toEqual([secondRoom, thirdRoom]);
+        expect(queuedInFirstRoom()).toEqual([firstRoom]);
         expect(requestOrder).toEqual(
-          canceled ? [firstRoom, secondRoom] : [firstRoom, firstRoom, secondRoom],
+          canceled ? ["first-1", "other", "second"] : ["first-1", "other", "first-2", "second"],
         );
         expect(survivorResults).toEqual([]);
         secondResponse.release();
         const [secondResult, thirdResult] = await Promise.all([second, third]);
         expectAccepted(secondResult, "$second-accepted");
         expectAccepted(thirdResult, "$third-accepted");
-        expect(firstRoomAttempts).toBe(canceled ? 1 : 2);
         expect(requestOrder).toEqual(
           canceled
-            ? [firstRoom, secondRoom, thirdRoom]
-            : [firstRoom, firstRoom, secondRoom, thirdRoom],
+            ? ["first-1", "other", "second", "third"]
+            : ["first-1", "other", "first-2", "second", "third"],
         );
-        expect(survivorResults).toEqual([secondRoom, thirdRoom]);
-        expect(timeline).toHaveLength(canceled ? 3 : 4);
+        expect(survivorResults).toEqual(["second", "third"]);
+        expect(timeline).toHaveLength(canceled ? 4 : 5);
       });
     },
   );
