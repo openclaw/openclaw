@@ -19,6 +19,7 @@ export async function prepareDoctorClientCredentials(params: {
   if (!isStatePostgres() || !fs.existsSync(resolveOpenClawStateSqlitePath())) {
     return true;
   }
+  const skipRecoveryBackups = params.options.skipRecoveryBackups;
   // A missing local store before cutover is an identity-preserving migration.
   if (
     params.schemas.pendingMigrations?.some(
@@ -27,7 +28,9 @@ export async function prepareDoctorClientCredentials(params: {
     )
   ) {
     if (params.maintenanceActive) {
-      await preparePostgresClientCredentials(process.env, params.runtime);
+      await preparePostgresClientCredentials(process.env, params.runtime, {
+        skipRecoveryBackups,
+      });
     }
     return true;
   }
@@ -38,7 +41,9 @@ export async function prepareDoctorClientCredentials(params: {
   }
   if (present) {
     if (params.maintenanceActive) {
-      await preparePostgresClientCredentials(process.env, params.runtime);
+      await preparePostgresClientCredentials(process.env, params.runtime, {
+        skipRecoveryBackups,
+      });
     }
     return true;
   }
@@ -58,6 +63,9 @@ export async function prepareDoctorClientCredentials(params: {
     params.runtime.log("Local credentials were not repaired. Run openclaw doctor --fix --yes.");
     return false;
   }
-  await preparePostgresClientCredentials(process.env, params.runtime, true);
+  await preparePostgresClientCredentials(process.env, params.runtime, {
+    rebindMissing: true,
+    skipRecoveryBackups,
+  });
   return true;
 }

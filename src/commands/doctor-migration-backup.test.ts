@@ -13,8 +13,13 @@ import {
 import { installSqliteFtsTokenizerMismatch } from "../infra/sqlite-index-corruption.test-support.js";
 import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot.js";
+import {
+  getDoctorMigrationFullBackup,
+  runWithDoctorMigrationBackup,
+} from "../infra/update-doctor-migration-attribution.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import * as stateFastPath from "../state/openclaw-state-db-fast-path.js";
 import * as schemaScope from "../state/schema-migration-backup-scope.js";
 import * as backupArtifacts from "./doctor-migration-backup-artifacts.js";
@@ -22,6 +27,7 @@ import { restoreDoctorMigrationBackup } from "./doctor-migration-backup-restore.
 import {
   backupDoctorMigrationDatabases,
   backupDoctorSqliteDatabases,
+  captureFreshDoctorMigrationTables,
 } from "./doctor-migration-backup.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
@@ -161,10 +167,16 @@ describe("Doctor full migration backups", () => {
   it("retains the version work while omitting explicitly externalized recovery backups", async () => {
     const migrations = [
       { kind: "agent" as const, path: fixture.agent, foundVersion: 37, supportedVersion: 38 },
+      {
+        kind: "state" as const,
+        path: fixture.shared,
+        foundVersion: CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
+        supportedVersion: CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION + 1,
+      },
     ];
     const result = await capture({
       env: fixture.env,
-      pendingDatabasePaths: [fixture.agent],
+      pendingDatabasePaths: [fixture.agent, fixture.shared],
       databasePaths: [fixture.agent],
       pendingMigrations: migrations,
       skipRecoveryBackups: true,
@@ -173,6 +185,30 @@ describe("Doctor full migration backups", () => {
     expect(listBackups(fixture.agent)).toEqual([]);
     expect(listBackups(fixture.shared)).toEqual([]);
     expect(readPreservedValue(fixture.agent)).toBe("agent before migration");
+  });
+
+  it("retains the shared image required by legacy credential cutover when skipRecoveryBackups is set", async () => {
+    const migrations = [
+      {
+        kind: "state" as const,
+        path: fixture.shared,
+        foundVersion: CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION - 1,
+        supportedVersion: CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
+      },
+    ];
+    await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+      await capture({
+        env: fixture.env,
+        pendingDatabasePaths: [fixture.shared],
+        databasePaths: [fixture.agent],
+        pendingMigrations: migrations,
+        skipRecoveryBackups: true,
+      });
+      const sharedBackups = listBackups(fixture.shared);
+      expect(sharedBackups).toHaveLength(1);
+      expect(getDoctorMigrationFullBackup(fixture.shared)?.path).toBe(sharedBackups[0]);
+      expect(readPreservedValue(sharedBackups[0]!)).toBe("shared before migration");
+    });
   });
 
   it("backs up the full inventory when only the shared database has a pending migration", async () => {

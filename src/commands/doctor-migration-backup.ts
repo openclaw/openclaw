@@ -188,10 +188,6 @@ export async function backupDoctorMigrationDatabases(params: {
   if (!maintenance?.ownsSchemaMaintenance) {
     throw new Error("Pre-migration SQLite backups require Doctor maintenance ownership.");
   }
-  if (params.skipRecoveryBackups) {
-    maintenance.assertAdmission();
-    return { changes: [], warnings: [], versionMigrations: params.pendingMigrations };
-  }
   // A fresh credential capture falls back to Doctor's own shared image (legacy
   // STAT4 on runtimes without it). Archive-only and rehearsal coverage cannot serve it.
   const retainSharedImage =
@@ -201,6 +197,10 @@ export async function backupDoctorMigrationDatabases(params: {
         migration.kind === "state" &&
         migration.foundVersion < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
     );
+  if (params.skipRecoveryBackups && !retainSharedImage) {
+    maintenance.assertAdmission();
+    return { changes: [], warnings: [], versionMigrations: params.pendingMigrations };
+  }
   const verifiedSnapshots = retainSharedImage
     ? params.verifiedSnapshots?.filter((snapshot) => snapshot.role !== "global")
     : params.verifiedSnapshots;

@@ -398,8 +398,9 @@ export async function prepareStartupClientCredentials(
 export async function preparePostgresClientCredentials(
   env: NodeJS.ProcessEnv,
   runtime: RuntimeEnv,
-  rebindMissing = false,
+  options?: { rebindMissing?: boolean; skipRecoveryBackups?: boolean },
 ) {
+  const rebindMissing = options?.rebindMissing ?? false;
   const [
     preflight,
     { prepareDoctorDatabaseMigrations },
@@ -429,6 +430,7 @@ export async function preparePostgresClientCredentials(
       pendingDatabasePaths: paths,
       pendingMigrations: migrations,
       databasePaths: paths,
+      ...(options?.skipRecoveryBackups ? { skipRecoveryBackups: true } : {}),
     });
     for (const warning of result.warnings) {
       runtime.error(warning);

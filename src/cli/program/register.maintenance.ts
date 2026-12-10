@@ -73,7 +73,7 @@ export function registerMaintenanceCommands(
     .option("--full-integrity-check", "Run full database integrity checks during migrations", false)
     .option(
       "--skip-recovery-backups",
-      "Skip recovery backups and PostgreSQL readiness inventory for an externally managed migration",
+      "Skip redundant recovery backups when an external supervisor manages migration backups",
       false,
     )
     .option("--lint", "Run read-only health checks and report findings", false)
