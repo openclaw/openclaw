@@ -195,6 +195,9 @@ function resolveFoundryOpenAIModelTokenLimits(
   if (!normalized) {
     return undefined;
   }
+  if (/^gpt-5\.(?:4(?:-pro)?|5|6(?:-(?:sol|terra|luna))?)$/u.test(normalized)) {
+    return { contextWindow: 1_050_000, maxTokens: 128_000 };
+  }
   if (
     /^(?:gpt-5(?:-(?:mini|nano|codex|pro))?|gpt-5\.(?:1(?:-codex(?:-(?:mini|max))?)?|2(?:-codex)?|3-codex|4-(?:mini|nano)))$/u.test(
       normalized,
@@ -371,7 +374,7 @@ export function resolveFoundryModelCapabilities(
       requiresFoundryMandatoryAdaptiveClaudeThinking(modelName));
   const supportsClaudeXhighThinking =
     isAnthropic && supportsClaudeNativeXhighEffort({ id: modelName });
-  const tokenLimits = vendorRow ?? resolveFoundryModelTokenLimits(modelName);
+  const fallbackLimits = resolveFoundryModelTokenLimits(modelName);
   return {
     modelName,
     api,
@@ -389,8 +392,8 @@ export function resolveFoundryModelCapabilities(
       normalizedInput.includes("image") || supportsFoundryImageInput(modelName)
         ? ["text", "image"]
         : normalizedInput,
-    contextWindow: tokenLimits.contextWindow,
-    maxTokens: tokenLimits.maxTokens,
+    contextWindow: vendorRow?.contextWindow ?? fallbackLimits.contextWindow,
+    maxTokens: vendorRow?.maxTokens ?? fallbackLimits.maxTokens,
     compat:
       api === ANTHROPIC_MESSAGES_API
         ? undefined
