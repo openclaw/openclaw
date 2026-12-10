@@ -88,8 +88,7 @@ suite.define(() => {
         .toBe(true);
       await proof(page, artifactDir, "plugin-mention-menu.png", menu);
 
-      await input.press("ArrowDown");
-      await input.press("Enter");
+      await pluginRows.click();
       const rawValue = composer.locator("textarea");
       await expect.poll(() => rawValue.inputValue()).toBe("@canvas ");
       await page.locator(".agent-chat__plugin-draft-overlay").waitFor();
