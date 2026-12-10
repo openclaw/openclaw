@@ -84,6 +84,7 @@ function createExtensionRelayFixture(name = "chrome") {
   const fixture = createProfileFixture(name, { cdpPort: 18799, driver: "extension" }, "shared-tab");
   const relay = {
     ownership: "owned",
+    retired: false,
     port: 18799,
     token: "persistent-relay-test-key",
     allowLegacyAuth: true,

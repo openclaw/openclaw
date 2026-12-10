@@ -2137,6 +2137,12 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       }
     ).version;
     expect(workerConfig?.define).toEqual({
+      BROWSER_RELAY_AUTH_RELEASE: JSON.stringify({
+        minimumAuthVersion: 3,
+        v2ExpiresAt: null,
+        phase: "strict",
+        rehearsal: false,
+      }),
       WORKER_DEPLOY_BUILD: "true",
       SEALED_RUNTIME_BUILD: "true",
       WORKER_DEPLOY_VERSION: JSON.stringify(packageVersion),

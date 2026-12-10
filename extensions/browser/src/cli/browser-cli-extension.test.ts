@@ -283,25 +283,26 @@ describe("browser extension pairing Gateway URL", () => {
   });
 
   it("preserves the exact published v2 discovery shape", async () => {
+    const port = 21117;
+    configMocks.read.mockReturnValue({
+      browser: { profiles: { custom: { driver: "extension", cdpPort: port, color: "#00AA00" } } },
+    });
     await run(["cdp", "--json"]);
-    const result = output.json.mock.calls[0]?.[0];
-    expect(Object.keys(result).toSorted()).toEqual(["auth", "browserUrl", "wsEndpoint"]);
-    expect(Object.keys(result.auth).toSorted()).toEqual([
-      "challengeUrl",
-      "completeUrl",
-      "flow",
-      "keyId",
-      "label",
-      "method",
-      "resource",
-      "role",
-      "transport",
-      "version",
-    ]);
-    expect(result.auth).toMatchObject({
-      version: 2,
-      challengeUrl: expect.stringContaining("/v2/challenge"),
-      completeUrl: expect.stringContaining("/v2/complete"),
+    expect(output.json.mock.calls[0]?.[0]).toEqual({
+      browserUrl: `http://127.0.0.1:${port}`,
+      wsEndpoint: `ws://127.0.0.1:${port}/cdp`,
+      auth: {
+        label: "openclaw.browser-relay.auth",
+        version: 2,
+        keyId: relayKeyIdFromHex(relayMocks.relayKey),
+        challengeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v2/challenge`,
+        completeUrl: `http://127.0.0.1:${port}/_openclaw/relay/auth/v2/complete`,
+        role: "cdp",
+        transport: "connection",
+        method: "SEQUENCE",
+        resource: "/json/version -> /cdp",
+        flow: "cdp",
+      },
     });
   });
 

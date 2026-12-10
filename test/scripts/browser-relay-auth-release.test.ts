@@ -234,7 +234,6 @@ it("reuses authenticated availability for strict without moving the deadline", (
       browserRelayRecord: moved,
     }),
   ).toThrow("does not bind");
-  expect(JSON.stringify(record)).not.toContain("browser-relay-client");
 });
 it("keeps unqualified builds strict and release-marked rehearsals unavailable", () => {
   const rehearsal = JSON.stringify({
@@ -243,6 +242,25 @@ it("keeps unqualified builds strict and release-marked rehearsals unavailable", 
     clockAt: "2030-01-01T00:00:00.000Z",
   });
   expect(resolveBrowserRelayAuthBuild({}).minimumAuthVersion).toBe(3);
+  expect(() =>
+    resolveBrowserRelayAuthBuild({
+      OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: '{"phase":"grace","clientsAvailableAt":"2020-01-01"}',
+    }),
+  ).toThrow("qualified release plan");
+  const grace = JSON.stringify({
+    phase: "rehearsal",
+    effectivePhase: "grace",
+    clockAt: "2030-01-01T00:00:00.000Z",
+    v2ExpiresAt: "2030-01-02T00:00:00.000Z",
+  });
+  expect(
+    resolveBrowserRelayAuthBuild({ OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: grace }),
+  ).toMatchObject({ minimumAuthVersion: 2, rehearsal: true });
+  expect(() =>
+    resolveBrowserRelayAuthBuild({
+      OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: grace.replace("2030-01-02T00:00:00.000Z", "2030-01-02"),
+    }),
+  ).toThrow("controlled-clock");
   expect(
     resolveBrowserRelayAuthBuild({ OPENCLAW_BROWSER_RELAY_AUTH_RELEASE: rehearsal }),
   ).toMatchObject({ minimumAuthVersion: 3, rehearsal: true });

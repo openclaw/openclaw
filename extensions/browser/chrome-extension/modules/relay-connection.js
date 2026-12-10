@@ -10,8 +10,14 @@ import {
 } from "./relay-auth-v3.js";
 import { hasExactKeys } from "./strict-json.js";
 
-export async function verifyLegacyRelayOwner({ token, port, profile }) {
-  await new Promise((resolve, reject) => {
+function verifyRelayConnection({
+  timeoutMessage,
+  closeMessage,
+  onAuthenticated,
+  onApplicationMessage,
+  ...params
+}) {
+  return new Promise((resolve, reject) => {
     let settled = false;
     let socket;
     const finish = (error) => {
@@ -27,46 +33,16 @@ export async function verifyLegacyRelayOwner({ token, port, profile }) {
         resolve();
       }
     };
-    const timeout = setTimeout(
-      () => finish(new Error("Older relay owner inspection timed out.")),
-      10000,
-    );
+    const timeout = setTimeout(() => finish(new Error(timeoutMessage)), 10_000);
     try {
       socket = openAuthenticatedRelaySocket({
-        relayUrl: `ws://127.0.0.1:${port}/_openclaw/relay/owner?port=${port}&profile=${encodeURIComponent(profile)}`,
-        token,
+        ...params,
         authVersion: 2,
-        ownerInspection: { port, profile },
         isCurrent: () => !settled,
-        onAuthenticated: async (ws) =>
-          ws.send(JSON.stringify({ id: 1, op: "ready", timeoutMs: 0 })),
-        onApplicationMessage: (ws, message) => {
-          const status = message?.result;
-          const identity = status?.identity;
-          if (
-            !hasExactKeys(message, ["id", "result"]) ||
-            message.id !== 1 ||
-            !hasExactKeys(status, ["ready", "allowLegacyAuth", "identity", "generation"]) ||
-            typeof status.ready !== "boolean" ||
-            typeof status.allowLegacyAuth !== "boolean" ||
-            !Number.isSafeInteger(status.generation) ||
-            status.generation < 0 ||
-            !(
-              identity === null ||
-              (hasExactKeys(identity, ["browserVersion", "userAgent", "extensionVersion"]) &&
-                [identity.browserVersion, identity.userAgent, identity.extensionVersion].every(
-                  (value) => typeof value === "string",
-                ))
-            )
-          ) {
-            finish(new Error("The serving relay is not a verified older owner."));
-            return;
-          }
-          ws.send(JSON.stringify({ id: 2, op: "close" }));
-          finish();
-        },
+        onAuthenticated: (ws) => onAuthenticated(ws, finish),
+        onApplicationMessage: (ws, message) => onApplicationMessage?.(ws, message, finish),
         onAuthenticationFailure: (_ws, error) => finish(error),
-        onClose: () => finish(new Error("Older relay owner inspection was not completed.")),
+        onClose: () => finish(new Error(closeMessage)),
       });
     } catch (error) {
       finish(error);
@@ -74,41 +50,49 @@ export async function verifyLegacyRelayOwner({ token, port, profile }) {
   });
 }
 
-export async function verifyRelayAuthV2(pairing) {
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    let socket;
-    const finish = (error) => {
-      if (settled) {
+export async function verifyLegacyRelayOwner({ token, port, profile }) {
+  await verifyRelayConnection({
+    relayUrl: `ws://127.0.0.1:${port}/_openclaw/relay/owner?port=${port}&profile=${encodeURIComponent(profile)}`,
+    token,
+    ownerInspection: { port, profile },
+    timeoutMessage: "Older relay owner inspection timed out.",
+    closeMessage: "Older relay owner inspection was not completed.",
+    onAuthenticated: (ws) => ws.send(JSON.stringify({ id: 1, op: "ready", timeoutMs: 0 })),
+    onApplicationMessage: (ws, message, finish) => {
+      const status = message?.result;
+      const identity = status?.identity;
+      if (
+        !hasExactKeys(message, ["id", "result"]) ||
+        message.id !== 1 ||
+        !hasExactKeys(status, ["ready", "allowLegacyAuth", "identity", "generation"]) ||
+        typeof status.ready !== "boolean" ||
+        typeof status.allowLegacyAuth !== "boolean" ||
+        !Number.isSafeInteger(status.generation) ||
+        status.generation < 0 ||
+        !(
+          identity === null ||
+          (hasExactKeys(identity, ["browserVersion", "userAgent", "extensionVersion"]) &&
+            [identity.browserVersion, identity.userAgent, identity.extensionVersion].every(
+              (value) => typeof value === "string",
+            ))
+        )
+      ) {
+        finish(new Error("The serving relay is not a verified older owner."));
         return;
       }
-      settled = true;
-      clearTimeout(timeout);
-      socket?.close();
-      if (error !== undefined) {
-        reject(error instanceof Error ? error : new Error(String(error)));
-      } else {
-        resolve();
-      }
-    };
-    const timeout = setTimeout(
-      () => finish(new Error("Older-host authentication timed out.")),
-      10_000,
-    );
-    try {
-      socket = openAuthenticatedRelaySocket({
-        relayUrl: pairing.relayUrl,
-        token: pairing.token,
-        authVersion: 2,
-        isCurrent: () => !settled,
-        onAuthenticated: async () => finish(),
-        onApplicationMessage: () => {},
-        onAuthenticationFailure: (_socket, error) => finish(error),
-        onClose: () => finish(new Error("Older-host authentication was not completed.")),
-      });
-    } catch (error) {
-      finish(error);
-    }
+      ws.send(JSON.stringify({ id: 2, op: "close" }));
+      finish();
+    },
+  });
+}
+
+export async function verifyRelayAuthV2(pairing) {
+  await verifyRelayConnection({
+    relayUrl: pairing.relayUrl,
+    token: pairing.token,
+    timeoutMessage: "Older-host authentication timed out.",
+    closeMessage: "Older-host authentication was not completed.",
+    onAuthenticated: (_ws, finish) => finish(),
   });
 }
 

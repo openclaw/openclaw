@@ -34,6 +34,7 @@ function createExtensionProfile() {
   const bridge = new ExtensionRelayBridge();
   const relay = {
     ownership: "owned",
+    retired: false,
     port: 18799,
     token: "relay-test-key",
     allowLegacyAuth: true,

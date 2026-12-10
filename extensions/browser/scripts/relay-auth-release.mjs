@@ -5,7 +5,7 @@ export const STRICT_RELAY_AUTH_RELEASE = Object.freeze({
   rehearsal: false,
 });
 
-export function resolveRelayAuthRelease(raw, _builtAt, releaseBuild = false) {
+export function resolveRelayAuthRelease(raw, releaseBuild = false) {
   if (!raw) {
     return { ...STRICT_RELAY_AUTH_RELEASE };
   }

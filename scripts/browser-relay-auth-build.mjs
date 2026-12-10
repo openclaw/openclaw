@@ -6,11 +6,7 @@ export function resolveBrowserRelayAuthBuild(env = process.env, repoRoot = proce
   const qualified = env.OPENCLAW_BROWSER_RELAY_AUTH_QUALIFIED;
   const rehearsal = env.OPENCLAW_BROWSER_RELAY_AUTH_RELEASE;
   if (!qualified) {
-    return resolveRelayAuthRelease(
-      rehearsal,
-      env.OPENCLAW_BUILD_TIMESTAMP,
-      env.OPENCLAW_CONTROL_UI_RELEASE_BUILD === "1",
-    );
+    return resolveRelayAuthRelease(rehearsal, env.OPENCLAW_CONTROL_UI_RELEASE_BUILD === "1");
   }
   if (rehearsal) {
     throw new Error("Browser relay qualified and rehearsal inputs are mutually exclusive");

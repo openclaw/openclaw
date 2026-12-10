@@ -142,6 +142,7 @@ it("reads extension profile metadata without creating a debugger client or tab a
       profile.name,
       {
         ownership: "owned",
+        retired: false,
         port: profile.cdpPort,
         token: "test-relay-key",
         internalToken: "test-internal-key",

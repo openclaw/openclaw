@@ -67,6 +67,7 @@ function createState(token: string, existing?: ExtensionRelayHandle) {
 function createHandle(token: string, port = RELAY_PORT): ExtensionRelayHandle {
   return {
     ownership: "owned",
+    retired: false,
     port,
     token,
     allowLegacyAuth: true,
@@ -94,6 +95,7 @@ describe("extension relay lifecycle", () => {
     ensureExtensionRelayTokenMock.mockResolvedValue(ROTATED_TOKEN);
     startExtensionRelayServerMock.mockImplementation(async ({ port, token, allowLegacyAuth }) => ({
       ownership: "owned",
+      retired: false,
       port,
       token,
       allowLegacyAuth,
