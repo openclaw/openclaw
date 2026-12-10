@@ -1,6 +1,7 @@
 import fs, { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as tempPath from "openclaw/plugin-sdk/temp-path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { maybeRepairOwnedChromeExtensionNativeHosts } from "../browser-doctor.js";
@@ -75,7 +76,9 @@ const managedHost = {
 } satisfies DoctorHost;
 
 async function diagnose(browser: BrowserConfig, overrides: DoctorHost = {}) {
-  vi.stubEnv("OPENCLAW_STATE_DIR", dirs.make("browser-doctor-"));
+  const stateDir = dirs.make("browser-doctor-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  vi.spyOn(tempPath, "resolvePreferredOpenClawTmpDir").mockReturnValue(stateDir);
   const host = { ...managedHost, ...overrides };
   const env: NodeJS.ProcessEnv = host.env;
   Object.defineProperty(process, "platform", { ...platformDescriptor, value: host.platform });
