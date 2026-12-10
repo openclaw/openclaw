@@ -20,6 +20,11 @@ on:
         required: false
         default: false
         type: boolean
+      latest_only:
+        description: Run only the pinned latest-stable native cell for causal comparison
+        required: false
+        default: false
+        type: boolean
       reuse_package:
         description: Optional exact task-owned self-build artifact binding
         required: false
@@ -258,7 +263,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline: ["2026.9.37", "2026.10.35", "2026.12.7"]
+        baseline: ${{ fromJSON(inputs.latest_only && '["2026.12.7"]' || '["2026.9.37","2026.10.35","2026.12.7"]') }}
     runs-on: windows-2025
     timeout-minutes: 75
     permissions:
