@@ -508,6 +508,53 @@ describe("reset-generation session search visibility", () => {
     await expect(resetFilter([hit])).resolves.toEqual([hit]);
   });
 
+  it.each(["group", "channel"] as const)(
+    "recalls only retained reset history for a %s room",
+    async (chatType) => {
+      const roomKey = `agent:main:telegram:${chatType}:team`;
+      const otherRoomKey = `agent:main:telegram:${chatType}:other`;
+      combinedSessionStore = {
+        [roomKey]: entry("current", 3, { chatType }),
+        [otherRoomKey]: entry("other-current", 2, { chatType }),
+        [anchorSessionKey]: directEntry("private-current", 1),
+      };
+      const archives = [
+        {
+          ...archiveRecord("previous.jsonl.reset.2026-08-11T08-00-00.000Z", "previous"),
+          sessionKey: roomKey,
+        },
+        {
+          ...archiveRecord("other.jsonl.reset.2026-08-11T08-00-00.000Z", "other"),
+          sessionKey: otherRoomKey,
+        },
+        { ...archiveRecord("private.jsonl.reset.2026-08-11T08-00-00.000Z", "private") },
+        {
+          ...archiveRecord("deleted.jsonl.deleted.2026-08-11T08-00-00.000Z", "deleted"),
+          sessionKey: roomKey,
+        },
+      ];
+      vi.mocked(engineSessions.loadArchivedSessionsAsync).mockResolvedValue(archives);
+      const hits = archives.map((archive) =>
+        searchHit(
+          `sessions/main/${archive.archiveName}`,
+          "sessions",
+          `Decision from ${archive.sessionId}`,
+        ),
+      );
+
+      await expect(
+        resetFilter(hits, {
+          requesterSessionKey: `${roomKey}:active-memory:123456abcdef`,
+          conversationRecall: {
+            anchorSessionKey: roomKey,
+            scope: "conversation",
+            corpus: "sessions",
+          },
+        }),
+      ).resolves.toEqual([hits[0]]);
+    },
+  );
+
   it("denies an archived deleted generation from another private conversation", async () => {
     combinedSessionStore["agent:main:telegram:direct:deleted-source"] = directEntry(
       "deleted-source",
