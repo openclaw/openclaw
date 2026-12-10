@@ -452,28 +452,29 @@ async function processEventInQueue(
       const answerInboundCall = inboundProvider?.answerCall?.bind(inboundProvider);
       if (activeCall.direction === "inbound" && inboundProviderCallId && answerInboundCall) {
         effects.push(() => {
-          const inboundStreamSession =
-            ctx.config.realtime?.enabled &&
-            inboundProvider?.name === "telnyx" &&
-            ctx.streamSessionIssuer
-              ? ctx.streamSessionIssuer({
-                  providerName: "telnyx",
-                  callId: activeCall.callId,
-                  from: activeCall.from,
-                  to: activeCall.to,
-                  direction: "inbound",
-                })
+          const issueStreamSession = ctx.streamSessionIssuer;
+          // The stream token expires 30s after it is issued, so the provider asks for it only
+          // when it is about to send the stream fields, not before it answers.
+          const issueStream =
+            ctx.config.realtime?.enabled && inboundProvider?.name === "telnyx" && issueStreamSession
+              ? () => {
+                  const session = issueStreamSession({
+                    providerName: "telnyx",
+                    callId: activeCall.callId,
+                    from: activeCall.from,
+                    to: activeCall.to,
+                    direction: "inbound",
+                  });
+                  return session
+                    ? { streamUrl: session.streamUrl, streamAuthToken: session.token }
+                    : undefined;
+                }
               : undefined;
           ctx.trackCallWork(
             answerInboundCall({
               callId: activeCall.callId,
               providerCallId: inboundProviderCallId,
-              ...(inboundStreamSession
-                ? {
-                    streamUrl: inboundStreamSession.streamUrl,
-                    streamAuthToken: inboundStreamSession.token,
-                  }
-                : {}),
+              ...(issueStream ? { issueStream } : {}),
             }).catch((err: unknown) => {
               const message = formatErrorMessage(err);
               log.warn(`Failed to answer inbound call ${activeCall.providerCallId}: ${message}`);

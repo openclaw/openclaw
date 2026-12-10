@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import type { TelnyxConfig } from "../config.js";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { TelnyxConfig, TelnyxNoiseSuppressionEngineConfig } from "../config.js";
 import type {
   AnswerCallInput,
   EndReason,
@@ -24,6 +25,31 @@ import { createCarrierApi } from "./shared/carrier-api.js";
 interface TelnyxProviderOptions {
   /** Skip webhook signature verification (development only, NOT for production) */
   skipVerification?: boolean;
+}
+
+// The answered caller hears nothing until the stream starts, so a stalled suppression_start
+// gives up quickly and the call streams without suppression.
+const NOISE_SUPPRESSION_START_TIMEOUT_MS = 5_000;
+
+/** OpenClaw engine tuning keys and the `noise_suppression_engine_config` names Telnyx expects. */
+const NOISE_SUPPRESSION_ENGINE_CONFIG_FIELDS = [
+  ["model", "model"],
+  ["suppressionLevel", "suppression_level"],
+  ["attenuationLimit", "attenuation_limit"],
+  ["mode", "mode"],
+  ["enhancementLevel", "enhancement_level"],
+  ["voiceGain", "voice_gain"],
+] as const satisfies ReadonlyArray<readonly [keyof TelnyxNoiseSuppressionEngineConfig, string]>;
+
+/** Map OpenClaw's camelCase engine tuning onto Telnyx's `noise_suppression_engine_config` keys. */
+function buildTelnyxNoiseSuppressionEngineConfig(
+  config: TelnyxNoiseSuppressionEngineConfig,
+): Record<string, string | number> {
+  return Object.fromEntries(
+    NOISE_SUPPRESSION_ENGINE_CONFIG_FIELDS.flatMap(([key, telnyxKey]) =>
+      config[key] === undefined ? [] : [[telnyxKey, config[key]]],
+    ),
+  );
 }
 
 const HANGUP_REASONS = new Map<string, EndReason>([
@@ -73,15 +99,23 @@ export class TelnyxProvider implements VoiceCallProvider {
 
   private readonly connectionId: string;
   private readonly publicKey: string | undefined;
+  private readonly noiseSuppression: TelnyxConfig["noiseSuppression"];
   private readonly options: TelnyxProviderOptions;
   private readonly api: ReturnType<typeof createCarrierApi>;
 
+  /**
+   * Build a Telnyx Call Control provider. `config` supplies the API key and connection ID
+   * (both required; throws when either is missing), the optional webhook public key, and the
+   * optional `noiseSuppression` settings that `answerCall` applies to streamed calls.
+   * `options` carries provider flags such as `skipVerification`.
+   */
   constructor(config: TelnyxConfig, options: TelnyxProviderOptions = {}) {
     assertVoiceCallProviderSetting(config.apiKey, "Telnyx API key is required");
     assertVoiceCallProviderSetting(config.connectionId, "Telnyx connection ID is required");
 
     this.connectionId = config.connectionId;
     this.publicKey = config.publicKey;
+    this.noiseSuppression = config.noiseSuppression;
     this.options = options;
     this.api = createCarrierApi("Telnyx", "https://api.telnyx.com/v2", `Bearer ${config.apiKey}`, {
       statusContentType: "application/json",
@@ -223,12 +257,104 @@ export class TelnyxProvider implements VoiceCallProvider {
     );
   }
 
+  /**
+   * Answer an inbound Telnyx call and attach its media stream. `input.providerCallId` is the
+   * Telnyx call control ID, `input.callId` keys the idempotent `command_id`s, and
+   * `input.issueStream` issues the optional realtime media stream's URL and auth token.
+   * Resolves once every step has succeeded or been skipped.
+   *
+   * The stream token is short-lived, so it is issued once, right before the request that
+   * carries the streaming fields, and never ages while an earlier step runs.
+   *
+   * Without a stream or without `noiseSuppression` configured, this sends a single `answer`
+   * carrying any streaming fields, and an `answer` failure rejects.
+   *
+   * With both, the steps must run in this order, because Telnyx rejects `suppression_start`
+   * while media streaming is active:
+   * 1. `answer` without streaming fields. Failure hangs the call up (best effort, since Telnyx may
+   *    have answered before its response was lost) and rejects with the `answer` error.
+   * 2. `suppression_start` with the configured direction, engine, and engine config, capped at 5s
+   *    so the caller is not left on silence. Failure or timeout is logged and the call streams
+   *    without suppression.
+   * 3. `streaming_start` with freshly issued streaming fields. Failure, including no stream being
+   *    issued, hangs the answered call up (a failed hangup is only logged) and rejects with the
+   *    error as `cause`.
+   */
   async answerCall(input: AnswerCallInput): Promise<void> {
-    const body: Record<string, unknown> = {
-      command_id: `openclaw-answer-${input.callId}`,
-      ...buildTelnyxStreamingFields(input.streamUrl, input.streamAuthToken),
+    const issueStreamingFields = () => {
+      const stream = input.issueStream?.();
+      return buildTelnyxStreamingFields(stream?.streamUrl, stream?.streamAuthToken);
     };
-    await this.api.request(`/calls/${input.providerCallId}/actions/answer`, body);
+    // Telnyx rejects suppression_start while media streaming is active (422, code 90045),
+    // so a suppressed call answers without its stream and starts it after suppression.
+    const suppression = input.issueStream ? this.noiseSuppression : undefined;
+    try {
+      await this.api.request(`/calls/${input.providerCallId}/actions/answer`, {
+        command_id: `openclaw-answer-${input.callId}`,
+        ...(suppression ? {} : issueStreamingFields()),
+      });
+    } catch (err) {
+      // This answer carries no stream; if Telnyx answered but its response was lost, the
+      // caller would sit on silence, so release the call before reporting the failure.
+      if (suppression) {
+        await this.hangUpAfterFailedStep(input, "answer");
+      }
+      throw err;
+    }
+    if (!suppression) {
+      return;
+    }
+    try {
+      await this.api.request(
+        `/calls/${input.providerCallId}/actions/suppression_start`,
+        {
+          command_id: `openclaw-suppression-${input.callId}`,
+          direction: suppression.direction,
+          ...(suppression.engine ? { noise_suppression_engine: suppression.engine } : {}),
+          ...(suppression.engineConfig
+            ? {
+                noise_suppression_engine_config: buildTelnyxNoiseSuppressionEngineConfig(
+                  suppression.engineConfig,
+                ),
+              }
+            : {}),
+        },
+        { timeoutMs: NOISE_SUPPRESSION_START_TIMEOUT_MS },
+      );
+    } catch (err) {
+      // Fail open: streaming without suppression beats dropping the call.
+      console.warn(
+        `[telnyx] Noise suppression failed to start for call ${input.callId} (providerCallId=${input.providerCallId}); streaming without it: ${formatErrorMessage(err)}`,
+      );
+    }
+    try {
+      const streaming = issueStreamingFields();
+      if (!("stream_url" in streaming)) {
+        throw new Error("no realtime stream session was issued");
+      }
+      await this.api.request(`/calls/${input.providerCallId}/actions/streaming_start`, {
+        command_id: `openclaw-streaming-${input.callId}`,
+        ...streaming,
+      });
+    } catch (err) {
+      // The call is already answered; without media the caller would sit on silence.
+      await this.hangUpAfterFailedStep(input, "streaming_start");
+      const message = `call answered but Telnyx streaming_start failed; hanging up: ${formatErrorMessage(err)}`;
+      throw new Error(message, { cause: err });
+    }
+  }
+
+  /** Hang up a call whose answer setup failed; a failed hangup is only logged. */
+  private async hangUpAfterFailedStep(input: AnswerCallInput, step: string): Promise<void> {
+    await this.hangupCall({
+      callId: input.callId,
+      providerCallId: input.providerCallId,
+      reason: "error",
+    }).catch((hangupErr: unknown) => {
+      console.warn(
+        `[telnyx] Failed to hang up call ${input.callId} after ${step} failed: ${formatErrorMessage(hangupErr)}`,
+      );
+    });
   }
 
   async playTts(input: PlayTtsInput): Promise<void> {

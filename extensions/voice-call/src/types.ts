@@ -172,14 +172,15 @@ export type HangupCallInput = CallControlInput & {
 
 export type AnswerCallInput = CallControlInput & {
   /**
-   * Optional `wss://` URL the carrier should open for bidirectional Media
-   * Streaming on answer. Used by carriers (e.g. Telnyx) that attach
-   * streaming at answer time. Twilio learns the URL from TwiML so it ignores
-   * this field.
+   * Issues the `wss://` URL the carrier should open for bidirectional Media Streaming, and the
+   * per-call auth token it echoes back on the WS upgrade. Used by carriers (e.g. Telnyx) that
+   * attach streaming themselves; Twilio learns the URL from TwiML so it ignores this field.
+   *
+   * The token is short-lived, so the carrier calls this once, right before the request that
+   * carries the stream fields, never ahead of earlier steps such as the answer itself.
+   * Returns `undefined` when no stream session is available.
    */
-  streamUrl?: string;
-  /** Per-call auth token the carrier echoes back on the WS upgrade. */
-  streamAuthToken?: string;
+  issueStream?: () => { streamUrl: string; streamAuthToken: string } | undefined;
 };
 
 export type PlayTtsInput = CallControlInput & {
