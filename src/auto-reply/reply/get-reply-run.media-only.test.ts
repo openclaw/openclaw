@@ -1054,6 +1054,30 @@ describe("runPreparedReply media-only handling", () => {
   });
 
   it.each([
+    ["reused session", false, false, "unseen reply", "unseen reply"],
+    ["answered window", false, false, "", ""],
+    ["idle rollover", true, false, "", "prior reply and unseen reply"],
+    ["explicit reset with prompt", true, true, "", "prior reply and unseen reply"],
+  ] as const)("selects thread context for %s at prompt admission", async (_turn, isNewSession, resetTriggered, reduced, expected) => {
+    const params = baseParams({ isNewSession, resetTriggered, ...turn("continue", { OriginatingChannel: "slack", OriginatingTo: "D123", ChatType: "direct" }) });
+    for (const context of [params.ctx, params.sessionCtx]) {
+      context.ThreadHistoryBody = "prior reply and unseen reply";
+      context.ThreadStarterBody = "out-of-window root";
+      context.ChannelContext = {
+        chat: { threadHistoryForReusedSession: { sessionKey: params.sessionKey, body: reduced } },
+      };
+    }
+    await expect(runPreparedReply(params)).resolves.toEqual({ text: "ok" });
+    const { followupRun } = requireRunReplyAgentCall();
+    const threadFragments = followupRun.currentInboundContext?.fragments
+      ?.filter((fragment) => fragment.text.startsWith("[Thread"))
+      .map((fragment) => fragment.text);
+    expect(threadFragments ?? []).toEqual(expected ? [`[Thread history - for context]\n${expected}`] : []);
+    expect(followupRun.currentInboundContext?.text ?? "").not.toContain("out-of-window root");
+    expect(followupRun.transcriptPrompt).not.toContain("prior reply");
+  });
+
+  it.each([
     ["disabled text command", "discord", "text-slash", false, true],
     ["suppressed Gateway command", "webchat", "normal", true, true],
     ["unauthorized text command", "discord", "text-slash", true, false],

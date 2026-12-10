@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
@@ -198,10 +199,19 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
   }
   const threadStarterBody = normalizeOptionalString(ctx.ThreadStarterBody);
-  const threadHistoryBody = normalizeOptionalString(ctx.ThreadHistoryBody);
+  // Session initialization, not the channel adapter, owns reset/reuse decisions.
+  const reusedThreadHistory = ctx.ChannelContext?.chat?.threadHistoryForReusedSession;
+  const useTranscriptFilteredHistory =
+    !isNewSession &&
+    isRecord(reusedThreadHistory) &&
+    reusedThreadHistory.sessionKey === sessionKey &&
+    typeof reusedThreadHistory.body === "string";
+  const threadHistoryBody = normalizeOptionalString(
+    useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
+  );
   const threadContextNote = threadHistoryBody
     ? `[Thread history - for context]\n${threadHistoryBody}`
-    : !isNewSession && threadStarterBody
+    : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
       ? `[Thread starter - for context]\n${threadStarterBody}`
       : undefined;
   // A yielded tool's result continues the session's own work, so it drains passive notices
