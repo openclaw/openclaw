@@ -7,6 +7,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
@@ -15,7 +16,10 @@ import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runti
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  resolveIncognitoOpenClawAgentSqlitePath,
+} from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -24,6 +28,7 @@ import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
 import { createProfileSessionEntryFilter } from "../session-sharing-read.js";
 import type { GatewayClient } from "./types.js";
+import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
@@ -234,8 +239,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       // The per-session path, read fresh as a request that cannot use the SQL path reads it.
       const perSession = async (params: Record<string, unknown>) => {
         const fallback = vi
-          .spyOn(usageSessionSelection, "hasIncognitoUsageSessions")
-          .mockReturnValue(true);
+          .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+          .mockResolvedValue(undefined);
         const uncached = vi
           .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
           .mockImplementation((snapshot) => snapshot.load());
@@ -843,8 +848,8 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
         };
         const perSession = async (params: Record<string, unknown>, client: GatewayClient) => {
           const fallback = vi
-            .spyOn(usageSessionSelection, "hasIncognitoUsageSessions")
-            .mockReturnValue(true);
+            .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+            .mockResolvedValue(undefined);
           try {
             return await readUsage(params, client, usageRoleConfig(getRuntimeConfig(), role));
           } finally {
@@ -1080,4 +1085,84 @@ it("samples p95 from the turns billing counts", async () => {
       await sessionRows.dispose();
     }
   });
+});
+
+it("sums in SQL beside a live private session", async () => {
+  await withOpenClawTestState(
+    { label: "usage-summed-private", prepareProfileCatalog: true },
+    async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      await captureRuntimeConfigAsyncReader()();
+      const viewer = ensureProfileForEmail("viewer@private.test");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const incognitoPath = resolveIncognitoOpenClawAgentSqlitePath({
+        agentId: "main",
+        env: state.env,
+      });
+      try {
+        const at = Date.now() - 60_000;
+        for (const [sessionKey, storePath, tokens] of [
+          [
+            "agent:main:dashboard:durable",
+            path.join(state.sessionsDir("main"), "sessions.json"),
+            100,
+          ],
+          ["agent:main:dashboard:incognito-live", incognitoPath, 7],
+        ] as const) {
+          const sessionId = sessionKey.split(":").at(-1)!;
+          const scope = {
+            agentId: "main",
+            sessionKey,
+            sessionId,
+            storePath,
+            ...(storePath === incognitoPath ? { env: state.env } : {}),
+          };
+          await upsertSessionEntryCore(scope, {
+            sessionId,
+            updatedAt: at,
+            createdActor: { type: "human", source: "profile", id: viewer.id },
+            ...(storePath === incognitoPath ? { incognito: true } : {}),
+          });
+          await persistSessionTranscriptTurn(scope, {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: [{ message: usageMessage(tokens, at, 0.01), now: at }],
+          });
+        }
+        await refreshUsage({ config: getRuntimeConfig(), agentId: "main", waitForRefresh: true });
+        const uncached = vi
+          .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+          .mockImplementation((snapshot) => snapshot.load());
+        const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+        try {
+          // The owner, and a viewer whose role shows the sessions it created.
+          for (const client of [undefined, usageClient(viewer.id)]) {
+            worker.mockClear();
+            const reply = await readUsage(
+              { projection: "overview", range: "7d", mode: "specific" },
+              client,
+              client ? usageRoleConfig(getRuntimeConfig(), "invited") : getRuntimeConfig(),
+            );
+            const results = await Promise.all(worker.mock.results.map((item) => item.value));
+            // The store sums in SQL; no whole-store discovery feeds a per-session fold.
+            expect(
+              results.filter((item) => item.kind === "overview-sql" && "report" in item),
+            ).toHaveLength(1);
+            expect(results.map((item) => item.kind)).not.toContain("inventory");
+            // A live private session is not in the store; the overview counts what it stores.
+            expect(reply.sessions.map((session) => session.key)).toEqual([
+              "agent:main:dashboard:durable",
+            ]);
+            expect(reply.totals.totalTokens).toBe(100);
+          }
+        } finally {
+          worker.mockRestore();
+          uncached.mockRestore();
+        }
+      } finally {
+        memorySessionActorOwners.closeDatabase({ agentId: "main", path: incognitoPath });
+        await sessionRows.dispose();
+      }
+    },
+  );
 });
