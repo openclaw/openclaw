@@ -192,7 +192,12 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    emitSettledLifecycleError(terminalError, deferredTerminal.metadata);
+    emitSettledLifecycleError(
+      terminalError,
+      userFacingErrorPayload && terminalOutcome.status !== "timeout"
+        ? { errorNotice: userFacingErrorPayload, ...deferredTerminal.metadata }
+        : deferredTerminal.metadata,
+    );
     turn.replyOperation?.fail("run_failed", terminalError);
   } else {
     if (privateFinalTerminalReply) {
