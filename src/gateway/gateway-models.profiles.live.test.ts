@@ -76,6 +76,7 @@ import {
 import { createLiveTargetMatcher } from "../agents/test-helpers/live-target-matcher.js";
 import { mergeWorkspaceSetupState } from "../agents/workspace-state-store.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
+import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -5512,16 +5513,28 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
               ) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${index + 1}-${attempt + 1}.txt`,
+                );
+                const toolOnlyNonceA = `tool-read-alpha-${randomBytes(4).toString("hex")}`;
+                const toolOnlyNonceB = `tool-read-beta-${randomBytes(4).toString("hex")}`;
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyNonceA}\ntestMarkerB=${toolOnlyNonceB}\n`,
+                );
                 const runId2 = randomUUID();
                 const firstText = await requestGatewayAgentText({
                   client,
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    `Use the advertised file-reading tool to read ${JSON.stringify(toolOnlyPath)} now. ` +
+                    `After the tool returns the file contents, end the turn with exactly ${SILENT_REPLY_TOKEN}. Do not print the contents.`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  toolOnlyReadMarker: nonceA,
+                  toolOnlyReadMarker: toolOnlyNonceA,
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5536,7 +5549,9 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Use the file contents returned by the previous turn, without calling another tool. " +
+                    "Reply with only the values of testMarkerA and testMarkerB, in that order, separated by one space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5546,7 +5561,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!reply.includes(toolOnlyNonceA) || !reply.includes(toolOnlyNonceB)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
