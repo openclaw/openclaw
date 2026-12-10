@@ -27,6 +27,8 @@ describe("normalizeXaiModelId", () => {
     expect(normalizeXaiModelId("grok-code-fast-1")).toBe("grok-build-0.1");
     expect(normalizeXaiModelId("grok-code-fast")).toBe("grok-build-0.1");
     expect(normalizeXaiModelId("grok-code-fast-1-0825")).toBe("grok-build-0.1");
+    expect(normalizeXaiModelId("grok-4-fast-reasoning")).toBe("grok-4-fast");
+    expect(normalizeXaiModelId("grok-4-1-fast-reasoning")).toBe("grok-4-1-fast");
     expect(normalizeXaiModelId("grok-4.20-reasoning")).toBe("grok-4.20-reasoning");
     expect(normalizeXaiModelId("grok-4.20-non-reasoning")).toBe("grok-4.20-non-reasoning");
   });

@@ -48,20 +48,23 @@ export function resolveXaiCatalogEntry(modelId: string): ModelDefinitionConfig |
   if (normalized.includes("multi-agent")) {
     return undefined;
   }
+  const grok3 = normalized.startsWith("grok-3");
   const frontier = isXaiFrontierModelId(normalized);
   const multimodal =
     normalized === "grok-latest" ||
     frontier ||
     normalized.startsWith("grok-4.3") ||
-    normalized.startsWith("grok-4.20");
-  if (!multimodal && !normalized.startsWith("grok-4")) {
+    normalized.startsWith("grok-4.20") ||
+    normalized.startsWith("grok-4-1") ||
+    normalized.startsWith("grok-4-fast");
+  if (!grok3 && !multimodal && !normalized.startsWith("grok-4")) {
     return undefined;
   }
   const id = normalizeXaiModelId(modelId.trim());
   return {
     id,
     name: id,
-    reasoning: !normalized.includes("non-reasoning"),
+    reasoning: grok3 ? normalized.includes("mini") : !normalized.includes("non-reasoning"),
     input: multimodal ? ["text", "image"] : ["text"],
     cost: XAI_UNKNOWN_MODEL_COST,
     contextWindow: frontier ? 500_000 : XAI_DEFAULT_CONTEXT_WINDOW,

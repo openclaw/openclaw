@@ -357,7 +357,7 @@ describe("xai web search config resolution", () => {
           apiKey: "xai-config-test",
           baseUrl: "https://api.x.ai/proxy/v1/",
           inlineCitations: true,
-          model: "grok-4.3",
+          model: "grok-4-fast-reasoning",
         },
       }),
       searchConfig: { provider: "grok" },
@@ -365,7 +365,7 @@ describe("xai web search config resolution", () => {
 
     expect(String(mockFetch.mock.calls[0]?.[0])).toBe("https://api.x.ai/proxy/v1/responses");
     expect(firstFetchBody(mockFetch)).toMatchObject({
-      model: "grok-4.3",
+      model: "grok-4-fast",
       store: false,
       tools: [{ type: "web_search" }],
     });
