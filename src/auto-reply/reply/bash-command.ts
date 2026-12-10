@@ -3,7 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { cancelBackgroundExecSession } from "../../agents/bash-process-control.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   getFinishedSession,
   getSession,
 } from "../../agents/bash-process-registry.js";
@@ -207,7 +207,10 @@ export async function handleBashChatCommand(params: {
               formatOutputBlock(finished.aggregated || finished.tail),
             ].join("\n"),
           },
-          { onFinalDeliverySuccess: () => acknowledgeNotifyOnExit(finished) },
+          {
+            onFinalDeliverySuccess: () =>
+              acknowledgeNotifyOnExitFrom(finished, { agentId, sessionKey: params.sessionKey }),
+          },
         );
       }
       return {

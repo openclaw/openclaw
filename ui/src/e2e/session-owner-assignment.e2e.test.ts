@@ -272,9 +272,14 @@ suite.define(() => {
         async ({ page }) => {
           const gateway = await installOwnerGateway(page, false, [], "sessions");
           const roster = page.locator("openclaw-sessions-page");
-          const row = roster.locator("tbody tr").filter({
-            has: page.getByRole("checkbox", { name: "Select session: Owner outcome", exact: true }),
+          const row = roster.locator(".session-row").filter({
+            has: page.getByRole("link", { name: "Owner outcome", exact: true }),
           });
+          await expectBrowser(row.getByRole("img", { name: "Created by Bob" })).toHaveCSS(
+            "width",
+            "32px",
+          );
+          await expectBrowser(row.locator(".session-row__agent")).toHaveCSS("width", "16px");
           await row.getByRole("button", { name: "Open session menu" }).click();
           const assignTo = page.getByRole("menuitem", { name: /^Assign to…?$/u });
           await expandAssignment(assignTo, width < 560);

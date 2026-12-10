@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -18,6 +19,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import {
   prepareSkillReadIndex,
@@ -163,6 +165,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
+    userTurnEntryId:
+      !attempt.suppressNextUserMessagePersistence && attempt.trigger !== "memory"
+        ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+        : undefined,
     runtimePolicySessionKey: attempt.sandboxSessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
@@ -176,7 +182,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     }
   };
   const requester = buildHarnessHostRequester(attempt);
-  const config = attempt.config ? cloneSnapshot(attempt.config) : undefined;
+  // Standalone callers and plugin config values can still supply mutable data.
+  const config =
+    attempt.config &&
+    !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
+      ? cloneSnapshot(attempt.config)
+      : attempt.config;
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -376,6 +387,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       observeResult,
       callerIdentity,
       hookContext: hookContextForOperation(options),
+      toolMetadata: lifetime.toolMetadata,
       abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
       workspaceReadiness: workspaceReadiness.readiness,
     });
@@ -594,6 +606,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
                   {
                     ...formatHarnessApprovalPresentation(request),
                     ...(request.detail !== undefined ? { detail: request.detail } : {}),
+                    ...(request.reviewEvidence !== undefined
+                      ? { reviewEvidence: request.reviewEvidence }
+                      : {}),
                     severity: request.severity,
                     toolName: request.toolName,
                     toolCallId: request.toolCallId,

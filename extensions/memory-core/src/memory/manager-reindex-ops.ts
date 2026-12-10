@@ -119,6 +119,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
     const originalDatabase = resuming?.originalDatabase ?? this.database;
     const originalRetryState = resuming?.originalRetryState ?? this.snapshotReindexRetryState();
     const withEmbeddings = this.syncProviderGeneration?.kind === "semantic";
+    const weightsChanged = this.syncProviderGeneration?.provider?.weightsChanged;
     const shouldRetryMemoryOnFailure = this.sources.has("memory");
     const shouldRetrySessionsOnFailure = this.shouldSyncSessions(undefined, true);
     let suspended = false;
@@ -238,21 +239,27 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
 
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
+          const assertCurrent = () => {
+            weightsChanged?.throwIfAborted();
+            if (
+              this.closed ||
+              this.publishedDatabase !== originalDatabase ||
+              !originalDatabase.isOpen ||
+              (!postgresStage && originalDatabase.readOnly)
+            ) {
+              throw new Error("Memory publication owner changed before reindex publication");
+            }
+            if (!postgresStage) {
+              shadow.assertShadowPath();
+            }
+          };
           if (postgresStage) {
             await publishPostgresMemoryStage(
               this.publishedDatabase,
               postgresStage,
               originalRevision,
               rebuilt.vectorIndexComplete,
-              () => {
-                if (
-                  this.closed ||
-                  this.publishedDatabase !== originalDatabase ||
-                  !originalDatabase.isOpen
-                ) {
-                  throw new Error("Memory publication owner changed before reindex publication");
-                }
-              },
+              assertCurrent,
             );
             return;
           }
@@ -266,18 +273,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               vectorIndexComplete: rebuilt.vectorIndexComplete,
               extensionPath: shadow.vector.extensionPath,
             },
-            () => {
-              if (
-                this.closed ||
-                this.publishedDatabase.closed ||
-                this.publishedDatabase.readOnly ||
-                this.publishedDatabase !== originalDatabase ||
-                !originalDatabase.isOpen
-              ) {
-                throw new Error("Memory publication owner changed before reindex publication");
-              }
-              shadow.assertShadowPath();
-            },
+            assertCurrent,
           );
         });
       });
@@ -297,6 +293,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       this.clearFullReindexRetryBackoff();
     } catch (err) {
       this.adoptReindexRetryState(originalRetryState);
+      weightsChanged?.throwIfAborted();
       this.markFailedFullReindexRetry({
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,

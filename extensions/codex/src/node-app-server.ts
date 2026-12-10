@@ -42,7 +42,7 @@ export function createCodexNodeAppServerCommand(): OpenClawPluginNodeHostCommand
         return;
       }
       const { readWorkerCodexRuntime } = await import("./node-app-server.runtime.js");
-      await readWorkerCodexRuntime(command);
+      await readWorkerCodexRuntime(command, "prepare", env);
     },
     hasActiveWork: () => activeProcesses.size > 0,
     onDisconnect: async () => {

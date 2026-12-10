@@ -76,8 +76,9 @@ jobs:
           if [[ -n "$npm_run_id" ]]; then
             [[ "$npm_run_id" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$npm_run_id" > "$CLOSEOUT_DIR/plugin-run.json"
+            # gh rejects --slurp combined with --jq; filter the slurped pages with jq instead.
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$npm_run_id/jobs?filter=all&per_page=100" \
-              --jq '{total_count: .[0].total_count, jobs: [.[].jobs[]]}' > "$CLOSEOUT_DIR/jobs.json"
+              | jq '{total_count: .[0].total_count, jobs: [.[].jobs[]]}' > "$CLOSEOUT_DIR/jobs.json"
           else
             printf 'null\n' > "$CLOSEOUT_DIR/plugin-run.json"
             printf 'null\n' > "$CLOSEOUT_DIR/jobs.json"

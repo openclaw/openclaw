@@ -172,8 +172,10 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen3.8-flash", level: "xhigh", requested: "xhigh" },
     { owner: "qwen", modelId: " QWEN3.8-FLASH ", level: "low", requested: "low" },
     { owner: "qwen", modelId: "qwen3.8-flash", level: undefined, requested: undefined },
-    { owner: "qwen", modelId: "qwen3.8-max", level: "low", requested: undefined },
+    { owner: "qwen", modelId: "qwen3.8-max", level: "xhigh", requested: "xhigh" },
+    { owner: "qwen", modelId: " QWEN3.8-MAX ", level: "low", requested: "low" },
     { owner: TOKEN_PLAN, modelId: "qwen3.8-flash", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen3.8-max", level: "low", requested: undefined },
   ] as const)("keeps $owner/$modelId default ownership", ({ owner, modelId, level, requested }) => {
     const resolve = getProvider(owner).resolveThinkingProfile;
     assert(resolve, "Missing Qwen thinking policy");
@@ -183,6 +185,26 @@ describe("qwen provider plugin", () => {
       ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
     });
   });
+
+  it.each([
+    { owner: "qwen", modelId: "qwen4-max", level: "high", requested: "high" },
+    { owner: "qwen", modelId: " QWEN4-MAX ", level: "low", requested: "low" },
+    { owner: "qwen", modelId: "qwen4-max", level: undefined, requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: undefined },
+  ] as const)(
+    "keeps $owner/$modelId Qwen4 default ownership",
+    ({ owner, modelId, level, requested }) => {
+      const resolve = getProvider(owner).resolveThinkingProfile;
+      assert(resolve, "Missing Qwen thinking policy");
+      expect(
+        resolve({ provider: owner, modelId, modelProfileDefaultThinkingLevel: level }),
+      ).toEqual({
+        levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+        defaultLevel: "high",
+        ...(requested === undefined ? {} : { requestedDefaultLevel: requested }),
+      });
+    },
+  );
 
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");

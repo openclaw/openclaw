@@ -1,11 +1,16 @@
 import { once } from "node:events";
+import type { Socket } from "node:net";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
+import { setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import {
   testNodeWorkerLaunchIdentity,
   testWorkerLaunchInput,
@@ -22,6 +27,7 @@ import {
 } from "./worker-environments/node-launch-adapter.js";
 
 describe("private worker launch wire", () => {
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterAll(cleanup));
   // Exercise the real node/client message limit without starting a Gateway or a worker.
   const nodeId = `fixture-node-${'é"\\'.repeat(300)}`;
   const connId = "fixture-connection";
@@ -31,6 +37,7 @@ describe("private worker launch wire", () => {
   let server: WebSocketServer;
   let client: WebSocket;
   let socket: WebSocket;
+  let stream: Socket;
 
   const settle = (id: string, payload: unknown) =>
     nodeRegistry.handleInvokeResult({
@@ -70,6 +77,9 @@ describe("private worker launch wire", () => {
       throw new Error("expected loopback listener");
     }
     const connected = once(server, "connection");
+    server.once("connection", (_socket, request) => {
+      stream = request.socket;
+    });
     client = new WebSocket(`ws://127.0.0.1:${address.port}`, {
       maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
     });
@@ -150,6 +160,12 @@ describe("private worker launch wire", () => {
     const dispatched = vi.fn((id: string) => {
       settle(id, null);
     });
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({
+      level: "debug",
+      consoleLevel: "silent",
+      file: path.join(tempDirs.make("worker-launch-frame-"), "gateway.log"),
+    });
     try {
       const result = await nodeWorkerSupervisorTransport.invoke({
         node,
@@ -163,6 +179,16 @@ describe("private worker launch wire", () => {
       if (received) {
         expect(result.ok).toBe(true);
         const [data] = await received;
+        // Drain this send's callbacks before releasing its log capture.
+        await new Promise<void>((resolve, reject) => {
+          stream.write("", (error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
         const frame = Buffer.from(data);
         expect(frame.byteLength).toBe(targetBytes);
         const decoded = JSON.parse(frame.toString("utf8"));
@@ -174,6 +200,33 @@ describe("private worker launch wire", () => {
           input.descriptor.assignment.operationalRunInstance,
         );
         expect(dispatched).toHaveBeenCalledOnce();
+        await capture.flush();
+        expect(
+          capture.records
+            .filter((record) => record.message === "Worker launch phase")
+            .map((record) => record.attributes),
+        ).toEqual([
+          {
+            subsystem: "gateway/nodes",
+            phase: "frame-send",
+            invokeId: decoded.payload.id,
+            launchId: input.launchId,
+            frameBytes: frame.byteLength,
+          },
+          {
+            subsystem: "gateway/nodes",
+            phase: "frame-written",
+            invokeId: decoded.payload.id,
+            launchId: input.launchId,
+            frameBytes: frame.byteLength,
+            atMs: expect.any(Number),
+            elapsedMs: expect.any(Number),
+            bufferedAmountAtSend: 0,
+            eventLoopDelayMs: expect.any(Number),
+            eventLoopSampledMs: expect.any(Number),
+            outcome: "written",
+          },
+        ]);
       } else {
         expect(result).toEqual({
           ok: false,
@@ -184,6 +237,10 @@ describe("private worker launch wire", () => {
         });
         expect(sent).not.toHaveBeenCalled();
         expect(dispatched).not.toHaveBeenCalled();
+        await capture.flush();
+        expect(
+          capture.records.filter((record) => record.message === "Worker launch phase"),
+        ).toEqual([]);
       }
       console.info(
         "worker-node-frame",
@@ -191,6 +248,8 @@ describe("private worker launch wire", () => {
       );
     } finally {
       sent.mockRestore();
+      capture.cleanup();
+      setLoggerOverride(null);
     }
   });
 

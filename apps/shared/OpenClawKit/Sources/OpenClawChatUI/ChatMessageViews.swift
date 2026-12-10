@@ -197,7 +197,7 @@ extension ChatColumnLayout {
 /// where it is on its way to the Gateway.
 struct ChatUserBubbleAccessories {
     let menu: () -> AnyView
-    let reactions: () -> AnyView
+    let reactions: () -> AnyView?
     var send: ChatUserSendPresentation?
 }
 
@@ -217,29 +217,52 @@ private struct ChatUserBubbleDecorations<Bubble: View>: View {
     @State private var pill: CGSize = .zero
 
     var body: some View {
-        let reach = self.pill == .zero ? 0
-            : min(self.pill.width - ChatUIConstants.reactionOverlap, max(0, self.column.columnWidth - self.bubbleWidth))
-        let drop = self.pill == .zero ? 0 : ChatUIConstants.userFooterSpacing
-        // Pad the bubble's frame out to the pill so the menu's preview holds all of it, then take the
-        // padding back so the layout stays the bubble's alone.
+        let reactions = self.accessories.reactions()
+        let isReady = reactions != nil && self.bubbleWidth > 0 && self.pill != .zero
+        let reach = isReady
+            ? min(
+                self.pill.width - ChatUIConstants.reactionOverlap,
+                max(0, self.column.columnWidth - self.bubbleWidth)) : 0
+        let drop = isReady ? ChatUIConstants.userFooterSpacing : 0
         let edge: Edge.Set = self.peer == nil ? .leading : .trailing
         self.bubble
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { self.bubbleWidth = $0 }
+            .background {
+                if reactions != nil {
+                    Color.clear
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { self.bubbleWidth = $0 }
+                        .allowsHitTesting(false)
+                }
+            }
             .padding(edge, reach)
             .padding(.bottom, drop)
             .overlay(alignment: self.peer == nil ? .bottomLeading : .bottomTrailing) {
-                self.accessories.reactions()
-                    .environment(\.openClawReactionPillOnUserBubble, true)
-                    .fixedSize()
-                    .onGeometryChange(for: CGSize.self, of: \.size) { self.pill = $0 }
+                if let reactions {
+                    reactions
+                        .environment(\.openClawReactionPillOnUserBubble, true)
+                        .fixedSize()
+                        .onGeometryChange(for: CGSize.self, of: \.size) { self.pill = $0 }
+                        .opacity(isReady ? 1 : 0)
+                        .allowsHitTesting(isReady)
+                        .accessibilityHidden(!isReady)
+                }
             }
             .contentShape(
                 .contextMenuPreview,
                 ChatBubbleWithReactionsShape(
-                    bubble: self.shape, reach: reach, drop: drop, pill: self.pill, mirrored: self.peer != nil))
+                    bubble: self.shape,
+                    reach: reach,
+                    drop: drop,
+                    pill: isReady ? self.pill : .zero,
+                    mirrored: self.peer != nil))
             .chatActionContextMenu { self.accessories.menu() }
             .padding(edge, -reach)
             .padding(.bottom, -drop)
+            .onChange(of: reactions != nil) { _, hasReactions in
+                if !hasReactions {
+                    self.bubbleWidth = 0
+                    self.pill = .zero
+                }
+            }
     }
 }
 #endif
@@ -330,13 +353,18 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
     let isResolverReady: @MainActor () -> Bool
     /// The source context while it allows favicon fetches; favicon loads restart when it changes.
     let faviconContext: @MainActor () -> OpenClawChatSourceContext?
-    let loadFavicon: @MainActor @Sendable (String) async -> Data?
+    let loadFavicon: @MainActor @Sendable (String) async -> CGImage?
     let resolveWidgetResource: @MainActor @Sendable (
         String,
         OpenClawChatWidgetResource?) async -> OpenClawChatWidgetResource?
@@ -346,6 +374,8 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
+
+    var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -774,9 +804,11 @@ extension ChatMessageBubble {
             #endif
 
             ForEach(self.inlineWidgets.indices, id: \.self) { idx in
-                ChatInlineWidgetView(preview: self.inlineWidgets[idx])
-                    // A retained row must not lend its browser or callbacks to another chat owner.
-                        .id(self.inlineWidgetScope)
+                let preview = self.inlineWidgets[idx]
+                let widgetID = ChatInlineWidgetID(
+                    scope: self.inlineWidgetScope, row: self.message.presentationID, index: idx, viewID: preview.viewId)
+                ChatInlineWidgetView(preview: preview, widgetID: widgetID)
+                    .id(widgetID)
             }
 
             #if !os(iOS)
@@ -1053,7 +1085,8 @@ extension ChatMessageBubble {
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
         ChatMessagePhotoStack(album: album)
-            .id(album.pages.map(\.item.artifactId))
+            .id(album.pages.map(\.previewID))
+            .id(self.inlineWidgetScope)
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {
@@ -1477,6 +1510,7 @@ struct ChatStreamingAssistantText {
 
 @MainActor
 struct ChatStreamingAssistantBubble: View {
+    @State private var markdownPreparation = ChatStreamingAssistantTextBody.MarkdownPreparation()
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @Environment(\.colorScheme) private var colorScheme
@@ -1500,7 +1534,8 @@ struct ChatStreamingAssistantBubble: View {
                     markdownVariant: self.markdownVariant,
                     textColor: self.isDesktopLayout
                         ? OpenClawChatTheme.desktopText(in: self.colorScheme, contrast: self.colorSchemeContrast)
-                        : OpenClawChatTheme.assistantText)
+                        : OpenClawChatTheme.assistantText,
+                    preparation: self.markdownPreparation)
             }
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1567,18 +1602,23 @@ struct ChatStreamingAssistantTextBody: View {
     @State private var revealLocation: Snapshot.ProseLocation?
     @State private var pendingUntil: TimeInterval?
 
-    init(text: ChatStreamingAssistantText, markdownVariant: ChatMarkdownVariant, textColor: Color) {
+    init(
+        text: ChatStreamingAssistantText,
+        markdownVariant: ChatMarkdownVariant,
+        textColor: Color,
+        preparation: MarkdownPreparation? = nil)
+    {
         self.markdownVariant = markdownVariant
         self.textColor = textColor
 
         let now = Date.timeIntervalSinceReferenceDate
-        let snapshot = Snapshot(text: text)
+        let snapshot = Snapshot(text: text, preparation: preparation)
         // State retains its old value across updates. Reuse this prepared input
         // when applying the delta instead of parsing the same Markdown again.
         self.inputSnapshot = snapshot
         let location = snapshot.lastProseLocation
         let revealState = location.map {
-            step(state: ChatStreamingRevealState(), newText: snapshot.prose(at: $0).plainText, now: now)
+            step(state: ChatStreamingRevealState(), input: snapshot.prose(at: $0).revealInput, now: now)
         } ?? ChatStreamingRevealState()
         self._snapshot = State(initialValue: snapshot)
         self._revealState = State(initialValue: revealState)
@@ -1649,7 +1689,7 @@ struct ChatStreamingAssistantTextBody: View {
         let nextRevealState = nextLocation.map { location in
             step(
                 state: location == self.revealLocation ? self.revealState : ChatStreamingRevealState(),
-                newText: nextSnapshot.prose(at: location).plainText,
+                input: nextSnapshot.prose(at: location).revealInput,
                 now: now)
         } ?? ChatStreamingRevealState()
 
@@ -1669,6 +1709,44 @@ struct ChatStreamingAssistantTextBody: View {
         return deadline
     }
 
+    /// Prefixes belong to the mounted live bubble, not to the transcript cache.
+    @MainActor
+    final class MarkdownPreparation {
+        private struct Entry {
+            var parser = ChatMarkdownBlockSegmenter.Streaming()
+            var renderedPrefix: [ChatMarkdownRenderedBlock] = []
+            var kind: AssistantTextSegment.Kind?
+        }
+
+        private var entries: [Entry] = []
+
+        func resize(to count: Int) {
+            if count < self.entries.count {
+                self.entries.removeLast(self.entries.count - count)
+            } else {
+                self.entries.append(contentsOf: repeatElement(.init(), count: count - self.entries.count))
+            }
+        }
+
+        func snapshot(for segment: AssistantTextSegment, index: Int) -> ChatMarkdownRenderSnapshot {
+            if self.entries[index].kind != segment.kind {
+                self.entries[index] = Entry(kind: segment.kind)
+            }
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: segment.text,
+                isComplete: false,
+                preparesReveal: true,
+                streamingSegments: { markdown in
+                    let blocks = self.entries[index].parser.segments(markdown: markdown, isComplete: false)
+                    let count = self.entries[index].parser.reusedPrefixCount
+                    return (blocks, Array(self.entries[index].renderedPrefix.prefix(count)))
+                })
+            self.entries[index].renderedPrefix = Array(snapshot.blocks.prefix(
+                snapshot.lastProseIndex ?? snapshot.blocks.count))
+            return snapshot
+        }
+    }
+
     @MainActor
     private struct Snapshot {
         struct Segment {
@@ -1686,14 +1764,16 @@ struct ChatStreamingAssistantTextBody: View {
         let sourceText: String
         let includesThinking: Bool
 
-        init(text: ChatStreamingAssistantText) {
-            let segments = text.segments.map {
-                Segment(
-                    kind: $0.kind,
-                    markdown: ChatMarkdownRenderSnapshot(
-                        text: $0.text,
-                        isComplete: false,
-                        preparesReveal: true))
+        init(text: ChatStreamingAssistantText, preparation: MarkdownPreparation?) {
+            preparation?.resize(to: text.segments.count)
+            var segments: [Segment] = []
+            segments.reserveCapacity(text.segments.count)
+            for (index, segment) in text.segments.enumerated() {
+                let markdown = preparation?.snapshot(for: segment, index: index) ?? ChatMarkdownRenderSnapshot(
+                    text: segment.text,
+                    isComplete: false,
+                    preparesReveal: true)
+                segments.append(Segment(kind: segment.kind, markdown: markdown))
             }
             self.segments = segments
             self.sourceText = text.sourceText

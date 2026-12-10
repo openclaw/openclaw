@@ -408,7 +408,14 @@ export function registerLegacyHeartbeatDriverTests() {
             meta: { lastTouchedVersion: version },
             plugins: { enabled: false },
             agents: {
-              ...(explicitConfig ? { defaults: { heartbeat } } : {}),
+              ...(explicitConfig
+                ? {
+                    defaults: {
+                      heartbeat,
+                      compaction: { memoryFlush: { enabled: true, model: "example/model" } },
+                    },
+                  }
+                : {}),
               ...(repair
                 ? { list: [main, { id: "second" }] }
                 : { entries: { main: { workspace: state.workspaceDir } } }),
@@ -470,6 +477,9 @@ export function registerLegacyHeartbeatDriverTests() {
           expect(output).not.toContain("Gateway restarted");
           const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
           expect(saved.agents.defaults?.heartbeat).toBeUndefined();
+          if (explicitConfig) {
+            expect(saved.agents.defaults.compaction.memoryFlush).toEqual({ enabled: true });
+          }
           if (repair) {
             const backups = fs
               .readdirSync(path.dirname(state.configPath))

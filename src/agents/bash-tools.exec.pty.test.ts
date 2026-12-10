@@ -114,9 +114,13 @@ test("exec supports pty output, OPENCLAW_SHELL, send-keys, and submit", async ()
   }
 });
 
-test.skipIf(process.platform === "win32")(
-  "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a real PTY",
-  async () => {
+test.skipIf(process.platform === "win32").each([
+  { term: "xterm-256color", mode: "", cursorBytes: "1b5b411b5b481b5b46" },
+  { term: "screen-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
+  { term: "tmux-256color", mode: "\x1b[?1h", cursorBytes: "1b4f411b5b317e1b5b347e" },
+])(
+  "process send-keys delivers Unicode, raw hex, cursor keys, and control bytes through a $term PTY",
+  async ({ term, mode, cursorBytes }) => {
     const { processTool, sessionId, run } = await startPtySession(
       `
         process.stdin.setRawMode(true);
@@ -128,8 +132,9 @@ test.skipIf(process.platform === "win32")(
             process.exit(0);
           }
         });
-        console.log("READY");
+        console.log(${JSON.stringify(mode)} + "READY");
       `,
+      { env: { ...coerceEnv(process.env), TERM: term } },
     );
     try {
       await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("READY");
@@ -142,12 +147,11 @@ test.skipIf(process.platform === "win32")(
       });
       const outcome = await run.promise;
       expect(outcome).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(outcome.aggregated).toContain(
-        "RECEIVED=e4bda0e5a5bdf09f9880c3a900ff1b5b411b5b481b5b46030d",
-      );
+      const expectedHex = `e4bda0e5a5bdf09f9880c3a900ff${cursorBytes}030d`;
+      expect(outcome.aggregated).toContain(`RECEIVED=${expectedHex}`);
       expect(result.content).toContainEqual({
         type: "text",
-        text: `Sent 25 bytes to session ${sessionId}.`,
+        text: `Sent ${expectedHex.length / 2} bytes to session ${sessionId}.`,
       });
     } finally {
       await stopProcess(run);

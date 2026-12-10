@@ -37,6 +37,7 @@ import {
   resolveDiscordAccountAllowFrom,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
+import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js";
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
@@ -81,6 +82,7 @@ import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
 import {
+  describeDiscordDirectSendFailure,
   normalizeDiscordSnowflake,
   parseDiscordTarget,
   resolveDiscordDirectTarget,
@@ -198,6 +200,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
         resolveDirectTarget: resolveDiscordDirectTarget,
+        describeDirectSendFailure: describeDiscordDirectSendFailure,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),
@@ -635,6 +638,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     security: discordSecurityAdapter,
     threading: {
       matchesToolContextTarget: matchesDiscordToolContextTarget,
+      resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,
       isThreadAddressedByTarget: ({ to, threadId }) =>
         /^\d+$/.test(String(threadId)) &&
         to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
@@ -672,10 +676,37 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           hasRepliedRef,
         };
       },
-      // Session-event turns carry internal UUIDs as message ids; Discord rejects a
-      // reply reference that is not a message snowflake, so drop such anchors.
-      resolveReplyTransport: ({ replyToId }) =>
-        replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null,
+      resolveReplyTransport: ({
+        accountId,
+        currentMessageId,
+        replyToId,
+        replyToIsExplicit,
+        sessionKey,
+        threadId,
+        to,
+      }) => {
+        if (
+          replyToIsExplicit &&
+          replyToId &&
+          replyToId !== currentMessageId &&
+          normalizeDiscordSnowflake(replyToId)
+        ) {
+          return null;
+        }
+        if (threadId == null && currentMessageId && sessionKey && to?.startsWith("channel:")) {
+          const adopted = resolveDiscordAdoptedReplyThread({
+            accountId: accountId ?? DEFAULT_ACCOUNT_ID,
+            sessionKey,
+            sourceChannelId: to.slice("channel:".length),
+            sourceMessageId: currentMessageId,
+          });
+          if (adopted) {
+            return { threadId: adopted, replyToId: null };
+          }
+        }
+        // Session-event UUIDs are not valid Discord reply references.
+        return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
+      },
     },
     outbound: {
       ...discordOutbound,

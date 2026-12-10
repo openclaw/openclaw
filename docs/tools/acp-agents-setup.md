@@ -25,6 +25,25 @@ Codex has two OpenClaw routes:
 
 Prefer the native route unless you explicitly need ACP/acpx behavior.
 
+## Set up a coding app
+
+You can use a coding app’s models in OpenClaw chat without adding a separate
+provider account in OpenClaw.
+
+1. On **the computer that runs OpenClaw**, install the command-line version of an
+   app listed in **Settings → Models → Installed agents**. Use the app’s guide:
+   [GitHub Copilot CLI](#github-copilot-cli-in-native-chat),
+   [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
+   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [OpenCode](https://opencode.ai/docs/),
+   [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
+   [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
+2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
+   model setup. Installing it on the device you use to view the dashboard does
+   not help if OpenClaw runs on a different computer.
+3. Return to **Installed agents** and select **Check again**. If the app is off,
+   enable it and review its [permissions](#permissions-for-native-chat-runtimes).
+   Once its models are available, choose one from the model picker in chat.
+
 ## acpx harness support (current)
 
 Built-in acpx harness aliases (from the pinned `acpx` dependency):
@@ -181,11 +200,12 @@ so a conversation continues after a Gateway restart.
 Set `plugins.entries.acpx.config.nativeAgents.antigravity` to `false` to
 disable new native Antigravity turns and catalog discovery. Classic
 `/acp spawn antigravity` sessions and `acp.allowedAgents` keep their existing
-behavior. Installation detection does not prove sign-in.
+behavior; those sessions also launch `agy acp` when `agy` is on `PATH`. Installation detection does not prove sign-in.
 
 Antigravity asks some fixed-choice questions through ACP permission requests.
 acpx cancels those questions and reports that the answer needs an interactive
-Antigravity client; ordinary tool permissions still become OpenClaw approvals.
+Antigravity client. Ordinary tool permissions follow the chat's access: see
+[Permissions for native chat runtimes](#permissions-for-native-chat-runtimes).
 The native permission and sandbox boundaries below apply, including
 Antigravity's browser, scheduling, subagent and image tools.
 
@@ -226,6 +246,13 @@ before enabling it. Accepting remembers consent for the selected OpenClaw agent
 in the same config update as enablement. New chats using that runtime then start
 with **Full access** and optional sandboxing off, without repeating the prompt.
 Enabling a native app does not sign you in to that app.
+
+In a **Full access** chat, including a chat that runs with Full access through
+remembered consent, OpenClaw approves the agent's ACP tool permission requests
+without an approval prompt. A request still becomes an OpenClaw approval when
+the chat runs without Full access, or when the turn tightens exec with
+`/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
+`tools.exec.security`. A request that offers only a standing grant also asks.
 
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents
@@ -514,8 +541,6 @@ openclaw config set plugins.entries.acpx.config.probeAgent claude
 
 With the default hybrid reload mode, this change automatically reloads the plugin.
 Run `/acp doctor` to check the updated backend.
-
-<a id="agent-process-environment" />
 
 ### Agent process environment
 

@@ -1413,5 +1413,27 @@ class GroupWriteAccessTest(unittest.TestCase):
         self.assertEqual(emitted, [])
         self.assertNotIn("sendMessage", [p["@type"] for p in requests])
 
+class TextQuoteTest(unittest.TestCase):
+    def test_rich_source_quotes_through_rich_texts_with_source_bold(self):
+        quote = driver.UserDriver.input_text_quote("Linen, 4890", 24, [(0, 5)], True)
+        self.assertEqual(quote["text"]["text"], "")
+        self.assertEqual(quote["position"], 24)
+        self.assertEqual(quote["rich_texts"], [{"@type": "richTexts", "texts": [
+            {"@type": "richTextBold", "text": {"@type": "richTextPlain", "text": "Linen"}},
+            {"@type": "richTextPlain", "text": ", 4890"},
+        ]}])
+
+    def test_plain_source_quotes_text_with_bold_entities(self):
+        quote = driver.UserDriver.input_text_quote("Linen, 4890", 3, [(0, 5)], False)
+        self.assertEqual(quote["text"]["text"], "Linen, 4890")
+        self.assertEqual(quote["text"]["entities"][0]["type"], {"@type": "textEntityTypeBold"})
+        self.assertNotIn("rich_texts", quote)
+
+    def test_plain_quote_bold_offsets_are_utf16_units(self):
+        quote = driver.UserDriver.input_text_quote("\U0001F600Linen", 0, [(1, 5)], False)
+        self.assertEqual(quote["text"]["entities"][0]["offset"], 2)
+        self.assertEqual(quote["text"]["entities"][0]["length"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

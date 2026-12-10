@@ -1,6 +1,6 @@
 import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { removePairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { removePrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import {
   MAX_CHAT_THUMBNAILS,
   MAX_CHAT_THUMBNAIL_BYTES,
@@ -191,8 +191,8 @@ export async function parseSnapshotRecord(
   return { ...parsed, snapshot: { ...parsed.snapshot, historyState } };
 }
 
-// Older caches retained reduced-width image previews as row display thumbnails.
-export const CHAT_SNAPSHOT_PROJECTION_VERSION = 18;
+// Refill history that represented old subagent delivery reports as terminal reply failures.
+export const CHAT_SNAPSHOT_PROJECTION_VERSION = 19;
 const CHAT_SNAPSHOT_MESSAGE_LIMIT = 80;
 
 export async function createSnapshotRecord(
@@ -261,7 +261,7 @@ export async function createSnapshotRecord(
           return display;
         });
       }
-      const sanitized = removePairingQrContent(value);
+      const sanitized = removePrivateChatDisplay(value);
       historyChanged ||= sanitized !== value;
       return sanitized;
     });

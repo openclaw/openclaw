@@ -176,6 +176,15 @@ export function gitHubPublicationPushFailure(
     nextAction =
       "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
   } else if (
+    rejection === "reference already exists" ||
+    rejection === "failed to update ref" ||
+    rejection === "failed to update refs"
+  ) {
+    const lock = /^remote: error: [^\r\n]*\bcannot lock ref /mu.test(stderr)
+      ? " (cannot lock ref)"
+      : "";
+    nextAction = `Git rejected the branch update: ${rejection}${lock}. Start a new publication; if it still fails, ask the repository administrator to check for a branch lock.`;
+  } else if (
     rejection === "non-fast-forward" ||
     rejection === "fetch first" ||
     rejection === "stale info"
@@ -323,6 +332,13 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
   if (message && asOptionalRecord(error)?.code === WORKSPACE_RESULT_LIMIT_ERROR_CODE) {
     return { code: "workspace_changed", nextAction: message };
   }
+  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
+    const reason = /[.!?]$/u.test(message) ? message : `${message}.`;
+    return {
+      code: "workspace_changed",
+      nextAction: `${reason} Remove it from the session worktree, then retry.`,
+    };
+  }
   if (message.includes("publication workspace base")) {
     return {
       code: "unavailable",
@@ -347,13 +363,6 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return {
       code: "session_changed",
       nextAction: "Open the current session worktree and request publication again.",
-    };
-  }
-  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
     };
   }
   if (message.includes("workspace") || message.includes("branch changed")) {

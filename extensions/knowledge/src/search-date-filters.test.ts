@@ -11,18 +11,43 @@ const selection = (changes: Partial<TemporalSelection> = {}): TemporalSelection 
   ...changes,
 });
 
-it("temporal UI accepts only real explicit calendar dates or timezone-bearing timestamps", () => {
-  for (const since of ["2026-10-04", "2024-02-29", "2026-10-04T12:30:00-07:00"]) {
-    expect(temporalSelectionError(selection({ since }))).toBe("");
-  }
-  for (const since of ["yesterday", "2026-02-29", "2026-10-04T12:30:00", "2026-10-04T24:30:00Z"]) {
-    expect(temporalSelectionError(selection({ since }))).toMatch(/Since must/);
-  }
+it.each(["Since", "Until"] as const)(
+  "%s accepts only real calendar dates or timestamps with seconds and an explicit time zone",
+  (field) => {
+    const key = field === "Since" ? "since" : "until";
+    for (const value of [
+      "2026-12-04",
+      "2024-02-29",
+      "2026-12-04T12:00:00Z",
+      "2026-12-04T07:00:00-05:00",
+    ]) {
+      expect(temporalSelectionError(selection({ [key]: value }))).toBe("");
+    }
+    for (const value of [
+      "yesterday",
+      "2026-02-29",
+      "2026-12-04T12:00Z",
+      "2026-12-04T12:00:00",
+      "2026-10-04T24:30:00Z",
+    ]) {
+      expect(temporalSelectionError(selection({ [key]: value }))).toBe(
+        `Enter a date for ${field} (inclusive), like 2026-12-04. For a date and time, include seconds and a time zone, like 2026-12-04T12:00:00Z.`,
+      );
+    }
+  },
+);
+
+it("uses an inclusive Until boundary for calendar dates and timestamp instants", () => {
   expect(temporalSelectionError(selection({ since: "2026-10-05", until: "2026-10-04" }))).toMatch(
     /Since can’t be after Until/,
   );
   expect(
     temporalSelectionError(selection({ since: "2026-10-04T23:59:59Z", until: "2026-10-04" })),
+  ).toBe("");
+  expect(
+    temporalSelectionError(
+      selection({ since: "2026-12-04T12:00:00Z", until: "2026-12-04T07:00:00-05:00" }),
+    ),
   ).toBe("");
 });
 

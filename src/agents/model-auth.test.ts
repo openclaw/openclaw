@@ -730,20 +730,18 @@ describe("resolveApiKeyForProviderCore", () => {
 });
 
 describe("resolveApiKeyForProviderCore – synthetic local auth for custom providers", () => {
-  it("synthesizes a local auth marker for custom providers with a local baseUrl and no apiKey", async () => {
-    const auth = await resolveAuth({
-      provider: "custom-ipv6",
-      cfg: configForProviders({
-        "custom-ipv6": {
-          baseUrl: "http://[::1]:8080/v1",
-          api: "openai-completions",
-          models: [createModelConfig({ id: "qwen-3.5", name: "Qwen 3.5" })],
-        },
-      }),
-    });
-    expect(auth.apiKey).toBe(CUSTOM_LOCAL_AUTH_MARKER);
-    expect(auth.source).toContain("synthetic local key");
-  });
+  it.each([undefined, "openai-completions"] as const)(
+    "resolves keyless local providers with api=%s",
+    async (api) => {
+      const auth = await configuredAuth("custom-ipv6", {
+        baseUrl: "http://[::1]:8080/v1",
+        api,
+        models: [createModelConfig()],
+      });
+      expect(auth.apiKey).toBe(CUSTOM_LOCAL_AUTH_MARKER);
+      expect(auth.source).toContain("synthetic local key");
+    },
+  );
 
   it("preserves custom named Ollama providers with explicit local marker auth", async () => {
     const auth = await configuredAuth("ollama-remote", {

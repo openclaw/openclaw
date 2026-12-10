@@ -77,6 +77,7 @@ import { readNativeFeishuCardJson } from "./native-card.js";
 import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
+  normalizePossibleLocalImagePath,
   resolveFeishuReplyMode,
 } from "./outbound.js";
 import { resolveFeishuGroupToolPolicy } from "./policy.js";
@@ -98,6 +99,7 @@ import {
   readFeishuChatInfoWithAuthorization,
   resolveFeishuChatReadPreliminaryAuthorization,
 } from "./read-policy.js";
+import { activeFeishuReplySenders } from "./reply-dispatcher-state.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { collectFeishuSecurityAuditFindings } from "./security-audit.js";
 import { withFeishuRequestContext, withFeishuSendContext } from "./send-context.js";
@@ -1007,10 +1009,30 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                 ...(ctx.action === "send" ? { propagateMediaUploadFailure: true } : {}),
               });
             } else {
-              const { target, ...delivery } = await (
-                await resolveFeishuMessageSender("sendText")
-              )(outboundContext);
-              result = { ...delivery, chatId: target?.id };
+              const activeReply =
+                ctx.action === "send" && ctx.params.final !== false && ctx.sessionKey
+                  ? activeFeishuReplySenders.get(
+                      JSON.stringify([account.accountId, ctx.sessionKey]),
+                    )
+                  : undefined;
+              result =
+                activeReply && !normalizePossibleLocalImagePath(text)
+                  ? await withFeishuSendContext(sendContext, () =>
+                      activeReply({
+                        to,
+                        text: text ?? "",
+                        replyToMessageId,
+                        replyToIdSource: ctx.reply?.source,
+                        replyInThread,
+                      }),
+                    )
+                  : undefined;
+              if (!result) {
+                const { target, ...delivery } = await (
+                  await resolveFeishuMessageSender("sendText")
+                )(outboundContext);
+                result = { ...delivery, chatId: target?.id };
+              }
             }
             return jsonActionResult({
               ok: true,

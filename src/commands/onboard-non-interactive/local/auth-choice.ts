@@ -173,15 +173,18 @@ export async function applyNonInteractiveAuthChoice(params: {
     try {
       // Custom provider setup can be optional-key: some local endpoints do not
       // require auth, but flags and env refs still need validation if present.
-      const customAuth = parseNonInteractiveCustomApiFlags({
-        baseUrl: opts.customBaseUrl,
-        modelId: opts.customModelId,
-        compatibility: opts.customCompatibility,
-        apiKey: opts.customApiKey,
-        noAuth: opts.customNoAuth,
-        providerId: opts.customProviderId,
-        supportsImageInput: opts.customImageInput,
-      });
+      const customAuth = parseNonInteractiveCustomApiFlags(
+        {
+          baseUrl: opts.customBaseUrl,
+          modelId: opts.customModelId,
+          compatibility: opts.customCompatibility,
+          apiKey: opts.customApiKey,
+          noAuth: opts.customNoAuth,
+          providerId: opts.customProviderId,
+          supportsImageInput: opts.customImageInput,
+        },
+        nextConfig,
+      );
       const resolvedProviderId = resolveCustomProviderId({
         config: nextConfig,
         baseUrl: customAuth.baseUrl,
