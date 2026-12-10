@@ -416,7 +416,12 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
                   authorizedInboundClaimEvent,
                   withClaimingHookAdmission(
                     { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
-                    { prepare: assertCurrentBindingRoute },
+                    {
+                      prepare: async () => {
+                        await assertCurrentBindingRoute();
+                        emitMessageReceivedHooks();
+                      },
+                    },
                   ),
                 ),
             );

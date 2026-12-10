@@ -498,10 +498,12 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       | "plugin-bound-fallback-missing-plugin"
       | "plugin-bound-fallback-no-handler";
   } = {};
+  let messageReceivedHooksEmitted = false;
   const emitMessageReceivedHooks = () => {
-    if (!state.allowInboundHandlers) {
+    if (!state.allowInboundHandlers || messageReceivedHooksEmitted) {
       return;
     }
+    messageReceivedHooksEmitted = true;
     emitSharedMessageReceivedHooks({
       ctx,
       hookRunner,
