@@ -233,6 +233,11 @@ export async function executeExaWebSearchProviderTool(
     }
   }
   const contents = Object.keys(parsedContents).length > 0 ? parsedContents : undefined;
+  if (type === "lite" && contents?.summary !== undefined) {
+    return invalidContentsPayload(
+      'Omit contents.summary with type "lite", or choose another search mode to request summaries.',
+    );
+  }
 
   const resolvedCount = Math.min(
     EXA_MAX_SEARCH_COUNT,

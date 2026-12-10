@@ -85,7 +85,7 @@ Search query.
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
-<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep'" default="auto">
+<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep' | 'fast' | 'instant' | 'deep-reasoning'" default="auto">
 Search mode.
 </ParamField>
 
@@ -103,6 +103,7 @@ Results before this date (`YYYY-MM-DD`).
 
 <ParamField path="contents" type="object">
 Content extraction options (see below).
+Omit `contents.summary` when using `lite`.
 </ParamField>
 
 ### Content extraction
@@ -141,6 +142,9 @@ response when available.
 | `lite`      | Low-latency search with text and highlights from Exa's index |
 | `deep-lite` | Lightweight research with synthesized results                |
 | `deep`      | Multi-step research with synthesis                           |
+
+Existing requests can still use the legacy modes `fast`, `instant`, and
+`deep-reasoning`.
 
 ## Notes
 
