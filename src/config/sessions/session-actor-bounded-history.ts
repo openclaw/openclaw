@@ -58,7 +58,7 @@ export function readSessionActorBoundedHistory(
     ({ event }) => isRecord(event) && (event.type === "reset" || event.type === "compaction"),
   );
   const boundary = boundaries.at(-1);
-  const boundaryEvent = boundary?.event;
+  const boundaryEvent = !boundedLimits && boundary?.event;
   const firstKept = isRecord(boundaryEvent)
     ? active.find((row) => row.node.id === boundaryEvent.firstKeptEntryId)
     : undefined;
@@ -82,7 +82,7 @@ export function readSessionActorBoundedHistory(
       : [],
   );
   const eligible = active.filter((row) => {
-    if (boundary && row.activePosition < boundary.activePosition) {
+    if (!boundedLimits && boundary && row.activePosition < boundary.activePosition) {
       return resetKept
         ? resetKept.has(row.event)
         : row.activePosition >= contextStart && transcriptEventContextEligibility(row.event) === 1;

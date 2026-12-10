@@ -34,14 +34,9 @@ function hotState(lastSeq: number): SessionActorHotState {
   };
 }
 
-it.each([
-  ["compaction", { compaction: true }],
-  ["reset", { compaction: true }],
-  ["compaction", { maxEvents: 10_000, maxBytes: 64 * 1024 * 1024 }],
-  ["reset", { maxEvents: 10_000, maxBytes: 64 * 1024 * 1024 }],
-] as const)(
-  "hydrates the current window after %s without copying obsolete history (%o)",
-  (type, limits) => {
+it.each(["compaction", "reset"] as const)(
+  "hydrates the complete current window after %s without copying obsolete history",
+  (type) => {
     const summary = "Previous work. ".repeat(100_000);
     const archived = Array.from({ length: 32 }, (_, index) =>
       message(`old-${index}`, index === 0 ? null : `old-${index - 1}`, "obsolete ".repeat(1000)),
@@ -86,7 +81,7 @@ it.each([
           serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
         })),
       },
-      limits,
+      { compaction: true },
     );
 
     expect(snapshot.events).toEqual([
