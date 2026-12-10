@@ -199,11 +199,15 @@ export function auditGatewayInstallPreservation(
       continue;
     }
     if (upper === "PATH" && replacement !== undefined) {
-      const previousEntries = value.split(":");
       const nextEntries = replacement.split(":");
-      if (platform === "linux") {
-        prioritizeLinuxRuntimeDir(previousEntries, expected.programArguments[0], nextEntries[0]);
-      }
+      const previousEntries =
+        platform === "linux"
+          ? prioritizeLinuxRuntimeDir(
+              value.split(":"),
+              expected.programArguments[0],
+              nextEntries[0],
+            )
+          : value.split(":");
       const normalizeEntry = (part: string) => normalizeServicePathEntry(part, platform);
       const previousPaths = previousEntries.map(normalizeEntry);
       const nextPaths = nextEntries.map(normalizeEntry);

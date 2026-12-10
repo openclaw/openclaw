@@ -35,7 +35,11 @@ import {
   readEnvironmentValueSource,
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
-import { isNonMinimalServicePathEntry, normalizeServicePathEntry } from "./service-path-policy.js";
+import {
+  isNonMinimalServicePathEntry,
+  normalizeServicePathEntry,
+  prioritizeLinuxRuntimeDir,
+} from "./service-path-policy.js";
 import { resolveManagedGatewayServiceCommand } from "./service-types.js";
 
 export type {
@@ -272,7 +276,7 @@ function auditGatewayServicePath(
     return;
   }
 
-  const expected = expectedServicePath?.trim()
+  const required = expectedServicePath?.trim()
     ? normalizeStringEntries(expectedServicePath.split(path.posix.delimiter))
     : getMinimalServicePathPartsFromEnv({
         platform,
@@ -280,6 +284,10 @@ function auditGatewayServicePath(
         includeMissingUserBinDefaults: false,
       });
   const parts = normalizeStringEntries(servicePath.split(path.posix.delimiter));
+  const expected =
+    platform === "linux"
+      ? prioritizeLinuxRuntimeDir(required, command.programArguments[0], parts[0] ?? "")
+      : required;
   const normalizedParts = new Set(parts.map((entry) => normalizeServicePathEntry(entry, platform)));
   const normalizedExpected = new Set(
     expected.map((entry) => normalizeServicePathEntry(entry, platform)),

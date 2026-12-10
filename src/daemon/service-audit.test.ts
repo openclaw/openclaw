@@ -197,6 +197,21 @@ it("allows the expected active bin while rejecting unrelated manager paths", asy
   expectIssue(result, codes.gatewayPathNonMinimal, { detail: "/Users/testuser/.asdf/shims" });
 });
 
+it("does not report a collapsed Linux runtime alias as missing", async () => {
+  const root = tempDirs.make("audit-runtime-alias-");
+  await fs.mkdir(path.join(root, "bin"));
+  await fs.symlink(path.join(root, "bin"), path.join(root, "current"), "junction");
+  const linuxRoot = "/" + path.relative(path.parse(root).root, root).split(path.sep).join("/");
+  const bin = linuxRoot + "/bin";
+  const result = await audit(
+    { programArguments: [bin + "/node", "/opt/index.js", "gateway"], environment: { PATH: bin } },
+    { expectedServicePath: [bin, linuxRoot + "/current", "/opt/absent-custom"].join(":") },
+  );
+  expect(findIssue(result, codes.gatewayPathMissingDirs)?.message).toBe(
+    "Gateway service PATH missing required dirs: /opt/absent-custom",
+  );
+});
+
 it.each(["current/bin", "aliases/default/bin"])(
   "accepts fnm without the equivalent %s",
   async (omitted) => {
