@@ -1331,15 +1331,16 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
   });
 
   it.each([
-    { mpim: false, history: "unseen" },
-    { mpim: true, history: "unseen" },
-    { mpim: false, history: "answered-window" },
-    { mpim: false, history: "no-usable-history" },
+    { mpim: false, history: "unseen", threadNumber: 650 },
+    { mpim: true, history: "unseen", threadNumber: 400 },
+    { mpim: false, history: "answered-window", threadNumber: 660 },
+    { mpim: false, history: "no-usable-history", threadNumber: 670 },
   ])(
     "prepares $history context before session reuse is decided (MPIM: $mpim)",
-    async ({ mpim, history: historyKind }) => {
+    async ({ mpim, history: historyKind, threadNumber }) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
+      const rootTs = `${threadNumber}.000`;
       await seedSessionEntries(
         storePath,
         mpim
@@ -1356,7 +1357,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
                 updatedAt: now,
                 lastInteractionAt: now,
               },
-              "agent:main:main:thread:650.000": {
+              [`agent:main:main:thread:${rootTs}`]: {
                 sessionId: "existing-dm-thread-session",
                 updatedAt: now,
               },
@@ -1377,7 +1378,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             role: "user",
             content: followUpText,
             timestamp: now,
-            __openclaw: { transport: { channel: "slack", messageId: "650.800" } },
+            __openclaw: { transport: { channel: "slack", messageId: `${threadNumber}.800` } },
           },
         });
         await appendSessionTranscriptMessageByIdentity({
@@ -1390,7 +1391,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         });
       }
-      const rootTs = mpim ? "400.000" : "650.000";
       const sender = mpim ? "U5" : "U1";
       const root = { text: rootText, user: sender, ts: rootTs };
       const replies = vi
@@ -1399,14 +1399,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         .mockResolvedValueOnce(
           slackReply([
             root,
-            { text: "assistant reply", bot_id: "B1", ts: mpim ? "400.500" : "650.500" },
+            { text: "assistant reply", bot_id: "B1", ts: `${threadNumber}.500` },
             ...(historyKind === "no-usable-history"
-              ? [{ text: "assistant status", bot_id: "B1", ts: "650.800" }]
-              : [{ text: followUpText, user: sender, ts: mpim ? "400.800" : "650.800" }]),
+              ? [{ text: "assistant status", bot_id: "B1", ts: `${threadNumber}.800` }]
+              : [{ text: followUpText, user: sender, ts: `${threadNumber}.800` }]),
             historyKind === "unseen"
-              ? { text: "unseen discussion", user: sender, ts: mpim ? "400.900" : "650.900" }
-              : { text: "assistant answer", bot_id: "B1", ts: "650.900" },
-            { text: "current message", user: mpim ? "U4" : "U1", ts: mpim ? "401.000" : "651.000" },
+              ? { text: "unseen discussion", user: sender, ts: `${threadNumber}.900` }
+              : { text: "assistant answer", bot_id: "B1", ts: `${threadNumber}.900` },
+            { text: "current message", user: mpim ? "U4" : "U1", ts: `${threadNumber + 1}.000` },
           ]),
         );
       const ctx = createInboundSlackCtx({
@@ -1440,7 +1440,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           channel_type: mpim ? "mpim" : "im",
           user: mpim ? "U4" : "U1",
           text: "current message",
-          ts: mpim ? "401.000" : "651.000",
+          ts: `${threadNumber + 1}.000`,
           thread_ts: rootTs,
         },
         account,
