@@ -152,155 +152,152 @@ describe("inbound dispatch", () => {
     "failed",
     "service-stop",
     "collected-stop",
-  ] as const)(
-    "settles a retained source through its SDK callback (%s)",
-    async (outcome) => {
-      const { owner, delivered, dispatch } = createOwnedInboundFixture();
-      const runId = randomUUID();
-      const resumedRunId = randomUUID();
-      const sessionKey = "agent:main:owned-channel:direct:test";
-      const entries = [
-        createSubagentRunRecord({
-          runId: randomUUID(),
-          requesterSessionKey: sessionKey,
-          endedAt: Date.now(),
-          outcome: { status: "ok" },
-          requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
-        }),
-      ];
-      const service = new AbortController();
-      let queueCase: ReturnType<typeof createQueueCase> | undefined;
-      let completion: FollowupCompletionOwner | undefined;
-      let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
-      Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
-      dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
-        const options: InternalGetReplyOptions | undefined = turn.replyOptions;
-        if (!options?.onQueuedFollowupReplyBatch) {
-          throw new Error("Source callback is missing");
-        }
-        const run = createQueueTestRun(
-          {
-            prompt: "Delegate the request",
-            originatingChannel: "owned-channel",
-            currentInboundEventKind: outcome === "room-event" ? "room_event" : undefined,
-            abortSignal: new AbortController().signal,
-            turnAdoptionLifecycle: options.turnAdoptionLifecycle,
-            sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
-            [replyCallbackCustody]: options[replyCallbackCustody],
-            queuedFollowupReplyDisposition: {
-              kind: "deliver",
-              deliver: options.onQueuedFollowupReplyBatch,
-            },
-          },
-          {
-            sessionKey,
-            agentId: "main",
-            sourceReplyDeliveryMode:
-              outcome === "message-tool-only" ? "message_tool_only" : "automatic",
-          },
-        );
-        const yieldRun = async (followupRun: FollowupRun) => {
-          if (outcome === "collected-stop") {
-            expect(followupRun.controllerClaim?.sources).toHaveLength(2);
-          }
-          await admitFollowupRunLifecycle(followupRun);
-          continuation = prepareSourceReplyContinuation({ followupRun }, runId);
-          promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
-          completion = getFollowupForCohort(entries);
-          await continuation?.settle({
-            runId,
-            outcome: {
-              kind: "settled",
-              status: "ok",
-              result: { payloads: [], meta: { durationMs: 0, yielded: true } },
-              resolved: { provider: "openai", model: "test" },
-              fallback: { exhausted: false, attempts: [] },
-              autoCompactionCount: 0,
-            },
-          });
-          continuation?.close();
-        };
-        if (outcome === "collected-stop") {
-          queueCase = createQueueCase();
-          for (let index = 0; index < 2; index += 1) {
-            queueCase.add({
-              ...run,
-              abortSignal: AbortSignal.any([service.signal, new AbortController().signal]),
-            });
-          }
-          const queue = getExistingFollowupQueue(queueCase.key);
-          if (!queue) {
-            throw new Error("Source inputs were not queued");
-          }
-          const settlements = queue.entries.map((input) => input.settlement.promise);
-          queueCase.start(yieldRun);
-          await Promise.allSettled(settlements);
-          await vi.waitFor(() => expect(queue.inFlight.size).toBe(0));
-        } else {
-          await yieldRun(run);
-        }
-        return { status: "handled" };
-      });
-      try {
-        await dispatch({
-          onQueuedFollowupReplyBatch: delivered,
-          turnAdoptionLifecycle: { abortSignal: service.signal, onAdopted: () => undefined },
-        });
-        if (!completion) {
-          throw new Error("Yield did not retain its completion owner");
-        }
-        expect(owner.hasRetainedConsumers).toBe(true);
-        if (outcome === "service-stop" || outcome === "collected-stop") {
-          service.abort();
-          await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
-          expect(delivered).not.toHaveBeenCalled();
-          return;
-        }
-        if (outcome === "failed") {
-          completion.close(new Error("Continuation failed before settlement"));
-        } else {
-          const successor = completion.successor(entries, resumedRunId, () => undefined);
-          await completion.prepareSuccessor(successor);
-          completion.adopt(successor);
-          completion.markAccepted(resumedRunId);
-          SessionFollowupCompletion.recordPreparedReply(resumedRunId, sessionKey, [
-            { text: "Private answer" },
-            ...(outcome === "message-tool-only"
-              ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-              : []),
-          ]);
-          await completion.settle(resumedRunId, { status: "ok" });
-          completion.finishExecution(resumedRunId);
-        }
-        await vi.waitFor(() =>
-          expect(delivered).toHaveBeenCalledExactlyOnceWith({
-            kind: "queued-followup",
-            runId: outcome === "failed" ? runId : resumedRunId,
-            originatingChannel: "owned-channel",
-            payloads:
-              outcome === "message-tool-only"
-                ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
-                : [],
-            completion:
-              outcome === "failed"
-                ? {
-                    kind: "failed",
-                    error: expect.stringContaining("Continuation failed before settlement"),
-                  }
-                : { kind: "completed" },
-          }),
-        );
-        await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
-      } finally {
-        if (queueCase) {
-          clearFollowupQueue(queueCase.key, "reset");
-        }
-        completion?.close();
-        continuation?.close();
-        await owner.dispose();
+  ] as const)("settles a retained source through its SDK callback (%s)", async (outcome) => {
+    const { owner, delivered, dispatch } = createOwnedInboundFixture();
+    const runId = randomUUID();
+    const resumedRunId = randomUUID();
+    const sessionKey = "agent:main:owned-channel:direct:test";
+    const entries = [
+      createSubagentRunRecord({
+        runId: randomUUID(),
+        requesterSessionKey: sessionKey,
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+        requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+      }),
+    ];
+    const service = new AbortController();
+    let queueCase: ReturnType<typeof createQueueCase> | undefined;
+    let completion: FollowupCompletionOwner | undefined;
+    let continuation: ReturnType<typeof prepareSourceReplyContinuation>;
+    Object.assign(delivered, { ownsCompletion: () => true, onYielded: () => undefined });
+    dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
+      const options: InternalGetReplyOptions | undefined = turn.replyOptions;
+      if (!options?.onQueuedFollowupReplyBatch) {
+        throw new Error("Source callback is missing");
       }
-    },
-  );
+      const run = createQueueTestRun(
+        {
+          prompt: "Delegate the request",
+          originatingChannel: "owned-channel",
+          currentInboundEventKind: outcome === "room-event" ? "room_event" : undefined,
+          abortSignal: new AbortController().signal,
+          turnAdoptionLifecycle: options.turnAdoptionLifecycle,
+          sourceReplySendPolicy: outcome === "suppressed" ? "deny" : "allow",
+          [replyCallbackCustody]: options[replyCallbackCustody],
+          queuedFollowupReplyDisposition: {
+            kind: "deliver",
+            deliver: options.onQueuedFollowupReplyBatch,
+          },
+        },
+        {
+          sessionKey,
+          agentId: "main",
+          sourceReplyDeliveryMode:
+            outcome === "message-tool-only" ? "message_tool_only" : "automatic",
+        },
+      );
+      const yieldRun = async (followupRun: FollowupRun) => {
+        if (outcome === "collected-stop") {
+          expect(followupRun.controllerClaim?.sources).toHaveLength(2);
+        }
+        await admitFollowupRunLifecycle(followupRun);
+        continuation = prepareSourceReplyContinuation({ followupRun }, runId);
+        promoteFollowupYield({ requesterTurnRunId: runId, entries, rearmGeneration: 1 });
+        completion = getFollowupForCohort(entries);
+        await continuation?.settle({
+          runId,
+          outcome: {
+            kind: "settled",
+            status: "ok",
+            result: { payloads: [], meta: { durationMs: 0, yielded: true } },
+            resolved: { provider: "openai", model: "test" },
+            fallback: { exhausted: false, attempts: [] },
+            autoCompactionCount: 0,
+          },
+        });
+        continuation?.close();
+      };
+      if (outcome === "collected-stop") {
+        queueCase = createQueueCase();
+        for (let index = 0; index < 2; index += 1) {
+          queueCase.add({
+            ...run,
+            abortSignal: AbortSignal.any([service.signal, new AbortController().signal]),
+          });
+        }
+        const queue = getExistingFollowupQueue(queueCase.key);
+        if (!queue) {
+          throw new Error("Source inputs were not queued");
+        }
+        const settlements = queue.entries.map((input) => input.settlement.promise);
+        queueCase.start(yieldRun);
+        await Promise.allSettled(settlements);
+        await vi.waitFor(() => expect(queue.inFlight.size).toBe(0));
+      } else {
+        await yieldRun(run);
+      }
+      return { status: "handled" };
+    });
+    try {
+      await dispatch({
+        onQueuedFollowupReplyBatch: delivered,
+        turnAdoptionLifecycle: { abortSignal: service.signal, onAdopted: () => undefined },
+      });
+      if (!completion) {
+        throw new Error("Yield did not retain its completion owner");
+      }
+      expect(owner.hasRetainedConsumers).toBe(true);
+      if (outcome === "service-stop" || outcome === "collected-stop") {
+        service.abort();
+        await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
+        expect(delivered).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "failed") {
+        completion.close(new Error("Continuation failed before settlement"));
+      } else {
+        const successor = completion.successor(entries, resumedRunId, () => undefined);
+        await completion.prepareSuccessor(successor);
+        completion.adopt(successor);
+        completion.markAccepted(resumedRunId);
+        SessionFollowupCompletion.recordPreparedReply(resumedRunId, sessionKey, [
+          { text: "Private answer" },
+          ...(outcome === "message-tool-only"
+            ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
+            : []),
+        ]);
+        await completion.settle(resumedRunId, { status: "ok" });
+        completion.finishExecution(resumedRunId);
+      }
+      await vi.waitFor(() =>
+        expect(delivered).toHaveBeenCalledExactlyOnceWith({
+          kind: "queued-followup",
+          runId: outcome === "failed" ? runId : resumedRunId,
+          originatingChannel: "owned-channel",
+          payloads:
+            outcome === "message-tool-only"
+              ? [markReplyPayloadForSourceSuppressionDelivery({ text: "Required host notice" })]
+              : [],
+          completion:
+            outcome === "failed"
+              ? {
+                  kind: "failed",
+                  error: expect.stringContaining("Continuation failed before settlement"),
+                }
+              : { kind: "completed" },
+        }),
+      );
+      await vi.waitFor(() => expect(owner.hasRetainedConsumers).toBe(false));
+    } finally {
+      if (queueCase) {
+        clearFollowupQueue(queueCase.key, "reset");
+      }
+      completion?.close();
+      continuation?.close();
+      await owner.dispose();
+    }
+  });
 
   it("removes event custody before invoking the host-bound reply dispatcher", async () => {
     const callback = vi.fn();
