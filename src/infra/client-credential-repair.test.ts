@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hashClientCredentialRows } from "./client-credential-migration-data.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
@@ -199,6 +199,42 @@ describe("client credential store repair", () => {
     const result = await repairDamagedClientCredentialStore({ env });
     expect(result).toMatchObject({ status: "not-needed" });
     expect(fs.existsSync(storePath)).toBe(true);
+  });
+
+  it("restores the damaged store when the diagnostic cannot be written", async () => {
+    const { env, storePath } = fixture();
+    const damagedBytes = damageCredentialStore(storePath);
+    const enospc = Object.assign(new Error("ENOSPC: no space left on device, write"), {
+      code: "ENOSPC",
+    });
+    const originalWriteFileSync = fs.writeFileSync;
+    const writeSpy = vi.spyOn(fs, "writeFileSync").mockImplementation(((
+      file: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (typeof file === "string" && file.includes(".diagnostic.")) {
+        throw enospc;
+      }
+      return (originalWriteFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.writeFileSync);
+    try {
+      const result = await repairDamagedClientCredentialStore({ env });
+      expect(result).toMatchObject({ status: "refused", path: storePath });
+      if (result.status !== "refused") {
+        return;
+      }
+      expect(result.reason).toContain("was restored");
+      expect(result.reason).toContain("rerun openclaw doctor --fix --yes");
+      expect(fs.readFileSync(storePath)).toEqual(damagedBytes);
+      expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "damaged" });
+      expect(fs.readdirSync(path.dirname(storePath))).toEqual(["credentials.sqlite"]);
+    } finally {
+      writeSpy.mockRestore();
+    }
+    // The restored store stays retryable through the advertised command.
+    const retry = await repairDamagedClientCredentialStore({ env });
+    expect(retry.status).toBe("replaced");
+    expect(inspectClientCredentialStoreHealth(env)).toMatchObject({ status: "ready" });
   });
 
   it("does not move a damaged store when the shared database is unavailable", async () => {

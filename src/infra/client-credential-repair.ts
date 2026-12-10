@@ -34,7 +34,7 @@ import {
   isTerminalSqliteIntegrityError,
   SqliteIntegrityError,
 } from "./sqlite-integrity.js";
-import { moveSqliteFilesAside } from "./sqlite-recovery-files.js";
+import { moveSqliteFilesAside, restoreSqliteFilesAside } from "./sqlite-recovery-files.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 
@@ -274,10 +274,23 @@ export async function repairDamagedClientCredentialStore(options: {
       detail: health.detail,
     });
   } catch (error) {
+    try {
+      restoreSqliteFilesAside(health.path, quarantinedFiles, assertCurrent);
+    } catch (restoreError) {
+      return {
+        status: "refused",
+        path: health.path,
+        reason:
+          `damaged files were preserved at ${quarantinedFiles.join(", ")} but their diagnostic could not be written (${formatDamageReason(error)}); ` +
+          `the damaged store could not be restored (${formatDamageReason(restoreError)}). To retry, stop the Gateway, rename the preserved files back to their original names, and rerun openclaw doctor --fix --yes`,
+      };
+    }
     return {
       status: "refused",
       path: health.path,
-      reason: `damaged files were preserved at ${quarantinedFiles.join(", ")} but their diagnostic could not be written (${formatDamageReason(error)})`,
+      reason:
+        `diagnostic could not be written (${formatDamageReason(error)}); the damaged store was restored to ${health.path}. ` +
+        `Free disk space if needed and rerun openclaw doctor --fix --yes`,
     };
   }
   if (source.authoritative) {
