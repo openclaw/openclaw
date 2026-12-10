@@ -195,7 +195,10 @@ it("serves published skills while discovery is scanning another workspace", asyn
 });
 
 it("does no discovery work during five unchanged minutes", async () => {
+  const admission = observeWatchAdmission();
   await descriptions();
+  await admission.ready;
+  await completePassiveScan(50);
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);

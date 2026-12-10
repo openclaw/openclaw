@@ -65,7 +65,9 @@ type ModuleExecutionInfo = Map<string, ModuleExecution>;
 
 type ModuleMocker = {
   reset?: () => void;
-  pendingMockResolution: Promise<void>;
+  resolveMocks: () => Promise<void>;
+  registeringMocks: Promise<void> | undefined;
+  constructor: { pendingIds: readonly unknown[] };
 };
 
 type TestRunnerInternals = {
@@ -473,12 +475,16 @@ async function drainMockerResolveMocks(mocker: ModuleMocker | undefined): Promis
   if (!mocker) {
     return;
   }
-  while (true) {
-    const tail = mocker.pendingMockResolution;
-    await tail;
-    if (mocker.pendingMockResolution === tail) {
-      return;
+  const failures: unknown[] = [];
+  do {
+    try {
+      await mocker.resolveMocks();
+    } catch (error) {
+      failures.push(error);
     }
+  } while (mocker.registeringMocks || mocker.constructor.pendingIds.length);
+  if (failures.length) {
+    throw new AggregateError(failures, "Mock resolution failed during file cleanup");
   }
 }
 
