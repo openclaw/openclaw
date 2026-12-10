@@ -1,27 +1,35 @@
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import type { CronJob } from "../types.js";
-import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
 import {
   confirmCronRunHistoryDeliveryInDatabase,
   hasCompletedCronDeliveryInDatabase,
 } from "./run-history.kernel.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
+import { getCronStoreKysely } from "./schema.js";
 
-function applyConfirmedCronDelivery(job: CronJob, startedAtMs: number): boolean {
+function applyConfirmedCronDelivery(
+  state: CronJob["state"] | Record<string, unknown>,
+  startedAtMs: number,
+): boolean {
   if (
-    job.state.lastRunAtMs !== startedAtMs ||
-    (job.state.lastDelivered === true &&
-      job.state.lastDeliveryStatus === "delivered" &&
-      job.state.lastDeliveryError === undefined)
+    state.lastRunAtMs !== startedAtMs ||
+    (state.lastDelivered === true &&
+      state.lastDeliveryStatus === "delivered" &&
+      state.lastDeliveryError === undefined)
   ) {
     return false;
   }
-  job.state.lastDelivered = true;
-  job.state.lastDeliveryStatus = "delivered";
-  delete job.state.lastDeliveryError;
+  state.lastDelivered = true;
+  state.lastDeliveryStatus = "delivered";
+  delete state.lastDeliveryError;
   return true;
 }
 
@@ -30,12 +38,29 @@ export function settleCronDeliveryInDatabase(
   receipt: CronRunDeliveryReceipt,
 ): string | undefined {
   confirmCronRunHistoryDeliveryInDatabase(database, receipt);
-  const row = loadCronRows(database, receipt.storeKey, new Set([receipt.jobId]))[0];
-  const job = row ? loadedCronStoreFromRows([row]).store.jobs[0] : undefined;
-  if (!job || !applyConfirmedCronDelivery(job, receipt.startedAtMs)) {
+  const row = executeSqliteQueryTakeFirstSync(
+    database,
+    getCronStoreKysely(database)
+      .selectFrom("cron_jobs")
+      .select(["store_key", "job_id", "state_json"])
+      .where("store_key", "=", receipt.storeKey)
+      .where("job_id", "=", receipt.jobId),
+  );
+  if (!row || row.store_key !== receipt.storeKey || row.job_id !== receipt.jobId) {
     return undefined;
   }
-  updateCronRuntimeRow(database, receipt.storeKey, job);
+  const state = safeParseJsonRecord(row.state_json);
+  if (!state || !applyConfirmedCronDelivery(state, receipt.startedAtMs)) {
+    return undefined;
+  }
+  executeSqliteQuerySync(
+    database,
+    getCronStoreKysely(database)
+      .updateTable("cron_jobs")
+      .set({ state_json: JSON.stringify(state) })
+      .where("store_key", "=", row.store_key)
+      .where("job_id", "=", row.job_id),
+  );
   return receipt.storeKey;
 }
 
@@ -55,7 +80,7 @@ export function restoreCompletedCronDeliveryInDatabase(
       startedAtMs,
     })
   ) {
-    applyConfirmedCronDelivery(job, startedAtMs);
+    applyConfirmedCronDelivery(job.state, startedAtMs);
   }
 }
 

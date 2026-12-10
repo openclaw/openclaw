@@ -119,7 +119,7 @@ export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
 const CRON_RUN_PLANNING_DETAIL_KEYS = ["storeKey", "kind"];
 
 /** Reads only Cron facts from the admitted released table, without restoring Tasks. */
-export function readCronRunRecordsInDatabase(
+function readCronRunRowsInDatabase(
   db: EngineConnection,
   jobId?: string,
   runId?: string,
@@ -132,7 +132,7 @@ export function readCronRunRecordsInDatabase(
     /** Restrict the read to these task ids. */
     taskIds?: readonly string[];
   },
-): CronRunRecord[] {
+) {
   const planningOnly = options?.planningOnly === true;
   let select = query(db)
     .selectFrom("task_runs")
@@ -179,7 +179,8 @@ export function readCronRunRecordsInDatabase(
   if (options?.taskIds !== undefined) {
     select = select.where("task_id", "in", [...options.taskIds]);
   }
-  return executeSqliteQuerySync(db, select).rows.map((row) => {
+  const rows = executeSqliteQuerySync(db, select).rows;
+  for (const row of rows) {
     // These released columns remain part of row admission even when Cron does not expose them.
     validateRetainedEnum(row.scope_kind, ["session", "system"], "scope kind");
     if (row.terminal_outcome !== null && row.terminal_outcome !== "") {
@@ -208,9 +209,14 @@ export function readCronRunRecordsInDatabase(
       ["done_only", "state_changes", "silent"],
       "notify policy",
     );
+  }
+  return rows;
+}
 
-    return decodeCronRunHistoryRow(row);
-  });
+export function readCronRunRecordsInDatabase(
+  ...args: Parameters<typeof readCronRunRowsInDatabase>
+): CronRunRecord[] {
+  return readCronRunRowsInDatabase(...args).map(decodeCronRunHistoryRow);
 }
 
 export function hasCompletedCronDeliveryInDatabase(
@@ -317,12 +323,20 @@ export function confirmCronRunHistoryDeliveryInDatabase(
 
 /** Caller owns the exact transaction. History never authorizes execution or receipt adoption. */
 export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHistoryWrite): void {
-  const existing = readCronRunRecordsInDatabase(db, input.jobId, input.runId).find(
-    (row) =>
-      row.runId === input.runId &&
-      (cronRunRecordStoreKey(row) === input.storeKey ||
-        (row.detail === undefined && row.runId === `cron:${input.jobId}:${input.startedAt}`)),
-  );
+  let existing: CronRunRecord | undefined;
+  let existingRow: CronRunHistoryRow | undefined;
+  for (const row of readCronRunRowsInDatabase(db, input.jobId, input.runId)) {
+    const record = decodeCronRunHistoryRow(row);
+    if (
+      record.runId === input.runId &&
+      (cronRunRecordStoreKey(record) === input.storeKey ||
+        (record.detail === undefined && record.runId === `cron:${input.jobId}:${input.startedAt}`))
+    ) {
+      existing = record;
+      existingRow = row;
+      break;
+    }
+  }
   const receiptId = receiptIdFromCronRunId(input.runId, input.jobId, input.startedAt);
   const delivered =
     isRecord(input.detail) &&
@@ -363,6 +377,19 @@ export function recordCronRunInDatabase(db: EngineConnection, input: CronRunHist
       delivered ? confirmedCronDeliveryDetail(input.detail) : input.detail,
     ),
   };
+  if (
+    existingRow &&
+    existingRow.child_session_key === terminal.child_session_key &&
+    existingRow.status === terminal.status &&
+    normalizeSqliteNumber(existingRow.ended_at) === terminal.ended_at &&
+    normalizeSqliteNumber(existingRow.last_event_at) === terminal.last_event_at &&
+    normalizeSqliteNumber(existingRow.cleanup_after ?? null) === terminal.cleanup_after &&
+    (existingRow.error ?? null) === terminal.error &&
+    (existingRow.terminal_summary ?? null) === terminal.terminal_summary &&
+    existingRow.detail_json === terminal.detail_json
+  ) {
+    return;
+  }
   if (existing) {
     executeSqliteQuerySync(
       db,
