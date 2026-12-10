@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
+import { readAgentMentionSpans } from "./agent-references.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -17,7 +18,6 @@ import type {
   HumanMention,
 } from "./chat-types.ts";
 import { isChatGoalDraftMode } from "./goal-draft.ts";
-import { readAgentMentionSpans } from "./agent-references.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";

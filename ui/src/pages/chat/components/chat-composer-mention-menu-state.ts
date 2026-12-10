@@ -2,13 +2,10 @@ import type { UsersMentionableParams, UsersMentionableResult } from "@openclaw/g
 import { createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import type { GatewayAgentRow } from "../../../api/types.ts";
-import {
-  AGENT_MENTION_LIMIT,
-  readAgentReferences,
-} from "../../../lib/chat/agent-references.ts";
+import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import { rankAgentMentions, type MentionAgentRow } from "../../../lib/chat/agent-mention-menu.ts";
+import { AGENT_MENTION_LIMIT, readAgentReferences } from "../../../lib/chat/agent-references.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
@@ -270,7 +267,12 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       previous !== null &&
       (value !== previous.value || target?.start !== previous.start || selectionEnd > previous.end);
     // Without a people directory, an @ with no matching agent has nothing to show.
-    if (!target || leftTarget || (!previous && intent !== "trigger") || (!directory && !agents.length)) {
+    if (
+      !target ||
+      leftTarget ||
+      (!previous && intent !== "trigger") ||
+      (!directory && !agents.length)
+    ) {
       if (previous) {
         close(draft);
       }
@@ -397,7 +399,11 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   }
 
   /** Agents are text: `@<agentId> ` replaces the typed query, and chips re-derive from it. */
-  function selectAgent(draft: MentionMenuState, agent: MentionAgentRow, host: HumanMentionMenuHost) {
+  function selectAgent(
+    draft: MentionMenuState,
+    agent: MentionAgentRow,
+    host: HumanMentionMenuHost,
+  ) {
     const textarea = host.getTextarea();
     const current = textarea?.value ?? host.getDraft();
     update(

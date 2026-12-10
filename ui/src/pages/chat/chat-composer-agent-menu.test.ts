@@ -8,7 +8,8 @@ import {
   type MentionAgentSource,
 } from "./components/chat-composer-mention-menu-state.ts";
 
-const agent = (id: string, extra: Partial<GatewayAgentRow> = {}) => ({ id, ...extra }) as GatewayAgentRow;
+const agent = (id: string, extra: Partial<GatewayAgentRow> = {}) =>
+  ({ id, ...extra }) as GatewayAgentRow;
 const source = (extra: Partial<MentionAgentSource> = {}): MentionAgentSource => ({
   ownerKey: "gateway-1",
   selfAgentId: "main",

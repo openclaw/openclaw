@@ -18,7 +18,9 @@ export function prepareMarkdownHumanMentions(
   const mentions: Array<{ start: number; end: number; profileId: string; agentId?: string }> = [
     ...people,
     ...(readAgentMentionSpans(source, agents) ?? [])
-      .filter((agent) => !people.some((person) => agent.start < person.end && agent.end > person.start))
+      .filter(
+        (agent) => !people.some((person) => agent.start < person.end && agent.end > person.start),
+      )
       .map(({ start, end, agentId }) => ({ start, end, profileId: "", agentId })),
   ].toSorted((left, right) => left.start - right.start);
   const tokens: MarkdownHumanMentionToken[] = [];

@@ -1,5 +1,11 @@
 import { Facet, StateEffect, StateField, type EditorState } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+} from "@codemirror/view";
 import { render } from "@solidjs/web";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import { AgentReferenceLabel } from "../../../components/solid/agent-reference.tsx";
@@ -131,9 +137,7 @@ function chipDecorations(state: EditorState): DecorationSet {
   const decorations = Decoration.set(
     state
       .field(agentReferences)
-      .references.filter(
-        ({ start, end }) => !people.some(([from, to]) => start < to && end > from),
-      )
+      .references.filter(({ start, end }) => !people.some(([from, to]) => start < to && end > from))
       .map(({ agentId, start, end }) =>
         Decoration.replace({ widget: new AgentChip(agentId, application) }).range(start, end),
       ),

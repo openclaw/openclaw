@@ -1,7 +1,7 @@
 import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { readAgentMentionSpans } from "../../lib/chat/agent-references.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,

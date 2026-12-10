@@ -1,8 +1,8 @@
-import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import {
   AGENT_MENTION_ID_PATTERN,
   MAX_AGENT_MENTIONS,
 } from "../../../../packages/gateway-protocol/src/agent-mention-limits.js";
+import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { normalizeAgentId } from "../sessions/session-key.ts";
 import type { HumanMention } from "./chat-types.ts";
 

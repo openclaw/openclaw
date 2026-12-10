@@ -1,14 +1,14 @@
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import type { MentionAgentSource } from "./chat-composer-mention-menu-state.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
+import type { MentionAgentSource } from "./chat-composer-mention-menu-state.ts";
+import { composerAgentExtension, hasAgentReferences } from "./composer-editor-agents.tsx";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
 } from "./composer-editor-mentions.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
-import { composerAgentExtension, hasAgentReferences } from "./composer-editor-agents.tsx";
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
 /** The lazy integration boundary composes features through native CM extensions.
@@ -65,7 +65,9 @@ export function mountReferenceComposerEditor(
               roster: () => agentSource()?.agents,
               selfAgentId: () => agentSource()?.selfAgentId,
               pluginIds: () => agentSource()?.pluginIds,
-              subscribe: application ? (listener) => application.agents.subscribe(listener) : undefined,
+              subscribe: application
+                ? (listener) => application.agents.subscribe(listener)
+                : undefined,
             }),
           ]
         : []),
