@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -30,6 +30,7 @@ import {
 import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { MemoryScribeWork } from "../src/agents/knowledge-memory-scribe.js";
+import type { MemoryScribeSource } from "../src/agents/knowledge-scribe-scope.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
@@ -215,6 +216,7 @@ it("publishes one source selector for a Memory completion across provider schema
 async function registerMemoryImport(
   read: (cursor?: string, signal?: AbortSignal) => unknown,
   contextWindow = 8192,
+  sources: MemoryScribeSource[] = ["memory-md"],
 ) {
   const f = await register();
   const env = { OPENCLAW_STATE_DIR: f.f.stateDir };
@@ -228,13 +230,13 @@ async function registerMemoryImport(
     { namespace: "memory-import-progress", retention: "retained" },
     { assertCurrent() {} },
   );
-  const work = new MemoryScribeWork(["memory-md"]);
+  const work = new MemoryScribeWork(sources);
   Object.assign(f.context, {
     workspaceDir: f.f.root,
     toolBindings: {
-      knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+      knowledge_scribe: { kind: "memory", sources },
       knowledge_memory_import_context_window: contextWindow,
-      knowledge_memory_import_expects_lancedb: true,
+      knowledge_memory_import_expects_lancedb: sources.includes("memory-md"),
       knowledge_memory_import_lancedb: { read },
       knowledge_memory_import_progress: work.observe,
     },
@@ -278,6 +280,12 @@ it("keeps workspace checkpoints usable while LanceDB is pending or unavailable",
     lanceDbStatus: "unavailable",
   });
   f.context.sandboxed = false;
+  await expect(
+    run({ operation: "check", file: { path }, files: [{ path: "DREAMS.md" }] }),
+  ).rejects.toThrow(/workspace inventory/i);
+  await expect(run({ operation: "check", file: { path }, cursor: path })).rejects.toThrow(
+    /workspace inventory/i,
+  );
   const fact = "Orchidglass release notes require two signatures.";
   const preference =
     "My standing preference is to use the Cedarorbit notebook for field observations.";
@@ -379,7 +387,7 @@ it("copies whole saved rows on the first import and leaves published rows alone 
   const long = {
     ...first,
     id: "L".repeat(1024),
-    text: "Northfield\r\n" + "界\t".repeat(27000) + "\nFinal seal Solarrow.",
+    text: "Northfield\r\n" + "界\t\r".repeat(27000) + "\nFinal seal Solarrow.",
   };
   const { f, run, hits, checkpoints, key } = await registerMemoryImport((cursor) =>
     cursor ? { entries: [long] } : { entries: [first], nextCursor: first.id },
@@ -496,7 +504,13 @@ it("keeps dates in their cited temporal roles", async () => {
     result: {
       excerpt,
       items: [
-        { text: due, kind: "commitment", due_at: "2026-12-15", expires_at: "2026-12-10T12:00:00Z" },
+        {
+          text: due,
+          kind: "commitment",
+          occurred_at: "2026-12-15",
+          due_at: "2026-12-15",
+          expires_at: "2026-12-10T12:00:00Z",
+        },
         {
           text: window,
           kind: "fact",
@@ -520,6 +534,7 @@ it("keeps dates in their cited temporal roles", async () => {
     ).metadata;
   const commitment = metadata(due);
   expect(commitment.due_at).toBe("2026-12-15");
+  expect(commitment.occurred_at).toBeUndefined();
   expect(commitment.expires_at).toBeUndefined();
   expect(metadata(window)).toMatchObject({
     valid_from: "2026-12-01T00:00:00Z",
@@ -549,28 +564,53 @@ it("keeps the final assertion of a padded original discoverable in an ordinary r
 });
 
 it("keeps the released workspace tool surface when there is no LanceDB source", async () => {
-  const f = await register();
+  const { f, run, checkpoints, key } = await registerMemoryImport(() => ({ entries: [] }), 8192, [
+    "dreams",
+  ]);
   const params = () =>
     expectDefined(
       f.registeredTools().find((t) => t.name === "knowledge_memory_import_progress"),
       "workspace importer",
     ).parameters;
+  const selected = f.context.toolBindings;
   f.context.toolBindings = { knowledge_scribe: "memory" };
   const original = params();
-  f.context.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
-    knowledge_memory_import_expects_lancedb: false,
-  };
+  f.context.toolBindings = selected;
   expect(params()).toEqual(original);
+  await writeFile(join(f.f.root, "DREAMS.md"), "A diary entry.");
+  const [file] = (await run({ operation: "check" })).files;
+  await writeFile(join(f.f.root, "DREAMS.md"), "A different entry.");
+  await expect(run({ operation: "complete", file })).rejects.toThrow(/source has changed/i);
+  await writeFile(join(f.f.root, "DREAMS.md"), "A diary entry.");
+  await expect(run({ operation: "complete", file })).resolves.toMatchObject({
+    completed: ["DREAMS.md"],
+  });
+  await expect(run({ operation: "check", file: { path: "workspace" } })).rejects.toThrow(
+    '{"operation":"check"}',
+  );
+  expect(await checkpoints.lookup(key("DREAMS.md"))).toBe(file.sha256);
 });
 
-it("preserves the occurrence precision supported by the cited workspace passage", async () => {
-  const { f, run, check, hits } = await registerMemoryImport(() => ({ entries: [] }));
+it("keeps the inventory error when an import cannot start", async () => {
+  const { f, run, work } = await registerMemoryImport(() => ({ entries: [] }));
+  f.context.memoryAudience = undefined;
+  await expect(run({ operation: "check" })).rejects.toThrow(/Knowledge access unavailable/i);
+  const report = work.formatReport("There is no private Knowledge access in this conversation.");
+  expect(report).toMatch(/^Scribe status: failed.*Knowledge access unavailable/i);
+  expect(work.continueIncomplete(report!)).toBeUndefined();
+});
+
+it("dates claims in a daily note only from their cited passages", async () => {
+  const { f, run, hits } = await registerMemoryImport(() => ({ entries: [] }), 8192, [
+    "daily-notes",
+  ]);
   const dated = "The Orchard committee met on March 2, 2022.";
   const undated = "The Elm group meets at noon.";
   const excerpt = dated + " " + undated;
-  await writeFile(join(f.f.root, "MEMORY.md"), excerpt);
-  const [file] = (await check("workspace")).files;
+  const path = "memory/2022-03-02.md";
+  await mkdir(join(f.f.root, "memory"), { recursive: true });
+  await writeFile(join(f.f.root, path), excerpt);
+  const [file] = (await run({ operation: "check", files: [{ path }] })).files;
   await run({
     operation: "complete",
     file,

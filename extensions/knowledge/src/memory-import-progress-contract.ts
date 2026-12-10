@@ -116,9 +116,11 @@ function datedAssertion(text: string, occurrence: string, field: ClaimDateField)
     if (!g) {
       continue;
     }
+    const prefix = text.slice(0, match.index) + (g.qualifier ?? "");
     if (
-      field !== "occurred_at" &&
-      !dateRoles[field].test(text.slice(0, match.index) + (g.qualifier ?? ""))
+      field === "occurred_at"
+        ? Object.values(dateRoles).some((role) => role.test(prefix))
+        : !dateRoles[field].test(prefix)
     ) {
       continue;
     }

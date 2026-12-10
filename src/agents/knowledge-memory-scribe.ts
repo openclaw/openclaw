@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 
 type ImportFile = { path: string; sha256?: string };
+type ImportFailure = { inputRejected: true } | { checkFailed: string };
 type ImportProgress = {
   files?: readonly ImportFile[];
   lanceDbPreview?: boolean;
@@ -72,7 +73,7 @@ export class MemoryScribeWork {
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
-  private inputRejected = false;
+  private lastError?: ImportFailure;
 
   constructor(readonly sources?: readonly MemoryScribeSource[]) {
     if (sources?.includes("memory-md")) {
@@ -88,13 +89,13 @@ export class MemoryScribeWork {
   }
 
   observe = async (
-    progress: ImportProgress | { listedSource: string } | { inputRejected: true },
+    progress: ImportProgress | { listedSource: string } | ImportFailure,
     sourceFile?: ImportFile,
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | { sha256: string } | undefined> => {
-    if ("inputRejected" in progress) {
-      this.inputRejected = true;
+    if ("inputRejected" in progress || "checkFailed" in progress) {
+      this.lastError = progress;
       return undefined;
     }
     if ("listedSource" in progress) {
@@ -104,7 +105,7 @@ export class MemoryScribeWork {
       }
       return { sha256: file.sha256 };
     }
-    this.inputRejected = false;
+    this.lastError = undefined;
     const imported = progress.completed.includes("lancedb");
     if (imported || progress.lanceDbStatus || progress.lanceDbPreview) {
       this.lanceDbStatus = progress.lanceDbStatus;
@@ -231,8 +232,11 @@ export class MemoryScribeWork {
   }
 
   continueIncomplete(finalText: string): string | undefined {
-    const correction = this.inputRejected
-      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check","file":{"path":"workspace"}} and follow its nextAction.'
+    if (this.lastError && "checkFailed" in this.lastError) {
+      return undefined;
+    }
+    const correction = this.lastError
+      ? 'The previous call saved nothing. Call knowledge_memory_import_progress with {"operation":"check"} and follow its nextAction.'
       : undefined;
     const next = this.nextAction() ?? correction;
     if (
@@ -245,7 +249,7 @@ export class MemoryScribeWork {
       return undefined;
     }
     this.lastContinuation = next;
-    this.inputRejected = false;
+    this.lastError = undefined;
     return correction ?? next;
   }
 
@@ -306,6 +310,11 @@ export class MemoryScribeWork {
   };
 
   report(failure?: string): string {
+    const checkFailure =
+      this.lastError && "checkFailed" in this.lastError ? this.lastError.checkFailed : undefined;
+    if (checkFailure) {
+      failure = `Scribe status: failed — ${checkFailure}`;
+    }
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -385,7 +394,7 @@ export class MemoryScribeWork {
     return [
       failure ?? "Scribe status: needs attention —",
       summary,
-      /\b(?:and retry|then retry|start the import again)\b/i.test(failure ?? "")
+      checkFailure || /\b(?:and retry|then retry|start the import again)\b/i.test(failure ?? "")
         ? undefined
         : "Start the import again.",
     ]

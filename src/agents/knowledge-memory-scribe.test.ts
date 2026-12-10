@@ -117,9 +117,7 @@ it("offers one read-only correction for a rejected input on the same pending sou
     .completionCheck!.memoryScribe!;
   await work.observe({ inputRejected: true });
   const final = "Scribe status: failed — The input was rejected.";
-  expect(work.continueIncomplete(final)).toContain(
-    '{"operation":"check","file":{"path":"workspace"}}',
-  );
+  expect(work.continueIncomplete(final)).toContain('{"operation":"check"}');
   await work.observe({ inputRejected: true });
   expect(work.continueIncomplete(final)).toBeUndefined();
   expect(work.report()).toContain("needs attention");

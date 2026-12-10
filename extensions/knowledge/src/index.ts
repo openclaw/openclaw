@@ -14,7 +14,11 @@ import {
   MemoryImportProgressInput,
   SelectedMemoryImportProgressInput,
 } from "./memory-import-progress-contract.js";
-import { hasMemorySourceSelection, rejectMemoryImportInput } from "./memory-import-sources.js";
+import {
+  hasMemorySourceSelection,
+  MemoryImportInputError,
+  rejectMemoryImportInput,
+} from "./memory-import-sources.js";
 import { schemaErrors } from "./model.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
@@ -64,10 +68,23 @@ function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToo
       const issue = schemaErrors(schema, input)[0];
       return rejectMemoryImportInput(
         context,
-        `${issue}. Check the workspace with {"operation":"check","file":{"path":"workspace"}} and follow nextAction. Keep the supported claims.`,
+        `${issue}. Check the workspace with {"operation":"check"} and follow nextAction. Keep the supported claims.`,
       );
     }
-    return execute(id, input, signal, onUpdate);
+    try {
+      return await execute(id, input, signal, onUpdate);
+    } catch (error) {
+      const observe = context.toolBindings?.knowledge_memory_import_progress;
+      if (
+        input.operation === "check" &&
+        error instanceof Error &&
+        !(error instanceof MemoryImportInputError) &&
+        typeof observe === "function"
+      ) {
+        await observe({ checkFailed: error.message });
+      }
+      throw error;
+    }
   };
 }
 

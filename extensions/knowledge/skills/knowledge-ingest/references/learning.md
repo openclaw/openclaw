@@ -119,7 +119,7 @@ completed path with the same hash is already covered. Leave all originals intact
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
-2. Read each pending file with `read`. Preserve an occurrence date only when the cited passage states it.
+2. Read each pending file with `read`. Use the occurrence date supported by the cited passage. When a date appears only in the filename, save the claim undated.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned file reference, and
    `result: {excerpt, items}`. Quote a verbatim passage from **that source** as

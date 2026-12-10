@@ -26,6 +26,8 @@ import {
 } from "./remember-contract.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
+export class MemoryImportInputError extends Error {}
+
 export async function rejectMemoryImportInput(
   tool: OpenClawPluginToolContext,
   message: string,
@@ -34,7 +36,7 @@ export async function rejectMemoryImportInput(
   if (typeof observe === "function") {
     await observe({ inputRejected: true });
   }
-  throw new Error(`Nothing was saved. ${message}`);
+  throw new MemoryImportInputError(`Nothing was saved. ${message}`);
 }
 
 export function hasMemorySourceSelection(
@@ -275,7 +277,7 @@ function* savedMemoryParts(text: string) {
   let start = 0,
     firstLine = 1,
     line = 1;
-  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/gu)) {
+  for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/gu)) {
     if (match.index > start && match.index + match[0].length - start > REMEMBER_CLAIM_MAX_CHARS) {
       yield* passage(start, match.index, firstLine, line - 1);
       start = match.index;

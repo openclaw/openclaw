@@ -444,6 +444,12 @@ export function createKnowledgeService(
         let observedFile: CheckedMemorySource | undefined;
         let requestedFiles = check?.files;
         if (check && target && target.path !== "workspace") {
+          if (check.files?.length || check.cursor !== undefined) {
+            return rejectMemoryImportInput(
+              tool,
+              "Use the workspace inventory for a list or cursor. To check one source, send only its path.",
+            );
+          }
           requestedFiles = dbCheck ? undefined : [{ path: target.path }];
         }
         let dailyInventory: Promise<string[] | undefined> | undefined;
@@ -457,7 +463,7 @@ export function createKnowledgeService(
               : (requestedFiles ?? []).map((file) => file.path),
         );
         if (
-          hasMemorySourceSelection(selection) &&
+          savedMemoryImport &&
           (check
             ? decision
             : !decision ||
@@ -508,7 +514,7 @@ export function createKnowledgeService(
               (reference && { path: reference.path, sha256: reference.sha256 ?? undefined });
             observedFile = sourceFile;
             const checkpointHash = input.operation === "complete" ? sourceFile?.sha256 : undefined;
-            if (sourceFile && decision) {
+            if (sourceFile && (decision || hasMemorySourceSelection(selection))) {
               if (
                 !hasMemorySourceSelection(selection) ||
                 (learning && sourceFile.path === "DREAMS.md")
