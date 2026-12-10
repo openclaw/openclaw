@@ -88,6 +88,14 @@ it("dismisses the welcome when browser storage cannot be written", async () => {
   }
 });
 
+it("is due for a member invited from a mention, whose placeholder is named by their email", async () => {
+  const invitee = arrive("Sam.Rivera@example.test");
+  await vi.waitFor(() => expect(invitee.owner.state.kind).toBe("due"));
+  expect(invitee.owner.state).toMatchObject({
+    welcome: { currentName: "Sam.Rivera@example.test", email: "sam.rivera@example.test" },
+  });
+});
+
 it("is never due for a member who chose a name", async () => {
   const named = arrive("Sam Rivera");
   await vi.waitFor(() => expect(named.published).toHaveBeenCalled());

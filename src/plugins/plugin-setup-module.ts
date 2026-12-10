@@ -185,7 +185,13 @@ export async function preparePluginSetupModuleLoader(
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
       assertCurrent();
-      prepared = await preparePluginGenerationArtifact(capture ?? { rootDir, source });
+      // Doctor contracts keep their package files but link only dependencies their modules reference.
+      prepared = await preparePluginGenerationArtifact(
+        capture ??
+          (options.stateOperations === false
+            ? { rootDir, source: rootDir, standalone: true }
+            : { rootDir, source }),
+      );
       assertCurrent();
       if (cache.setupModules.has(key)) {
         await prepared.artifact.disposeAsync();

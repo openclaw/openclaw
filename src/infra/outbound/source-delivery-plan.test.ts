@@ -59,17 +59,26 @@ const outcomeFlags = (verified: boolean, unverified = false) => ({
 type EvidenceCase = { sent: SourceDeliveryMessageToolTarget; source: SourceDeliveryPlan["target"] };
 
 describe("source delivery plan", () => {
-  it("asks the channel whether an encoded topic target is the planned source thread", () => {
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
-    );
-    expect(
-      deliveryOutcome(
-        { provider: "message", accountId: "a", to: "-100:topic:456" },
-        { channel: "telegram", to: "-100", accountId: "a", threadId: 456 },
-      ),
-    ).toMatchObject(outcomeFlags(true));
-  });
+  it.each`
+    name                                     | sent                                        | source
+    ${"encoded send topic"}                  | ${{ to: "-100:topic:456" }}                 | ${{ to: "-100", threadId: 456 }}
+    ${"encoded send topic, resolved source"} | ${{ to: "telegram:-100:topic:456" }}        | ${{ to: "-100:topic:456", threadId: 456 }}
+    ${"send thread, resolved source"}        | ${{ to: "telegram:-100", threadId: "456" }} | ${{ to: "-100:topic:456", threadId: 456 }}
+    ${"private chat topic"}                  | ${{ to: "telegram:123", threadId: "77" }}   | ${{ to: "123:topic:77", threadId: 77 }}
+  `(
+    "asks the channel whether a send reached the planned source topic: $name",
+    ({ sent, source }: EvidenceCase) => {
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+      );
+      expect(
+        deliveryOutcome(
+          { provider: "message", accountId: "a", ...sent },
+          { channel: "telegram", accountId: "a", ...source },
+        ),
+      ).toMatchObject(outcomeFlags(true));
+    },
+  );
 
   it.each([
     ["does not satisfy uncommitted target metadata", false, [slackSend], false],
@@ -119,6 +128,7 @@ describe("source delivery plan", () => {
     ${"suppressed thread"}      | ${{ to: "-100", threadImplicit: true, threadSuppressed: true }} | ${{ to: "-100:topic:462" }}
     ${"explicit send thread"}   | ${{ to: "-100:topic:462", threadId: "111" }}                    | ${{ to: "-100:topic:462" }}
     ${"explicit source thread"} | ${{ to: "-100:topic:462" }}                                     | ${{ to: "-100:topic:462", threadId: 111 }}
+    ${"other send thread"}      | ${{ to: "-100", threadId: "111" }}                              | ${{ to: "-100:topic:462", threadId: 462 }}
     ${"direct-messages topic"}  | ${{ to: "-100123:direct-topic:77", threadId: "111" }}           | ${{ to: "-100123:topic:111" }}
     ${"missing recipient"}      | ${{ to: undefined }}                                            | ${{ to: "123456" }}
     ${"different accounts"}     | ${{ to: "123456", accountId: "bot-a" }}                         | ${{ to: "123456", accountId: "bot-b" }}

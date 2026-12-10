@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareFileConsentActivityFs } from "./file-consent-helpers.js";
+import { prepareFileConsentActivity } from "./file-consent-helpers.js";
 import {
   getPendingUploadFs,
   removePendingUploadFs,
@@ -74,7 +74,7 @@ describe("msteams pending uploads (fs-backed)", () => {
       id: string;
       index: number;
       dataBase64: string;
-    }>("msteams", { namespace: "pending-upload-chunks", maxEntries: 45_000, env });
+    }>("msteams", { namespace: "pending-upload-chunks", maxEntries: 9_000, env });
     const rows = await chunks.entries();
     const first = rows.find((row) => row.value.index === 0);
     const later = rows.find((row) => row.value.index === 1);
@@ -101,12 +101,15 @@ describe("msteams pending uploads (fs-backed)", () => {
     await expect(removePendingUploadFs(undefined)).resolves.toBeUndefined();
   });
 
-  it("expires entries past their ttl on read", async () => {
+  it("keeps entries for seven days and expires them after", async () => {
     const now = new Date("2026-05-08T00:00:00.000Z");
-    vi.useFakeTimers({ now });
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    const ttlMs = 7 * 24 * 60 * 60 * 1000;
 
     await storeUpload({ id: "upload-old" });
-    vi.setSystemTime(now.getTime() + 5 * 60 * 1000 + 1);
+    vi.setSystemTime(now.getTime() + ttlMs);
+    expect(await getPendingUploadFs("upload-old")).toMatchObject({ filename: "f.txt" });
+    vi.setSystemTime(now.getTime() + ttlMs + 1);
     expect(await getPendingUploadFs("upload-old")).toBeUndefined();
   });
 
@@ -119,28 +122,29 @@ describe("msteams pending uploads (fs-backed)", () => {
   });
 });
 
-it("prepareFileConsentActivityFs persists the same upload id as the card", async () => {
-  const result = await prepareFileConsentActivityFs({
+it("prepareFileConsentActivity persists the same upload id as the card", async () => {
+  const result = await prepareFileConsentActivity({
     media: {
-      buffer: Buffer.from("cli file"),
-      filename: "cli.bin",
-      contentType: "application/octet-stream",
+      buffer: Buffer.from("reply file"),
+      filename: "report.docx",
+      contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     },
     conversationId: "19:victim@thread.v2",
-    description: "Sent via CLI",
   });
 
-  expect(result.uploadId).toMatch(/[0-9a-f-]/);
   const attachments = result.activity.attachments as Array<Record<string, unknown>>;
   expect(attachments).toHaveLength(1);
-  const content = attachments[0]?.content as { acceptContext: { uploadId: string } };
+  const content = attachments[0]?.content as {
+    description: string;
+    acceptContext: { uploadId: string };
+  };
   expect(content.acceptContext.uploadId).toBe(result.uploadId);
+  expect(content.description).toBe("File: report.docx");
 
   const loaded = await getPendingUploadFs(result.uploadId);
   expect(loaded).toMatchObject({
-    filename: "cli.bin",
-    contentType: "application/octet-stream",
+    filename: "report.docx",
     conversationId: "19:victim@thread.v2",
   });
-  expect(loaded?.buffer.toString("utf8")).toBe("cli file");
+  expect(loaded?.buffer.toString("utf8")).toBe("reply file");
 });

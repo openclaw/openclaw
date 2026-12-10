@@ -64,6 +64,7 @@ async function runModelsListCommand(
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
   );
+  let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
       opts.refresh
@@ -128,7 +129,7 @@ async function runModelsListCommand(
           async (snapshot) => {
             const owner = resolvePublishedModelCatalogOwner(snapshot);
             // Complete row projection and its final readiness reads before releasing a temporary owner.
-            return await buildModelsListResult({
+            const localResult = await buildModelsListResult({
               source: {
                 kind: "published",
                 owner: {
@@ -139,6 +140,8 @@ async function runModelsListCommand(
               agentId,
               params,
             });
+            warnings = getModelCatalogWarnings(localResult, owner.config);
+            return localResult;
           },
         );
       } finally {
@@ -174,23 +177,12 @@ async function runModelsListCommand(
     }
   }
   signal?.throwIfAborted();
-  for (const warning of getModelCatalogWarnings(result)) {
+  for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
   }
   if (result.refreshFailed) {
     runtime.error(
       "Model discovery could not refresh all providers. Showing the available published model list.",
-    );
-  }
-  for (const outcome of result.providerOutcomes ?? []) {
-    if (outcome.status === "ready") {
-      continue;
-    }
-    const label = `${sanitizeTerminalText(outcome.provider)}${outcome.profileId ? ` (profile ${sanitizeTerminalText(outcome.profileId)})` : ""}`;
-    runtime.error(
-      outcome.status === "auth-rejected"
-        ? `Model discovery authentication was rejected for ${label}. Open Models in the Control UI to check sign-in and catalog access, then retry with --refresh.`
-        : `Model discovery is unavailable for ${label}. Retry with --refresh; if it still fails, check the provider in Models in the Control UI.`,
     );
   }
   const rows = result.models

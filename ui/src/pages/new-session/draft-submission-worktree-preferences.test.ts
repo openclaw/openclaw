@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import * as toast from "../../lib/toast.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
@@ -23,6 +23,11 @@ import {
   submitPendingWorktree,
 } from "./draft-worktree-submission.test-support.ts";
 import { decodeIdentityPreferences } from "./preferences.ts";
+
+// These cases own preference ordering, not cold picker code loading.
+beforeAll(async () => {
+  await import("../chat/components/chat-model-picker-panel.tsx");
+});
 
 afterEach(resetWorktreeMocks);
 
@@ -385,10 +390,7 @@ it.each(["read", "save", "transport", "browser"] as const)(
 );
 
 const acceptedWarnings = (warning: { mock: { calls: Parameters<typeof toast.showToast>[] } }) =>
-  warning.mock.calls.filter(
-    ([notice]) =>
-      typeof notice.message === "string" && notice.message.startsWith("Session accepted,"),
-  );
+  warning.mock.calls.filter(([notice]) => notice.message === acceptedNameWarning.message);
 
 const models = ["gpt-5.6-luna", "gpt-5.6-sol"].map((id) => ({ id, name: id, provider: "openai" }));
 const decodePreference = (entry: unknown) =>
@@ -507,7 +509,7 @@ it.each(["accepted clear", "ordinary edit"] as const)(
       expect(warning).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
         message:
-          "Saving your new-session choices could not be confirmed. Check them before starting a session.",
+          "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
       });
     }
     expect(attempts).toBe(3);

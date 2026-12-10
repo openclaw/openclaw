@@ -12,6 +12,7 @@ import type {
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { formatUiError } from "../format-error.ts";
 import type { GatewayConnectionSnapshot } from "../gateway-connection-lifecycle.ts";
 import {
@@ -24,7 +25,6 @@ import type { ToolsEffectiveModelState } from "./tools-effective.ts";
 
 export type { AgentsPanel } from "./panels.ts";
 export { watchAgentScope } from "./watch-agent-scope.ts";
-export { watchSelectedAgent } from "./watch-selected-agent.ts";
 
 export type AgentsState = ToolsEffectiveModelState &
   AgentCapabilityState & {
@@ -360,8 +360,9 @@ export function createAgentCapability(gateway: AgentGateway) {
         // The UI can open a display-only chat immediately. Persistence still waits
         // for the new agent's own inference route to pass verification.
         onStarted?.(agentId);
-        const { createAgentInRoster, completeAgentCreation } =
-          await import("./creation-recovery.runtime.ts");
+        const { createAgentInRoster, completeAgentCreation } = await retryControlUiImport(
+          () => import("./creation-recovery.runtime.ts"),
+        );
         const created = await createAgentInRoster(
           state,
           () => loadList(false),

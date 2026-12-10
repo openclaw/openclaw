@@ -1,8 +1,8 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { MergeReport } from "./merge-write.js";
 import type { LoadedRecord, Scope } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
+import type { PlannedItem } from "./remember.js";
 import type { ActivityOrigin } from "./session-activity.js";
 import { Manifest } from "./store-manifest.js";
 import type { SampleVault } from "./vault.js";
@@ -18,6 +18,16 @@ export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
   );
+/** A settled remember request with no file publication; its original decisions still replay. */
+export type DuplicateRememberPlan = {
+  duplicateOnly: true;
+  scope: string;
+  // Published journals end with the manifest slot. Older readers subtract it
+  // from the file count and omit it from inspection. No file is staged or written.
+  changes: [{ path: "vault.json" }];
+  records: [];
+  rememberPlan: PlannedItem[];
+};
 // `agentId` is the writing agent, fixed at acceptance so a resumed publication
 // keeps its original author whoever resumes it.
 export type Plan = {
@@ -32,7 +42,9 @@ export type Plan = {
   scope: string;
   record: LoadedRecord;
   records?: LoadedRecord[];
+  rememberPlan?: PlannedItem[];
   source?: SourceIdentity;
+  conversationWindow?: { sessionKey: string; through: number };
   /** Records an undone supersession restores; publishing them lifts their supersession guards. */
   restored?: string[];
 };
@@ -45,12 +57,19 @@ export type Prepared = {
   snapshot: string;
   additional?: { before?: LoadedRecord; after: LoadedRecord }[];
   batch?: {
+    rememberPlan?: PlannedItem[];
     items: NonNullable<Receipt["items"]>;
     source?: SourceIdentity;
+    conversationWindow?: Plan["conversationWindow"];
     expectedPreviousRequestId?: string;
   };
   lifecycle?: CorrectInput | WithdrawInput;
-  merge?: { operation: "merge" | "unmerge"; targetId: string; reason: string; report: MergeReport };
+  merge?: {
+    operation: "merge" | "unmerge";
+    targetId: string;
+    reason: string;
+    report: NonNullable<Receipt["merge"]>;
+  };
   extract?: { targetId: string; reason: string };
   supersede?: {
     operation: "supersede" | "unsupersede";

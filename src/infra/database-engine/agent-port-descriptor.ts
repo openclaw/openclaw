@@ -43,6 +43,10 @@ import {
 import { ensureOpenClawAgentDatabaseSchema } from "../../state/openclaw-agent-db-schema.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { withLegacyAgentPostgresIndexes } from "../../state/openclaw-agent-index-retirement-migration.js";
+import {
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  withoutAgentPostgresMemberAccess,
+} from "../../state/openclaw-agent-member-access-schema.js";
 import { withLegacyAgentPostgresMemoryPaths } from "../../state/openclaw-agent-memory-path-migration.js";
 import {
   LEGACY_MEMORY_REVISION_SQLITE_TRIGGERS,
@@ -52,6 +56,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import {
@@ -60,6 +65,10 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_SEARCH_CASE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -78,6 +87,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schem
 import { normalizeSchemaSql, normalizeSqlWhitespace, readSqlToken } from "../sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { readAgentPortMinReader, writeAgentSqliteMinReader } from "./agent-port-floor.js";
 import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
@@ -93,6 +103,14 @@ import {
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
 import { pgSearchName, postgresSearchSql } from "./postgres-search-schema.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
+
+function postgresTextSearchVersion(version: number) {
+  return version >= AGENT_SEARCH_CASE_SCHEMA_VERSION
+    ? 3
+    : version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION
+      ? 2
+      : 1;
+}
 
 function hasRetiredRecoveryColumn(db: DatabaseSync): boolean {
   admitSqliteSchema(db);
@@ -180,7 +198,7 @@ const agentSourceSearchPostData: NonNullable<PortDescriptor["postgresSourcePostD
           shared,
           row!.metadata.version >= AGENT_VECTOR_DECODER_SCHEMA_VERSION ? 2 : 1,
           row!.metadata.version >= AGENT_VECTOR_SEARCH_SCHEMA_VERSION ? 2 : 1,
-          row!.metadata.version >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+          postgresTextSearchVersion(row!.metadata.version),
         );
         shared.vector ||= Object.keys(schema.vector ?? {}).length > 0;
         return sql;
@@ -205,11 +223,16 @@ export async function loadAgentPortDescriptor(
     // Schema 41 adds active event facts; predecessors retain their unknown-row fallback.
     // Schema 42 adds usage counters; predecessors retain their counter-free catalog.
     // Schema 43 adds pending-input endings and reserved provenance columns.
+    // Schema 44 adds optional member access levels.
+    // Schema 45 adds the private session-node archive undo marker.
+    // Schema 46 replaces only the built-in transcript search function; 47 adds folded indexes.
     // Pin the remaining shared layout so future DDL gets its own descriptor.
     if (
       backup ||
-      OPENCLAW_AGENT_SCHEMA_VERSION !== 43 ||
-      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42].includes(sourceVersion)
+      OPENCLAW_AGENT_SCHEMA_VERSION !== 47 ||
+      ![27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46].includes(
+        sourceVersion,
+      )
     ) {
       throw new DatabasePortDataError(
         `Missing agent PostgreSQL backup descriptor for version ${sourceVersion}`,
@@ -224,25 +247,49 @@ export async function loadAgentPortDescriptor(
   const legacyCreation = sourceVersion < AGENT_CREATION_OPERATIONS_SCHEMA_VERSION;
   const legacyActiveFacts = sourceVersion < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION;
   const legacyToolUsage = sourceVersion < AGENT_TOOL_USAGE_SCHEMA_VERSION;
+  const legacyArchiveUndo = sourceVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION;
+  const legacyMemberAccess = sourceVersion < AGENT_MEMBER_ACCESS_SCHEMA_VERSION;
   const legacyPendingEndings = sourceVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION;
   const legacyTrajectory = sourceVersion < 30;
-  const catalog = agentPostgresRuntime.expectedCatalog.filter(
-    (fact) =>
-      !(
-        legacyPendingEndings &&
-        fact.table === "session_pending_inputs" &&
-        isColumn(fact) &&
-        ["end_cause", "origin_source_json"].includes(fact.value.name)
-      ) &&
-      !(legacyToolUsage && fact.table === "agent_tool_usage") &&
-      !(legacyColdArchive && fact.table === "session_transcript_cold_archive_chunks") &&
-      !(legacyCreation && fact.table === "session_creation_operations") &&
-      !(legacyActiveFacts && fact.table === "session_transcript_active_event_facts") &&
-      (!legacyTrajectory ||
-        fact.table !== "trajectory_runtime_events" ||
-        !isColumn(fact) ||
-        !["event_utf8_bytes", "event_payload", "event_codec"].includes(fact.value.name)),
-  );
+  const catalog = agentPostgresRuntime.expectedCatalog
+    .map((fact) => ({ ...fact }))
+    .filter(
+      (fact) =>
+        !(
+          legacyArchiveUndo &&
+          fact.table === "session_nodes" &&
+          isColumn(fact) &&
+          fact.value.name === "archive_undo_marker"
+        ) &&
+        !(
+          legacyMemberAccess &&
+          fact.table === "session_members" &&
+          isColumn(fact) &&
+          fact.value.name === "access"
+        ) &&
+        !(
+          legacyPendingEndings &&
+          fact.table === "session_pending_inputs" &&
+          isColumn(fact) &&
+          ["end_cause", "origin_source_json"].includes(fact.value.name)
+        ) &&
+        !(legacyToolUsage && fact.table === "agent_tool_usage") &&
+        !(legacyColdArchive && fact.table === "session_transcript_cold_archive_chunks") &&
+        !(legacyCreation && fact.table === "session_creation_operations") &&
+        !(legacyActiveFacts && fact.table === "session_transcript_active_event_facts") &&
+        (!legacyTrajectory ||
+          fact.table !== "trajectory_runtime_events" ||
+          !isColumn(fact) ||
+          !["event_utf8_bytes", "event_payload", "event_codec"].includes(fact.value.name)),
+    );
+  if (legacyMemberAccess) {
+    const checks = catalog.find(
+      (fact) => fact.table === "session_members" && fact.kind === "checks",
+    );
+    if (checks) {
+      checks.value = 0;
+    }
+  }
   const columns = catalog.filter(isColumn);
   const keys = catalog.filter(
     (fact): fact is typeof fact & { value: string[] } => fact.kind === "primaryKey",
@@ -279,6 +326,11 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
+    // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
+    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    readMinReader: readAgentPortMinReader,
+    writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({
@@ -303,10 +355,13 @@ export async function loadAgentPortDescriptor(
         {},
         1,
         1,
-        sourceVersion >= AGENT_TEXT_SEARCH_SCHEMA_VERSION ? 2 : 1,
+        postgresTextSearchVersion(sourceVersion),
+        sourceVersion,
       ),
     postgresSourcePostData: agentSourceSearchPostData,
     postgresDerivedTables: ["session_transcript_fts"],
+    postgresDerivedViews:
+      sourceVersion >= AGENT_SEARCH_CASE_SCHEMA_VERSION ? ["openclaw_search_case_map"] : [],
     expectedCatalog: catalog,
     projections: [
       {
@@ -387,7 +442,7 @@ export async function loadAgentPortDescriptor(
       const version = assertSupportedAgentSchemaVersion(db, "agent port source");
       if (owner.schemaVersion !== version) {
         throw new DatabasePortDataError(
-          "Agent schema markers disagree; run openclaw doctor --fix before porting",
+          "Agent schema markers disagree; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.",
         );
       }
       const needsIndexRepair = assertOpenClawAgentSchemaContains(
@@ -504,7 +559,11 @@ export async function loadAgentPortDescriptor(
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
-    const pendingInputs = legacyPendingEndings ? withoutAgentPostgresPendingInputEndings(sql) : sql;
+    const nodes = legacyArchiveUndo ? withoutAgentPostgresArchiveUndo(sql) : sql;
+    const members = legacyMemberAccess ? withoutAgentPostgresMemberAccess(nodes) : nodes;
+    const pendingInputs = legacyPendingEndings
+      ? withoutAgentPostgresPendingInputEndings(members)
+      : members;
     const toolUsage = legacyToolUsage
       ? withoutAgentPostgresToolUsage(pendingInputs)
       : pendingInputs;

@@ -175,7 +175,7 @@ suite.define(() => {
             "agents.list": LOCAL_GIT_WORKSPACE_RESPONSES["agents.list"],
             "worktrees.branches": cold
               ? { branches: [], refreshing: true }
-              : { ...branchList(), refreshing: true },
+              : { ...branchList("release/custom-base"), refreshing: true },
           },
           { workspaceGit: true, models: NEW_SESSION_MODEL_CATALOG },
         );
@@ -185,7 +185,7 @@ suite.define(() => {
           expect(await trigger.count()).toBe(0);
           await captureUiProof(suite, page, "checkout-cold-refreshing.png");
           await gateway.setMethodResponse("worktrees.branches", {
-            ...branchList(),
+            ...branchList("release/custom-base"),
             refreshing: true,
           });
           await gateway.emitGatewayEvent("worktrees.branches.changed", { repoRoot: WORKSPACE });
@@ -198,19 +198,21 @@ suite.define(() => {
         await base.fill("release/custom");
         await picker.locator("[data-worktree-name]").fill("my-task");
         await base.focus();
-        await picker.locator('[data-worktree-suggestion="main"]').waitFor({ state: "visible" });
+        await picker
+          .locator('[data-worktree-suggestion="release/custom-base"]')
+          .waitFor({ state: "visible" });
         expect(await requestCount(gateway, "worktrees.branches")).toBe(cold ? 2 : 1);
         await captureUiProof(suite, page, "checkout-branches-refreshing.png");
         await gateway.setMethodResponse("worktrees.branches", {
-          ...branchList(),
+          ...branchList("release/custom-base"),
           branches: [
-            { kind: "local", name: "main" },
-            { kind: "local", name: "feature/new" },
+            { kind: "local", name: "release/custom-base" },
+            { kind: "local", name: "release/custom-next" },
           ],
         });
         await gateway.emitGatewayEvent("worktrees.branches.changed", { repoRoot: WORKSPACE });
         await picker
-          .locator('[data-worktree-suggestion="feature/new"]')
+          .locator('[data-worktree-suggestion="release/custom-next"]')
           .waitFor({ state: "visible" });
         await picker.getByText("Refreshing…", { exact: true }).waitFor({ state: "hidden" });
         expect(await base.inputValue()).toBe("release/custom");
@@ -265,6 +267,10 @@ suite.define(() => {
             branches: [
               { kind: "local", name: "main" },
               { kind: "local", name: "release/next" },
+              ...Array.from({ length: 198 }, (_, index) => ({
+                kind: index < 98 ? "local" : "remote",
+                name: (index < 98 ? "release/" : "origin/release/") + index,
+              })),
             ],
           },
           "sessions.create": { key: sessionKey, runStarted: true, runId: "picker-inputs-run" },
@@ -276,7 +282,9 @@ suite.define(() => {
       await worktreeOption(page).click();
 
       const baseRef = checkoutBaseRefInput(checkout);
-      await baseRef.focus();
+      const reads = await requestCount(gateway, "worktrees.branches");
+      await baseRef.fill("release");
+      await expect.poll(() => checkout.locator("[data-worktree-suggestion]").count()).toBe(8);
       await checkout.locator('[data-worktree-suggestion="release/next"]').click();
       await expectInput(baseRef, "release/next");
       await baseRef.fill("");
@@ -324,9 +332,14 @@ suite.define(() => {
         .poll(() => page.evaluate(() => document.activeElement?.className))
         .toContain("new-session-page__message");
 
+      expect(await requestCount(gateway, "worktrees.branches")).toBe(reads);
       await messageInput(page).fill("verify the picker inputs");
       await startButton(page).click();
-      await gateway.waitForRequest("sessions.create");
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        worktree: true,
+        worktreeBaseRef: "release/next",
+        worktreeName: "picker-inputs",
+      });
       await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
 
       await page.goto(`${suite.server.baseUrl}new`);
@@ -637,7 +650,6 @@ suite.define(() => {
       await replaceGatewayClient(page);
 
       await expect.poll(() => gateway.getSocketCount()).toBe(socketsBefore + 1);
-      await expectRequests(gateway, "environments.list", environmentsBefore + 1);
       await expect
         .poll(async () =>
           (await gateway.getRequests("worktrees.branches"))
@@ -676,6 +688,13 @@ suite.define(() => {
       });
       await expectOpen(projectSelect, false);
       await expectInput(message, "preserve this replacement draft");
+
+      const discovery = (await gateway.getRequests("environments.list"))
+        .slice(environmentsBefore)
+        .map((request) => request.params);
+      expect(discovery).toHaveLength(2);
+      expect(discovery).toContainEqual({ projection: "profiles" });
+      expect(discovery).toContainEqual(expect.objectContaining({ includeProfiles: false }));
     });
   });
 

@@ -4,7 +4,8 @@ import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
-import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
+import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import {
   describeInterpreterInlineEval,
   type InterpreterInlineEvalHit,
@@ -42,7 +43,6 @@ import {
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
-import { runWithAgentToolSourceExecutionScope } from "./agent-tool-source-execution-guard.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
 import {
   formatNodeInvokeFailureToolResult,
@@ -121,7 +121,18 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
-  const nodes = await listNodes({});
+  const nodes = await listNodes({}, params.signal).catch((err: unknown) => {
+    // Stop cancels; a reachable Gateway's own error (an authority refusal) keeps its message.
+    if (
+      params.signal?.aborted ||
+      !(isGatewayCredentialsRequiredError(err) || isGatewayRpcUnavailableError(err))
+    ) {
+      throw err;
+    }
+    throw new Error(
+      "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
+    );
+  });
   if (nodes.length === 0) {
     throw new Error(
       "exec host=node requires a paired node (none available). This lasts until the operator pairs a companion app or node host, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user a node must be paired.",
@@ -216,6 +227,7 @@ export function buildNodeSystemRunInvoke(params: {
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
+      ...(request.pty === true ? { pty: true } : {}),
       timeoutMs: params.target.runTimeoutMs,
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
@@ -241,7 +253,6 @@ export function buildNodeSystemRunInvoke(params: {
 }
 
 export async function dispatchNodeSystemRun(params: {
-  source?: SessionSourceAssertion;
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
   invoke: Record<string, unknown>;
@@ -249,15 +260,12 @@ export async function dispatchNodeSystemRun(params: {
 }): Promise<AgentToolResult<ExecToolDetails>> {
   const startedAt = Date.now();
   params.request.signal?.throwIfAborted();
-  const result = await runWithAgentToolSourceExecutionScope(params.source, () =>
-    invokeNodeSystemRun({
-      source: params.source,
-      invokeWaitMs: params.target.invokeWaitMs,
-      invoke: params.invoke,
-      scopes: params.scopes,
-      signal: params.request.signal,
-    }),
-  );
+  const result = await invokeNodeSystemRun({
+    invokeWaitMs: params.target.invokeWaitMs,
+    invoke: params.invoke,
+    scopes: params.scopes,
+    signal: params.request.signal,
+  });
   const warnings = [...params.request.warnings, ...(params.request.foregroundWarnings ?? [])];
   if (!result.ok) {
     return formatNodeInvokeFailureToolResult({
@@ -270,6 +278,9 @@ export async function dispatchNodeSystemRun(params: {
     });
   }
   const payloadObj = asNullableRecord(asNullableRecord(result.raw)?.payload) ?? {};
+  if (result.ptyWarning) {
+    warnings.push(result.ptyWarning);
+  }
   const stdout = typeof payloadObj.stdout === "string" ? payloadObj.stdout : "";
   const stderr = typeof payloadObj.stderr === "string" ? payloadObj.stderr : "";
   const errorText = typeof payloadObj.error === "string" ? payloadObj.error : "";
@@ -578,21 +589,17 @@ export async function analyzeNodeApprovalRequirement(params: {
     inlineEvalHit,
     autoReviewBlockedByShellStartup,
     autoReviewEligibility,
-    allowAlwaysPersistence:
-      params.request.autoReview === true &&
-      (autoReviewBlockedByShellStartup || !autoReviewEligibility.eligible)
-        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-        : await resolveAllowAlwaysPersistenceDecision({
-            segments: baseAllowlistEval.segments,
-            commandText: approvalCommand,
-            cwd: approvalCwd,
-            env: analysisEnv,
-            platform: params.target.platform,
-            strictInlineEval: params.request.strictInlineEval,
-            authorizationPlan: baseAllowlistEval.authorizationPlan,
-            runtimePayload: inlineEvalHit !== null,
-            preparedCoverage: params.prepared.allowAlwaysCoverage,
-          }),
+    allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
+      segments: baseAllowlistEval.segments,
+      commandText: approvalCommand,
+      cwd: approvalCwd,
+      env: analysisEnv,
+      platform: params.target.platform,
+      strictInlineEval: params.request.strictInlineEval,
+      authorizationPlan: baseAllowlistEval.authorizationPlan,
+      runtimePayload: inlineEvalHit !== null,
+      preparedCoverage: params.prepared.allowAlwaysCoverage,
+    }),
     autoReviewArgv,
   };
 }

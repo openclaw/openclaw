@@ -558,7 +558,7 @@ export async function promptSingleChannelSecretInput(params: {
     copy: {
       modeMessage: `How do you want to provide this ${params.credentialLabel}?`,
       plaintextLabel: `Enter ${params.credentialLabel}`,
-      plaintextHint: "Stores the credential directly in OpenClaw config",
+      plaintextHint: "Saves the credential in the protected secret store",
       refLabel: "Use external secret provider",
       refHint: "Stores a reference to env or configured external secret providers",
     },
@@ -846,5 +846,3 @@ export async function promptResolvedAllowFrom(params: {
     return mergeAllowFromEntries(params.existing, ids);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

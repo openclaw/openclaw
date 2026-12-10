@@ -24,7 +24,10 @@ import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyBackendTurnStatus } from "./session-controller.turn-status.types.js";
-import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
+import type {
+  NativeSteerInputIdentity,
+  UserTurnTranscriptRecorder,
+} from "./user-turn-transcript.types.js";
 
 export type ReplyBackendCancelReason = "user_abort" | "restart" | "superseded";
 
@@ -63,6 +66,8 @@ export type ReplyBackendQueueMessageOptions = {
   onQueueAccepted?: (accepted: boolean) => void;
   /** Releases per-input custody after commit, cancellation, or terminal rejection. */
   onQueueSettled?: () => void;
+  /** Native identity of this steered input, reported only after its transcript is committed. */
+  onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   /** Prepared channel turn to merge only at transcript persistence. */
@@ -153,6 +158,8 @@ export type ReplyTurnParticipantInput = Pick<
 export type ReplyToolAuthoritySnapshot = Readonly<{
   /** Authenticated requester identity, independent of permissions and client reconnections. */
   requesterPrincipalKey?: string;
+  /** Strict channel answers require this requester; null means unidentified. */
+  questionAnswerPrincipalKey?: string | null;
   close?(): void;
   personalToolOwner?: ReplyTurnParticipantInput;
   /** Selection admitted before runtime fallback or hooks choose a concrete model. */
@@ -281,7 +288,7 @@ export type ReplyBackendHandle = {
   readonly toolAuthorityFingerprint?: string;
   readonly sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   readonly terminalReplyExpectation?: ReplyExpectation;
-  /** The sink records a human reply obligation only upon accepted steering. */
+  /** Accepted human steering promotes this turn to owe that person a reply. */
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   /** True only when queueMessage preserves images supplied in its options. */

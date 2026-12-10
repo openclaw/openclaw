@@ -3,13 +3,19 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { serialize } from "node:v8";
 import { expect, it, vi, onTestFinished } from "vitest";
-import { withinTest } from "../../test/helpers/promise.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  captureSqliteDatabaseAdmissions,
+  installSqliteDatabaseAdmissions,
+} from "./sqlite-database-admission.js";
+import { SQLITE_DATABASE_GENERATION_LENGTH } from "./sqlite-database-generation.js";
 import { captureSqliteWorkerOpen } from "./sqlite-worker-broker-admission.js";
 import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js";
 import { receiveSqliteWorkerReply, settleSqliteWorkerJob } from "./sqlite-worker-broker-reply.js";
 import type { Actor, Job, Slot } from "./sqlite-worker-broker.types.js";
 import { createSqliteWorkerClientActor } from "./sqlite-worker-client.test-support.js";
+import { createSqliteAdmissionDescriptors } from "./sqlite-worker-identity.js";
 import {
   requestSqliteWorkerOperationAdmission,
   withSqliteWorkerOperationAdmission,
@@ -23,11 +29,24 @@ vi.mock("./worker-cpu.js", () => ({
   createCpuTrackedWorker,
   receiveWorkerMemoryPort: () => false,
 }));
+const sharedHost = vi.hoisted(() => ({ claims: false, endpoints: new Set<object>() }));
+// mock-isolation: A synthetic endpoint stands in for the lean profile's shared host isolate.
+vi.mock("./shared-worker-host.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared-worker-host.js")>()),
+  claimsSharedHostSlot: () => sharedHost.claims,
+  createHostedWorker: () => {
+    const endpoint = makeWorker();
+    sharedHost.endpoints.add(endpoint);
+    return endpoint;
+  },
+  isHostedWorkerEndpoint: (worker: object) => sharedHost.endpoints.has(worker),
+}));
 // mock-isolation: Use synthetic workers without selecting a native SQLite library.
 vi.mock("./bun-sqlite-library.js", () => ({ ensureSqliteLibrarySelected() {} }));
 
 function makeWorker() {
   return Object.assign(new EventEmitter(), {
+    stderr: new EventEmitter(),
     unref: vi.fn(),
     terminate: vi.fn(async () => 0),
   });
@@ -84,14 +103,28 @@ function activeJob(slot: Slot, id = 1) {
   return { job, completion };
 }
 
-it("cancels slot waiters while retaining the worker until exit", async ({ signal }) => {
-  const { lifecycle, slots, workers, options, replyOwner, createSlot } = runtimeFixture();
+it("reports a rejected close and retains the carrier until a retry joins exit", async ({
+  signal,
+}) => {
+  const actors = new Map<string, Actor>();
+  const { lifecycle, slots, workers, options, replyOwner, createSlot } = runtimeFixture({ actors });
   const slot = createSlot();
+  slot.pendingOpens = 0;
+  const actor = Object.defineProperty(createSqliteWorkerClientActor(), "slot", { value: slot });
+  actor.references = 0;
+  actors.set(actor.key, actor);
+  slot.actors.add(actor);
   const custody = slot.custody.createRequest();
   custody.activate();
   custody.accept();
-  const retired = vi.fn();
-  const retirement = lifecycle.retire(slot).then(retired);
+  const worker = workers[0]!;
+  const failure = new Error("worker termination refused");
+  worker.terminate.mockRejectedValueOnce(failure);
+
+  await expect(Promise.race([lifecycle.closeActor(actor), nextEventLoopTurn()])).rejects.toBe(
+    failure,
+  );
+  expect(actors.get(actor.key)).toBe(actor);
   expect(readSqliteWorkerRequestCustody(custody.descriptor)).toBe(false);
   expect(custody.dispatched).toBe(true);
   const cancel = new AbortController();
@@ -103,19 +136,29 @@ it("cancels slot waiters while retaining the worker until exit", async ({ signal
   const reason = new Error("opening deadline expired while previous worker retires");
   const rejected = expect(waiting).rejects.toBe(reason);
   cancel.abort(reason);
-  try {
-    await withinTest(rejected, signal);
-    expect(retired).not.toHaveBeenCalled();
-    expect(workers).toHaveLength(1);
-    expect(workers[0]?.terminate).toHaveBeenCalledTimes(1);
-  } finally {
-    workers[0]?.emit("exit", 0);
-    await retirement;
-    await Promise.allSettled([waiting]);
-  }
-  expect(retired).toHaveBeenCalledOnce();
-  expect(workers).toHaveLength(1);
+  await withinTest(rejected, signal);
+
+  const retired = vi.fn();
+  const retry = lifecycle.closeActor(actor).then(retired);
+  await nextEventLoopTurn();
+  expect(retired).not.toHaveBeenCalled();
+  expect(worker.terminate).toHaveBeenCalledTimes(2);
+  worker.emit("exit", 0);
+  await retry;
+  expect(actors.has(actor.key)).toBe(false);
   expect(slots.size).toBe(0);
+});
+
+it("joins actual exit before settling failed work when termination rejects", async () => {
+  const { lifecycle, createSlot, workers } = runtimeFixture();
+  const slot = createSlot();
+  const failure = new Error("worker termination refused");
+  workers[0]!.terminate.mockRejectedValueOnce(failure);
+
+  const retirement = lifecycle.retireFailedSlot(slot);
+  await expect(Promise.race([retirement, nextEventLoopTurn()])).resolves.toBeUndefined();
+  workers[0]!.emit("exit", 1);
+  await expect(retirement).rejects.toBe(failure);
 });
 
 it("joins the first completing carrier's FIFO without canceling accepted work", async ({
@@ -305,5 +348,58 @@ it.each([
     ]);
     expect(markNativeStopped).toHaveBeenCalledOnce();
     expect(actors.size).toBe(0);
+  },
+);
+
+it.each([
+  { hosted: false, delivered: [] },
+  { hosted: true, delivered: ["published-scope"] },
+])(
+  "delivers earlier write scopes only to a carrier that missed them (hosted: $hosted)",
+  ({ hosted, delivered }) => {
+    // The host published this session scope before the carrier's slot was opened.
+    const identity = `lifecycle-cursor-${String(hosted)}`;
+    const scope = {
+      identity: "published-scope",
+      state: new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT)),
+    };
+    const borrower = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+    borrower[0] = 1;
+    installSqliteDatabaseAdmissions([
+      {
+        identity,
+        physicalIdentity: { key: `file:${identity}`, birthtime: "0" },
+        location: `/state/${identity}.sqlite`,
+        ...createSqliteAdmissionDescriptors(-1),
+        descriptorOwner: 0,
+        generationId: identity,
+        generation: new SharedArrayBuffer(
+          SQLITE_DATABASE_GENERATION_LENGTH * Int32Array.BYTES_PER_ELEMENT,
+        ),
+        writerDiagnostic: new Int32Array(new SharedArrayBuffer(125 * Int32Array.BYTES_PER_ELEMENT)),
+        facts: new Map(),
+        writeScopes: [new Map([['["key","agent:main:requester"]', scope]])],
+        writeScopeRevision: 0,
+        // An open borrower keeps the record admitted.
+        references: new Map([[1, borrower.buffer]]),
+      },
+    ]);
+    sharedHost.claims = hosted;
+    try {
+      const { createSlot } = runtimeFixture();
+      const slot = createSlot();
+      // A dedicated Worker inherits the snapshot; a shared-host endpoint joined an older isolate.
+      expect(sharedHost.endpoints.has(slot.worker)).toBe(hosted);
+      const reply = captureSqliteDatabaseAdmissions(slot.databaseAdmissionCursor).find(
+        (record) => record.identity === identity,
+      );
+      expect(
+        (reply?.writeScopes ?? []).flatMap((bucket) =>
+          [...bucket.values()].map((cell) => cell.identity),
+        ),
+      ).toEqual(delivered);
+    } finally {
+      sharedHost.claims = false;
+    }
   },
 );

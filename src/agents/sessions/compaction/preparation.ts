@@ -1,25 +1,27 @@
 import {
   prepareCompactionEntries,
   type CompactionMessageProjection,
+  type PreparationConstraints,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import type {
   CompactionPreparation,
   CompactionResult,
+  CompactionSettings,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
 import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
+import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "../context-token-pressure.js";
-import { preflightManualSessionCompaction } from "../manual-compaction-preflight.js";
+import { preflightManualCompactionPreparation } from "../manual-compaction-preflight.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import type {
   AgentCompactionPreparationOptions,
   CompactionRequestBudget,
 } from "./preparation.types.js";
 import {
-  assertCompactionRequestCanFit,
-  createStandaloneCompactionRequestBudget,
+  assertCompactionRequestCanFitFromTokens,
   estimateCompactedRequestTokens,
-  resolveCompactionRetentionBudget,
+  resolveCompactionRetentionBudgetFromTokens,
 } from "./request-budget.js";
 
 type ProjectCompactionReplacement = (
@@ -27,18 +29,33 @@ type ProjectCompactionReplacement = (
   summary: string,
 ) => AgentMessage[];
 
+type PreparedWork<P> = {
+  status: "prepared";
+  requestBudget: CompactionRequestBudget | undefined;
+  pendingEntryIndex: number;
+  pendingEntryId: string | undefined;
+  requestTokenLimit: number | undefined;
+  preparation: P;
+};
+type SkippedWork = { status: "skipped"; reason: string };
 export type AgentCompactionWorkPreparation =
-  | { status: "skipped"; reason: string }
-  | {
-      status: "prepared";
-      requestBudget: CompactionRequestBudget | undefined;
-      pendingEntryIndex: number;
-      pendingEntryId: string | undefined;
-      requestTokenLimit: number | undefined;
+  | SkippedWork
+  | (PreparedWork<CompactionPreparation> & {
       contextMessages: AgentMessage[];
-      preparation: CompactionPreparation;
       projectReplacement: ProjectCompactionReplacement;
-    };
+    });
+
+type WorkSource<E, P> = {
+  isPendingUser: (entry: E, idempotencyKey: string | undefined) => boolean;
+  historyEstimator: (budget: CompactionRequestBudget | undefined) => () => number;
+  prepare: (
+    settings: CompactionSettings,
+    requestState?: "unresolved",
+    constraints?: PreparationConstraints,
+    budget?: CompactionRequestBudget,
+  ) => Result<P | undefined, CompactionError>;
+  emptyReplacementTokens: (preparation: P, budget: CompactionRequestBudget) => number;
+};
 
 /** Plans the SDK's current-array compaction without model, session, or write authority. */
 export function prepareAgentCompactionWork(
@@ -46,70 +63,96 @@ export function prepareAgentCompactionWork(
   options: AgentCompactionPreparationOptions,
   onMessageProjection?: CompactionMessageProjection,
 ): AgentCompactionWorkPreparation {
-  const isManual = options.mode === "manual";
-  const requestBudget =
-    options.requestBudget ??
-    createStandaloneCompactionRequestBudget({
-      maxSummaryChars: options.settings.maxSummaryChars,
-      contextWindow: options.contextWindow ?? 0,
-      reserveTokens: options.settings.reserveTokens,
-      systemPrompt: options.systemPrompt,
-      tools: options.tools,
-    });
+  let contextMessages: AgentMessage[] = [];
+  const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
+  const work = prepareAgentCompactionSource(
+    pathEntries,
+    options.minimumTail
+      ? { ...options, settings: { ...options.settings, keepRecentTokens: 0 } }
+      : options,
+    {
+      isPendingUser: (entry, key) =>
+        entry.type === "message" &&
+        entry.message.role === "user" &&
+        (options.pendingUserEntryId
+          ? entry.id === options.pendingUserEntryId
+          : "idempotencyKey" in entry.message && entry.message.idempotencyKey === key),
+      historyEstimator: (budget) => {
+        contextMessages = budget ? buildSessionContext(pathEntries).messages : [];
+        return () => estimateCompactionHistoryTokens(contextMessages, budget);
+      },
+      prepare: (settings, state, constraints, budget) =>
+        prepareCompactionEntries(
+          pathEntries,
+          settings,
+          state,
+          constraints
+            ? {
+                ...constraints,
+                budget:
+                  constraints.budget && budget
+                    ? {
+                        ...constraints.budget,
+                        estimateTokens: (message: AgentMessage) =>
+                          estimateCompactionHistoryTokens([message], budget),
+                      }
+                    : undefined,
+              }
+            : undefined,
+          onMessageProjection,
+        ),
+      emptyReplacementTokens: (preparation, budget) =>
+        estimateCompactedRequestTokens(projectReplacement(preparation, ""), budget),
+    },
+  );
+  return work.status === "prepared" ? { ...work, contextMessages, projectReplacement } : work;
+}
+
+function prepareAgentCompactionSource<
+  E extends { id: string; type: string },
+  P extends Pick<CompactionPreparation, "firstKeptEntryId" | "tokensBefore" | "summaryTokenBudget">,
+>(
+  pathEntries: readonly E[],
+  options: AgentCompactionPreparationOptions,
+  source: WorkSource<E, P>,
+): SkippedWork | PreparedWork<P> {
+  const { requestBudget } = options;
   const pendingUserIdempotencyKey = requestBudget?.pendingTokens
     ? requestBudget.pendingUserIdempotencyKey
     : undefined;
   const pendingEntryIndex =
     options.pendingUserEntryId || pendingUserIdempotencyKey
-      ? pathEntries.findLastIndex(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            (options.pendingUserEntryId
-              ? entry.id === options.pendingUserEntryId
-              : "idempotencyKey" in entry.message &&
-                entry.message.idempotencyKey === pendingUserIdempotencyKey),
-        )
+      ? pathEntries.findLastIndex((entry) => source.isPendingUser(entry, pendingUserIdempotencyKey))
       : -1;
   if (options.pendingUserEntryId && pendingEntryIndex < 0) {
     throw new Error("Compaction cannot find the admitted pending user request.");
   }
-  const contextMessages = requestBudget ? buildSessionContext(pathEntries).messages : [];
-  assertCompactionRequestCanFit(contextMessages, requestBudget, true);
+  const historyTokens = source.historyEstimator(requestBudget);
+  assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, true);
   const retention = requestBudget
-    ? resolveCompactionRetentionBudget(
-        requestBudget,
-        contextMessages,
-        options.settings.maxSummaryChars,
-      )
+    ? resolveCompactionRetentionBudgetFromTokens(requestBudget, historyTokens)
     : undefined;
-  const requestTokenLimit =
-    requestBudget && retention
-      ? requestBudget.fixedTokens + requestBudget.pendingTokens + retention.maxTokens
-      : undefined;
   const requestBoundaryEntryId = options.requestFromEntryId ?? pathEntries[pendingEntryIndex]?.id;
-  let preparation: CompactionPreparation | undefined;
+  let preparation: P | undefined;
   if (
-    isManual &&
+    options.mode === "manual" &&
     !options.requestState &&
     pendingEntryIndex < 0 &&
-    (!requestBudget || options.summaryOutputPolicy === "none")
+    !requestBudget
   ) {
-    const manualPreflight = preflightManualSessionCompaction(
-      pathEntries,
+    const preflight = preflightManualCompactionPreparation(
       options.settings,
-      onMessageProjection,
+      pathEntries.at(-1)?.type,
+      (settings) => source.prepare(settings),
     );
-    if (!manualPreflight.compactable) {
-      throw new Error(manualPreflight.reason);
+    if (!preflight.compactable) {
+      throw new Error(preflight.reason);
     }
-    preparation = manualPreflight.preparation;
+    preparation = preflight.preparation;
   } else {
-    const result = prepareCompactionEntries(
-      pathEntries,
+    const result = source.prepare(
       options.settings,
-      // A queued input not in the transcript yet belongs to the prompt owner;
-      // older history cannot stand in for that request.
+      // Unrecorded queued input belongs to the prompt owner, not older history.
       pendingUserIdempotencyKey && pendingEntryIndex < 0 ? undefined : options.requestState,
       requestBudget || requestBoundaryEntryId
         ? {
@@ -121,18 +164,10 @@ export function prepareAgentCompactionWork(
                   },
                 }
               : {}),
-            ...(requestBudget && retention
-              ? {
-                  budget: {
-                    ...retention,
-                    estimateTokens: (message: AgentMessage) =>
-                      estimateCompactionHistoryTokens([message], requestBudget),
-                  },
-                }
-              : {}),
+            ...(retention ? { budget: retention } : {}),
           }
         : undefined,
-      onMessageProjection,
+      requestBudget,
     );
     if (!result.ok) {
       throw result.error;
@@ -140,34 +175,29 @@ export function prepareAgentCompactionWork(
     preparation = result.value;
   }
   if (!preparation) {
-    assertCompactionRequestCanFit(contextMessages, requestBudget, false);
+    assertCompactionRequestCanFitFromTokens(historyTokens, requestBudget, false);
     return { status: "skipped", reason: "Nothing to compact (session too small)" };
   }
-
-  const projectReplacement = createCompactionReplacementProjector(pathEntries, options.itemId);
-  if (requestBudget && requestTokenLimit !== undefined) {
-    const remaining =
-      requestTokenLimit -
-      estimateCompactedRequestTokens(projectReplacement(preparation, ""), requestBudget);
-    // Each producer fits its complete artifact before audit. Leave one token
-    // for independent rounding of the summary and complete request estimates.
+  let requestTokenLimit: number | undefined;
+  if (requestBudget && retention) {
+    const emptyRequestTokens = source.emptyReplacementTokens(preparation, requestBudget);
+    requestTokenLimit = retention.replacementLimit(emptyRequestTokens);
+    const remaining = requestTokenLimit - emptyRequestTokens;
+    // Leave one token for independent summary and complete-request rounding.
     preparation.summaryTokenBudget = Math.floor(remaining / SAFETY_MARGIN) - 1;
   }
-
   return {
     status: "prepared",
     requestBudget,
     pendingEntryIndex,
     pendingEntryId: pathEntries[pendingEntryIndex]?.id,
     requestTokenLimit,
-    contextMessages,
     preparation,
-    projectReplacement,
   };
 }
 
 /** One projection owner for full history and the private retained-only consumer. */
-export function createCompactionReplacementProjector(
+function createCompactionReplacementProjector(
   pathEntries: SessionEntry[],
   itemId: string,
 ): ProjectCompactionReplacement {

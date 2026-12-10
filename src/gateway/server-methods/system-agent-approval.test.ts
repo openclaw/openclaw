@@ -4,7 +4,7 @@ import "./system-agent-transcript.mocks.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -32,6 +32,7 @@ import { writeArtifacts } from "../../plugins/public-surface.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
+import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
@@ -43,6 +44,7 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
+import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
 import { runSystemAgentGatewayTask } from "./system-agent-execution.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
@@ -89,11 +91,7 @@ describe("Full Access delegated chat", () => {
     manager: ExecApprovalManager<SystemAgentApprovalRequestPayload>;
     databasePath: string;
   }> = [];
-  let pluginMetadataSnapshot: SystemAgentPluginMetadataTestSnapshot | undefined;
-
-  beforeAll(() => {
-    pluginMetadataSnapshot = createSystemAgentPluginMetadataTestSnapshot(verifiedConfig);
-  });
+  let preparedInventory: SystemAgentPluginMetadataTestSnapshot | undefined;
 
   afterEach(async () => {
     for (const { manager, databasePath } of approvalManagers.splice(0)) {
@@ -119,7 +117,10 @@ describe("Full Access delegated chat", () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(verifiedConfig));
 
-    const fixture = await pluginMetadataSnapshot!.run(() =>
+    // Discover plugins once, under fixture state rather than the shared worker home.
+    const metadata = (preparedInventory ??=
+      createSystemAgentPluginMetadataTestSnapshot(verifiedConfig));
+    const fixture = await metadata.run(() =>
       createSystemAgentVerifiedInferenceTestFixture(verifiedConfig),
     );
     setupInferenceMocks.resolvePersistentApplyInference.mockResolvedValue(
@@ -213,7 +214,7 @@ describe("Full Access delegated chat", () => {
     const invokeChat = async (message: string) => {
       const respond = vi.fn<(ok: boolean, payload?: unknown, error?: unknown) => void>();
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
-      await pluginMetadataSnapshot!.run(() =>
+      await metadata.run(() =>
         handler({
           params: { sessionId: "delegate-full", message, delegation },
           respond,
@@ -241,6 +242,7 @@ describe("Full Access delegated chat", () => {
       applyPluginRuntime,
       authority,
       delegatedSession,
+      sessions,
       runConfigSet: vi.mocked(runConfigSetCommand),
       broadcast,
       callChat,
@@ -254,21 +256,57 @@ describe("Full Access delegated chat", () => {
     };
   }
 
+  it("uses explicit session consent for the requested standing-policy edit", async () => {
+    const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "typed");
+    const pending = fixture.callChat("config set tools.openclaw.autoApproveChanges true", {
+      fullPermission: true,
+      sessionFullAccessConsent: true,
+      assertAutoApproveChangesCurrent: () => {},
+    });
+    try {
+      expect(
+        await Promise.race([
+          fixture.requested.promise.then(() => "requested"),
+          pending.then(() => "completed"),
+        ]),
+      ).toBe("completed");
+      expectReplyParts((await pending).payload, "[openclaw] done: config.set");
+      expect(fixture.runConfigSet).toHaveBeenCalledOnce();
+      expect(fixture.runConfigSet).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "tools.openclaw.autoApproveChanges", value: "true" }),
+      );
+      fixture.expectRequests(0);
+    } finally {
+      for (const record of await fixture.manager.listPendingRecords()) {
+        await fixture.manager.resolve(record.id, "deny", "cleanup");
+      }
+      await pending;
+    }
+  });
+
   it.each([
     "apply",
+    "explicit-full",
+    "explicit-full-standing-capability",
+    "inferred-full",
     "source-denied",
     "capabilities-denied",
     "cancelled",
     "changed-surface",
   ] as const)(
-    "keeps delegated Git installation behind exact source and capability approval: %s",
+    "keeps delegated Git installation behind admitted source and capability consent decisions: %s",
     async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "plugin");
       const stage = systemAgentTempDirs.make("openclaw-delegated-plugin-stage-");
       const manifest = {
         id: "consent-fixture",
         configSchema: {},
-        contracts: { tools: ["fixture_read"] },
+        contracts: {
+          tools: ["fixture_read"],
+          ...(outcome === "explicit-full-standing-capability"
+            ? { conversationAccess: ["read"] }
+            : {}),
+        },
       };
       writeArtifacts(stage, {
         "package.json": { name: "consent-fixture", openclaw: { extensions: ["./index.js"] } },
@@ -309,8 +347,43 @@ describe("Full Access delegated chat", () => {
       const controller = new AbortController();
       const pending = fixture.callChat("Please install the requested Git plugin", {
         approvalSignals: [controller.signal],
+        ...(outcome.startsWith("explicit-full") || outcome === "inferred-full"
+          ? {
+              fullPermission: true,
+              sessionFullAccessConsent: outcome.startsWith("explicit-full"),
+              assertAutoApproveChangesCurrent: () => {},
+            }
+          : {}),
       });
       try {
+        if (outcome.startsWith("explicit-full")) {
+          expect(
+            await Promise.race([
+              fixture.requested.promise.then(() => "requested"),
+              pending.then(() => "completed"),
+            ]),
+          ).toBe("completed");
+          const result = await pending;
+          expectReplyParts(
+            result.payload,
+            'Installed plugin "consent-fixture"',
+            "Applied in Gateway generation 7",
+          );
+          expect(JSON.stringify(result.payload)).not.toContain("Review these capabilities");
+          expect(committed).toHaveBeenCalledOnce();
+          expect(fixture.applyPluginRuntime).toHaveBeenCalledOnce();
+          fixture.expectRequests(0);
+          const automatic = listSystemAgentAuditEntriesForTests()
+            .map(({ value }) => value)
+            .filter((entry) => entry.operation === "approval.automatic");
+          expect(automatic).toHaveLength(2);
+          for (const entry of automatic) {
+            expect(entry.details).toMatchObject({ source: "session-full", decision: "allow-once" });
+            expect(entry.details).not.toHaveProperty("resolvedBy");
+          }
+          expect(await fixture.manager.listPendingRecords()).toEqual([]);
+          return;
+        }
         expect(
           await Promise.race([
             fixture.requested.promise.then(() => "requested"),
@@ -403,7 +476,7 @@ describe("Full Access delegated chat", () => {
           );
         }
         const result = await pending;
-        if (outcome === "apply") {
+        if (outcome === "apply" || outcome === "inferred-full") {
           await sourceApplied.promise;
           expectReplyParts(
             result.payload,
@@ -436,147 +509,142 @@ describe("Full Access delegated chat", () => {
     },
   );
 
-  it.each([
-    "apply",
-    "closed-before",
-    "closed-after",
-    "tool-cancelled",
-    "denied",
-    "failed-correction",
-  ] as const)("settles a separately approved correction with outcome %s", async (outcome) => {
-    const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "repair");
-    fixture.runConfigSet.mockRejectedValueOnce(
-      new Error(
-        "Config validation failed: gateway.port: Invalid input: expected number, received string",
-      ),
-    );
-    if (outcome === "failed-correction") {
-      fixture.runConfigSet.mockRejectedValue(new Error("fixture correction failed"));
-    }
-    if (outcome === "closed-before") {
-      const resolve = fixture.engine.resolveOperatorApproval.bind(fixture.engine);
-      vi.spyOn(fixture.engine, "resolveOperatorApproval").mockImplementationOnce(
-        async (...args) => {
-          const reply = await resolve(...args);
-          releaseAgentRunDelegatedAuthority(fixture.authority);
-          return reply;
-        },
-      );
-    }
-    const controller = new AbortController();
-    let settled = false;
-    const pending = fixture
-      .callChat("Set the Gateway port to banana.", {
-        approvalSignals: [controller.signal],
-      })
-      .then((reply) => {
-        settled = true;
-        return reply;
-      });
-    try {
-      await fixture.requested.promise;
-      const original = expectDefined(
-        (await fixture.manager.listPendingRecords())[0],
-        "original approval",
-      );
-      const correctionRequested = createDeferred();
-      fixture.broadcast.mockImplementation((event) => {
-        if (event === "openclaw.approval.requested") {
-          correctionRequested.resolve();
-        }
-      });
-      expect(fixture.runConfigSet).not.toHaveBeenCalled();
-      expect(await fixture.manager.resolve(original.id, "allow-once", "operator")).toBe(true);
-      if (outcome === "closed-before") {
-        await pending;
-        expect(await fixture.manager.listPendingRecords()).toEqual([]);
-        expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
-        expect(fixture.runConfigSet).toHaveBeenCalledOnce();
-        fixture.expectRequests(1);
-        return;
-      }
-      expect(
-        await Promise.race([
-          correctionRequested.promise.then(() => "requested"),
-          pending.then(() => "completed"),
-        ]),
-      ).toBe("requested");
-      const correction = expectDefined(
-        (await fixture.manager.listPendingRecords())[0],
-        "corrective approval",
-      );
-      fixture.expectRequests(2);
-      expect(correction.id).not.toBe(original.id);
-      expect(correction.request.proposalHash).not.toBe(original.request.proposalHash);
-      await runSystemAgentGatewayTask(async () => undefined);
-      expect(settled).toBe(false);
-      expect(fixture.runConfigSet).toHaveBeenCalledOnce();
-      expect(await fixture.manager.resolve(original.id, "allow-once", "stale-operator")).toBe(
-        false,
-      );
-      if (outcome === "closed-after" || outcome === "tool-cancelled" || outcome === "denied") {
-        if (outcome === "closed-after") {
-          releaseAgentRunDelegatedAuthority(fixture.authority);
-          await fixture.manager.forceDenyIfRuntimeAuthorityClosed(correction.id);
-        } else if (outcome === "tool-cancelled") {
-          controller.abort();
-        } else {
-          expect(await fixture.manager.resolve(correction.id, "deny", "operator")).toBe(true);
-        }
-        expect((await pending).payload).toMatchObject({
-          reply: expect.stringContaining(outcome === "denied" ? "Denied" : "cancelled"),
-        });
-        expect(fixture.runConfigSet).toHaveBeenCalledOnce();
-        expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
-        expect(await fixture.manager.listPendingRecords()).toEqual([]);
-        return;
-      }
-      expect(await fixture.manager.resolve(correction.id, "allow-once", "operator")).toBe(true);
-      const result = await pending;
-      expectReplyParts(result.payload, "gateway.port: Invalid input");
-      if (outcome === "failed-correction") {
-        expectReplyParts(result.payload, "stopped after one corrective attempt");
-        fixture.expectRequests(2);
-      }
-      expect(fixture.runConfigSet).toHaveBeenCalledTimes(2);
-      expect(fixture.runConfigSet).toHaveBeenLastCalledWith({
-        path: "gateway.port",
-        value: "18789",
-        cliOptions: {},
-        beforePersistentApply: expect.any(Function),
-        runtime: expect.objectContaining({ log: expect.any(Function) }),
-        throwOnError: false,
-      });
-      expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
-    } finally {
-      for (const record of await fixture.manager.listPendingRecords()) {
-        await fixture.manager.resolve(record.id, "deny", "cleanup");
-      }
-      await pending;
-    }
-  });
-
-  it.each([false, true])(
-    "bounds Full Access repair when the correction fails=%s",
-    async (fails) => {
+  it.each(["apply", "closed-before", "tool-cancelled", "denied", "failed-correction"] as const)(
+    "settles a separately approved correction with outcome %s",
+    async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "repair");
       fixture.runConfigSet.mockRejectedValueOnce(
-        new Error("Config validation failed: fixture write rejected"),
+        new Error(
+          "Config validation failed: gateway.port: Invalid input: expected number, received string",
+        ),
       );
-      if (fails) {
+      if (outcome === "failed-correction") {
         fixture.runConfigSet.mockRejectedValue(new Error("fixture correction failed"));
       }
-      const reply = await fixture.callChat("Set the Gateway port to banana.", {
+      if (outcome === "closed-before") {
+        const resolve = fixture.engine.resolveOperatorApproval.bind(fixture.engine);
+        vi.spyOn(fixture.engine, "resolveOperatorApproval").mockImplementationOnce(
+          async (...args) => {
+            const reply = await resolve(...args);
+            releaseAgentRunDelegatedAuthority(fixture.authority);
+            return reply;
+          },
+        );
+      }
+      const controller = new AbortController();
+      let settled = false;
+      const pending = fixture
+        .callChat("Set the Gateway port to banana.", {
+          approvalSignals: [controller.signal],
+        })
+        .then((reply) => {
+          settled = true;
+          return reply;
+        });
+      try {
+        await fixture.requested.promise;
+        const original = expectDefined(
+          (await fixture.manager.listPendingRecords())[0],
+          "original approval",
+        );
+        const correctionRequested = createDeferred();
+        fixture.broadcast.mockImplementation((event) => {
+          if (event === "openclaw.approval.requested") {
+            correctionRequested.resolve();
+          }
+        });
+        expect(fixture.runConfigSet).not.toHaveBeenCalled();
+        expect(await fixture.manager.resolve(original.id, "allow-once", "operator")).toBe(true);
+        expect(
+          await Promise.race([
+            correctionRequested.promise.then(() => "requested"),
+            pending.then(() => "completed"),
+          ]),
+        ).toBe("requested");
+        const correction = expectDefined(
+          (await fixture.manager.listPendingRecords())[0],
+          "corrective approval",
+        );
+        fixture.expectRequests(2);
+        expect(correction.id).not.toBe(original.id);
+        expect(correction.request.proposalHash).not.toBe(original.request.proposalHash);
+        await runSystemAgentGatewayTask(async () => undefined);
+        expect(settled).toBe(false);
+        expect(fixture.runConfigSet).toHaveBeenCalledOnce();
+        expect(await fixture.manager.resolve(original.id, "allow-once", "stale-operator")).toBe(
+          false,
+        );
+        if (outcome === "tool-cancelled" || outcome === "denied") {
+          if (outcome === "tool-cancelled") {
+            controller.abort();
+          } else {
+            expect(await fixture.manager.resolve(correction.id, "deny", "operator")).toBe(true);
+          }
+          expect((await pending).payload).toMatchObject({
+            reply: expect.stringContaining(outcome === "denied" ? "Denied" : "cancelled"),
+          });
+          expect(fixture.runConfigSet).toHaveBeenCalledOnce();
+          expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
+          expect(await fixture.manager.listPendingRecords()).toEqual([]);
+          return;
+        }
+        expect(await fixture.manager.resolve(correction.id, "allow-once", "operator")).toBe(true);
+        const result = await pending;
+        expectReplyParts(result.payload, "gateway.port: Invalid input");
+        if (outcome === "failed-correction") {
+          expectReplyParts(result.payload, "stopped after one corrective attempt");
+          fixture.expectRequests(2);
+        }
+        expect(fixture.runConfigSet).toHaveBeenCalledTimes(2);
+        expect(fixture.runConfigSet).toHaveBeenLastCalledWith({
+          path: "gateway.port",
+          value: "18789",
+          cliOptions: {},
+          beforePersistentApply: expect.any(Function),
+          runtime: expect.objectContaining({ log: expect.any(Function) }),
+          throwOnError: false,
+        });
+        expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
+      } finally {
+        for (const record of await fixture.manager.listPendingRecords()) {
+          await fixture.manager.resolve(record.id, "deny", "cleanup");
+        }
+        await pending;
+      }
+    },
+  );
+
+  it.each(["applied", "correction-failed", "session-replaced"] as const)(
+    "bounds Full Access repair with outcome %s",
+    async (outcome) => {
+      const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "repair");
+      fixture.runConfigSet.mockImplementationOnce(async () => {
+        if (outcome === "session-replaced") {
+          fixture.sessions.set("delegate-full", { ...fixture.delegatedSession });
+        }
+        throw new Error("Config validation failed: fixture write rejected");
+      });
+      if (outcome === "correction-failed") {
+        fixture.runConfigSet.mockRejectedValue(new Error("fixture correction failed"));
+      }
+      const reply = fixture.callChat("Set the Gateway port to banana.", {
         assertAutoApproveChangesCurrent: () => {},
       });
-      expect(fixture.runConfigSet).toHaveBeenCalledTimes(2);
+      if (outcome === "session-replaced") {
+        await expect(reply).rejects.toThrow(
+          "This OpenClaw chat changed while the change was being saved. Check the current settings before making a new request.",
+        );
+      } else {
+        expectReplyParts(
+          (await reply).payload,
+          outcome === "correction-failed"
+            ? "stopped after one corrective attempt"
+            : "[openclaw] done: config.set",
+        );
+      }
+      expect(fixture.runConfigSet).toHaveBeenCalledTimes(outcome === "session-replaced" ? 1 : 2);
       expect(await fixture.manager.listPendingRecords()).toEqual([]);
       expect(fixture.engine.getPendingOperatorProposal()).toBeNull();
-      expect(reply.payload).toMatchObject({
-        reply: expect.stringContaining(
-          fails ? "stopped after one corrective attempt" : "[openclaw] done: config.set",
-        ),
-      });
     },
   );
 
@@ -587,15 +655,12 @@ describe("Full Access delegated chat", () => {
     ["run-cancelled", "cancelled", 0, cancelledGuidance],
     ["tool-cancelled", "cancelled", 0, cancelledGuidance],
     ["apply-failed", "failed", 1, failedGuidance],
-    ["queued-cancelled", "cancelled", 0, cancelledGuidance],
-    ["precommit-cancelled", "cancelled", 0, cancelledGuidance],
     ["afterDecision-failed", "failed", 0, failedGuidance],
     ["gateway-close", "", 0, []],
   ] as const)(
     "keeps delegated chat pending without blocking other work until %s settles",
     async (outcome, expected, writes, guidance) => {
-      const inferenceBoundary =
-        outcome === "precommit-cancelled" || outcome === "afterDecision-failed";
+      const inferenceBoundary = outcome === "afterDecision-failed";
       const fixture = await createDelegatedChatFixture(
         createTestGatewayScheduler(outcome === "expired" ? "fake-timers" : undefined),
         inferenceBoundary ? "model tool" : "typed",
@@ -612,7 +677,7 @@ describe("Full Access delegated chat", () => {
       const historyStarted = createDeferred();
       const releaseHistory = createDeferred();
       const execution = await setupInferenceMocks.resolvePersistentApplyInference();
-      if (outcome === "precommit-cancelled" || outcome === "afterDecision-failed") {
+      if (outcome === "afterDecision-failed") {
         setupInferenceMocks.resolvePersistentApplyInference.mockImplementationOnce(async () => {
           applyStarted.resolve();
           await releaseApply.promise;
@@ -676,20 +741,14 @@ describe("Full Access delegated chat", () => {
           await vi.advanceTimersByTimeAsync(SYSTEM_AGENT_APPROVAL_TIMEOUT_MS);
         } else if (outcome === "run-cancelled") {
           releaseAgentRunDelegatedAuthority(fixture.authority);
-          await fixture.manager.forceDenyIfRuntimeAuthorityClosed(record.id);
+          await cancelAgentRuntimeBoundApprovals({
+            authority: fixture.authority,
+            manager: fixture.manager,
+            publish: vi.fn(),
+          });
         } else if (outcome === "tool-cancelled") {
           controller.abort();
         } else {
-          const queued =
-            outcome === "queued-cancelled"
-              ? runSystemAgentGatewayTask(async () => {
-                  applyStarted.resolve();
-                  await releaseApply.promise;
-                })
-              : undefined;
-          if (queued) {
-            await applyStarted.promise;
-          }
           expect(
             await fixture.manager.resolve(
               record.id,
@@ -697,13 +756,9 @@ describe("Full Access delegated chat", () => {
               "operator-ui",
             ),
           ).toBe(true);
-          if (queued || outcome === "precommit-cancelled" || outcome === "afterDecision-failed") {
+          if (outcome === "afterDecision-failed") {
             await applyStarted.promise;
-            if (outcome !== "afterDecision-failed") {
-              controller.abort();
-            }
             releaseApply.resolve();
-            await queued;
           }
         }
         if (outcome === "allow") {
@@ -718,15 +773,6 @@ describe("Full Access delegated chat", () => {
         const result = await pending;
         if (sameOwner) {
           expect((await sameOwner).payload).toEqual(result.payload);
-        }
-        if (outcome === "queued-cancelled" || outcome === "precommit-cancelled") {
-          expect(await fixture.readApproval(record.id)).toMatchObject({
-            outcome: "found",
-            record: { decision: "allow-once", status: "allowed" },
-          });
-          expect(await fixture.manager.resolve(record.id, "allow-once", "late-operator")).toBe(
-            false,
-          );
         }
         expect.soft(result.payload).toMatchObject({ reply: expect.stringContaining(expected) });
         expectReplyParts(result.payload, ...guidance);
@@ -768,7 +814,6 @@ describe("Full Access delegated chat", () => {
       })),
     ),
     { source: "typed" as const, previousRun: "storage-failure" as const },
-    { source: "typed" as const, previousRun: "unregistered-closed" as const },
     { source: "typed" as const, previousRun: "registration-failure" as const },
   ])(
     "applies Full Access via $source without inheriting a $previousRun proposal",
@@ -806,29 +851,10 @@ describe("Full Access delegated chat", () => {
         }),
       );
 
-      if (previousRun === "unregistered-closed") {
-        const handle = fixture.engine.handle.bind(fixture.engine);
-        vi.spyOn(fixture.engine, "handle").mockImplementationOnce(async (...args) => {
-          const reply = await handle(...args);
-          // Close the real requesting run after staging, before the Gateway resolves its proposal.
-          expect(fixture.engine.getPendingOperatorProposal()?.operation).toEqual({
-            kind: "config-set",
-            path: "logging.level",
-            value: "info",
-          });
-          expect(releaseAgentRunDelegatedAuthority(fixture.authority)).toBe(true);
-          return reply;
-        });
-      }
-      const proposalCall = fixture.callChat("config set logging.level info", {
-        assertAutoApproveChangesCurrent:
-          previousRun === "unregistered-closed" ? () => {} : undefined,
-      });
-      if (previousRun === "unregistered-closed" || previousRun === "registration-failure") {
+      const proposalCall = fixture.callChat("config set logging.level info");
+      if (previousRun === "registration-failure") {
         await expect(proposalCall).rejects.toThrow(
-          previousRun === "unregistered-closed"
-            ? "system-agent approval authority is no longer active"
-            : "SQLite worker database path must identify a regular file",
+          "SQLite worker database path must identify a regular file",
         );
         expect.soft(fixture.delegatedSession.pendingApproval).toBeUndefined();
         expect(await fixture.manager.listPendingRecords()).toEqual([]);
@@ -842,14 +868,17 @@ describe("Full Access delegated chat", () => {
       if (previousRun === "closed") {
         releaseAgentRunDelegatedAuthority(fixture.authority);
         const pendingId = expectDefined(pending, "restricted proposal").id;
-        await fixture.manager.forceDenyIfRuntimeAuthorityClosed(pendingId);
+        await cancelAgentRuntimeBoundApprovals({
+          authority: fixture.authority,
+          manager: fixture.manager,
+          publish: vi.fn(),
+        });
         expect((await fixture.manager.getSnapshot(pendingId))?.status).toBe("cancelled");
       }
 
       const replacementRun = createOperationalRunInstanceRef("delegated-replacement-run");
       const replacementAuthority = claimAgentRunDelegatedAuthority(replacementRun);
-      const previousAuthorityActive =
-        previousRun !== "closed" && previousRun !== "unregistered-closed";
+      const previousAuthorityActive = previousRun !== "closed";
       expect(validateAgentRunDelegatedAuthority(fixture.authority)).toBe(previousAuthorityActive);
       expect(validateAgentRunDelegatedAuthority(replacementAuthority)).toBe(true);
       const readOnly = () =>
@@ -858,18 +887,12 @@ describe("Full Access delegated chat", () => {
           assertAutoApproveChangesCurrent: previousRun !== "live-restricted" ? () => {} : undefined,
         });
       if (previousRun === "storage-failure") {
-        const forceDeny = fixture.manager.forceDenyIfRuntimeAuthorityClosed.bind(fixture.manager);
+        const forceDeny = fixture.manager.forceDenyDetailed.bind(fixture.manager);
         const storageFailure = vi
-          .spyOn(fixture.manager, "forceDenyIfRuntimeAuthorityClosed")
-          .mockImplementation(async (id) => {
-            if (!fixture.delegatedSession.pendingApproval) {
-              await fixture.manager.forceDenyDetailed(id, "storage-corrupt", {
-                kind: "system",
-                id: null,
-              });
-              throw new Error("approval storage unavailable");
-            }
-            return forceDeny(id);
+          .spyOn(fixture.manager, "forceDenyDetailed")
+          .mockImplementation(async (...args) => {
+            await forceDeny(...args);
+            throw new Error("approval storage unavailable");
           });
         await expect(readOnly()).rejects.toThrow("approval storage unavailable");
         expect(fixture.engine.getPendingOperatorProposal()).toBeNull();

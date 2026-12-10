@@ -71,8 +71,9 @@ vi.mock("acpx/agent-registry", async (importActual) => {
 });
 
 vi.mock("acpx/runtime", async (importActual) => {
-  const { inspectAgentModels: inspect } = await importActual<typeof import("acpx/runtime")>();
-  return { inspectAgentModels: vi.fn(inspect) };
+  const { createAcpRuntime, inspectAgentModels: inspect } =
+    await importActual<typeof import("acpx/runtime")>();
+  return { createAcpRuntime, inspectAgentModels: vi.fn(inspect) };
 });
 
 // mock-isolation: native catalog inspection must not start the lazy runtime service.
@@ -132,6 +133,27 @@ describe("acpx plugin", () => {
     });
   });
 
+  it.each(["other", "acp-opencode"])("rejects an empty runtime policy for %s", (provider) => {
+    const harness = createHarnessApi().getHarness("opencode");
+    expect(
+      harness.supports({
+        provider,
+        requestedRuntime: harness.id,
+        modelProvider: {
+          endpointOverrides: "none",
+          // @ts-expect-error A provider can omit the required field at runtime.
+          runtimePolicy: {},
+        },
+      }).supported,
+    ).toBe(false);
+  });
+
+  it("declares Kilo Code catalog identity before discovery", () => {
+    const { getHarness } = createHarnessApi();
+    expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
+    expect(createServiceMock).not.toHaveBeenCalled();
+  });
+
   it("declares setup auto-enable reasons for ACPX-owned ACP config", () => {
     const registerAutoEnableProbe = vi.fn<OpenClawPluginApi["registerAutoEnableProbe"]>();
     setupPlugin.register(createTestPluginApi({ registerAutoEnableProbe }));
@@ -145,7 +167,17 @@ describe("acpx plugin", () => {
   });
 
   it("detects native programs and applies current enable settings without starting the runtime", async () => {
-    for (const command of ["npx", "opencode", "qwen", "pi-acp", "copilot", "grok", "qodercli"]) {
+    for (const command of [
+      "npx",
+      "opencode",
+      "qwen",
+      "pi-acp",
+      "copilot",
+      "grok",
+      "qodercli",
+      "agy_acp_server.par",
+      "agy_acp_server.exe",
+    ]) {
       nativePrograms.add(command);
     }
     let config: OpenClawPluginApi["config"] = { acp: { allowedAgents: ["codex"] } };
@@ -206,6 +238,13 @@ describe("acpx plugin", () => {
           installation: "installed",
           enabled: true,
         },
+        {
+          id: "antigravity",
+          name: "Google Antigravity",
+          runtimeId: "acp-antigravity",
+          installation: "installed",
+          enabled: true,
+        },
       ]),
     );
     const opencode = getHarness("opencode");
@@ -215,6 +254,20 @@ describe("acpx plugin", () => {
       modelProvider: { endpointOverrides: "none" },
     } as const;
     expect(opencode.supports(selection).supported).toBe(true);
+    const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
+    expect(opencode.supports(defaultRuntime).supported).toBe(true);
+    expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
+    expect(opencode.supports({ ...selection, provider: "other" }).supported).toBe(false);
+    expect(
+      opencode.supports({
+        ...selection,
+        provider: "other",
+        modelProvider: {
+          ...selection.modelProvider,
+          runtimePolicy: { compatibleIds: ["acp-opencode"] },
+        },
+      }).supported,
+    ).toBe(true);
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
@@ -230,6 +283,7 @@ describe("acpx plugin", () => {
         copilot: false,
         "grok-build": false,
         qoder: false,
+        antigravity: false,
       },
       agents: { qwen: { command: "npx qwen" } },
     };
@@ -255,6 +309,13 @@ describe("acpx plugin", () => {
     await expect(
       getHarness("qoder").loadModelCatalog(catalogInput(undefined, config)),
     ).resolves.toEqual({ entries: [] });
+    expect(disabled).toHaveProperty(
+      "agents",
+      expect.arrayContaining([expect.objectContaining({ id: "antigravity", enabled: false })]),
+    );
+    await expect(
+      getHarness("antigravity").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
     expect(inspectAgentModels).not.toHaveBeenCalled();
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
@@ -265,6 +326,8 @@ describe("acpx plugin", () => {
     { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed" },
     { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled" },
     { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled" },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled" },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed" },
   ] as const)(
     "inspects $agent's real native catalog without runtime state when $lifecycle",
     async ({ agent, provider, lifecycle }, { signal }) => {
@@ -326,14 +389,20 @@ export { sendReceipt };`,
         } else {
           expect(result.models).toEqual({
             entries: [
-              ["initial", "Initial"],
-              ["selected", "Selected"],
-            ].map(([id, name]) => ({
-              provider,
-              id,
-              name,
-              nativeRuntime: provider,
-            })),
+              { provider, id: "initial", name: "Initial", nativeRuntime: provider },
+              {
+                provider,
+                id: "selected",
+                name: "Selected",
+                nativeRuntime: provider,
+                ...(agent === "antigravity"
+                  ? {
+                      reasoning: true,
+                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+                    }
+                  : {}),
+              },
+            ],
             outcomes: [{ provider, status: "ready" }],
           });
         }
