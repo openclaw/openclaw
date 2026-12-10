@@ -502,7 +502,9 @@ export function prepareGroupedMessage(
     omittedMedia,
     assistantViewBlocks,
     inlineViewBlocks,
-    clawHubCards,
+    clawHubCards: renderInOrder
+      ? clawHubCards.filter((card) => !orderedContent.includes(card))
+      : clawHubCards,
     templatePluginCards,
     automationPlan,
     reasoningMarkdown,

@@ -86,8 +86,18 @@ enum AppNavigationActions {
                 let source = try await connection.acquireServerLease()
                 lease = source
                 guard isCurrent() else { return }
+                let supportsCards = !state.nativeExperienceEnabled ||
+                    !AppDefaults.standard.bool(forKey: nativeConversationForcedKey)
+                let localMacCards = if state.connectionMode == .local, supportsCards {
+                    await GatewayProcessManager.shared.ownsLocalListener(at: source.route.url)
+                } else {
+                    false
+                }
+                guard isCurrent() else { return }
                 let data = try await connection.request(
-                    method: "openclaw.setup.welcome", params: [:], ifCurrentServerLease: source)
+                    method: "openclaw.setup.welcome",
+                    params: localMacCards ? ["localMacCards": AnyCodable(true)] : [:],
+                    ifCurrentServerLease: source)
                 let welcome = try JSONDecoder().decode(Welcome.self, from: data)
                 guard isCurrent() else { return }
                 if let sessionKey = welcome.sessionKey, let agentId = welcome.agentId {

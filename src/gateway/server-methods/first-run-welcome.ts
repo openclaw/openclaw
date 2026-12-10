@@ -1,6 +1,7 @@
-import { validateSystemAgentSetupAutoParams } from "../../../packages/gateway-protocol/src/index.js";
+import { validateFirstRunWelcomeParams } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentConfig, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
 import { firstRunWelcomeCopy, MOLTY_IDENTITY } from "../../shared/first-run-welcome.js";
 import {
@@ -13,6 +14,7 @@ import { createGatewaySession } from "../session-create-service.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { listProjectedSessions } from "../session-utils-list.js";
+import { buildWelcomePluginRecommendations } from "../welcome-plugin-recommendations.js";
 import { agentsHandlers } from "./agents.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -20,7 +22,7 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 export const openFirstRunWelcome = defineValidatedGatewayHandler(
   "openclaw.setup.welcome",
-  validateSystemAgentSetupAutoParams,
+  validateFirstRunWelcomeParams,
   async (options) => {
     const { context, client, respond } = options;
     const cfg = context.getRuntimeConfig();
@@ -71,6 +73,24 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       resolveNavigatorLocale(client?.connect.locale ?? ""),
       agentName,
     );
+    const cards = await buildWelcomePluginRecommendations({
+      config: context.getRuntimeConfig(),
+      client,
+      localMacCards: options.params.localMacCards,
+    });
+    const text = cards.length
+      ? [copy.intro, copy.matching, copy.secondary, copy.invitation]
+      : [copy.intro, copy.fallback, copy.question];
+    const message = buildAssistantMessage({
+      model: {
+        api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+        provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+        id: "onboarding",
+      },
+      content: [{ type: "text", text: text.join("\n\n") }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    });
     const session = await createGatewaySession({
       cfg: context.getRuntimeConfig(),
       getCurrentConfig: context.getRuntimeConfig,
@@ -84,18 +104,17 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
       operatorRoleActor: resolveGatewayOperatorRoleActor(client),
       commitGuard: authority.assertCurrent,
       initialAssistantMessage: {
-        message: buildAssistantMessage({
-          model: {
-            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-            provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-            id: "onboarding",
-          },
-          content: [
-            { type: "text", text: [copy.intro, copy.fallback, copy.question].join("\n\n") },
-          ],
-          stopReason: "stop",
-          usage: buildUsageWithNoCost({}),
-        }),
+        // Matched app identities belong to the card renderer, not the model context.
+        message: cards.length
+          ? {
+              ...message,
+              [ASSISTANT_DISPLAY_CONTENT_FIELD]: [
+                { type: "text", text: [copy.intro, copy.matching].join("\n\n") },
+                ...cards,
+                { type: "text", text: [copy.secondary, copy.invitation].join("\n\n") },
+              ],
+            }
+          : message,
       },
     });
     if (!session.ok) {

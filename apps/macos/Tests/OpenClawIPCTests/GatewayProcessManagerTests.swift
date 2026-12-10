@@ -42,6 +42,10 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
+        // Attaching to an unknown listener is allowed; claiming this Mac's apps is not.
+        #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(
+            listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))
     }
 
     @Test(arguments: [(false, false), (false, true), (true, true)])
@@ -1380,7 +1384,7 @@ struct GatewayProcessManagerTests {
             let serviceDirectoryContents = try FileManager.default.contentsOfDirectory(
                 atPath: runtime.serviceBun.deletingLastPathComponent().path)
             #expect(serviceDirectoryContents == ["bun"])
-            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map { $0.first } ==
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map(\.first) ==
                 ["status", "install"])
         }
     }

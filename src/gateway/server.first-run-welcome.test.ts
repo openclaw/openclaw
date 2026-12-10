@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
 import { agentsHandlers } from "./server-methods/agents.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
@@ -13,6 +14,7 @@ import {
   writeSessionStore,
 } from "./test-helpers.js";
 import { sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
+import * as welcomeCards from "./welcome-plugin-recommendations.js";
 
 const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
 
@@ -102,6 +104,61 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   } finally {
     rename.mockRestore();
+    await closeGatewayTestWebSocket(ws);
+  }
+});
+
+test("matched cards persist in display history but not model content", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const { ws } = await openClient();
+  const card = {
+    type: "clawhub",
+    kind: "plugin",
+    name: "Granola",
+    id: "ch_QG9wZW5jbGF3L2dyYW5vbGE",
+    installed: false,
+    official: true,
+    loadOn: "interaction",
+  } as const;
+  const match = vi
+    .spyOn(welcomeCards, "buildWelcomePluginRecommendations")
+    .mockResolvedValue([card]);
+  try {
+    const sessionKey = "agent:main:dashboard:welcome";
+    expect(await rpcReq(ws, "openclaw.setup.welcome", { localMacCards: true })).toMatchObject({
+      ok: true,
+      payload: { sessionKey },
+    });
+    expect(match).toHaveBeenCalledWith(expect.objectContaining({ localMacCards: true }));
+    const scope = { agentId: "main", storePath, sessionKey };
+    const entry = loadSessionEntry(scope);
+    expect(entry).toBeDefined();
+    const display = [
+      {
+        type: "text",
+        text: expect.stringContaining("Here are a few plugins for apps on your Mac:"),
+      },
+      card,
+      { type: "text", text: expect.stringContaining("Pick a plugin to install") },
+    ];
+    expect(await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({
+            role: "assistant",
+            content: [{ type: "text", text: expect.not.stringMatching(/Granola|ch_QG9w/i) }],
+            openclawDisplayContent: display,
+          }),
+        }),
+      ]),
+    );
+    expect(await rpcReq(ws, "chat.history", { sessionKey })).toMatchObject({
+      ok: true,
+      payload: { messages: [{ role: "assistant", content: display }] },
+    });
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    match.mockRestore();
     await closeGatewayTestWebSocket(ws);
   }
 });

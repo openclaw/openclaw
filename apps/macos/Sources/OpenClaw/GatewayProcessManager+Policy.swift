@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 extension GatewayProcessManager {
     enum GatewayReadinessPurpose {
@@ -49,10 +50,27 @@ extension GatewayProcessManager {
         managedServicePID: Int32?,
         parentPID: (Int32) -> Int32? = GatewayProcessManager.parentPID) -> Bool
     {
-        guard profile.isActive else { return true }
+        !profile.isActive || self.serviceOwnsListener(
+            listenerPID: listenerPID, managedServicePID: managedServicePID, parentPID: parentPID)
+    }
+
+    nonisolated static func serviceOwnsListener(
+        listenerPID: Int32?,
+        managedServicePID: Int32?,
+        parentPID: (Int32) -> Int32? = GatewayProcessManager.parentPID) -> Bool
+    {
         guard let listenerPID, let managedServicePID else { return false }
         // A release launcher is the service process; its Gateway child owns the listener.
         return listenerPID == managedServicePID || parentPID(listenerPID) == managedServicePID
+    }
+
+    /// A loopback WebSocket may be an SSH forward, not a Gateway running on this Mac.
+    func ownsLocalListener(at url: URL) async -> Bool {
+        guard url.host.map(LoopbackHost.isLoopbackHost) == true, let port = url.port,
+              let listener = await PortGuardian.shared.describe(port: port) else { return false }
+        if listener.pid == self.childSupervisor.processIdentifier { return true }
+        return await Self.serviceOwnsListener(
+            listenerPID: listener.pid, managedServicePID: GatewayLaunchAgentManager.runningGatewayPID())
     }
 
     nonisolated static func parentPID(_ pid: Int32) -> Int32? {
