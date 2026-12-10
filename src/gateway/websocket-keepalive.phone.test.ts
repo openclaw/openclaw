@@ -89,15 +89,19 @@ it("lets a queued browser ping flush after 30 seconds of progressing writes", ()
   const transport = Object.assign(new EventEmitter(), {
     timeout: 0,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
-    setTimeout(ms: number) {
-      clearTimeout(this.timer);
-      this.timeout = ms;
-      this.timer = ms ? setTimeout(() => this.emit("timeout"), ms) : undefined;
-      return this;
+    setTimeout(ms: number): void {
+      clearTimeout(transport.timer);
+      transport.timeout = ms;
+      transport.timer = ms ? setTimeout(() => transport.emit("timeout"), ms) : undefined;
     },
   });
   const missed = vi.fn();
-  const stop = startWebSocketKeepalive(socket, missed, transport, { controlUiOperator: true });
+  const stop = startWebSocketKeepalive(
+    socket,
+    missed,
+    transport as unknown as Parameters<typeof startWebSocketKeepalive>[2],
+    { controlUiOperator: true },
+  );
   try {
     vi.advanceTimersByTime(25_000);
     expect(socket.ping).toHaveBeenCalledTimes(1);
