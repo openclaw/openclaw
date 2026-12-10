@@ -8,7 +8,8 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { CloudWorkerEnvironmentSheet } from "./cloud-worker-snapshot-rows.tsx";
 import { snapshotListFixture } from "./cloud-worker-snapshots.test-support.ts";
 
-vi.mock("./cloud-worker-repository-machine.tsx", () => ({
+vi.mock("./cloud-worker-repository-machine.tsx", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cloud-worker-repository-machine.tsx")>()),
   CloudWorkerRepositoryMachine: () => null,
 }));
 
