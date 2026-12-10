@@ -16,7 +16,8 @@ import amazonBedrockPlugin from "./index.js";
 
 type InferenceProfileResult =
   | { models: Array<{ modelArn: string }> }
-  | { stall: (signal: AbortSignal) => void };
+  | { stall: (signal: AbortSignal) => void }
+  | { error: Error };
 const inferenceProfileGetResults: InferenceProfileResult[] = [];
 const bedrockClientConfigs: Array<Record<string, unknown>> = [];
 const destroyBedrockClient = vi.fn();
@@ -53,6 +54,9 @@ const sendBedrockCommand = vi.fn(
       return { inferenceProfileSummaries: [] };
     }
     const next = inferenceProfileGetResults.shift();
+    if (next && "error" in next) {
+      throw next.error;
+    }
     if (next && "stall" in next) {
       const signal = options?.abortSignal;
       if (!signal) {
@@ -160,7 +164,10 @@ async function callStream(
     thinkingLevel,
     streamFn: (_model: unknown, _context: unknown, opts: Record<string, unknown>) => opts,
   } as never);
-  const result = wrapped?.(streamModel, context, options) as unknown as Record<string, unknown>;
+  const result = (await wrapped?.(streamModel, context, options)) as unknown as Record<
+    string,
+    unknown
+  >;
   if (payload && typeof result?.onPayload === "function") {
     await (result.onPayload as (p: Record<string, unknown>, model: unknown) => Promise<unknown>)(
       payload,
@@ -517,6 +524,63 @@ describe("amazon-bedrock provider plugin", () => {
     );
     expect(payload.inferenceConfig).toEqual({ maxTokens: 10 });
     expectClientRegion("us-west-2");
+  });
+
+  it("stamps an opaque profile's backing Claude model instead of reading its name", async () => {
+    inferenceProfileGetResults.push(profileTargets("anthropic.claude-opus-5-5-v1:0"));
+    const provider = await registerWithConfig();
+    const modelId = profileArn("named-opus-5");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "Claude Opus 5 prod" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "Claude Opus 5 prod" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-opus-5-5-v1:0" });
+    expect(
+      provider.resolveThinkingProfile?.({ modelId, params: streamed?.params } as never),
+    ).toEqual(
+      provider.resolveThinkingProfile?.({ modelId: "anthropic.claude-opus-5-5-v1:0" } as never),
+    );
+  });
+
+  it("falls back to the profile name when the backing model lookup is denied", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-fable");
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model: descriptor(modelId, { name: "US Claude Fable 5.1" }),
+      streamFn: (model: Model) => {
+        streamed = model;
+        return {} as never;
+      },
+    } as never)?.(descriptor(modelId, { name: "US Claude Fable 5.1" }), {} as Context, {});
+    expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
+  });
+
+  it("keeps an unparsed profile name out of the fallback identity", async () => {
+    inferenceProfileGetResults.push({ error: new Error("AccessDeniedException") });
+    const provider = await registerWithConfig();
+    const modelId = profileArn("denied-production");
+    const model = descriptor(modelId, { name: "Claude Production Opus 4.8" });
+    let streamed: Model | undefined;
+    await provider.wrapStreamFn?.({
+      provider: "amazon-bedrock",
+      modelId,
+      model,
+      streamFn: (next: Model) => {
+        streamed = next;
+        return {} as never;
+      },
+    } as never)?.(model, {} as Context, {});
+    expect(streamed?.params).toBeUndefined();
   });
 
   it("keeps opaque profile caching disabled when a target is not Claude", async () => {
