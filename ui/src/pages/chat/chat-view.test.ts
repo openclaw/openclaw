@@ -2224,6 +2224,30 @@ describe("chat welcome", () => {
     },
   );
 
+  it("offers an ordinary first message only on an explicit wake invitation", () => {
+    const onDraftChange = vi.fn();
+    const onSend = vi.fn();
+    const props = { wakeInvitation: true, ownsComposer: true, onDraftChange, onSend };
+    const wake = (root: HTMLElement) => root.querySelector<HTMLButtonElement>("[data-wake-agent]");
+    for (const overrides of [
+      { wakeInvitation: false },
+      { canSend: false },
+      { suggestionComposer: true },
+      { modelRequiredReason: "Connect a model" },
+      { draft: "My own first question" },
+      { messages: [{ role: "user", content: "I wrote first." }] },
+    ]) {
+      expect(wake(renderChatView({ ...props, ...overrides }))).toBeNull();
+    }
+    const button = wake(renderChatView(props));
+    expect(button?.textContent).toBe("Wake my agent");
+    expect(onSend).not.toHaveBeenCalled();
+    button!.click();
+    button!.click();
+    expect(onDraftChange).toHaveBeenCalledWith("Wake up, my friend!");
+    expect(onSend).toHaveBeenCalledOnce();
+  });
+
   it("retains the draft composer when secondary welcome content fades", () => {
     const composer = document.createElement("textarea");
     composer.value = "Unsubmitted draft";

@@ -188,6 +188,10 @@ const enChatSession = {
       earlierHint: "Scroll up for earlier messages",
       noMatches: "No matches in the messages loaded so far.",
       noMessages: "No messages yet",
+      wakeAction: "Wake my agent",
+      wakeHint:
+        "Start a conversation with this agent’s current permissions, or write your own first message.",
+      wakeMessage: "Wake up, my friend!",
       positionRail: "Conversation position",
       positionMarker: "{label}, marker {position} of {count}",
       positionUserMessage: "User message",

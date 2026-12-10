@@ -11,6 +11,7 @@ export function sessionRouteHints(location: RouteLocation) {
   const search = new URLSearchParams(location.search);
   return {
     draft: search.get("draft") || undefined,
+    ...(search.get("wakeInvitation") === "1" ? { wakeInvitation: true as const } : {}),
     messageId: search.get("message") || undefined,
     ...(search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1" ? { focusComposer: true as const } : {}),
     ...(search.get(SESSION_DASHBOARD_EXPANDED_PARAM) === "expanded"

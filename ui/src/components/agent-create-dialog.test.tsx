@@ -85,6 +85,7 @@ it("requires a display name and submits the selected Blobster identity", () => {
   const create = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   expect(view.container.querySelector("h2")?.textContent).toBe("New agent");
   expect(name.placeholder).toBe("Name your agent");
+  expect(create.textContent?.trim()).toBe("Create and start chat");
   expect(
     view.container.querySelector(".agent-create-dialog__ghost .lobster-pet__svg"),
   ).not.toBeNull();
@@ -220,7 +221,7 @@ it("generates first, then saves the named agent with the generated avatar", () =
   picker.select!(selectedAvatar);
   picker.footerChange!({ mode: "generate", canGenerate: true, generated: true });
   flush();
-  expect(action.textContent?.trim()).toBe("Save");
+  expect(action.textContent?.trim()).toBe("Create and start chat");
   action.click();
   expect(onCreate).toHaveBeenCalledExactlyOnceWith({ name: "Sky helper", avatar: selectedAvatar });
   view.dispose();

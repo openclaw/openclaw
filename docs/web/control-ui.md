@@ -27,6 +27,12 @@ For unmatched HTTP paths, the app-shell fallback respects the request's `Accept`
 
 It speaks **directly to the Gateway WebSocket** on the same port.
 
+After guided setup or agent creation, opening the agent’s chat does not start a
+model turn. In an empty chat, choose **Wake my agent** or send your own first
+message. Outside the guide, **Create and start chat** and **Add and start setup**
+start the new agent as part of that action. None of these actions changes the
+agent’s permissions or approves installing a background Gateway service.
+
 Chat portraits keep a fixed frame while images load. Previously verified
 same-origin portrait URLs reuse the browser image cache within the admitted
 operator's connection scope when using ambient authentication. Unknown URLs and
