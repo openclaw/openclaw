@@ -45,6 +45,9 @@ export function fixture(world: {
   supplied?: Record<string, unknown>;
   owners?: Record<string, string>;
   reowned?: Record<string, string>;
+  /** plugins.list rows and, by plugin id, their plugins.inspect components. */
+  plugins?: unknown[];
+  components?: Record<string, unknown>;
 }) {
   installScribeDialogStub();
   const calls: Call[] = [];
@@ -103,7 +106,12 @@ export function fixture(world: {
         return { created: true, job: { id: "job-new", enabled: true, ...params, state: {} } };
       case "cron.update":
         return { id: params?.id, enabled: true, ...(params?.patch as object), state: {} };
+      case "plugins.list":
+        return { plugins: world.plugins ?? [] };
       case "plugins.inspect": {
+        if (world.components) {
+          return { components: world.components[params?.pluginId as string] };
+        }
         const plugin = world.granola ?? { installed: false, enabled: false };
         return {
           plugin,

@@ -223,3 +223,30 @@ it("keeps a saved choice whose words begin with another choice's when the instru
   const check = checkRunMessage(next!, message, { kind: "cron", expr: "0 * * * *" });
   expect(check.state === "differs" && check.current).toContain("Include archived notes");
 });
+
+it("suggests a plugin's own scribe, drafts one for a plugin without, and turns it on in one tap", async () => {
+  const { render, calls } = fixture({
+    supplied: { "notes-a.knowledgeScribes.v1": answer("Notes A", scribe()) },
+    plugins: [
+      { id: "notes-a", name: "Notes A", enabled: true, origin: "global" },
+      { id: "brain", name: "Brain", enabled: true, origin: "global" },
+    ],
+    components: { brain: { skills: ["brain-search"], mcpServers: ["brain"] } },
+  });
+  const view = await render();
+  expect(view.textContent).toContain("Suggested for what you installed · 2");
+  expect(rows(view, "Learn from Notes A")).toHaveLength(0);
+  expect(buttonNamed(rows(view, "Daily notes")[0]!, "Turn on")).toBeDefined();
+  buttonNamed(rows(view, "Learn from Brain")[0]!, "Turn on").click();
+  await flush();
+  const add = calls.find(([method]) => method === "cron.add")![1]!;
+  expect(add).toMatchObject({
+    declarationKey: "knowledge:scribe:knowledge:plugin-brain",
+    description: "Follows the knowledge-source-ingest skill from Knowledge.",
+    schedule: { kind: "cron", expr: "0 7 * * *" },
+  });
+  expect((add.payload as { message: string }).message).toContain(
+    "through the brain-search skill and the tools of the brain MCP server",
+  );
+  expect(calls.some(([method]) => method === "cron.run")).toBe(true);
+});

@@ -22,6 +22,7 @@ import {
 } from "./scribe-run-history.js";
 import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
+import { suggestScribes } from "./scribe-suggestions.js";
 import {
   needsUpgrade,
   replacesTurnCreated,
@@ -34,7 +35,10 @@ import {
   updateScribe,
 } from "./scribes-actions.js";
 import {
+  defaultOptions,
   hasEditableSettings,
+  ongoingSetup,
+  runPrompt,
   scribeById,
   scribeLabel,
   type ScribeDefinition,
@@ -227,7 +231,8 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
-  const supplied = await discoverScribes(host);
+  const discovered = await discoverScribes(host);
+  const supplied = [...discovered, ...(await suggestScribes(host, agentId, discovered))];
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui.feature, supplied),
@@ -343,7 +348,8 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
     rest = snapshots.filter((entry) => !isOn(entry.status));
   for (const [heading, group] of [
     ["on", on],
-    ["available", rest],
+    ["suggested", rest.filter((entry) => entry.scribe.supplied)],
+    ["available", rest.filter((entry) => !entry.scribe.supplied)],
   ] as const) {
     if (!group.length) {
       continue;
@@ -402,6 +408,34 @@ function activeRow(ui: Page, snapshot: ScribeSnapshot) {
   return row;
 }
 
+// A suggested scribe turns on in one tap with its defaults; its detail changes them later.
+function turnOnButton(ui: Page, snapshot: ScribeSnapshot, copy: HTMLElement) {
+  const { scribe } = snapshot;
+  const node = button(
+    t("knowledge.scribes.suggested.turnOn"),
+    () => {
+      node.disabled = true;
+      const setup = ongoingSetup(scribe, defaultOptions(scribe));
+      const host = ui.s.context.host;
+      startScribe(host, snapshot, ui.viewedAgent(), setup, runPrompt(setup), crypto.randomUUID())
+        .then(() => {
+          ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(scribe) }));
+          openScribe(ui, scribe.id);
+        })
+        .catch((error: unknown) => {
+          node.disabled = false;
+          const message =
+            error instanceof ScribeActionError
+              ? error.message
+              : t("knowledge.scribes.actionFailed");
+          copy.append(el("span", message, "scribe-meta knowledge-error"));
+        });
+    },
+    "knowledge-button knowledge-primary knowledge-small",
+  );
+  return node;
+}
+
 function availableRow(
   ui: Page,
   snapshot: ScribeSnapshot,
@@ -436,7 +470,7 @@ function availableRow(
   const startButton = button(
     scribeText(scribe, "start"),
     () => start(ui, snapshot, detection),
-    blocked
+    blocked || scribe.supplied
       ? "knowledge-button knowledge-small"
       : "knowledge-button knowledge-primary knowledge-small",
   );
@@ -448,7 +482,15 @@ function availableRow(
   } else if (scribe.plugin && blocked) {
     startButton.title = t("knowledge.scribes.connectPluginFirst", { plugin: scribe.plugin.name });
   }
-  actions.append(startButton);
+  if (!scribe.supplied || scribe.supplied.settings.length) {
+    actions.append(startButton);
+  }
+  if (scribe.supplied) {
+    const turnOn = turnOnButton(ui, snapshot, copy);
+    turnOn.disabled = startButton.disabled;
+    turnOn.title = startButton.title;
+    actions.append(turnOn);
+  }
   row.append(scribeTile(scribe), copy, actions);
   return row;
 }

@@ -380,7 +380,7 @@ export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
 export const scheduleWords = (expr: string): string | undefined => SCHEDULE_WORDS[expr];
 
 // "a, b and c".
-const listWords = (items: string[]) =>
+export const listWords = (items: string[]) =>
   items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : (items[0] ?? "none");
 
 /**
