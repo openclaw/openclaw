@@ -1,12 +1,6 @@
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
-import { createHash } from "node:crypto";
-import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import fs from "node:fs/promises";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
-import nodePath from "node:path";
-import { buffer as readBody } from "node:stream/consumers";
-import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type ClientOptions,
@@ -14,18 +8,12 @@ import {
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  captureQaCacheContinuity,
-  createTempDirHarness,
-  stageQaCacheObserver,
-} from "../../../qa-lab/test-api.js";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { withCacheRoute } from "./inference-cache-route.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { isTerminalResponse } from "./inference-dispatch.js";
 import { createCodexInferenceProxy, type CodexInferenceProxy } from "./inference-proxy.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
-import { isJsonObject } from "./protocol.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
@@ -94,12 +82,8 @@ afterEach(async () => {
   }
 });
 
-function connect(
-  proxy: CodexInferenceProxy,
-  path = "/responses",
-  headers?: ClientOptions["headers"],
-) {
-  const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + path, { headers });
+function connect(proxy: CodexInferenceProxy) {
+  const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + "/responses");
   cleanups.push(() => socket.terminate());
   return socket;
 }
@@ -110,10 +94,7 @@ function proxyAgent() {
   return agent;
 }
 
-async function upstreamFixture(
-  final: string | ((request: unknown, index: number) => string),
-  headers: string[] = [],
-) {
+async function upstreamFixture(final: string, headers: string[] = []) {
   const server = createServer();
   const wss = new WebSocketServer({ server });
   const received: unknown[] = [];
@@ -124,7 +105,7 @@ async function upstreamFixture(
         throw new Error("fixture expected an uncompressed Node WebSocket buffer");
       }
       received.push(JSON.parse(bytes.toString("utf8")));
-      socket.send(typeof final === "string" ? final : final(received.at(-1), received.length));
+      socket.send(final);
     });
   });
   cleanups.push(async () => {
@@ -166,7 +147,7 @@ async function post(url: string, body: unknown, headers?: Record<string, string>
         );
       });
       req.once("error", reject);
-      req.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
+      req.end(JSON.stringify(body));
     },
   );
 }
@@ -500,11 +481,6 @@ it("keeps an upstream path that itself starts with a cache-shaped segment", asyn
 
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {
-    const observations: unknown[] = [];
-    const observed = channel("openclaw.provider.responses");
-    const receive = (value: unknown) => observations.push(value);
-    observed.subscribe(receive);
-    cleanups.push(() => observed.unsubscribe(receive));
     const resolve = vi.fn(async (forceRefresh: boolean) => ({
       token: forceRefresh ? "synthetic-refreshed" : "synthetic-access",
       assertCurrent: () => {},
@@ -544,21 +520,6 @@ describe("private inference HTTP relay", () => {
     });
     expect(result.status).toBe(200);
     expect(await result.text()).toBe("data: completed\n\n");
-    expect(observations).toMatchObject([
-      { kind: "request", id: expect.any(String) },
-      { kind: "rejected", id: expect.any(String), status: 401 },
-      { kind: "end" },
-      { kind: "request", id: expect.any(String) },
-      { kind: "response-chunk", chunk: "data: completed\n\n" },
-      { kind: "end" },
-    ]);
-    const [first, rejected, ended, retry] = observations as Array<{ id: string }>;
-    expect(rejected?.id).toBe(first?.id);
-    expect(ended?.id).toBe(first?.id);
-    expect(retry?.id).not.toBe(first?.id);
-    expect(JSON.stringify(observations)).not.toMatch(
-      /synthetic-access|synthetic-refreshed|native-account|native-project|native-org/u,
-    );
     expect(resolve.mock.calls).toEqual([[false], [true]]);
     expect(transport.fetch).toHaveBeenCalledTimes(2);
     expect(
@@ -884,392 +845,3 @@ it("preserves WebSocket connection error headers and body for native auth recove
   });
   expect(text).toBe(body);
 });
-
-const nativeTerminal = JSON.stringify({
-  type: "response.completed",
-  response: {
-    id: "result",
-    status: "completed",
-    output: [],
-    usage: {
-      input_tokens: 100,
-      output_tokens: 5,
-      total_tokens: 105,
-      input_tokens_details: { cached_tokens: 90 },
-    },
-  },
-});
-
-const nativeEvidenceCases = [
-  "previous-response",
-  "unknown-500",
-  "images",
-  "guardian",
-  "streamed-history",
-  "excluded-error",
-  "late-rejection",
-  "query",
-  "ws-warmup",
-  "ws-error",
-  "prewarm-scope",
-] as const;
-it.each(nativeEvidenceCases)(
-  "captures final native evidence without changing transport settlement: %s",
-  async (kind) => {
-    const observer = channel("openclaw.provider.responses");
-    const events: Array<Record<string, unknown>> = [];
-    const receive = (value: unknown) => {
-      if (isJsonObject(value)) {
-        events.push(value);
-      }
-    };
-    observer.subscribe(receive);
-    cleanups.push(() => observer.unsubscribe(receive));
-    const { proxy, body, registration, controller } = await fixture();
-    if (
-      [
-        "streamed-history",
-        "excluded-error",
-        "late-rejection",
-        "ws-warmup",
-        "ws-error",
-        "prewarm-scope",
-      ].includes(kind)
-    ) {
-      const dirs = createTempDirHarness();
-      const dir = await dirs.makeTempDir("native-stream-history-");
-      const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
-        await stageQaCacheObserver(dir)
-      );
-      const file = nodePath.join(dir, "wire.jsonl");
-      const stop = recorder.startQaCacheObserver(file);
-      cleanups.push(() => dirs.cleanup(), stop);
-      const proof = (billed = 2) =>
-        captureQaCacheContinuity({
-          evidencePath: file,
-          runtime: "codex",
-          sessionIds: ["session"],
-          expectedUsage: {
-            inputTokens: billed * 10,
-            outputTokens: billed * 5,
-            totalTokens: billed * 105,
-            cacheRead: billed * 90,
-            cacheWrite: 0,
-          },
-        });
-      if (kind === "ws-warmup" || kind === "ws-error" || kind === "prewarm-scope") {
-        const turn = {
-          ...body,
-          model: "fixture-model",
-          input: [{ role: "user", content: "retained warmup" }],
-        };
-        const warmup = {
-          ...turn,
-          generate: false,
-          client_metadata: {
-            thread_id: "root",
-            "x-codex-turn-metadata": JSON.stringify({
-              thread_id: "root",
-              request_kind: "prewarm",
-              [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
-            }),
-          },
-        };
-        await upstreamFixture((payload, index) => {
-          if (isJsonObject(payload) && payload.generate === false) {
-            return JSON.stringify(
-              kind === "prewarm-scope"
-                ? isJsonObject(payload.client_metadata) &&
-                  payload.client_metadata.thread_id === "other"
-                  ? { type: "error", status: 429, error: { message: "private-unrelated-error" } }
-                  : { type: "response.created", response: { id: "warm" } }
-                : kind !== "ws-error"
-                  ? { type: "response.completed", response: { id: "warm" } }
-                  : {
-                      type: "error",
-                      status: index === 1 ? 401 : 429,
-                      error: { message: "private-provider-error" },
-                    },
-            );
-          }
-          const terminal = JSON.parse(nativeTerminal);
-          terminal.response.id = "paid-" + index;
-          if (kind === "ws-warmup" && index === 4) {
-            delete terminal.response.usage;
-          }
-          return JSON.stringify(terminal);
-        });
-        let socket = connect(proxy);
-        await once(socket, "open");
-        const send = async (payload: object) => {
-          const reply = once(socket, "message");
-          socket.send(JSON.stringify({ type: "response.create", ...payload }));
-          if (["error", "response.created"].includes(JSON.parse(String((await reply)[0])).type)) {
-            const closed = once(socket, "close");
-            socket.close();
-            await closed;
-            socket = connect(proxy);
-            await once(socket, "open");
-          }
-        };
-        observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
-        if (kind === "prewarm-scope") {
-          const other = await proxy.context.register({
-            threadId: "other",
-            text: "synthetic persona",
-            signal: controller.signal,
-            assertCurrent: () => {},
-          });
-          observer.publish({ kind: "binding", id: other.generation, sessionId: "other-session" });
-          await send({
-            ...warmup,
-            client_metadata: {
-              thread_id: "other",
-              "x-codex-turn-metadata": JSON.stringify({
-                thread_id: "other",
-                request_kind: "prewarm",
-                [CODEX_INFERENCE_GENERATION_KEY]: other.generation,
-              }),
-            },
-          });
-          await send(turn);
-          await send(turn);
-          expect
-            .soft(await proof(2))
-            .toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-          await send(warmup);
-          expect.soft(await proof(2)).toMatchObject({ evidenceComplete: false });
-          expect(await fs.readFile(file, "utf8")).not.toContain("private-unrelated-error");
-          return;
-        }
-        await send(warmup);
-        await send(
-          kind === "ws-warmup" ? { ...turn, input: [], previous_response_id: "warm" } : turn,
-        );
-        if (kind === "ws-warmup") {
-          expect(await proof(1)).toEqual({ comparisons: 0, evidenceComplete: true, failures: [] });
-          await send({ ...turn, input: [], previous_response_id: "paid-2" });
-          expect(await proof(2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-          await send({ ...turn, input: [], previous_response_id: "paid-3" });
-          expect(await proof(2)).toMatchObject({ evidenceComplete: false });
-        } else {
-          await send(turn);
-          expect(await proof(2)).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-          await send(warmup);
-          await send(turn);
-          expect(await proof(3)).toMatchObject({ evidenceComplete: false });
-          expect(await fs.readFile(file, "utf8")).not.toContain("private-provider-error");
-        }
-        return;
-      }
-      const item = {
-        id: "rs_native",
-        type: "reasoning",
-        encrypted_content: "retained-ciphertext",
-        summary: [],
-      };
-      const replay =
-        kind === "streamed-history"
-          ? {
-              type: item.type,
-              id: item.id,
-              summary: item.summary,
-              encrypted_content: item.encrypted_content,
-              content: null,
-            }
-          : { ...item, content: null };
-      let calls = 0;
-      transport.fetch.mockImplementation(async (args) => {
-        args.beforeRequest();
-        calls++;
-        const terminal = JSON.parse(nativeTerminal);
-        terminal.response.id =
-          kind === "excluded-error" && calls === 1 ? "excluded" : "native-" + calls;
-        delete terminal.response.output;
-        const frames =
-          kind === "late-rejection" && [3, 5].includes(calls)
-            ? [
-                ...(calls === 5
-                  ? [{ type: "response.output_text.delta", delta: "paid output" }]
-                  : []),
-                { type: "error", status: 400, error: { code: "previous_response_not_found" } },
-              ]
-            : kind !== "streamed-history" || calls <= 3
-              ? [{ type: "response.output_item.done", output_index: 0, item }, terminal]
-              : [terminal];
-        const bytes = frames.map((event) => "data: " + JSON.stringify(event) + "\n\n").join("");
-        return {
-          response: new Response(bytes, {
-            status: kind === "excluded-error" && calls === 1 ? 500 : 200,
-          }),
-          release: async () => {},
-        };
-      });
-      const sendHistory = (input: unknown[], extra = {}) =>
-        post(proxy.baseUrl + "/responses", { ...body, model: "fixture-model", input, ...extra });
-      if (kind === "excluded-error") {
-        const child = {
-          ...body,
-          model: "fixture-model",
-          client_metadata: {
-            thread_id: "child",
-            "x-codex-turn-metadata": JSON.stringify({
-              thread_id: "child",
-              parent_thread_id: "root",
-              request_kind: "turn",
-            }),
-          },
-        };
-        expect((await post(proxy.baseUrl + "/responses", child)).status).toBe(500);
-        const childError = JSON.stringify({
-          type: "error",
-          status: 429,
-          error: { message: "private-child-error" },
-        });
-        await upstreamFixture(childError);
-        const socket = connect(proxy);
-        await once(socket, "open");
-        const response = once(socket, "message");
-        socket.send(JSON.stringify({ ...child, type: "response.create" }));
-        expect(String((await response)[0])).toBe(childError);
-        const closed = once(socket, "close");
-        socket.close();
-        await closed;
-      }
-      for (const input of [[], [replay]]) {
-        expect((await sendHistory(input)).status).toBe(200);
-      }
-      expect(await proof()).toMatchObject({ evidenceComplete: false });
-      observer.publish({ kind: "binding", id: registration.generation, sessionId: "session" });
-      expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-      if (kind === "late-rejection") {
-        await sendHistory([], { previous_response_id: "native-2" });
-        expect(await proof()).toEqual({ comparisons: 1, evidenceComplete: true, failures: [] });
-        await sendHistory([replay, replay]);
-        expect(await proof(3)).toEqual({ comparisons: 2, evidenceComplete: true, failures: [] });
-        await sendHistory([], { previous_response_id: "native-4" });
-      } else if (kind === "excluded-error") {
-        expect((await sendHistory([], { previous_response_id: "excluded" })).status).toBe(200);
-      } else {
-        const evidence = await fs.readFile(file, "utf8");
-        expect(evidence).not.toContain(registration.generation);
-        for (const value of [item, replay]) {
-          expect(evidence).toContain(
-            createHash("sha256").update(JSON.stringify(value)).digest("hex"),
-          );
-        }
-        const changed = { ...replay, encrypted_content: "changed-reasoning" };
-        expect((await sendHistory([replay, changed])).status).toBe(200);
-        expect(await proof(3)).toMatchObject({
-          evidenceComplete: true,
-          failures: ["Previous provider history was rewritten."],
-        });
-        expect((await sendHistory([replay, changed, replay])).status).toBe(200);
-      }
-      expect(await proof(3)).toMatchObject({
-        evidenceComplete: false,
-        failures: ["Provider request or receipt observation was incomplete."],
-      });
-      return;
-    }
-    const reply =
-      kind === "previous-response"
-        ? JSON.stringify({
-            type: "error",
-            status: 400,
-            error: { code: "previous_response_not_found" },
-          })
-        : nativeTerminal;
-    const modes =
-      kind === "query"
-        ? ["http", "ws"]
-        : [kind === "previous-response" || kind === "guardian" ? "ws" : "http"];
-    const queries = [
-      "?route=private-one&credential=synthetic",
-      "?route=private-one&credential=synthetic",
-      "?route=private-two&credential=synthetic",
-      "?route=private-two&credential=synthetic",
-    ];
-    const paths =
-      kind === "guardian"
-        ? ["/guardian", "/guardian-classifier"]
-        : kind === "query"
-          ? queries.map((query) => "/responses" + query)
-          : [kind === "images" ? "/images/generations" : "/responses"];
-    const upstream = modes.includes("ws") ? await upstreamFixture(reply) : [];
-    const forwarded: unknown[] = [],
-      targets: string[] = [],
-      hints: (string | null)[] = [];
-    const expectedHints = queries.map(
-      (_, index) => "model=fixture-model;tier=" + (index === 3 ? "default" : "priority"),
-    );
-    transport.fetch.mockImplementation(async (args) => {
-      args.beforeRequest();
-      forwarded.push(JSON.parse(zstdDecompressSync(await readBody(args.init.body)).toString()));
-      targets.push(String(args.url));
-      hints.push(new Headers(args.init.headers).get("x-codex-routing-hint"));
-      return {
-        response: new Response(reply, { status: kind === "unknown-500" ? 500 : 200 }),
-        release: async () => {},
-      };
-    });
-    for (const mode of modes) {
-      for (const [index, path] of paths.entries()) {
-        const headers: Record<string, string> =
-          kind === "query" ? { "x-codex-routing-hint": expectedHints[index]! } : {};
-        if (mode === "http") {
-          const response = await post(
-            proxy.baseUrl + path,
-            zstdCompressSync(JSON.stringify(body)),
-            { ...headers, "content-encoding": "zstd", authorization: "Bearer native-secret" },
-          );
-          expect(await response.text()).toBe(reply);
-        } else {
-          const socket = connect(proxy, path, headers);
-          await once(socket, "open");
-          const received = once(socket, "message");
-          socket.send(JSON.stringify({ ...body, type: "response.create" }));
-          expect(String((await received)[0])).toBe(reply);
-        }
-      }
-    }
-    if (kind === "images" || kind === "guardian") {
-      expect(events).toEqual([]);
-      return;
-    }
-    const requests = events.filter((e) => e.kind === "request");
-    expect(requests.map((e) => JSON.parse(String(e.body)))).toEqual([...forwarded, ...upstream]);
-    for (const [index, event] of requests.entries()) {
-      expect(event).toMatchObject({ runtime: "codex", generation: expect.any(String) });
-      const output = events.filter((e) => e.id === event.id);
-      expect(
-        index < forwarded.length
-          ? output
-              .filter((e) => e.kind === "response-chunk")
-              .map((e) => e.chunk)
-              .join("")
-          : output.find((e) => e.kind === "response")?.body,
-      ).toBe(reply);
-    }
-    expect(events.some((e) => e.kind === "rejected")).toBe(false);
-    expect(events.some((e) => e.kind === "error")).toBe(kind === "unknown-500");
-    expect(JSON.stringify(events)).not.toMatch(/private-one|private-two|credential|native-secret/);
-    if (kind === "query") {
-      expect(targets.map((url) => new URL(url).search)).toEqual(queries);
-      expect(transport.dials.map((url) => new URL(url).search)).toEqual(queries);
-      expect(hints).toEqual(expectedHints);
-      expect(
-        transport.wsHeaders.map((headers) =>
-          isJsonObject(headers) ? headers["x-codex-routing-hint"] : undefined,
-        ),
-      ).toEqual(expectedHints);
-      for (const offset of [0, queries.length]) {
-        expect(requests[offset]?.affinity).toBe(requests[offset + 1]?.affinity);
-        expect(requests[offset + 1]?.affinity).not.toBe(requests[offset + 2]?.affinity);
-        expect(requests[offset + 2]?.affinity).not.toBe(requests[offset + 3]?.affinity);
-      }
-      expect(requests[0]?.affinity).toBe(requests[queries.length]?.affinity);
-      expect(JSON.stringify(events)).not.toContain(expectedHints[0]);
-    }
-  },
-);

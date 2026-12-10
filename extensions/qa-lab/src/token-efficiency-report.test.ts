@@ -1,29 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
-import { once, on } from "node:events";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
 import path from "node:path";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
-import { WebSocket } from "ws";
-import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
-import { closeQaHttpServer } from "./bus-server.js";
 import { runQaParityReportCommand } from "./cli-report.runtime.js";
-import { buildAssistantEvents } from "./providers/mock-openai/mock-openai-events.js";
-import { attachQaMockResponsesWebSocketServer } from "./providers/mock-openai/mock-openai-responses-websocket.js";
-import {
-  buildQaCacheContinuity,
-  cacheEvidenceHash,
-  qaCacheObservationSchema,
-  stageQaCacheObserver,
-  buildRuntimeParityCacheDiagnostics,
-  type QaCacheObservation,
-} from "./runtime-parity-cache-diagnostics.js";
+import { buildRuntimeParityCacheDiagnostics } from "./runtime-parity-cache-diagnostics.js";
 import { captureRuntimeParityCell } from "./runtime-parity.js";
-import { createRuntimeParityTranscriptHarness } from "./runtime-parity.test-helper.js";
 import type {
   RuntimeParityCell,
   RuntimeParityResult,
@@ -63,7 +48,10 @@ function makeCell(
     usage: cellUsage,
     wallClockMs: 10,
     bootStateLines: [],
-    ...(turns ? { cacheDiagnostics: buildRuntimeParityCacheDiagnostics(turns) } : {}),
+    cacheDiagnostics: {
+      ...buildRuntimeParityCacheDiagnostics(turns ?? []),
+      evidenceComplete: true,
+    },
   };
 }
 
@@ -128,6 +116,7 @@ describe("token efficiency report", () => {
     const report = liveReport("first-hour-cache-miss", openclaw, codex);
 
     expect(report.costDiagnosticPass).toBe(false);
+    expect(report.pass).toBe(false);
     expect(report.rows[0]).toMatchObject({
       classification: "regression",
       flagged: true,
@@ -178,6 +167,7 @@ describe("token efficiency report", () => {
     const report = liveReport("incomplete-cache-write-telemetry", makeCell(), codex);
 
     expect(report.costDiagnosticPass).toBe(false);
+    expect(report.pass).toBe(false);
     expect(report.rows[0]?.codex).toMatchObject({
       cacheReadTokens: 100,
       cacheWriteTokens: 200,
@@ -244,6 +234,7 @@ describe("token efficiency report", () => {
   ] as const)("rejects %s live token usage", (name, openclaw, codex, failures) => {
     const report = liveReport(name, makeCell(openclaw), makeCell(codex));
     expect(report.costDiagnosticPass).toBe(false);
+    expect(report.pass).toBe(false);
     expect(report.rows).toEqual([]);
     expect(report.aggregate).toMatchObject({
       openclaw: { totalTokens: 0 },
@@ -312,6 +303,7 @@ describe("token efficiency report", () => {
     const report = buildTokenEfficiencyReport({ summary });
     expect(report.rows.map((row) => row.scenarioId)).toEqual(["completed"]);
     expect(report.costDiagnosticPass).toBe(false);
+    expect(report.pass).toBe(false);
     expect(report.failures).toEqual(["incomplete: runtime parity capture missing"]);
   });
 
@@ -335,6 +327,7 @@ describe("token efficiency report", () => {
         });
 
         expect(report.costDiagnosticPass).toBe(false);
+        expect(report.pass).toBe(false);
         expect(report.rows.map((row) => row.scenarioId)).toEqual(["successful"]);
         expect(report.aggregate).toMatchObject({
           openclaw: { processedTokens: 120, p50PerScenario: 120, p90PerScenario: 120 },
@@ -406,514 +399,250 @@ describe("token efficiency report", () => {
   });
 });
 
-const completeEvidence = { comparisons: 1, evidenceComplete: true, failures: [] };
 const cacheDirs = createTempDirHarness();
 afterAll(() => cacheDirs.cleanup());
-async function captureCache(runtime = "openclaw") {
-  const dir = await cacheDirs.makeTempDir("cache-evidence-");
-  const recorder: { startQaCacheObserver: (file: string) => () => void } = await import(
-    await stageQaCacheObserver(dir)
-  );
-  const file = path.join(dir, "wire.jsonl");
-  const stop = recorder.startQaCacheObserver(file);
-  onTestFinished(stop);
-  const publish = (event: object) => channel("openclaw.provider.responses").publish(event);
-  const request = (id: string, input: unknown[], extra = {}, generation?: string) =>
-    publish({
-      kind: "request",
-      id,
-      runtime,
-      ...(generation ? { generation } : { sessionId: "session" }),
-      affinity: "same",
-      body: JSON.stringify({ model: "model", input, ...extra }),
-    });
-  const response = (
-    id: string,
-    output: unknown[] = [],
-    counters:
-      | number
-      | { input?: number; output?: number; total?: number; read?: number; write?: number } = 90,
-    type = "response.completed",
-  ) => {
-    const {
-      input = 100,
-      output: billed = 5,
-      total = input + billed,
-      read = 90,
-      write,
-    }: Exclude<typeof counters, number> = typeof counters === "number"
-      ? { read: counters }
-      : counters;
-    publish({
-      kind: "response",
-      id,
-      body: JSON.stringify({
-        type,
-        response: {
-          id,
-          output,
-          usage: {
-            input_tokens: input,
-            output_tokens: billed,
-            total_tokens: total,
-            input_tokens_details: { cached_tokens: read, cache_write_tokens: write },
-          },
-        },
-      }),
-    });
+
+function assistant(cacheRead: number, cacheWrite = 0, extra = {}) {
+  return {
+    type: "message",
+    message: {
+      role: "assistant",
+      provider: "openai",
+      model: "model-a",
+      content: "done",
+      usage: {
+        input: 100 - cacheRead - cacheWrite,
+        output: 5,
+        totalTokens: 105,
+        cacheRead,
+        cacheWrite,
+      },
+      ...extra,
+    },
   };
-  const read = async () =>
-    (await fs.readFile(file, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => qaCacheObservationSchema.parse(JSON.parse(line)));
-  const inspect = async (
-    expectedUsage?: RuntimeParityCell["usage"],
-    observations?: QaCacheObservation[],
-  ) =>
-    buildQaCacheContinuity({
-      observations: observations ?? (await read()),
-      sessionHashes: [cacheEvidenceHash("session")],
-      runtime,
-      expectedUsage,
-    });
-  return { dir, publish, request, response, read, inspect, stop };
 }
 
-it("projects native sampled metadata without hiding later history rewrites", async () => {
-  const c = await captureCache("codex");
-  const user = { role: "user", content: "Start" };
-  const content = [{ type: "output_text", text: "READY", annotations: [], logprobs: [] }];
-  const output = {
-    type: "message",
-    id: "msg_ready",
-    role: "assistant",
-    status: "completed",
-    phase: "final_answer",
-    content,
-    metadata: { source: "synthetic-provider" },
-    internal_chat_message_metadata_passthrough: { turn_id: "turn", content_token_count: 5 },
-  };
-  const replay = {
-    type: "message",
-    id: output.id,
-    role: output.role,
-    status: output.status,
-    phase: output.phase,
-    content,
-    internal_chat_message_metadata_passthrough: {
-      turn_id: "turn",
-      content_item_kinds: ["unknown"],
+async function captureSessions(
+  sessions: Array<{
+    id: string;
+    events: Array<{ message?: Record<string, unknown>; [key: string]: unknown }>;
+  }>,
+  selected?: string[],
+) {
+  const tempRoot = await cacheDirs.makeTempDir("transcript-cache-");
+  onTestFinished(() => closeQaRuntimeStores(tempRoot));
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(tempRoot, "state") };
+  const storePath = resolveStorePath(undefined, { agentId: "qa", env });
+  for (const { id, events } of sessions) {
+    const scope = { agentId: "qa", env, storePath, sessionId: id, sessionKey: `agent:qa:${id}` };
+    await upsertSessionEntry({ ...scope, entry: { sessionId: id, updatedAt: 1 } });
+    for (const [index, event] of events.entries()) {
+      if (event.type === "message" && event.message) {
+        await appendSessionTranscriptMessageByIdentity({
+          ...scope,
+          eventId: `${id}-${index}`,
+          now: index + 1,
+          message: event.message,
+        });
+      } else {
+        await appendSqliteSessionTranscriptEventForTest({
+          ...scope,
+          event: {
+            id: `${id}-${index}`,
+            parentId: index ? `${id}-${index - 1}` : null,
+            timestamp: new Date(index + 1).toISOString(),
+            ...event,
+          },
+        });
+      }
+    }
+  }
+  return captureRuntimeParityCell({
+    runtime: "openclaw",
+    runtimeSelection: "configured",
+    gateway: { tempRoot },
+    scenarioResult: {
+      status: "pass",
+      runtimeParitySessionKeys: (selected ?? sessions.map((s) => s.id)).map(
+        (id) => `agent:qa:${id}`,
+      ),
     },
-  };
-  c.request("first", [user]);
-  c.publish({
-    kind: "response",
-    id: "first",
-    body: JSON.stringify({ type: "response.output_item.done", item: output }),
+    wallClockMs: 1,
   });
-  c.response("first");
-  c.request("next", [user, replay, user]);
-  c.response("next");
-  expect(await c.inspect()).toEqual(completeEvidence);
-  c.request("rewritten", [
-    user,
-    {
-      ...replay,
-      internal_chat_message_metadata_passthrough: {
-        ...replay.internal_chat_message_metadata_passthrough,
-        content_item_kinds: ["user.text"],
-      },
-    },
-    user,
-  ]);
-  c.response("rewritten");
-  expect((await c.inspect()).failures).toEqual(["Previous provider history was rewritten."]);
+}
+
+it("keeps the 15-versus-105 cost difference diagnostic at the reporter entrypoint", async () => {
+  const result = makeRuntimeParity(
+    "independent-cache-states",
+    makeCell(usage(10, 5, 105, 90, 0)),
+    makeCell(usage(100, 5, 105, 0, 0)),
+  );
+  const summary = makeSummary([result]);
+  const report = buildTokenEfficiencyReport({ summary });
+  expect(report.rows[0]).toMatchObject({
+    deltaPercent: 600,
+    openclaw: { processedTokens: 15 },
+    codex: { processedTokens: 105 },
+  });
+  const dir = await cacheDirs.makeTempDir("cache-verdict-");
+  await fs.writeFile(
+    path.join(dir, "summary.json"),
+    JSON.stringify({ ...summary, run: { ...summary.run, status: "completed" } }),
+  );
+  const exitCode = process.exitCode;
+  try {
+    process.exitCode = 0;
+    await runQaParityReportCommand({
+      repoRoot: dir,
+      runtimeAxis: true,
+      tokenEfficiency: true,
+      summary: "summary.json",
+      outputDir: "report",
+    });
+    expect(process.exitCode).toBe(0);
+    expect(report).toMatchObject({ pass: true, costDiagnosticPass: false });
+  } finally {
+    process.exitCode = exitCode;
+  }
 });
 
-it.skipIf(process.platform === "win32")(
-  "creates cache evidence with owner-only permissions",
-  async () => {
-    const dir = await cacheDirs.makeTempDir("cache-permissions-");
-    const file = path.join(dir, "wire.jsonl");
-    execFileSync(process.execPath, [
-      "--input-type=module",
-      "--eval",
-      `
-    process.umask(0o022);
-    const { startQaCacheObserver } = await import(${JSON.stringify(await stageQaCacheObserver(dir))});
-    const stop = startQaCacheObserver(${JSON.stringify(file)});
-    (await import("node:diagnostics_channel")).channel("openclaw.provider.responses").publish({ kind: "binding", id: "generation", sessionId: "session" });
-    stop();
-  `,
+it("keeps session and model warmth separate without forgetting a returning model", async () => {
+  const cell = await captureSessions([
+    { id: "a", events: [assistant(90), assistant(0, 90, { model: "model-b" }), assistant(0, 90)] },
+    { id: "b", events: [assistant(0, 90)] },
+  ]);
+  expect(cell.cacheDiagnostics).toMatchObject({
+    evidenceComplete: true,
+    cacheMisses: [{ turn: 3, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+});
+
+it.each(["embedded", "codex"])(
+  "resets warmth only at a committed %s compaction boundary",
+  async (runtime) => {
+    const boundary =
+      runtime === "embedded"
+        ? {
+            type: "compaction",
+            summary: "retained checkpoint",
+            firstKeptEntryId: "s-1",
+            tokensBefore: 200,
+          }
+        : {
+            type: "message",
+            message: {
+              role: "custom",
+              customType: "openclaw.context-compaction",
+              content: "Context compacted",
+              details: {
+                kind: "context_compaction",
+                backend: "codex-app-server",
+                threadId: "thread",
+                turnId: "turn",
+                itemId: "compaction",
+              },
+            },
+          };
+    const cell = await captureSessions([
+      {
+        id: "s",
+        events: [assistant(90), assistant(90), boundary, assistant(0, 90), assistant(0, 90)],
+      },
     ]);
-    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    expect(cell.cacheDiagnostics).toMatchObject({
+      evidenceComplete: true,
+      cacheMisses: [{ turn: 4, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+    });
   },
 );
 
-it("drives cache eviction, cost diagnostics and CLI verdicts from the real mock socket", async () => {
-  const c = await captureCache();
-  const exitCode = process.exitCode;
-  const cache = new Map<string, string>();
-  const server = createServer();
-  const ws = attachQaMockResponsesWebSocketServer({
-    server,
-    dispatch: async ({ body }) => {
-      const prefix = JSON.stringify([body.instructions, body.tools, body.input]);
-      const key = String(body.model);
-      const prior = cache.get(key);
-      cache.set(key, prefix);
-      const events = buildAssistantEvents("OK");
-      for (const event of events) {
-        if (event.type === "response.completed") {
-          const output_tokens = event.response.usage.output_tokens;
-          Object.assign(event.response.usage, {
-            input_tokens: 100,
-            output_tokens,
-            total_tokens: 100 + output_tokens,
-            input_tokens_details: {
-              cached_tokens: prior && prefix.startsWith(prior.slice(0, -2)) ? 90 : 0,
-            },
-          });
-        }
-      }
-      return { model: String(body.model), events };
-    },
+it("rejects zero-read loss after a warm comparison when a retained checkpoint is replaced", async () => {
+  const checkpoint = (value: string) => ({
+    providerReplay: { type: "openai-responses-retained-compaction", encrypted_content: value },
   });
-  const socket = new WebSocket(
-    "ws://127.0.0.1:" + (await listenOnLoopback(server)) + "/v1/responses",
+  const cell = await captureSessions([
+    {
+      id: "s",
+      events: [
+        assistant(90, 0, checkpoint("A")),
+        assistant(90, 0, checkpoint("A")),
+        ...["failed", "incomplete", "unknown"].map((status) => ({
+          type: "custom",
+          customType: "provider-compaction-attempt",
+          data: { status, checkpoint: "B" },
+        })),
+        assistant(0, 90, checkpoint("B")),
+      ],
+    },
+  ]);
+  expect(cell.cacheDiagnostics).toMatchObject({
+    evidenceComplete: true,
+    cacheMisses: [{ turn: 3, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+  expect(liveReport("replaced-checkpoint", cell, makeCell()).pass).toBe(false);
+});
+
+it("fails missing selected transcripts, unknown model identity and incomplete boundaries closed", async () => {
+  const healthy = { id: "healthy", events: [assistant(90), assistant(90)] };
+  const cell = await captureSessions(
+    [healthy, { id: "empty", events: [] }],
+    ["healthy", "empty", "absent"],
   );
-  try {
-    await once(socket, "open");
-    let seq = 0;
-    const input: unknown[] = [];
-    const base = {
-      model: "model",
-      instructions: "stable",
-      prompt_cache_key: "key",
-      prompt_cache_retention: "24h",
-      context_management: [{ type: "compaction", compact_threshold: 10000 }],
-    };
-    const send = async () => {
-      const id = String(++seq);
-      c.request(id, input, base);
-      const messages = on(socket, "message", { signal: AbortSignal.timeout(5000) });
-      try {
-        socket.send(JSON.stringify({ type: "response.create", ...base, input }));
-        for await (const [bytes] of messages) {
-          const event = JSON.parse(String(bytes));
-          if (event.type === "response.completed") {
-            c.publish({ kind: "response", id, body: JSON.stringify(event) });
-            return event.response;
-          }
-        }
-      } finally {
-        await messages.return?.();
-      }
-      throw new Error("Missing terminal provider response");
-    };
-    for (const model of ["model", "reset"]) {
-      base.model = model;
-      input.splice(0, input.length, { role: "user", content: "prompt for " + model });
-      for (let i = 0; i < 2; i++) {
-        input.push(...(await send()).output);
-      }
-    }
-    const healthy = await c.inspect();
-    expect(healthy).toEqual({ ...completeEvidence, comparisons: 2 });
-    cache.clear();
-    const response = await send();
-    expect(response.usage.input_tokens_details.cached_tokens).toBe(0);
-    const lost = await c.inspect();
-    expect(lost.failures).toEqual(["Measured post-warm cache loss."]);
-    const result = makeRuntimeParity(
-      "runtime-tool-fs-read",
-      makeCell(usage(10, 5, 105, 90, 0)),
-      makeCell(usage(100, 5, 105, 0, 0)),
-    );
-    for (const cell of Object.values(result.cells)) {
-      cell.cacheDiagnostics = { ...buildRuntimeParityCacheDiagnostics([]), continuity: healthy };
-    }
-    for (const [loss, continuity] of [
-      [false, healthy],
-      [true, lost],
-    ] as const) {
-      result.cells.codex.cacheDiagnostics!.continuity = continuity;
-      const summary = makeSummary([result]);
-      const report = buildTokenEfficiencyReport({ summary });
-      expect(report).toMatchObject({ pass: !loss, costDiagnosticPass: false });
-      expect(report.rows[0]).toMatchObject({
-        deltaPercent: 600,
-        flagged: true,
-        openclaw: { processedTokens: 15 },
-        codex: { processedTokens: 105 },
-      });
-      await fs.writeFile(
-        path.join(c.dir, "summary.json"),
-        JSON.stringify({ ...summary, run: { ...summary.run, status: "completed" } }),
-      );
-      process.exitCode = 0;
-      await runQaParityReportCommand({
-        repoRoot: c.dir,
-        runtimeAxis: true,
-        tokenEfficiency: true,
-        summary: "summary.json",
-        outputDir: "report",
-      });
-      expect(process.exitCode).toBe(loss ? 1 : 0);
-    }
-    result.scenarioId = "runtime-long-context-cache-stability";
-    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).pass).toBe(true);
-    result.cells.openclaw.cacheDiagnostics!.continuity = { ...healthy, comparisons: 0 };
-    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).pass).toBe(false);
-    result.cells.codex.cacheDiagnostics!.continuity!.evidenceComplete = false;
-    expect(buildTokenEfficiencyReport({ summary: makeSummary([result]) }).cacheExclusions).toEqual(
-      [],
-    );
-  } finally {
-    process.exitCode = exitCode;
-    socket.terminate();
-    await ws.close();
-    await closeQaHttpServer(server);
-  }
+  expect(cell.usage.totalTokens).toBe(210);
+  expect(cell.finalText).toBe("done");
+  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
+  expect(liveReport("missing", cell, makeCell()).pass).toBe(false);
+  const unknown = await captureSessions([
+    {
+      id: "s",
+      events: [
+        assistant(90),
+        { type: "compaction", summary: "unconfirmed" },
+        assistant(0, 90),
+        assistant(0, 0, { model: undefined }),
+      ],
+    },
+  ]);
+  expect(unknown.cacheDiagnostics).toMatchObject({
+    evidenceComplete: false,
+    cacheMisses: [{ turn: 2, inputTokens: 100, cacheRead: 0, cacheWrite: 90 }],
+  });
+  expect(liveReport("unknown", unknown, makeCell()).pass).toBe(false);
+});
+
+it("keeps partial losses diagnostic without exempting the long-context case from complete loss", () => {
+  const partial = makeCell(
+    usage(40, 10, 210, 160, 0),
+    [],
+    [usage(10, 5, 105, 90, 0), usage(30, 5, 105, 70, 0)],
+  );
+  expect(liveReport("runtime-long-context-cache-stability", makeCell(), partial).pass).toBe(true);
+  const lost = makeCell(
+    usage(20, 10, 210, 90, 90),
+    [],
+    [usage(10, 5, 105, 90, 0), usage(10, 5, 105, 0, 90)],
+  );
+  expect(liveReport("runtime-long-context-cache-stability", makeCell(), lost).pass).toBe(false);
+  expect(liveReport("missing", makeCell(), { ...partial, cacheDiagnostics: undefined }).pass).toBe(
+    false,
+  );
 });
 
 it.each([
-  [true, "incoherent"],
-  [true, "cold"],
-  [false, "incoherent"],
-  [false, "failed"],
-  [false, "incomplete"],
-  [false, "unrelated"],
-] as const)(
-  "qualifies required response ancestry without billing it (%s/%s)",
-  async (warmup, state) => {
-    const c = await captureCache(state === "cold" ? "codex" : warmup ? "openclaw" : "codex");
-    c.publish({ kind: "binding", id: "background", sessionId: "other-session" });
-    const user = { role: "user", content: "retained history" };
-    c.request(
-      "ancestor",
-      [user],
-      {
-        generate: !warmup,
-        ...(state === "cold" ? { tools: [{ type: "function", name: "probe" }] } : {}),
-      },
-      warmup ? undefined : "background",
-    );
-    c.response(
-      "ancestor",
-      [],
-      {
-        input: warmup ? 0 : 100,
-        output: warmup ? 0 : 5,
-        total: state === "incoherent" ? 1 : warmup ? 0 : 105,
-        read: warmup ? 0 : 90,
-      },
-      state === "incomplete"
-        ? "response.incomplete"
-        : state === "failed" || state === "unrelated"
-          ? "response.failed"
-          : "response.completed",
-    );
-    c.request(
-      "first",
-      state === "unrelated" ? [user] : [],
-      state === "unrelated"
-        ? {}
-        : { previous_response_id: "ancestor", ...(state === "cold" ? { tools: [] } : {}) },
-    );
-    c.response("first", [], warmup ? 0 : 90);
-    c.request("next", [], {
-      previous_response_id: "first",
-      ...(state === "cold" ? { tools: [] } : {}),
-    });
-    c.response("next", [], warmup ? 0 : 90);
-    const proof = await c.inspect(usage(warmup ? 200 : 20, 10, 210, warmup ? 0 : 180, 0));
-    const valid = ["incomplete", "unrelated", "cold"].includes(state);
-    expect(proof.evidenceComplete).toBe(valid);
-    if (valid) {
-      expect(proof.failures).toEqual(state === "cold" ? ["tools changed"] : []);
-    } else {
-      expect(proof.failures).not.toEqual([]);
-    }
-    if (state === "incomplete" || state === "unrelated") {
-      expect(proof.comparisons).toBe(1);
-    }
-    if (state === "unrelated") {
-      c.publish({ kind: "response", id: "ancestor", body: "{" });
-      expect(await c.inspect()).toEqual(completeEvidence);
-      const captured = await c.read();
-      for (const id of ["first", "uncaptured"]) {
-        const records = captured.map((e) =>
-          e.kind === "error" ? Object.assign({}, e, { id: cacheEvidenceHash(id) }) : e,
-        );
-        expect((await c.inspect(undefined, records)).evidenceComplete).toBe(false);
-      }
-      const unclassified = captured.map((e) =>
-        e.kind === "request" && e.id === cacheEvidenceHash("ancestor")
-          ? Object.assign({}, e, { generation: undefined })
-          : e,
-      );
-      expect((await c.inspect(undefined, unclassified)).evidenceComplete).toBe(false);
-    }
+  undefined,
+  { input: -10, output: 5, totalTokens: 95, cacheRead: 100, cacheWrite: 0 },
+  {
+    input: 10,
+    output: 5,
+    totalTokens: 105,
+    cacheRead: 90,
+    cacheWrite: 0,
+    usageReport: { state: "unavailable" },
   },
-);
-
-it.each([false, true])(
-  "accounts for %s prewarm funding before detecting partial loss",
-  async (warmup) => {
-    for (const read of [90, 20]) {
-      const c = await captureCache();
-      c.request("warm", [], { generate: !warmup });
-      c.response("warm", [], { output: 0, read: warmup ? 90 : 0, write: warmup ? 0 : 90 });
-      c.request("next", [], warmup ? { previous_response_id: "warm" } : {});
-      c.response("next", [], read);
-      const expected = usage(
-        100 - read + (warmup ? 0 : 10),
-        5,
-        warmup ? 105 : 205,
-        read,
-        warmup ? 0 : 90,
-      );
-      expect(await c.inspect(expected)).toMatchObject({
-        evidenceComplete: true,
-        failures: read === 90 ? [] : ["Measured post-warm cache loss."],
-      });
-      expect(
-        (await c.inspect({ ...expected, inputTokens: expected.inputTokens + 1 })).evidenceComplete,
-      ).toBe(false);
-      expect(
-        (await c.inspect({ ...expected, cacheWrite: (expected.cacheWrite ?? 0) + 1 }))
-          .evidenceComplete,
-      ).toBe(false);
-      expect((await c.inspect({ ...expected, cacheWrite: undefined })).evidenceComplete).toBe(true);
-      c.stop();
-    }
-  },
-);
-
-it("adopts new checkpoints but rejects a return to an old checkpoint", async () => {
-  const c = await captureCache();
-  const a = { type: "compaction", encrypted_content: "A" };
-  const b = { type: "compaction", encrypted_content: "B" };
-  c.request("first", [{ role: "user", content: "retained" }]);
-  c.response("first", [a]);
-  c.request("continued", [], { previous_response_id: "first" });
-  c.response("continued", [], 20);
-  c.request("replayed", [a]);
-  c.response("replayed", [], 20);
-  c.request("compacted", [b]);
-  c.response("compacted", [], 10);
-  expect((await c.inspect()).failures).toEqual([]);
-  c.request("rollback", [a]);
-  c.response("rollback", [], 0);
-  expect((await c.inspect()).failures).toContain("Previous provider history was rewritten.");
-});
-
-it("keeps explicitly selected missing transcripts incomplete while rendering cells", async () => {
-  const c = await captureCache();
-  const { seedRuntimeParityTranscript } = createRuntimeParityTranscriptHarness();
-  onTestFinished(() => closeQaRuntimeStores(c.dir));
-  const user = { role: "user", content: "retained" };
-  c.request("first", [user]);
-  c.response("first");
-  c.request("next", [], { previous_response_id: "first" });
-  c.response("next");
-  await seedRuntimeParityTranscript({
-    tempRoot: c.dir,
-    sessionId: "session",
-    sessionKey: "agent:qa:healthy",
-    messages: [1, 2].flatMap(() => [
-      user,
-      {
-        role: "assistant",
-        provider: "openai",
-        api: "openai-responses",
-        content: "done",
-        usage: { input: 10, output: 5, totalTokens: 105, cacheRead: 90, cacheWrite: 0 },
-      },
-    ]),
-  });
-  const missing = {
-    tempRoot: c.dir,
-    sessionId: "missing",
-    sessionKey: "agent:qa:missing",
-    messages: [],
-  };
-  await seedRuntimeParityTranscript(missing);
-  await seedRuntimeParityTranscript({ ...missing, sessionId: "", sessionKey: "agent:qa:no-id" });
-  const capture = (keys: string[], status: "pass" | "fail" = "pass") =>
-    captureRuntimeParityCell({
-      runtime: "openclaw",
-      runtimeSelection: "configured",
-      gateway: { tempRoot: c.dir },
-      scenarioResult: { status, runtimeParitySessionKeys: keys },
-      wallClockMs: 1,
-      cacheEvidencePath: path.join(c.dir, "wire.jsonl"),
-    });
-  const healthy = await capture(["agent:qa:healthy"]);
-  expect(healthy.cacheDiagnostics?.continuity).toEqual(completeEvidence);
-  expect((await capture([])).cacheDiagnostics?.continuity).toEqual(
-    healthy.cacheDiagnostics?.continuity,
-  );
-  for (const [key, status] of [
-    [missing.sessionKey, "fail"],
-    ["agent:qa:absent", "pass"],
-    ["agent:qa:no-id", "pass"],
-  ] as const) {
-    const incomplete = await capture(["agent:qa:healthy", key], status);
-    expect(incomplete.usage).toEqual(healthy.usage);
-    expect(incomplete.finalText).toBe("done");
-    expect(incomplete.cacheDiagnostics?.continuity).toEqual({
-      ...completeEvidence,
-      evidenceComplete: false,
-      failures: ["Selected session transcript evidence is missing or unreadable."],
-    });
-  }
-  await seedRuntimeParityTranscript({ ...missing, messages: [{ role: "user", content: [] }] });
-  const wireFile = path.join(c.dir, "wire.jsonl");
-  const ledger = await fs.readFile(wireFile);
-  for (const invalid of [
-    "private-invalid-json",
-    JSON.stringify({ kind: "request", secret: "private-invalid-schema" }),
-    null,
-  ]) {
-    await fs.rm(wireFile);
-    if (invalid === null) {
-      await fs.mkdir(wireFile);
-    } else {
-      await fs.writeFile(wireFile, invalid);
-    }
-    const retained = await capture(["agent:qa:healthy"]);
-    expect(retained.usage).toEqual(healthy.usage);
-    expect(retained.finalText).toBe(healthy.finalText);
-    expect(retained.cacheDiagnostics?.continuity).toMatchObject({ evidenceComplete: false });
-    const report = buildTokenEfficiencyReport({
-      summary: makeSummary([makeRuntimeParity("ledger", retained, retained)]),
-    });
-    expect(report.pass).toBe(false);
-    expect(renderTokenEfficiencyMarkdownReport(report)).not.toMatch(/private-invalid|wire.jsonl/);
-    await fs.rm(wireFile, { recursive: true });
-    await fs.writeFile(wireFile, ledger);
-  }
-  const readable = await capture(["agent:qa:healthy", missing.sessionKey]);
-  expect(readable.usage).toEqual(healthy.usage);
-  expect(readable.cacheDiagnostics?.continuity).toEqual(healthy.cacheDiagnostics?.continuity);
-  const env = { ...process.env, OPENCLAW_STATE_DIR: `${c.dir}/state` };
-  for (const [sessionKey, sessionId, evidenceComplete] of [
-    ["agent:qa:no-id", "", true],
-    ["agent:qa:healthy", "session", false],
-  ] as const) {
-    await upsertSessionEntry({
-      agentId: "qa",
-      env,
-      storePath: resolveStorePath(undefined, { agentId: "qa", env }),
-      sessionKey,
-      entry: { sessionId, updatedAt: 100, parentSessionKey: missing.sessionKey },
-    });
-    const fallback = await capture(["agent:qa:healthy", "agent:qa:no-id"]);
-    expect(fallback.usage).toEqual(healthy.usage);
-    expect(fallback.finalText).toBe("done");
-    expect(fallback.cacheDiagnostics?.continuity?.evidenceComplete).toBe(evidenceComplete);
-  }
+])("does not hide missing or incoherent per-turn usage in aggregates: %j", async (rawUsage) => {
+  const cell = await captureSessions([
+    { id: "s", events: [assistant(0, 0, { usage: rawUsage }), assistant(90)] },
+  ]);
+  expect(cell.cacheDiagnostics?.evidenceComplete).toBe(false);
+  expect(liveReport("incomplete-usage", cell, makeCell()).pass).toBe(false);
 });

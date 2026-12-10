@@ -26,16 +26,7 @@ export { liveFrontierProviderDefinition as qaLiveFrontierProvider } from "./src/
 export { QA_FRONTIER_PROVIDER_IDS } from "./src/providers/live-frontier/catalog.js";
 export { qaProfileEvidencePlan } from "./src/profile-evidence-plan.js";
 export type { QaProviderMode } from "./src/providers/index.js";
-export {
-  buildQaCacheContinuity,
-  captureQaCacheContinuity,
-  cacheEvidenceHash,
-  qaCacheObservationSchema,
-  stageQaCacheObserver,
-  type QaCacheObservation,
-} from "./src/runtime-parity-cache-diagnostics.js";
 export { readQaScenarioById, type QaSeedScenarioWithSource } from "./src/scenario-catalog.js";
-export { createTempDirHarness } from "./src/temp-dir.test-helper.js";
 export {
   qaMaturityTaxonomyIdentity,
   readQaMaturityTaxonomySource,
