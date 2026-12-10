@@ -17,6 +17,27 @@ export type ScreenshotCapture = {
 
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
+const BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS = 64_000_000;
+
+export function readCaptureHeaderDimensions(
+  buffer: Buffer,
+): { width: number; height: number } | null {
+  if (buffer.length >= 24 && buffer.toString("latin1", 12, 16) === "IHDR") {
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  }
+  if (buffer.length < 4 || buffer.readUInt16BE(0) !== 0xffd8) {
+    return null;
+  }
+  let offset = 2;
+  while (offset + 9 <= buffer.length && buffer[offset] === 0xff) {
+    const marker = buffer[offset + 1] ?? 0;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) };
+    }
+    offset += 2 + buffer.readUInt16BE(offset + 2);
+  }
+  return null;
+}
 
 export async function normalizeBrowserScreenshot(
   buffer: Buffer,
@@ -31,16 +52,19 @@ export async function normalizeBrowserScreenshot(
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
-  const meta = await getImageMetadata(buffer);
-  const width = meta?.width ?? 0;
-  const height = meta?.height ?? 0;
-  const maxDim = Math.max(width, height);
+  const probed = await getImageMetadata(buffer);
+  const meta = probed ?? readCaptureHeaderDimensions(buffer);
 
-  if (buffer.byteLength <= maxBytes && (maxDim === 0 || (width <= maxSide && height <= maxSide))) {
+  if (
+    probed &&
+    buffer.byteLength <= maxBytes &&
+    probed.width <= maxSide &&
+    probed.height <= maxSide
+  ) {
     return { buffer, sourceDimensions: meta };
   }
 
-  const sideStart = maxDim > 0 ? Math.min(maxSide, maxDim) : maxSide;
+  const sideStart = meta ? Math.min(maxSide, Math.max(meta.width, meta.height)) : maxSide;
   const sideGrid = buildImageResizeSideGrid(maxSide, sideStart);
 
   let smallestSize: number | undefined;
@@ -51,6 +75,7 @@ export async function normalizeBrowserScreenshot(
         maxSide: side,
         quality,
         withoutEnlargement: true,
+        maxInputPixels: BROWSER_SCREENSHOT_MAX_SOURCE_PIXELS,
       });
 
       smallestSize = Math.min(smallestSize ?? Infinity, out.byteLength);

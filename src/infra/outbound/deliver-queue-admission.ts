@@ -1,5 +1,6 @@
 // Owns durable outbound admission, immutable payload custody, and media staging.
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
+import type { RenderedMessageBatchPlan } from "../../channels/message/types.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
@@ -11,7 +12,11 @@ import {
   resolveOutboundMediaAccessForSend,
 } from "./deliver-payload.js";
 import { resolveConversationDeliveryScope } from "./delivery-completion.js";
-import { releaseSpoolArtifacts, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
+import {
+  omitOversizedPayloadMedia,
+  releaseSpoolArtifacts,
+  stageQueuePayloadMedia,
+} from "./delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "./delivery-queue-media-staging.js";
 import { projectQueuedDeliveryOptions } from "./delivery-queue-projection.js";
 import {
@@ -28,6 +33,7 @@ import {
   preparedOutboundPayloads,
   type PreparedOutboundBatch,
 } from "./prepared-batch.js";
+import { resolveSendableOutboundReplyParts } from "./reply-payload-parts.js";
 import { normalizeOutboundReplyFacts } from "./reply-policy.js";
 
 export function restoreQueuedDeliveryCustody(
@@ -85,14 +91,19 @@ export async function stageAndEnqueueOutboundDelivery(
     getStablePreparation?: () => Promise<StableDeliveryPreparation>;
     claimForLiveDelivery?: boolean;
   },
-): Promise<{ id: string; created: boolean; producerClaimId?: string } | null> {
+): Promise<{
+  id: string;
+  created: boolean;
+  producerClaimId?: string;
+  liveBatch?: { preparedBatch: PreparedOutboundBatch; renderedBatchPlan: RenderedMessageBatchPlan };
+} | null> {
   const { channel, to } = params;
   const stateDir = params.deliveryQueueStateDir;
   const queuePolicy = params.queuePolicy ?? "best_effort";
   const acceptedPayloads = acceptedPreparedOutboundEntries(preparedBatch).map((entry) =>
     stripInternalRuntimeScaffoldingFromPayload(entry.payload),
   );
-  const renderedBatchPlan =
+  let renderedBatchPlan =
     params.renderedBatchPlan ?? createRenderedMessageBatchPlan(acceptedPayloads);
 
   if (params.deliveryIntentId && params.reusePendingDeliveryIntent) {
@@ -115,6 +126,7 @@ export async function stageAndEnqueueOutboundDelivery(
     {
       stateDir,
       payloads: acceptedPayloads,
+      omitOversizedMedia: true,
       ...(params.deliveryCompletion?.kind === "pending-final" &&
       params.deliveryCompletion.commandOwnerReference !== undefined
         ? { artifactFormat: "command-owner-v1" as const }
@@ -147,13 +159,38 @@ export async function stageAndEnqueueOutboundDelivery(
     }
     return null;
   }
+  const oversizedMedia = staged.oversizedMedia;
+  let liveBatch: PreparedOutboundBatch | undefined;
+  if (oversizedMedia) {
+    liveBatch = {
+      ...preparedBatch,
+      entries: preparedBatch.entries.map((entry) => {
+        if (entry.status !== "accepted") {
+          return entry;
+        }
+        const payload = omitOversizedPayloadMedia(entry.payload, oversizedMedia);
+        return {
+          ...entry,
+          payload,
+          preparedMediaCount: resolveSendableOutboundReplyParts(payload).mediaCount,
+        };
+      }),
+    };
+    renderedBatchPlan = createRenderedMessageBatchPlan(
+      acceptedPayloads.map((payload) => omitOversizedPayloadMedia(payload, oversizedMedia)),
+    );
+  }
+  const live = liveBatch ? { liveBatch: { preparedBatch: liveBatch, renderedBatchPlan } } : {};
   // Take custody before checking generation: temporary lifecycle mutations must
   // leave a completed result available for recovery.
   try {
     const initialProducerClaim = options?.claimForLiveDelivery
       ? createInitialDeliveryProducerClaim()
       : undefined;
-    const queuedPreparedBatch = mapPreparedOutboundAcceptedPayloads(preparedBatch, staged.payloads);
+    const queuedPreparedBatch = mapPreparedOutboundAcceptedPayloads(
+      liveBatch ?? preparedBatch,
+      staged.payloads,
+    );
     const delivery = {
       ...projectQueuedDeliveryOptions(params),
       channel,
@@ -202,6 +239,7 @@ export async function stageAndEnqueueOutboundDelivery(
         ...(queued.created && initialProducerClaim
           ? { producerClaimId: initialProducerClaim.producerClaimId }
           : {}),
+        ...live,
       };
     }
     const id = await enqueueDelivery(
@@ -214,6 +252,7 @@ export async function stageAndEnqueueOutboundDelivery(
       id,
       created: true,
       ...(initialProducerClaim ? { producerClaimId: initialProducerClaim.producerClaimId } : {}),
+      ...live,
     };
   } catch (err) {
     if (isDeliveryRecoveryOwnedRetry(err)) {

@@ -498,6 +498,11 @@ async function runOutboundDeliveryWithQueue(
           return null;
         });
 
+  if (queued?.liveBatch) {
+    deliveryParams.preparedBatch = queued.liveBatch.preparedBatch;
+    deliveryParams.payloads = preparedOutboundPayloads(queued.liveBatch.preparedBatch);
+    deliveryParams.renderedBatchPlan = queued.liveBatch.renderedBatchPlan;
+  }
   const queueId = queued?.id ?? null;
   const queueOwner = queueId
     ? createQueuedDeliveryOwner(

@@ -395,3 +395,30 @@ it("preserves blank media slots and copies repeated local media once", async () 
     mediaUrls: ["", result.artifacts[0], result.artifacts[0], "  "],
   });
 });
+
+it("omits oversized media with a visible receipt only for the delivery admission owner", async () => {
+  const oversized = path.join(sourceDir, "full-page.png");
+  await fs.writeFile(oversized, createSolidPngBuffer(1954, 15373, { r: 12, g: 34, b: 56 }));
+  const payloads = [{ text: "hello", mediaUrl: oversized, mediaUrls: [oversized, source] }];
+
+  await expect(rawStage({ payloads })).rejects.toThrow("25,000,000 pixel input limit");
+  expect(await fs.readdir(spoolRoot).catch(() => [])).toEqual([]);
+
+  const result = await stage({ payloads, omitOversizedMedia: true });
+  expect(result.oversizedMedia).toEqual(new Set([oversized]));
+  expect(await fs.readdir(spoolRoot)).toHaveLength(1);
+  const [stagedVoice] = result.payloads[0]?.mediaUrls ?? [];
+  expect(result.payloads).toEqual([
+    {
+      text: "hello\n⚠️ full-page.png: Too large to attach. Look for this file in Files.",
+      mediaUrls: [stagedVoice],
+    },
+  ]);
+  expect(await fs.readFile(stagedVoice ?? "", "utf8")).toBe("opus-bytes");
+  await expect(
+    rawStage({
+      payloads: [{ mediaUrls: [source, path.join(sourceDir, "missing.ogg")] }],
+      omitOversizedMedia: true,
+    }),
+  ).rejects.toThrow();
+}, 120_000);

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
@@ -404,6 +405,82 @@ describe("durable outbound queue delivery", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
     expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
   });
+
+  it.each(["required", "best_effort"] as const)(
+    "delivers %s text with a receipt when an attachment is too large to prepare",
+    async (queuePolicy) => {
+      const oversized = path.join(tmpDir, "full-page.png");
+      await fs.writeFile(oversized, createSolidPngBuffer(1954, 15373, { r: 12, g: 34, b: 56 }));
+      const receipt = "⚠️ full-page.png: Too large to attach. Look for this file in Files.";
+      const sendMatrix = vi.fn().mockResolvedValue({ messageId: "text-survived" });
+      const deliver = (payload: DeliveryParams["payloads"][number]) =>
+        deliverMatrix({
+          payloads: [payload],
+          deps: { matrix: sendMatrix },
+          mediaAccess: { localRoots: [tmpDir] },
+          queuePolicy,
+        });
+
+      await expect(deliver({ text: "hello", mediaUrls: [oversized] })).resolves.toMatchObject([
+        { messageId: "text-survived" },
+      ]);
+      await expect(deliver({ mediaUrl: oversized })).resolves.toMatchObject([
+        { messageId: "text-survived" },
+      ]);
+
+      expect(sendMatrix.mock.calls.map(([, text, options]) => [text, options?.mediaUrl])).toEqual([
+        [`hello\n${receipt}`, undefined],
+        [receipt, undefined],
+      ]);
+      expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
+
+      const missing = deliver({ text: "hello", mediaUrl: path.join(tmpDir, "missing.png") });
+      if (queuePolicy === "required") {
+        await expect(missing).rejects.toThrow();
+        expect(sendMatrix).toHaveBeenCalledTimes(2);
+      } else {
+        await missing;
+        expect(sendMatrix.mock.calls[2]?.[2]).toMatchObject({
+          mediaUrl: path.join(tmpDir, "missing.png"),
+        });
+      }
+    },
+    120_000,
+  );
+
+  it("replays a pending stable intent with its reduced payload, not the oversized attachment", async () => {
+    const oversized = path.join(tmpDir, "full-page.png");
+    await fs.writeFile(oversized, createSolidPngBuffer(1954, 15373, { r: 12, g: 34, b: 56 }));
+    const sendMatrix = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new PlatformMessageNotDispatchedError("provider disconnected", {
+          cause: new Error("connect ECONNREFUSED"),
+        }),
+      )
+      .mockResolvedValueOnce({ messageId: "replayed-text" });
+    const params = matrixRequest({
+      payloads: [{ text: "hello", mediaUrl: oversized }],
+      deps: { matrix: sendMatrix },
+      mediaAccess: { localRoots: [tmpDir] },
+      queuePolicy: "required" as const,
+      deliveryIntentId: "cron-direct-delivery:v1:oversized-replay",
+      completionRetention: boundedCronCompletionRetention,
+      reusePendingDeliveryIntent: true,
+    });
+
+    await expect(deliverOutboundPayloads(params)).rejects.toThrow("provider disconnected");
+    await expect(deliverOutboundPayloads(params)).resolves.toMatchObject([
+      { messageId: "replayed-text" },
+    ]);
+
+    expect(sendMatrix.mock.calls.map(([, text, options]) => [text, options?.mediaUrl])).toEqual(
+      Array.from({ length: 2 }, () => [
+        "hello\n⚠️ full-page.png: Too large to attach. Look for this file in Files.",
+        undefined,
+      ]),
+    );
+  }, 120_000);
 
   it("retries a stable delivery intent only after a proven pre-dispatch failure", async () => {
     const notDispatchedError = new PlatformMessageNotDispatchedError(
