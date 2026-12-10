@@ -1153,7 +1153,6 @@ class NodeRuntime internal constructor(
       .map { scopes -> scopes.any { it == OperatorAdminScope } }
       .stateIn(scope, SharingStarted.Eagerly, false)
 
-  // Presentation-only role ceiling from hello; accepted scopes stay authoritative for access.
   private val _operatorRoleAllowsAdmin = MutableStateFlow<Boolean?>(null)
   val operatorRoleAllowsAdmin: StateFlow<Boolean?> = _operatorRoleAllowsAdmin.asStateFlow()
 

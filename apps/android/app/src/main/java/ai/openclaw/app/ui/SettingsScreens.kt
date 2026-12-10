@@ -2178,10 +2178,6 @@ internal fun gatewayAccessLabel(
     else -> nativeString("Limited")
   }
 
-/**
- * Explains a connection without operator.admin. [roleAllowsAdmin] is the hello's optional role
- * ceiling: it only chooses the explanation, and accepted scopes stay authoritative for access.
- */
 internal fun gatewayLimitedAccessUpgradeText(roleAllowsAdmin: Boolean?): String =
   when (roleAllowsAdmin) {
     false -> {

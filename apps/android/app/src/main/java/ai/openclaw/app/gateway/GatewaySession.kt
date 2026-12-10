@@ -234,7 +234,6 @@ data class GatewayHelloSummary(
   val authRole: String? = null,
   val authScopes: List<String> = emptyList(),
   val authSessionCap: String? = null,
-  /** Whether the profile role permits operator.admin; null when the Gateway does not report it. */
   val authRoleAllowsAdmin: Boolean? = null,
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
