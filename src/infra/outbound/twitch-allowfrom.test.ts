@@ -50,6 +50,14 @@ describe("twitch restricted delivery", () => {
     }
   });
 
+  it("keeps channel delivery for a documented numeric user id", async () => {
+    const cfg = publishedTwitchConfig(["123456789"]);
+    for (const mode of ["implicit", "heartbeat"] as const) {
+      await expect(resolve(mode, "#home", cfg)).resolves.toEqual({ ok: true, to: "home" });
+      await expect(resolve(mode, "#other", cfg)).resolves.toEqual({ ok: true, to: "other" });
+    }
+  });
+
   it("keeps empty, wildcard, channel, and explicit delivery", async () => {
     await expect(resolve("implicit", "#anychannel", publishedTwitchConfig())).resolves.toEqual({
       ok: true,
