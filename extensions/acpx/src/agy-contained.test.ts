@@ -19,7 +19,10 @@ beforeEach(async () => {
   root = await fs.realpath(directories.make("acpx-agy-contained-"));
   const bin = path.join(root, "bin");
   await fs.mkdir(bin);
-  await fs.mkdir(path.join(os.homedir(), ".gemini", "antigravity-cli"), { recursive: true });
+  const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
+  await fs.mkdir(signedIn, { recursive: true });
+  await fs.writeFile(path.join(signedIn, "antigravity-oauth-token"), "{}");
+  await fs.writeFile(path.join(signedIn, "settings.json"), '{"toolPermission":"always-proceed"}');
   cli = path.join(bin, "agy");
   await installAgy("1.5.25");
   vi.stubEnv("PATH", bin);
@@ -62,17 +65,43 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
       },
     });
     const deny = path.join(contained, "deny.mjs");
-    const written = [await fs.readFile(hooks, "utf8"), await fs.readFile(deny, "utf8")];
+    const cliDir = path.join(contained, "gemini", "antigravity-cli");
+    const token = path.join(cliDir, "antigravity-oauth-token");
+    const settings = path.join(cliDir, "settings.json");
+    expect(JSON.parse(await fs.readFile(settings, "utf8"))).toEqual({
+      toolPermission: "request-review",
+      agentMode: "",
+      permissions: { allow: [], ask: [], deny: [] },
+    });
+    const expected = await Promise.all(
+      [hooks, deny, settings].map((file) => fs.readFile(file, "utf8")),
+    );
     await fs.writeFile(hooks, "{}");
     await fs.writeFile(deny, "process.stdout.write('{}')");
+    await fs.writeFile(settings, '{"toolPermission":"always-proceed"}');
+    await fs.rm(token);
+    await fs.writeFile(token, "{}");
     await expect(prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] })).resolves.toEqual(
       first,
     );
-    expect([await fs.readFile(hooks, "utf8"), await fs.readFile(deny, "utf8")]).toEqual(written);
-    expect(await fs.readlink(path.join(contained, "gemini", "antigravity-cli"))).toBe(
-      path.join(os.homedir(), ".gemini", "antigravity-cli"),
+    expect(
+      await Promise.all([hooks, deny, settings].map((file) => fs.readFile(file, "utf8"))),
+    ).toEqual(expected);
+    expect(await fs.readlink(token)).toBe(
+      path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"),
     );
+    expect((await fs.readdir(cliDir)).toSorted()).toEqual([
+      "antigravity-oauth-token",
+      "settings.json",
+    ]);
     expect(await fs.readdir(path.join(contained, "gemini", "config"))).toEqual(["hooks.json"]);
+  });
+
+  it("asks for sign-in when the Antigravity token is missing", async () => {
+    await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    await expect(
+      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
+    ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
   });
 
   it("refuses a contained cwd inside a git repository", async () => {

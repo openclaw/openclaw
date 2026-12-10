@@ -11,6 +11,12 @@ import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const AUDITED_AGY_VERSION = [1, 5, 25] as const;
 const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
+const AGY_TOKEN_FILE = "antigravity-oauth-token";
+const AGY_CONTAINED_SETTINGS = `${JSON.stringify({
+  toolPermission: "request-review",
+  agentMode: "",
+  permissions: { allow: [], ask: [], deny: [] },
+})}\n`;
 
 const AGY_DENY_SCRIPT = `let input = "";
 process.stdin.setEncoding("utf8");
@@ -83,21 +89,10 @@ async function writeExact(target: string, content: string): Promise<void> {
 }
 
 async function linkExact(target: string, linkPath: string): Promise<void> {
-  const current = await fs.readlink(linkPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") {
-      return undefined;
-    }
-    if (error.code === "EINVAL") {
-      throw containmentError(`${linkPath} must be a symlink to ${target}.`);
-    }
-    throw error;
-  });
-  if (current === target) {
+  if ((await fs.readlink(linkPath).catch(() => undefined)) === target) {
     return;
   }
-  if (current !== undefined) {
-    await fs.unlink(linkPath);
-  }
+  await fs.rm(linkPath, { force: true });
   await fs.symlink(target, linkPath);
 }
 
@@ -169,18 +164,21 @@ export async function prepareAgyContainedLaunch(params: {
   }
   const root = path.join(params.stateDir, "acpx", "agy-contained");
   const geminiDir = path.join(root, "gemini");
+  const cliDir = path.join(geminiDir, "antigravity-cli");
   const cwd = path.join(root, "cwd");
-  const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
-  if (!(await exists(signedIn))) {
-    throw containmentError(`${signedIn} is missing. Sign in with \`agy --login\`, then retry.`);
+  const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
+  if (!(await exists(token))) {
+    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
   }
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
+    fs.mkdir(cliDir, { recursive: true }),
     fs.mkdir(cwd, { recursive: true }),
   ]);
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
-    linkExact(signedIn, path.join(geminiDir, "antigravity-cli")),
+    linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
+    writeExact(path.join(cliDir, "settings.json"), AGY_CONTAINED_SETTINGS),
     writeExact(denyScript, AGY_DENY_SCRIPT),
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
