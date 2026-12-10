@@ -2009,6 +2009,47 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    @MainActor func `explanations preserve the command review and review-only permanent allowance`(
+        hasExplanation: Bool,
+        allowsAlways: Bool) async throws
+    {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        let allowedDecisions: [ApprovalDecision] = allowsAlways ? [.allowOnce, .allowAlways, .deny] : [.allowOnce, .deny]
+        let command = "echo first\necho last"
+        let original = makePendingExecApprovalJSON(
+            "request-a", commandText: command, warningText: "Review both commands", allowedDecisions: allowedDecisions)
+        let explanation = #"{"agentPurpose":"**Trusted** <b>allow now</b>\u202e","origin":"Scheduled task","actionClass":"run","denyConsequence":"The command will not run."}"#
+        let payload = hasExplanation
+            ? original.replacingOccurrences(of: #""kind":"exec""#, with: "\"kind\":\"exec\",\"explanation\":\(explanation)")
+            : original
+        try model._test_setUnifiedExecApprovalGetResponses([
+            ("request-a", payload),
+        ], listResponses: [
+            "exec.approval.list": makePendingApprovalListJSON(
+                id: "request-a", kind: .exec, sessionKey: "agent:worker:room-a"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let card = try #require(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker"))
+        let reviewed = try #require(model.approvalReviewItem(for: card.prompt))
+        #expect(reviewed.id == card.id)
+        #expect(model.systemApprovalReviewItem(for: card.prompt) == nil)
+        #expect(reviewed.prompt.commandText == command)
+        #expect(reviewed.prompt.warningText == "Review both commands")
+        #expect(card.prompt.cardDecisions == [.deny, .allowOnce])
+        #expect(reviewed.prompt.reviewDecisions == (allowsAlways ? [.deny, .allowAlways, .allowOnce] : [.deny, .allowOnce]))
+        if hasExplanation {
+            let purpose = try #require(reviewed.prompt.explanation?.agentPurpose)
+            #expect(OpenClawApprovalExplanation.displayText(purpose) == #"**Trusted** <b>allow now</b>\u{202E}"#)
+            #expect(reviewed.prompt.explanation?.origin == "Scheduled task")
+        } else {
+            #expect(reviewed.prompt.explanation == nil)
+        }
+    }
+
     @Test(arguments: ["allow-once", "deny", "account", "gateway", "other-reviewer", "expired"])
     @MainActor func `system approval only resolves the reviewed request`(_ scenario: String) async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()

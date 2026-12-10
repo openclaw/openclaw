@@ -74,9 +74,17 @@ public struct OpenClawApprovalExplanation: Codable, Equatable, Sendable {
         let stringValue: String
         let intValue: Int? = nil
 
-        init(_ value: String) { self.stringValue = value }
-        init?(stringValue: String) { self.init(stringValue) }
-        init?(intValue: Int) { return nil }
+        init(_ value: String) {
+            self.stringValue = value
+        }
+
+        init?(stringValue: String) {
+            self.init(stringValue)
+        }
+
+        init?(intValue: Int) {
+            nil
+        }
     }
 }
 

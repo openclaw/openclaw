@@ -205,6 +205,15 @@ final class NodeAppModel {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
         }
 
+        /// The chat card answers once; a permanent rule takes the extra step of the review.
+        var cardDecisions: [ApprovalDecision] {
+            [.deny, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+        }
+
+        var reviewDecisions: [ApprovalDecision] {
+            [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+        }
+
         func matches(approvalID: String, gatewayStableID: String) -> Bool {
             ExecApprovalIdentifier.matches(self.id, approvalID) &&
                 GatewayStableIdentifier.matches(self.gatewayStableID, gatewayStableID)
@@ -9115,6 +9124,15 @@ extension NodeAppModel {
         self.clearPendingExecApprovalPromptIfMatches(approvalId)
     }
 
+    /// Any pending approval of the current operator can be reviewed; a system-agent change also needs admin.
+    func approvalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
+        if prompt.kind == ApprovalKind.systemAgent.rawValue {
+            return self.systemApprovalReviewItem(for: prompt)
+        }
+        guard self.currentApprovalSource(for: prompt) != nil else { return nil }
+        return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
+    }
+
     func systemApprovalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
         guard prompt.kind == ApprovalKind.systemAgent.rawValue, self.hasOperatorAdminScope,
               self.currentApprovalSource(for: prompt) != nil else { return nil }
@@ -9297,15 +9315,17 @@ extension NodeAppModel {
                         source: .gateway,
                         gatewayStableID: context.gatewayStableID)
                 }
-            } else if let result = try? OpenClawApprovalExplanation.decodeResult(ApprovalResolveResult.self, from: response),
-                      let terminal = Self.makeExecApprovalTerminalResult(
-                          from: result.approval,
-                          expectedApprovalID: approvalID),
-                      terminal.kind == approvalKind,
-                      Self.isValidUnifiedExecApprovalResolveAck(
-                          result: result,
-                          terminal: terminal,
-                          attemptedDecision: approvalDecision)
+            } else if let result = try? OpenClawApprovalExplanation.decodeResult(
+                ApprovalResolveResult.self,
+                from: response),
+                let terminal = Self.makeExecApprovalTerminalResult(
+                    from: result.approval,
+                    expectedApprovalID: approvalID),
+                terminal.kind == approvalKind,
+                Self.isValidUnifiedExecApprovalResolveAck(
+                    result: result,
+                    terminal: terminal,
+                    attemptedDecision: approvalDecision)
             {
                 return await self.applyCanonicalExecApprovalTerminal(
                     terminal,

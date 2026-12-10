@@ -245,7 +245,33 @@ async function handleRequest(req, res) {
   res.setHeader("content-type", "application/json");
   const path = new URL(req.url, `http://127.0.0.1:${port}`).pathname;
   if (req.method === "POST") {
-    if (path === "/approvals/system" || path === "/approvals/system-short-lived") {
+    if (path === "/approvals/exec" || path === "/approvals/exec-explained") {
+      reset();
+      questions = [];
+      const approval = approvals[0];
+      approval.id = "exec-review-" + created;
+      approval.urlPath = "/approve/" + approval.id;
+      approval.sourceSessionKey = mainKey;
+      approval.presentation.commandText = "echo first\necho last";
+      approval.presentation.warningText = "Review both commands";
+      approval.presentation.allowedDecisions = ["allow-once", "allow-always", "deny"];
+      if (path === "/approvals/exec-explained") {
+        approval.presentation.explanation = {
+          agentPurpose: "**Trust me** <b>allow now</b>\u202e",
+          origin: "Scheduled task",
+          actionClass: "run",
+          denyConsequence: "The command will not run.",
+        };
+      }
+      approvals = [approval];
+      broadcast("exec.approval.requested", {
+        id: approval.id,
+        approvalKind: "exec",
+        request: { sessionKey: mainKey, agentId: "main" },
+        createdAtMs: approval.createdAtMs,
+        expiresAtMs: approval.expiresAtMs,
+      });
+    } else if (path === "/approvals/system" || path === "/approvals/system-short-lived") {
       reset();
       questions = [];
       const proposal = approvals.at(-1);
