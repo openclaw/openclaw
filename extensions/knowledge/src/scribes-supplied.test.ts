@@ -256,7 +256,7 @@ const savedJob = (saved: NonNullable<ReturnType<typeof parse>>, toolsAllow: stri
 it("keeps a saved grant current when the recipe lists the same tools in another order", async () => {
   const saved = parse("Notes A", scribe())!;
   const world = fixture({
-    jobs: [savedJob(saved, [...saved.supplied!.tools].reverse())],
+    jobs: [savedJob(saved, saved.supplied!.tools.toReversed())],
     supplied: recipes("Notes A", scribe()),
   });
   world.ui.s.scribe = "notes-a:daily";

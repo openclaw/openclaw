@@ -525,7 +525,9 @@ export async function loadScribes(
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
         snapshot.runMessage =
-          !tools || String([...(job.payload.toolsAllow ?? [])].sort()) === String([...tools].sort())
+          !tools ||
+          (Array.isArray(job.payload.toolsAllow) &&
+            String(job.payload.toolsAllow.toSorted()) === String(tools.toSorted()))
             ? check
             : check.state === "current"
               ? {
