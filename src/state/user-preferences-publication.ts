@@ -66,18 +66,9 @@ export function readPublishedSidebarOrder(
   if (existing) {
     return existing.order;
   }
-  const order = (async () => {
-    while (current.pending.size) {
-      const pending = [...current.pending].flatMap(([settled, change]) =>
-        affectsSidebarOrder(change, profileId, aliases) ? [settled] : [],
-      );
-      if (pending.length === 0) {
-        break;
-      }
-      await Promise.all(pending);
-    }
-    return load();
-  })().catch((error: unknown) => {
+  const order = readAfterPreferenceWrites(current, load, (change) =>
+    affectsSidebarOrder(change, profileId, aliases),
+  ).catch((error: unknown) => {
     if (entries.get(profileId)?.order === order) {
       entries.delete(profileId);
     }
@@ -143,24 +134,39 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
   };
 }
 
-export async function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAdmission) {
-  const current = publication(admission.identity.key);
+async function readAfterPreferenceWrites<T>(
+  current: PreferencePublication,
+  read: () => T | Promise<T>,
+  affects?: (change: PreferenceChange | undefined) => boolean,
+): Promise<T> {
   while (current.pending.size) {
-    await Promise.all(current.pending.keys());
+    const relevant =
+      affects &&
+      [...current.pending].flatMap(([settled, change]) => (affects(change) ? [settled] : []));
+    if (relevant && !relevant.length) {
+      break;
+    }
+    await Promise.all(relevant || current.pending.keys());
   }
-  admission.assertCurrent();
-  const revision = current.revision;
-  // Profile merges can move preferences through the profile mutation owner.
-  const profileRevision = readUserProfileVersion();
-  return () => {
+  return read();
+}
+
+export function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAdmission) {
+  const current = publication(admission.identity.key);
+  return readAfterPreferenceWrites(current, () => {
     admission.assertCurrent();
-    return (
-      publications.get(admission.identity.key) === current &&
-      current.revision === revision &&
-      current.pending.size === 0 &&
-      readUserProfileVersion() === profileRevision
-    );
-  };
+    const revision = current.revision;
+    const profileRevision = readUserProfileVersion();
+    return () => {
+      admission.assertCurrent();
+      return (
+        publications.get(admission.identity.key) === current &&
+        current.revision === revision &&
+        current.pending.size === 0 &&
+        readUserProfileVersion() === profileRevision
+      );
+    };
+  });
 }
 
 /** Called after a pin writer has published pending intent, before it reserves a worker. */
