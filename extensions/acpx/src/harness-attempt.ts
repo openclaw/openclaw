@@ -10,9 +10,11 @@ import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
+  buildHarnessVisibleReplyGuidance,
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  isSubagentSessionKey,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -32,6 +34,11 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
+import {
+  prepareAntigravityToolsTurn,
+  type AntigravityToolsFacts,
+  type AntigravityToolsTurn,
+} from "./antigravity-tools.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -43,6 +50,9 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
+  /** Antigravity only: serve OpenClaw tools as the session's HTTP tool server. */
+  antigravityTools?: { enabled: boolean; includeShell: boolean };
+  logger?: { warn?: (message: string) => void; info?: (message: string) => void };
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -120,6 +130,8 @@ export async function runAcpHarnessAttempt(params: {
   let assistantIdempotencyKey: string | undefined;
   const toolMetas: EmbeddedRunAttemptResult["toolMetas"] = [];
   let messages: AgentMessage[] = [];
+  let toolsTurn: AntigravityToolsTurn | undefined;
+  let toolFacts: AntigravityToolsFacts | undefined;
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -161,13 +173,43 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
+    const resourceKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
+    if (params.antigravityTools) {
+      toolsTurn = await prepareAntigravityToolsTurn({
+        ...params.antigravityTools,
+        hostCapabilities: input.hostCapabilities,
+        resourceKey,
+        command: params.command,
+        assertActive,
+        logger: params.logger,
+      });
+      const existing = toolsTurn.reconnect
+        ? await runtime.findSession({ sessionKey: resourceKey, agent: params.agent, agentId })
+        : undefined;
+      assertActive();
+      if (existing) {
+        // Antigravity reads its tool list once per session: restart it on the new catalog.
+        const owned = { ...existing, bridgeSession: { agentId, sessionKey, native: true } };
+        await runtime.close({
+          handle: owned,
+          reason: "native-tools-catalog-changed",
+          discardPersistentState: false,
+        });
+        assertActive();
+      }
+    }
     const target = {
       agentId,
-      sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
+      sessionKey: resourceKey,
       agent: params.agent,
       agentCommand: params.command,
       mode: "persistent" as const,
-      bridgeSession: { agentId, sessionKey, native: true },
+      bridgeSession: {
+        agentId,
+        sessionKey,
+        native: true,
+        ...(toolsTurn?.mcpServers.length ? { mcpServers: toolsTurn.mcpServers } : {}),
+      },
       cwd: input.cwd ?? input.workspaceDir,
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
@@ -280,6 +322,21 @@ export async function runAcpHarnessAttempt(params: {
       messages,
       developerInstructions: [
         ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+        toolsTurn?.toolNames.length
+          ? buildHarnessVisibleReplyGuidance({
+              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+              messageToolAvailable: toolsTurn.toolNames.includes("message"),
+              currentConversation: {
+                agentSessionKey: sessionKey,
+                currentChannelProvider: input.messageChannel ?? input.messageProvider,
+                currentChannelId: input.currentChannelId,
+                currentMessagingTarget: input.currentMessagingTarget,
+              },
+              requireExplicitMessageTarget:
+                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+              messageToolFinalByDefault: input.messageToolFinalByDefault,
+            })
+          : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)
@@ -518,10 +575,15 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
+    toolFacts = await toolsTurn?.close();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
-    } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
+    } else if (
+      !text.trim() &&
+      toolMetas.some((tool) => tool.isError) &&
+      !toolFacts?.didSendViaMessagingTool
+    ) {
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usage = (await runtime.getStatus({ handle })).usage?.perRequest?.[requestId];
@@ -572,6 +634,7 @@ export async function runAcpHarnessAttempt(params: {
     failure = error;
   } finally {
     settled = true;
+    toolFacts = (await toolsTurn?.close().catch(() => undefined)) ?? toolFacts;
     clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
@@ -613,8 +676,13 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentTexts: [],
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
+    // The loopback's facts carry the result's own field names.
+    ...toolFacts,
     cloudCodeAssistFormatError: false,
-    replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
+    replayMetadata: {
+      hadPotentialSideEffects: toolMetas.length > 0 || (toolFacts?.toolCallCount ?? 0) > 0,
+      replaySafe: !started,
+    },
     itemLifecycle: {
       startedCount: toolMetas.length,
       completedCount: failure ? 0 : toolMetas.length,

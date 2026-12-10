@@ -1,0 +1,79 @@
+import fs, { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetAntigravityToolsSession, prepareAntigravityToolsTurn } from "./antigravity-tools.js";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function setup(version = "1.5.26") {
+  const root = mkdtempSync(path.join(tmpdir(), "agy-tools-"));
+  roots.push(root);
+  const agy = path.join(root, "agy");
+  fs.writeFileSync(agy, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  const openToolLoopback = vi.fn(async (options?: { bearer?: string }) => ({
+    url: "http://127.0.0.1:4321/mcp",
+    headers: { Authorization: `Bearer ${options?.bearer ?? "b".repeat(64)}` },
+    bearer: options?.bearer ?? "b".repeat(64),
+    toolNames: ["message"],
+    catalogFingerprint: "catalog-1",
+    close: async () => ({ didSendViaMessagingTool: false }),
+  }));
+  const resourceKey = `agent:main:harness:acp-antigravity:${path.basename(root)}`;
+  const turn = (enabled = true) =>
+    prepareAntigravityToolsTurn({
+      hostCapabilities: { openToolLoopback } as never,
+      enabled,
+      includeShell: true,
+      resourceKey,
+      command: [agy, "acp"],
+      assertActive: () => {},
+    });
+  return { resourceKey, openToolLoopback, turn };
+}
+
+describe("prepareAntigravityToolsTurn", () => {
+  it("serves the turn's loopback as the session's HTTP tool server", async () => {
+    const { resourceKey, openToolLoopback, turn } = setup();
+    const first = await turn();
+    expect(first.mcpServers).toEqual([
+      {
+        type: "http",
+        name: "openclaw",
+        url: "http://127.0.0.1:4321/mcp",
+        headers: [{ name: "Authorization", value: `Bearer ${"b".repeat(64)}` }],
+      },
+    ]);
+    expect(first.reconnect).toBe(true);
+    expect(openToolLoopback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bearer: undefined, hostOwnedTools: ["exec", "process"] }),
+    );
+    // The next turn keeps the session's bearer and catalog, so the session is reused.
+    expect((await turn()).reconnect).toBe(false);
+    expect(openToolLoopback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bearer: "b".repeat(64) }),
+    );
+    forgetAntigravityToolsSession(resourceKey);
+  });
+
+  it("refuses an agy too old for HTTP tool servers", async () => {
+    const { openToolLoopback, turn } = setup("1.5.25");
+    await expect(turn()).rejects.toThrow("need agy 1.5.26 or newer (found 1.5.25)");
+    expect(openToolLoopback).not.toHaveBeenCalled();
+  });
+
+  it("restarts a session that had tools once the bridge is turned off", async () => {
+    const { openToolLoopback, turn } = setup();
+    await turn();
+    const off = await turn(false);
+    expect(off.reconnect).toBe(true);
+    expect(off.mcpServers).toEqual([]);
+    expect(openToolLoopback).toHaveBeenCalledTimes(1);
+    expect((await turn(false)).reconnect).toBe(false);
+  });
+});

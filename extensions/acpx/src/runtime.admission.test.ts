@@ -105,6 +105,18 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
   });
 }, 25_000);
 
+it("gives a native session its own tool servers instead of the configured ones", async () => {
+  await withFixture(async ({ runtime }) => {
+    const http = { type: "http" as const, name: "openclaw", url: "http://127.0.0.1:1/mcp" };
+    const server = { ...http, headers: [{ name: "Authorization", value: "Bearer x" }] };
+    const handle = await runtime.ensureSession({
+      ...admissionInput,
+      bridgeSession: { ...admissionTarget, native: true, mcpServers: [server] },
+    });
+    expect(await readContext(runtime, handle)).toMatchObject({ mcpServers: [server] });
+  });
+}, 25_000);
+
 it("retains captured stored-record custody when admission later fails", async () => {
   await withFixture(async ({ runtime: initial, create, store }) => {
     const existing = await persistedHandle(initial);

@@ -88,7 +88,13 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
 };
 type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
-type BridgeSession = { sessionKey: string; agentId?: string; native?: boolean };
+type BridgeSession = {
+  sessionKey: string;
+  agentId?: string;
+  native?: boolean;
+  /** A host-native harness's own tool servers; they replace the configured ones. */
+  mcpServers?: readonly AcpxMcpServer[];
+};
 type OpenClawRuntimeEnsureInput = Parameters<AcpRuntime["ensureSession"]>[0] & {
   agentCommand?: string[];
   bridgeSession?: BridgeSession | null;
@@ -412,6 +418,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const target = this.sessionScope.getStore();
             if (target === null) {
               return [];
+            }
+            if (target?.mcpServers) {
+              return [...target.mcpServers];
             }
             if (!this.managedToolsMcpBridgeEnabled) {
               return servers;

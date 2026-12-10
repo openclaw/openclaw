@@ -1,6 +1,7 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
+import { forgetAntigravityToolsSession } from "./antigravity-tools.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
@@ -185,6 +186,9 @@ export function createAcpAgentHarness(params: {
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
+    if (params.agent === "antigravity") {
+      forgetAntigravityToolsSession(resource(input.agentId, input.sessionId));
+    }
     const runtime = await runtimeFor();
     assertCurrent();
     const handle = await runtime.findSession({
@@ -327,6 +331,10 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const config = resolveAcpxPluginConfig({
+        rawConfig: params.api.pluginConfig,
+        workspaceDir: input.workspaceDir,
+      });
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -335,6 +343,15 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(params.agent === "antigravity"
+          ? {
+              antigravityTools: {
+                enabled: config.nativeToolsMcpBridge,
+                includeShell: config.nativeToolsMcpBridgeIncludeShell,
+              },
+            }
+          : {}),
+        logger: params.api.logger,
       });
     },
     async reset(input) {
