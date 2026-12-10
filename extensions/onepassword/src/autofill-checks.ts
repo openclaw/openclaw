@@ -13,11 +13,14 @@ import { AutofillError } from "./autofill-relay.js";
 import type { AutofillService } from "./autofill-service.js";
 
 /** A chat connect card's admission and click. The consent's relay key never leaves memory. */
+type ConnectOutcome = { state: "connected" | "failed"; code?: string };
 export type ConnectCheck = {
   work: AutofillWork;
   scope: string;
   openedAt?: number;
   retries?: number;
+  /** Settled consent awaiting its chat notice; a retry or restart publishes this, not a guess. */
+  outcome?: ConnectOutcome;
 };
 type ConnectStore = Pick<
   PluginStateKeyedStore<ConnectCheck, 2>,
@@ -30,6 +33,7 @@ type Outcome = "done" | "ended" | "stopped" | { retryAfterMs: number };
 const transientPickupErrors = new Set(["networkError"]);
 const maxDeferrals = 12;
 const connectRetentionMs = 1_200_000;
+const interrupted: ConnectOutcome = { state: "failed", code: "connectInterrupted" };
 
 /**
  * Service-owned approval and connect checkers. The plugin owns job state, wakes, the
@@ -80,9 +84,10 @@ export class AutofillChecks {
     }
     for (const { key, value } of await this.options.connects.entries()) {
       this.options.scheduler.signal.throwIfAborted();
-      this.options.cards.interrupted(key, value.scope);
+      const outcome = value.outcome ?? interrupted;
+      this.options.cards.restore(key, value.scope, outcome.state, outcome.code);
       if (value.openedAt !== undefined && value.work.recoverable) {
-        this.schedule(`connect-interrupted:${key}`, 0, () => this.connectInterrupted(key));
+        this.schedule(`connect-notice:${key}`, 0, () => this.connectNotice(key));
       } else {
         await this.options.connects.delete(key);
       }
@@ -197,13 +202,11 @@ export class AutofillChecks {
       return;
     }
     const outcome = await this.run(row.work.id, row.scope, (authority, target) =>
-      this.pollConnect(sessionId, row.scope, authority, target),
+      this.pollConnect(sessionId, row, authority, target),
     );
     if (
       outcome === "stopped" ||
-      (await this.deferConnect(sessionId, row, outcome, "connect", () =>
-        this.connectWake(sessionId),
-      ))
+      (await this.deferConnect(sessionId, outcome, "connect", () => this.connectWake(sessionId)))
     ) {
       return;
     }
@@ -217,12 +220,13 @@ export class AutofillChecks {
   /** Same cadence as the CLI. Stop when another caller settled the consent or it expired. */
   private async pollConnect(
     sessionId: string,
-    scope: string,
+    row: ConnectCheck,
     checker: AutofillAuthority,
     target: Target,
   ): Promise<void> {
-    const { cards, service, notifier } = this.options;
-    const view = () => cards.snapshot(sessionId, scope, service.consentSession(sessionId, checker));
+    const { cards, service } = this.options;
+    const view = () =>
+      cards.snapshot(sessionId, row.scope, service.consentSession(sessionId, checker));
     while (view().state === "pending") {
       let result: Awaited<ReturnType<AutofillService["pickup"]>>;
       try {
@@ -245,46 +249,56 @@ export class AutofillChecks {
         // Lost authority stays quiet; an authorized stopped check must be visible.
         checker.assertCurrent();
         cards.stopped(sessionId);
-        const settled = view();
-        if (settled.state === "failed") {
-          const resume = await notifier.capture(target);
-          checker.assertCurrent();
-          await notifier.notifyConnect(resume, { sessionId, state: "failed", code: settled.code });
-        }
-        return;
+        break;
       }
       checker.assertCurrent();
       if (result.state !== "pending") {
-        const resume = await notifier.capture(target);
-        checker.assertCurrent();
-        await notifier.notifyConnect(resume, {
-          sessionId,
-          state: result.state === "connected" ? "connected" : "failed",
-        });
-        return;
+        break;
       }
       await autofillClock.sleep(2000, checker.signal);
     }
+    const settled = view();
+    if (settled.state !== "connected" && settled.state !== "failed") {
+      return;
+    }
+    const outcome: ConnectOutcome = {
+      state: settled.state,
+      ...(settled.code ? { code: settled.code } : {}),
+    };
+    // Retain the outcome before publishing, so a failed notice is retried rather than lost.
+    await this.options.connects.register(
+      sessionId,
+      { ...((await this.options.connects.lookup(sessionId)) ?? row), outcome },
+      { ttlMs: connectRetentionMs },
+    );
+    checker.assertCurrent();
+    await this.publishConnect(sessionId, outcome, checker, target);
   }
 
-  private async connectInterrupted(sessionId: string): Promise<void> {
+  private async publishConnect(
+    sessionId: string,
+    outcome: ConnectOutcome,
+    authority: AutofillAuthority,
+    target: Target,
+  ): Promise<void> {
+    const resume = await this.options.notifier.capture(target);
+    authority.assertCurrent();
+    await this.options.notifier.notifyConnect(resume, { sessionId, ...outcome });
+  }
+
+  /** After a restart, publish a retained outcome, or report the interrupted consent. */
+  private async connectNotice(sessionId: string): Promise<void> {
     const row = await this.options.connects.lookup(sessionId);
     if (!row) {
       return;
     }
-    const outcome = await this.run(row.work.id, row.scope, async (authority, target) => {
-      const resume = await this.options.notifier.capture(target);
-      authority.assertCurrent();
-      await this.options.notifier.notifyConnect(resume, {
-        sessionId,
-        state: "failed",
-        code: "connectInterrupted",
-      });
-    });
+    const outcome = await this.run(row.work.id, row.scope, (authority, target) =>
+      this.publishConnect(sessionId, row.outcome ?? interrupted, authority, target),
+    );
     if (
       outcome === "stopped" ||
-      (await this.deferConnect(sessionId, row, outcome, "connect-interrupted", () =>
-        this.connectInterrupted(sessionId),
+      (await this.deferConnect(sessionId, outcome, "connect-notice", () =>
+        this.connectNotice(sessionId),
       ))
     ) {
       return;
@@ -295,12 +309,13 @@ export class AutofillChecks {
   /** Reschedule a temporarily unavailable connect run; false once its bound is spent. */
   private async deferConnect(
     sessionId: string,
-    row: ConnectCheck,
     outcome: Outcome,
     job: string,
     wake: () => Promise<void>,
   ): Promise<boolean> {
-    if (typeof outcome !== "object" || (row.retries ?? 0) >= maxDeferrals) {
+    // Reread: the run may have retained a settled outcome on this row.
+    const row = await this.options.connects.lookup(sessionId);
+    if (typeof outcome !== "object" || !row || (row.retries ?? 0) >= maxDeferrals) {
       return false;
     }
     await this.options.connects.register(

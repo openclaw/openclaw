@@ -684,16 +684,21 @@ export class AutofillService {
    * a check already in flight instead of reporting it, then reads the settled record.
    */
   async resumeCheck(id: string, scope: string, authority: AutofillAuthority) {
-    const running = this.checkers.get(id);
-    if (running) {
-      await running.catch(() => undefined);
-      this.assertCurrent(authority);
+    for (;;) {
+      const running = this.checkers.get(id);
+      if (running) {
+        await running.catch(() => undefined);
+        this.assertCurrent(authority);
+      }
+      const record = await this.request(id, scope, authority);
+      if (record.status.state !== "pending" || record.pollingEnded) {
+        return publicRequest(record);
+      }
+      // An inline check may have taken the slot during the read; join it instead.
+      if (!this.checkers.has(id)) {
+        return this.startChecker(record, authority);
+      }
     }
-    const record = await this.request(id, scope, authority);
-    if (record.status.state !== "pending" || record.pollingEnded) {
-      return publicRequest(record);
-    }
-    return this.startChecker(record, authority);
   }
 
   private async pollRequest(initial: AutofillRequest, authority: AutofillAuthority) {
@@ -750,8 +755,7 @@ export class AutofillService {
           return this.statusCheck(record, authority);
         }),
     });
-    const settled = { ...record, pollingEnded: true, ...(status ? { status } : {}) };
-    await this.serialize(record.connectionPath, async () => {
+    const settled = await this.serialize(record.connectionPath, async () => {
       // Final status persistence does not need fresh OAuth tokens. Check only
       // whether the standing connection still exists; do not refresh after a final.
       const connection = await this.options.stores.connections.lookup(record.connectionPath);
@@ -764,16 +768,24 @@ export class AutofillService {
       ) {
         throw new AutofillError("requestNotFound");
       }
-      await this.options.stores.requests.register(id, settled, {
+      // Settle the latest row: a final status another check recorded is never reverted.
+      const next = {
+        ...current,
+        pollingEnded: true,
+        ...(status && current.status.state === "pending" ? { status } : {}),
+      };
+      await this.options.stores.requests.register(id, next, {
         assertCurrent: () => this.assertCurrent(authority),
       });
+      return next;
     });
     this.finalStatuses.delete(id);
     return {
       ...publicRequest(settled),
-      guidance: status
-        ? "Request finished."
-        : "Polling stopped after two minutes. Tell me when you have approved; then I can check once more.",
+      guidance:
+        settled.status.state !== "pending"
+          ? "Request finished."
+          : "Polling stopped after two minutes. Tell me when you have approved; then I can check once more.",
     };
   }
 

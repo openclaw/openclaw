@@ -813,3 +813,15 @@ it("keeps an in-flight connect pending across expiry and exposes stopped checks"
   await cards.pickup("other", async () => ({ state: "connected" }));
   expect(cards.snapshot("other", "chat", undefined).state).toBe("connected");
 });
+
+it("joins an inline check that starts while the durable checker reads the request", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority, work);
+  const inline = s.service.checkStatus("request", "chat", true, authority);
+  const durable = s.service.resumeCheck("request", "chat", authority);
+  await Promise.all([inline, durable]);
+  // One poller owns the window; a second would race it and could revert its final status.
+  expect(s.delays).toEqual([5000]);
+  expect((await s.requests.lookup("request"))?.status.state).toBe("resolved");
+});

@@ -33,10 +33,10 @@ export class AutofillConnectCards {
     this.settle(sessionId, "failed", "connectCheckStopped");
   }
 
-  /** A restart dropped this consent's in-memory key; its card reports that, not "unavailable". */
-  interrupted(sessionId: string, scope: string): void {
+  /** After a restart, show a retained outcome, or that the consent's in-memory key was lost. */
+  restore(sessionId: string, scope: string, state: "connected" | "failed", code?: string): void {
     this.track(sessionId, scope);
-    this.settle(sessionId, "failed", "connectInterrupted");
+    this.settle(sessionId, state, code);
   }
 
   /** CLI consents are never tracked, so no chat card can show them. */

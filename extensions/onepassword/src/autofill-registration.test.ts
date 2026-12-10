@@ -578,3 +578,27 @@ it("ends a pending connect after a restart and tells the chat to connect again",
   });
   expect(await state.store("autofill-connect-checks").entries()).toEqual([]);
 });
+
+it("retains a settled connect outcome until its notice is published, across a restart", async () => {
+  const state = gatewayState();
+  const sessionId = "c".repeat(22);
+  vi.spyOn(AutofillRelayClient.prototype, "create").mockImplementation(() =>
+    relaySession(sessionId),
+  );
+  vi.spyOn(AutofillService.prototype, "pickup").mockResolvedValue({ state: "connected" });
+  const first = fixture(state);
+  const before = await first.start();
+  await connectAndOpen(first, sessionId);
+  // Consent finishes, but the wake cannot be captured; the checker defers it.
+  vi.mocked(first.system.captureSessionEventTarget).mockRejectedValueOnce(new Error("busy"));
+  await before.queue.shift()!.run();
+  expect(before.queue).toHaveLength(1);
+  await before.stop();
+  const second = fixture(state);
+  await (await second.start()).drain();
+  expect(vi.mocked(second.system.enqueueSessionEvent).mock.calls.map((call) => call[0])).toEqual([
+    "1Password connected. Continue with the logins this task needs.",
+  ]);
+  second.options.params = { sessionId, sessionKey: target.sessionKey };
+  expect(await second.connectView(second.options)).toEqual({ state: "connected" });
+});
