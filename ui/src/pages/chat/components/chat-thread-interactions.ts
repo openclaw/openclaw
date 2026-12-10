@@ -30,6 +30,7 @@ import type {
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { showToast } from "../../../lib/toast.ts";
 import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 // Pane-local search, context menus, selection actions, and presentation resets.
 import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
@@ -46,6 +47,16 @@ import type { ChatCommentPinsHandle } from "./chat-comment-pins.tsx";
 import { resolveChatContextCopy, usesNativeContextMenu } from "./chat-context-copy.ts";
 import type { ChatHistoryBoundaryProps } from "./chat-history-boundary.tsx";
 import { getMessageActionElements } from "./chat-message-action-elements.ts";
+import {
+  cachedSavedMessages,
+  isMessageSaved,
+  loadSavedMessages,
+  rememberSavedMessages,
+  savedMessageSnippet,
+  toggleSavedMessage,
+  writeSavedMessages,
+  type SavedMessageEntry,
+} from "./chat-message-bookmarks.ts";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import {
   dismissConfirmedActionPopovers,
@@ -55,6 +66,7 @@ import {
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
+import { openSavedMessagesDialog } from "./chat-saved-messages-dialog.tsx";
 import {
   handleChatSelectionPointerUp,
   isChatSelectionPopupFocused,
@@ -260,6 +272,9 @@ type TranscriptInteractionProps = Pick<
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
+  | "gatewayClient"
+  | "sessionKey"
+  | "onOpenSessionLink"
 >;
 
 const transcriptStates = new Map<string, ChatThreadState>();
@@ -591,6 +606,42 @@ export function handleTranscriptCopy(event: ClipboardEvent) {
   }
 }
 
+function savedMessageEntryFromBubble(
+  bubble: HTMLElement | null | undefined,
+  group: HTMLElement | null | undefined,
+  sessionKey: string,
+  messageId: string,
+): SavedMessageEntry {
+  return {
+    sessionKey,
+    messageId,
+    role: group?.classList.contains("user") ? "user" : "assistant",
+    timestamp: Date.now(),
+    snippet: savedMessageSnippet(bubble?.textContent),
+  };
+}
+
+async function toggleMessageBookmark(
+  client: NonNullable<ChatThreadProps["gatewayClient"]>,
+  entry: SavedMessageEntry,
+): Promise<void> {
+  try {
+    const { list, saved } = toggleSavedMessage(await loadSavedMessages(client), entry);
+    const result = await writeSavedMessages(client, list);
+    rememberSavedMessages(client, result.list);
+    showToast({
+      severity: result.saved ? "success" : "error",
+      message: result.saved
+        ? saved
+          ? t("chat.savedMessages.saved")
+          : t("chat.savedMessages.unsaved")
+        : t("chat.savedMessages.removeFailed"),
+    });
+  } catch {
+    showToast({ severity: "error", message: t("chat.savedMessages.removeFailed") });
+  }
+}
+
 export function handleTranscriptContextMenu(
   event: MouseEvent,
   props: TranscriptInteractionProps,
@@ -730,6 +781,39 @@ export function handleTranscriptContextMenu(
       onClick: () => {
         removeReplyContextMenu();
         void props.onForkMessage?.(entryId);
+      },
+    });
+  }
+  const bookmarkClient = props.gatewayClient ?? null;
+  if (bookmarkClient && messageId) {
+    const known = cachedSavedMessages(bookmarkClient);
+    const bookmarked = known ? isMessageSaved(known, props.sessionKey, messageId) : false;
+    actions.push({
+      label: bookmarked ? t("chat.messages.removeBookmark") : t("chat.messages.saveMessage"),
+      onClick: () => {
+        removeReplyContextMenu(props.paneId);
+        void toggleMessageBookmark(
+          bookmarkClient,
+          savedMessageEntryFromBubble(bubble, group, props.sessionKey, messageId),
+        );
+      },
+    });
+    if (!known) {
+      // Labels are only as fresh as the last read; hydrate behind the open menu.
+      void loadSavedMessages(bookmarkClient)
+        .then((list) => rememberSavedMessages(bookmarkClient, list))
+        .catch(() => {});
+    }
+    actions.push({
+      label: t("chat.messages.savedMessages"),
+      onClick: () => {
+        removeReplyContextMenu(props.paneId);
+        openSavedMessagesDialog({
+          client: bookmarkClient,
+          currentSessionKey: props.sessionKey,
+          onOpenSession: props.onOpenSessionLink,
+          onError: (message) => showToast({ severity: "error", message }),
+        });
       },
     });
   }

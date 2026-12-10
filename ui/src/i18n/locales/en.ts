@@ -125,7 +125,28 @@ type EnglishCatalog = TranslationMap & {
           | "tooLargeToDisplay"
           | "unattributedSender"
           | "toolSender"
-          | "errorSender",
+          | "errorSender"
+          | "saveMessage"
+          | "removeBookmark",
+          string
+        >;
+      savedMessages: TranslationMap &
+        Record<
+          | "title"
+          | "description"
+          | "empty"
+          | "jump"
+          | "remove"
+          | "noPreview"
+          | "justNow"
+          | "minutesAgo"
+          | "hoursAgo"
+          | "daysAgo"
+          | "loadFailed"
+          | "removeFailed"
+          | "openFailed"
+          | "saved"
+          | "unsaved",
           string
         >;
       pullRequests: TranslationMap & Record<"open" | "draft" | "merged" | "closed", string>;
@@ -1785,6 +1806,26 @@ const startupEnglish = {
       toolSender: "Tool",
       errorSender: "Error",
       agentName: "Agent",
+      saveMessage: "Save message",
+      removeBookmark: "Remove bookmark",
+      savedMessages: "Saved messages…",
+    },
+    savedMessages: {
+      title: "Saved messages",
+      description: "Messages you bookmarked, newest first.",
+      empty: "No saved messages yet. Save one from a message's actions menu.",
+      jump: "Open message",
+      remove: "Remove",
+      noPreview: "No preview available",
+      justNow: "just now",
+      minutesAgo: "{count} min ago",
+      hoursAgo: "{count} h ago",
+      daysAgo: "{count} d ago",
+      loadFailed: "Couldn't load saved messages.",
+      removeFailed: "Couldn't remove that bookmark.",
+      openFailed: "Couldn't open that message.",
+      saved: "Message saved. Find it under Saved messages.",
+      unsaved: "Bookmark removed.",
     },
     mediaPlayer: {},
     youtube: {},
