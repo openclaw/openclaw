@@ -77,6 +77,19 @@ beforeEach(() => {
 afterEach(clearTestUndiciRuntimeDepsOverride);
 
 describe("performMatrixRequest", () => {
+  it("redacts credentials, query, and fragment from a blocked absolute endpoint", async () => {
+    const endpoint = new URL("https://matrix.example.test/_matrix/client/versions");
+    endpoint.username = "user-a";
+    endpoint.password = "pval-a";
+    endpoint.searchParams.set("q", "qval-a");
+    endpoint.hash = "fragment-a";
+
+    await expect(requestMatrix({ endpoint: endpoint.href })).rejects.toMatchObject({
+      message:
+        "Absolute Matrix endpoint is blocked by default: https://matrix.example.test/_matrix/client/versions. Set allowAbsoluteEndpoint=true to opt in.",
+    });
+  });
+
   it("loads a profile through the real SDK default guarded fetch and closes the client", async () => {
     const { MatrixClient } = await import("../sdk.js");
     const { resolveRuntimeMatrixClientWithReadiness } = await import("../client-bootstrap.js");
@@ -213,6 +226,56 @@ describe("createMatrixGuardedFetch", () => {
     stubRuntimeFetch(runtimeFetch);
     await expect(createMatrixGuardedFetch({})(url)).rejects.toBeInstanceOf(TypeError);
     expect(runtimeFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["?q=qval-a#fragment-a", ""])(
+    "reports the origin and path of a redirect with no Location header (suffix %j)",
+    async (suffix) => {
+      await withServer(
+        (_request, response) => {
+          response.writeHead(302).end();
+        },
+        async (origin) => {
+          const url = new URL(`/redirect${suffix}`, origin);
+          await expect(guardedFetch()(url)).rejects.toMatchObject({
+            message: `Matrix redirect missing location header (${origin}/redirect)`,
+          });
+        },
+      );
+    },
+  );
+
+  it("redacts the original URL from the redirect limit error", async () => {
+    let redirects = 0;
+    await withServer(
+      (_request, response) => {
+        redirects += 1;
+        response.writeHead(302, { location: `/redirect/${redirects}` }).end();
+      },
+      async (origin) => {
+        const url = new URL("/start?q=qval-a#fragment-a", origin);
+        await expect(guardedFetch()(url)).rejects.toMatchObject({
+          message: `Too many redirects while requesting ${origin}/start`,
+        });
+      },
+    );
+  });
+
+  it("redacts the URL when fetch rejects embedded credentials", async () => {
+    await withJsonServer({}, async (origin, requests) => {
+      const url = new URL("/start", origin);
+      url.username = "user-a";
+      url.password = "pval-a";
+      url.searchParams.set("q", "qval-a");
+      url.hash = "fragment-a";
+
+      const result = guardedFetch()(url);
+      await expect(result).rejects.toBeInstanceOf(TypeError);
+      await expect(result).rejects.toMatchObject({
+        message: `Request cannot be constructed from a URL that includes credentials: ${origin}/start`,
+      });
+      expect(requests).toHaveLength(0);
+    });
   });
 
   it("preserves redirect success when the discarded body fails to cancel", async () => {

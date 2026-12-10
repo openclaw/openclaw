@@ -91,6 +91,10 @@ function toFetchUrl(resource: RequestInfo | URL): string {
   return resource.url;
 }
 
+function formatMatrixErrorUrl(url: URL | null): string {
+  return url ? `${url.origin}${url.pathname}` : "<invalid URL>";
+}
+
 const MATRIX_STATE_AFTER_SYNC_PARAM = "org.matrix.msc4222.use_state_after";
 
 function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
@@ -160,7 +164,8 @@ async function fetchWithMatrixGuardedRedirects(params: {
     params.assertSendCurrent?.();
   };
   assertDispatchCurrent();
-  let currentUrl = new URL(params.url);
+  const initialUrl = new URL(params.url);
+  let currentUrl = initialUrl;
   let method = (params.init?.method ?? "GET").toUpperCase();
   let body = params.init?.body;
   let headers = new Headers(params.init?.headers ?? {});
@@ -212,6 +217,14 @@ async function fetchWithMatrixGuardedRedirects(params: {
           if (!entered) {
             throw new MatrixSdkAuthorityError(error);
           }
+          if (
+            error instanceof TypeError &&
+            (currentUrl.username || currentUrl.password) &&
+            error.message.includes(fetchUrl)
+          ) {
+            const safeUrl = formatMatrixErrorUrl(currentUrl);
+            throw new TypeError(error.message.replaceAll(fetchUrl, () => safeUrl));
+          }
           throw error;
         });
 
@@ -227,7 +240,9 @@ async function fetchWithMatrixGuardedRedirects(params: {
 
       const location = response.headers.get("location");
       if (!location) {
-        throw new Error(`Matrix redirect missing location header (${currentUrl.toString()})`);
+        throw new Error(
+          `Matrix redirect missing location header (${formatMatrixErrorUrl(currentUrl)})`,
+        );
       }
 
       const nextUrl = new URL(location, currentUrl);
@@ -297,7 +312,7 @@ async function fetchWithMatrixGuardedRedirects(params: {
   }
 
   cleanup();
-  throw new Error(`Too many redirects while requesting ${params.url}`);
+  throw new Error(`Too many redirects while requesting ${formatMatrixErrorUrl(initialUrl)}`);
 }
 
 export function createMatrixGuardedFetch(params: {
@@ -396,7 +411,7 @@ export async function performMatrixRequest(params: {
     params.endpoint.startsWith("http://") || params.endpoint.startsWith("https://");
   if (isAbsoluteEndpoint && params.allowAbsoluteEndpoint !== true) {
     throw new Error(
-      `Absolute Matrix endpoint is blocked by default: ${params.endpoint}. Set allowAbsoluteEndpoint=true to opt in.`,
+      `Absolute Matrix endpoint is blocked by default: ${formatMatrixErrorUrl(URL.parse(params.endpoint))}. Set allowAbsoluteEndpoint=true to opt in.`,
     );
   }
 
