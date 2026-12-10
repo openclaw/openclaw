@@ -337,6 +337,10 @@
   align-items: center;
 }
 
+.workspace-desktop__session-scroll--grid > .workspace-desktop__item--actions {
+  align-items: flex-start;
+}
+
 .workspace-desktop__item--actions > .workspace-desktop__row {
   flex: 1;
   min-width: 0;

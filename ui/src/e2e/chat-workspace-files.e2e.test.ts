@@ -521,7 +521,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
       await openChatSidePanelType(page, "Files");
       const sessionList = page.getByRole("list", { name: "Session files" });
-      const rows = sessionList.locator("[role=listitem] > button");
+      const rows = sessionList.locator("[role=listitem] > .workspace-desktop__row");
       await expect.poll(() => rows.count()).toBe(9);
       const labels = () => rows.evaluateAll((items) => items.map((item) => item.ariaLabel));
       expect(await labels()).toEqual([

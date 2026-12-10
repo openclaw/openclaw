@@ -815,6 +815,7 @@ suite.define(() => {
                 response: {
                   messages: [messages[heldStart]],
                   sessionId: currentRow.sessionId,
+                  historyOrigin: "current",
                   olderCursor: "warm-before-held",
                 },
               },

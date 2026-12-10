@@ -323,7 +323,10 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         workspace: "/workspace",
         historyMessages: [
-          chatMessage("assistant", `Run \`${remote}\`, then edit \`${local}\`.`, { timestamp: 1 }),
+          chatMessage("assistant", `Run \`${remote}\`, then edit \`${local}\`.`, {
+            timestamp: 1,
+            __openclaw: { id: "file-reference-source" },
+          }),
         ],
         methodResponses: {
           "sessions.files.stat": {
@@ -344,7 +347,10 @@ suite.define(() => {
       const [stat] = await gateway.getRequests("sessions.files.stat");
       expect(stat?.params).toMatchObject({
         sessionKey,
-        files: [{ path: remote }, { path: local }],
+        files: [
+          { path: remote, messageEntryId: "file-reference-source" },
+          { path: local, messageEntryId: "file-reference-source" },
+        ],
       });
 
       await remoteText.click();
@@ -352,7 +358,7 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.files.get");
       await page.locator(".sidebar-file-view").waitFor({ state: "visible" });
       expect((await gateway.getRequests("sessions.files.get")).map((r) => r.params)).toEqual([
-        fileRequest(local),
+        fileRequest(local, "file-reference-source"),
       ]);
     });
   });

@@ -150,11 +150,9 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
     }
   }
   const targetOffset = Math.min(pending.offset, maxOffset);
-  const element = owner.getScrollElement();
-  if (element) {
-    element.scrollTop = targetOffset;
-  }
-  owner.virtualizer.scrollToOffset(targetOffset);
+  // The native adapter must observe the actual write before pending state clears,
+  // or its delayed scroll event looks like fresh reader input.
+  owner.virtualizer.scrollToOffset(targetOffset, { behavior: "instant" });
   const currentOffset = owner.getScrollElement()?.scrollTop;
   if (currentOffset != null) {
     settlePendingScroll(owner, currentOffset);

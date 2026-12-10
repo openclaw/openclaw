@@ -307,7 +307,7 @@ suite.define(() => {
       const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
       await retry.waitFor();
       expect(await target.count()).toBe(0);
-      await retry.getByText("Couldn’t load earlier messages. Try again.").waitFor();
+      await retry.getByText("Earlier history is temporarily unavailable.").waitFor();
       await expect
         .poll(() =>
           retry.evaluate((button) => {

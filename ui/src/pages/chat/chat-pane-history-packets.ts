@@ -133,7 +133,6 @@ export abstract class ChatPaneHistoryPackets extends ChatPaneSnapshotHydration {
       state.lastError = formatChatHistoryLoadError(error);
       return;
     }
-    this.history.olderError = describeChatHistoryLoadFailure(error);
-    this.historyAutoLoadBlocked = true;
+    this.recordOlderHistoryFailure(describeChatHistoryLoadFailure(error));
   }
 }

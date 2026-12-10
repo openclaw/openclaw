@@ -242,7 +242,7 @@ export async function revealOriginalMessage(
     if (currentPassage()) {
       const failure = describeChatHistoryLoadFailure(error);
       if (route && transcript === state.currentSessionId && failure.retryMessage) {
-        pane.history.olderError = failure;
+        pane.recordOlderHistoryFailure(failure);
         waitingForHistoryRetry = true;
         pane.revealHistoryRetry();
       } else {

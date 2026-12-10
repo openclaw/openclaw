@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ChatHistoryOrigin } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
@@ -173,6 +174,35 @@ function fixture(request = vi.fn(), last = 4) {
   };
   return result;
 }
+
+it("blocks automatic paging after a failed current original read", async () => {
+  const request = vi
+    .fn()
+    .mockRejectedValue(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Earlier history unavailable" }),
+    );
+  const { pane, state } = fixture(request);
+  pane.active = true;
+  pane.presented = true;
+  pane.routeMessageId = sourceId;
+  const previousUrl = window.location.href;
+  const route = new URL(previousUrl);
+  route.searchParams.set("message", sourceId);
+  route.searchParams.set("transcript", state.currentSessionId!);
+  window.history.replaceState(null, "", route);
+  onTestFinished(() => window.history.replaceState(null, "", previousUrl));
+  vi.spyOn(pane, "revealHistoryRetry").mockImplementation(() => {});
+
+  await pane.openReplyMessage(sourceId, route);
+
+  expect(pane.history.olderError).toEqual({
+    message: "Earlier history unavailable",
+    retryMessage: true,
+  });
+  expect(pane.historyAutoLoadBlocked).toBe(true);
+  expect(new URL(window.location.href).searchParams.get("message")).toBe(sourceId);
+  expect(request).toHaveBeenCalledOnce();
+});
 
 it.each([
   { result: { ok: true, message }, expected: undefined },

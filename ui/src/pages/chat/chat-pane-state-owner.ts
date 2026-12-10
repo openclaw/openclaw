@@ -680,6 +680,14 @@ export abstract class ChatPaneStateOwner {
   // the sentinel never scrolls out of view when nothing new renders.
   protected readonly olderCursorsSeen = new Set<string>();
 
+  // A visible read failure also retires automatic fill until explicit reader input.
+  recordOlderHistoryFailure(
+    failure: NonNullable<ChatPaneStateOwner["history"]["olderError"]>,
+  ): void {
+    this.history.olderError = failure;
+    this.historyAutoLoadBlocked = true;
+  }
+
   constructor(
     readonly element: HTMLElement,
     public context: ApplicationContext,

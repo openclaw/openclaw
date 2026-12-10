@@ -79,6 +79,7 @@ suite.define(() => {
             match: { messageId: "reconnect-source", sessionId: "reply-preview-history", limit: 1 },
             response: {
               messages: [source],
+              historyOrigin: "current",
               hasMore: false,
               totalMessages: messages.length + 1,
               sessionId: "reply-preview-history",

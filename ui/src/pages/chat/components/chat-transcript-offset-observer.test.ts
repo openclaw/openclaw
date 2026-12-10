@@ -8,6 +8,7 @@ import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
   createOffsetVirtualizer,
+  recordOffsets,
   readerScroll,
 } from "./chat-transcript-offset-observer.test-support.ts";
 import {
@@ -23,7 +24,32 @@ import {
   publishTranscriptScroll,
   type TranscriptNativeScroll,
 } from "./chat-transcript-scroll-events.ts";
+import { applyPendingScrollOffset } from "./chat-transcript-scroll-restore.ts";
 import { clampedMeasurements, offsetOwner } from "./chat-transcript.test-support.ts";
+
+it("keeps a restored offset's delayed native event programmatic", () => {
+  const { element, state, virtualizer } = clampedMeasurements();
+  expect(element.scrollTop).toBe(300);
+  const events = recordOffsets(element, ({ delta, programmatic }) => ({ delta, programmatic }));
+  state.pendingScrollOffset = { offset: 0, stableFrames: 0, zeroMaxFrames: 0 };
+
+  applyPendingScrollOffset({
+    offsetState: state,
+    virtualizer,
+    getScrollElement: () => element,
+    isConnected: () => true,
+    isContentReady: () => true,
+    getRowCount: () => 4,
+    pendingScrollFrame: null,
+    onReaderScroll: vi.fn(),
+  });
+
+  expect(element.scrollTop).toBe(0);
+  expect(state.pendingScrollOffset).toBeNull();
+  events.length = 0;
+  element.dispatchEvent(new Event("scroll"));
+  expect(events).toEqual([{ delta: 0, programmatic: true }]);
+});
 
 it("waits for measured rows before renewing a growing end destination", () => {
   const element = document.createElement("div");
