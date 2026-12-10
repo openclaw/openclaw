@@ -2,9 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
 import { normalizeVoiceCallConfig } from "./src/config.js";
+import { VoiceCallToolSchema } from "./src/tool-schema.js";
 import type { CallRecord } from "./src/types.js";
 
 let runtimeStub: VoiceCallRuntime;
@@ -17,6 +19,14 @@ vi.mock("./runtime-entry.js", () => ({
 vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
   callGatewayFromCli: callGatewayFromCliMock,
+}));
+
+const resolveSandboxedSessionCreationMock = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined),
+);
+vi.mock("openclaw/plugin-sdk/realtime-voice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/realtime-voice")>()),
+  resolveSandboxedSessionCreation: resolveSandboxedSessionCreationMock,
 }));
 
 import {
@@ -392,23 +402,26 @@ it.each([Date.UTC(2026, 4, 2, 9, 18, 23), Number.POSITIVE_INFINITY])(
 );
 
 it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
-  "freezes invocation context for tool-created calls ($action)",
+  "keeps tool-created calls in the invoking agent's session scope ($action)",
   async (params) => {
     const tool = await activeTool({
       agentId: "support",
       sessionKey: "agent:support:discord:channel:general",
     });
-
-    await tool.execute("id", {
+    // Older tool calls may still send sessionKey; they are accepted and the field is ignored.
+    const args = {
       ...params,
       to: "+15550001234",
       requesterSessionKey: "agent:spoofed:requester",
-      sessionKey: "agent:support:voice:call-1",
-    });
+      sessionKey: "agent:support:main",
+    };
+    expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
+
+    await tool.execute("id", args);
 
     expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
       "+15550001234",
-      "agent:support:voice:call-1",
+      undefined,
       expect.objectContaining({
         agentId: "support",
         message: "Hello",
@@ -418,8 +431,73 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
   },
 );
 
-it("does not expose requester session identity to the model", () => {
-  expect(JSON.stringify(setup().tool().parameters)).not.toContain("requesterSessionKey");
+it("does not expose call or requester session keys to the model", () => {
+  expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
+});
+
+const guest = { type: "human", source: "profile", id: "guest" } as const;
+const requiredSession = { sessionId: "guest-session", createdActor: guest, sandbox: "required" };
+
+it.each(["voicecall.initiate", "voicecall.start"])(
+  "keeps a sandbox-required caller's requirement on a call placed by %s",
+  async (method) => {
+    resolveSandboxedSessionCreationMock.mockResolvedValueOnce({
+      via: "operator",
+      actor: guest,
+      sandbox: "required",
+    });
+    const { methods, service } = registerVoiceCall({
+      logger: noopLogger,
+      // A requester named on the wire cannot clear the caller's own requirement.
+      sessionStore: { "agent:main:main": { sessionId: "owner-main" } },
+    });
+    await service.start(createServiceContext());
+    const client = { authenticatedUserProfile: { profileId: "guest" } };
+
+    await invokeGateway(
+      methods,
+      method,
+      { to: "+15550001234", message: "Hi", requesterSessionKey: "agent:main:main" },
+      client as never,
+    );
+
+    expect(resolveSandboxedSessionCreationMock).toHaveBeenCalledWith(client, {});
+    expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
+      "+15550001234",
+      undefined,
+      expect.objectContaining({ sessionCreation: { actor: guest, sandbox: "required" } }),
+    );
+  },
+);
+
+it("keeps a sandboxed placing session's requirement on calls by tool or named requester", async () => {
+  const { methods, service, toolFactory } = registerVoiceCall({
+    logger: noopLogger,
+    sessionStore: { "agent:main:guest": requiredSession, "agent:main:main": { sessionId: "m" } },
+  });
+  await service.start(createServiceContext());
+  await toolFactory({ agentId: "main", sessionKey: "agent:main:guest" }).execute("id", {
+    action: "initiate_call",
+    to: "+15550001234",
+    message: "Hi",
+  });
+  await invokeGateway(methods, "voicecall.initiate", {
+    to: "+15550001234",
+    message: "Hi",
+    requesterSessionKey: "agent:main:guest",
+  });
+  await toolFactory({ agentId: "main", sessionKey: "agent:main:main" }).execute("id", {
+    action: "initiate_call",
+    to: "+15550001234",
+    message: "Hi",
+  });
+
+  const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.sessionCreation)).toEqual([
+    { actor: guest, sandbox: "required" },
+    { actor: guest, sandbox: "required" },
+    undefined,
+  ]);
 });
 
 it("tells the initiating model where to put an ongoing call task", () => {

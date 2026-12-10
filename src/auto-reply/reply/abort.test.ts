@@ -20,6 +20,12 @@ import {
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import {
+  consumeSelectedSystemEventEntries,
+  peekSystemEventEntries,
+  peekSystemEvents,
+} from "../../infra/system-events.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -245,7 +251,7 @@ describe("abort handling", () => {
     operations.clear();
     for (const key of trackedAbortMemoryKeys) {
       setAbortMemory(key, false);
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
     }
     trackedAbortMemoryKeys.clear();
     vi.restoreAllMocks();
@@ -304,6 +310,14 @@ describe("abort handling", () => {
       endedReason: "subagent-killed",
       killReconciliation: { suppressTaskDelivery: true },
     });
+    const queueKey = withSystemEventOwner({ sessionKey }, "main").sessionKey;
+    onTestFinished(() => {
+      consumeSelectedSystemEventEntries(queueKey, peekSystemEventEntries(queueKey));
+    });
+    expect(peekSystemEvents(queueKey)).toEqual([
+      "A user /stop command canceled 1 running sub-agent: stop child. It won't report back. " +
+        "Check its session before relying on any partial work, and don't restart it unless the user asks.",
+    ]);
     expect(hook).toHaveBeenCalledOnce();
     expect(runStopped.mock.calls).toEqual([
       [
@@ -470,10 +484,11 @@ describe("abort handling", () => {
     expect(hook).toHaveBeenCalledOnce();
     expect(markSessionAbortTarget).not.toHaveBeenCalled();
     expect(getAbortMemory(sessionKey)).toBeUndefined();
-    expect(formatAbortReplyText(undefined, result.rejectionReason)).toBe(
-      "Agent reply is already finalizing and can no longer be aborted.",
+    // The frozen reply survives, but its queued follow-up was withdrawn.
+    expect(formatAbortReplyText(result)).toBe(
+      "Agent reply is already finalizing and can no longer be aborted. Cancelled 1 queued message.",
     );
-    expect(formatAbortReplyText(0, undefined, 1)).toBe(
+    expect(formatAbortReplyText({ aborted: true, stoppedSubagents: 0, failedSubagents: 1 })).toBe(
       "⚙️ Agent was aborted. Cancellation was incomplete for 1 sub-agent. Retry /stop.",
     );
   });
@@ -546,6 +561,7 @@ describe("abort handling", () => {
       stopped: 1,
       failed: 1,
     });
+    expect(peekSystemEvents(withSystemEventOwner({ sessionKey }, "main").sessionKey)).toEqual([]);
     expect(failedTombstone).toBe(true);
     for (const child of children) {
       expect(child.cancel).toHaveBeenCalledOnce();

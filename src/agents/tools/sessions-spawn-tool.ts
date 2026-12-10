@@ -16,7 +16,6 @@ import {
   mergeAcceptedSessionSpawnsForRun,
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
-import { captureAgentToolSourceExecutionGuard } from "../agent-tool-source-execution-guard.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -27,6 +26,7 @@ import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js"
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
+import { resolveParticipationSpawnError } from "../subagents/spawn/subagent-spawn-participation.js";
 import { normalizeSubagentTaskName } from "../subagents/spawn/subagent-task-name.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -91,14 +91,20 @@ const loadSubagentSpawnModule = createLazyPromise(
 );
 const loadVisibleSpawnModule = createLazyPromise(() => import("./sessions-spawn-visible.js"));
 
+function assertSpawnSource(signal: AbortSignal | undefined, assertSource: () => void): void {
+  signal?.throwIfAborted();
+  assertSource();
+}
+
 function recordAcceptedSessionSpawn(
   result: Record<string, unknown>,
   context: "fork" | "isolated" | undefined,
+  collector = false,
 ): void {
   const instance = getGatewayToolCallerIdentity()?.operationalRunInstance;
   const accepted = normalizeAcceptedSessionSpawnResult({ details: result });
   if (instance && accepted) {
-    mergeAcceptedSessionSpawnsForRun(instance, [accepted]);
+    mergeAcceptedSessionSpawnsForRun(instance, [collector ? { ...accepted, collector } : accepted]);
   }
   const childSessionKey =
     typeof result.childSessionKey === "string" ? result.childSessionKey.trim() : "";
@@ -191,11 +197,11 @@ export function createSessionsSpawnTool(
           signal && opts?.signal
             ? AbortSignal.any([signal, opts.signal])
             : (signal ?? opts?.signal);
-        const assertSourceExecution = captureAgentToolSourceExecutionGuard(executionSignal);
-        const assertSourceActive = composeSessionSourceAssertion([
-          assertSourceExecution,
-          operatorSelection.assertCurrent,
-        ]);
+        const senderIsOwner = opts?.senderIsOwner;
+        const assertSourceActive = composeSessionSourceAssertion(
+          [operatorSelection.assertCurrent, opts?.assertActive],
+          assertSpawnSource.bind(undefined, executionSignal),
+        );
         const params = args as Record<PropertyKey, unknown>;
         if (opts?.swarmCollector && params.collect !== true) {
           throw new ToolInputError(
@@ -216,6 +222,10 @@ export function createSessionsSpawnTool(
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
         assertActive();
+        const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
+        if (participationError) {
+          return jsonResult({ status: "forbidden", error: participationError });
+        }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
         }
@@ -331,6 +341,7 @@ export function createSessionsSpawnTool(
             options: withExecRequestOwners(
               {
                 ...opts,
+                senderIsOwner,
                 onSpawnEffectsStart,
                 assertActive,
                 signal: executionSignal,
@@ -412,7 +423,7 @@ export function createSessionsSpawnTool(
           assertActive,
           onSpawnEffectsStart,
           agentSessionKey: opts?.agentSessionKey,
-          senderIsOwner: opts?.senderIsOwner,
+          senderIsOwner,
           gitContributorProfileId: opts?.gitContributorProfileId,
           expectedParentSessionId: opts?.expectedParentSessionId,
           requesterTurnRunId: opts?.requesterTurnRunId,
@@ -537,7 +548,7 @@ export function createSessionsSpawnTool(
           ),
         );
 
-        recordAcceptedSessionSpawn(result, result.context);
+        recordAcceptedSessionSpawn(result, result.context, collect);
         return spawnResult(result);
       }),
     ),

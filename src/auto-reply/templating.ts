@@ -2,6 +2,7 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 /** Shared inbound message context types used by prompt templating and reply dispatch. */
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
@@ -56,6 +57,8 @@ export type ChannelStructuredContextEntry = {
 
 export type SessionTranscriptContext = {
   chatWindow?: boolean;
+  /** Restore only transcript-only delivery mirrors excluded from normal replay. */
+  deliveryOnly?: boolean;
   historyLimit: number;
   /** A platform-selected recent window keeps its configured bound and does not merge transcript rows. */
   historyKind?: "pending" | "recent";
@@ -281,6 +284,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
+  /** Prepared transcript text without model-only attachment notices; keeps later link enrichment. */
+  MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
   MaxChars?: number;
@@ -318,6 +323,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  SenderTimeZone?: string | null;
   /** Trusted in-process creation provenance; never populated from channel payloads. */
   SessionCreation?: {
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
@@ -374,12 +380,18 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
   /**
+   * Pending messages from this sender that the channel dropped from its own inbound batch for this
+   * Stop command, before dispatch. The Stop reply counts them as cancelled queued messages.
+   */
+  CommandCancelledQueuedCount?: number;
+  /**
    * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
    * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
    */
   AcpDispatchTailAfterReset?: boolean;
   /** Gateway client scopes when the message originates from the gateway. */
   GatewayClientScopes?: string[];
+  TurnGrant?: TurnGrant;
   /** Gateway client capabilities when the message originates from the gateway. */
   GatewayClientCaps?: string[];
   /** Server-bound requesting browser; never sourced from message text or rendered into prompts. */

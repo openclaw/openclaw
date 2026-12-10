@@ -1,6 +1,6 @@
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AgentPlanStep, AgentPlanStepStatus } from "openclaw/plugin-sdk/channel-outbound";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createAssistantReasoningMessage } from "./event-projector-assistant-message.js";
 import { readNullableString } from "./event-projector-values.js";
 import type { CodexNativePlan } from "./plan-compaction-state.js";
@@ -20,7 +20,7 @@ type ReasoningItemText = {
   completed: boolean;
 };
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 type PlanUpdateSource = "codex-app-server" | "openclaw";
 
 export class CodexReasoningProjection {
@@ -31,7 +31,7 @@ export class CodexReasoningProjection {
   private reasoningEnded = false;
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly emitAgentEvent: (event: AgentEvent) => void,
     private readonly options: {
       turnId: string;

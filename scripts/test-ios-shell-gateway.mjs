@@ -21,7 +21,7 @@ import { WebSocketServer, WebSocket } from "ws";
 // Opt-in slow connection proof: --connection-state --port=<owned-loopback-port>.
 // Forward OPENCLAW_IOS_CONNECTION_STATE_PROOF=1, OPENCLAW_IOS_LIVE_SETUP_CODE,
 // and OPENCLAW_IOS_CONNECTION_STATE_FIXTURE_URL via TEST_RUNNER_ to
-// OpenClawUITests/GatewayConnectionStateUITests/testIndependentConnectionAndDismissal.
+// OpenClawUITests/GatewayConnectionStateUITests/testIndependentConnectionAndRecovery.
 const connectionStateMode = process.argv.includes("--connection-state");
 // AgentWorkspacePaginationUITests uses --workspace-pagination and forwards
 // OPENCLAW_IOS_WORKSPACE_PAGINATION_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
@@ -41,6 +41,38 @@ function notifyWorkspacePageWaiters() {
     }
   }
 }
+// AgentWorkspaceFilesUITests uses --workspace-preview and forwards
+// OPENCLAW_IOS_WORKSPACE_FIXTURE_URL plus OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_.
+const workspacePreviewMode = process.argv.includes("--workspace-preview");
+let workspacePreviewPhase = "missing";
+const workspacePreviewText = {
+  restored: "Restored project notes.",
+  updated: "Updated project notes.",
+};
+// For CommandSessionsMutationUITests use --session-mutations and forward
+// OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL=http://127.0.0.1:<port> and
+// OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_. Each run needs a fresh fixture.
+const sessionMutationMode = process.argv.includes("--session-mutations");
+// Root search UI tests: --search-order, with OPENCLAW_IOS_SEARCH_FIXTURE_URL via TEST_RUNNER_.
+const searchOrderMode = process.argv.includes("--search-order");
+const settingsAccountMode = process.argv.includes("--settings-account");
+const settingsProfile = {
+  id: "avery",
+  displayName: "Avery Quinn",
+  avatarMime: "image/png",
+  mergedInto: null,
+  createdAt: 1,
+  updatedAt: 1,
+  emails: [],
+  githubIdentity: null,
+  hasAvatar: true,
+};
+let holdSelf = false;
+let avatarReads = 0;
+const pendingSelf = [];
+let sessionListRejected = false;
+let pinRejected = true;
+let railShortcuts = [];
 const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7) ?? 19876);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Fixture port must be an unprivileged TCP port");
@@ -122,6 +154,27 @@ function handleConnectionControl(req, res) {
   }
   return true;
 }
+// --chat-info: hold catalog replies while XCTest reopens the agent profile.
+const chatInfoMode = process.argv.includes("--chat-info");
+let holdCatalogs = false;
+let thumbnailReads = 0;
+const heldCatalogs = [];
+const picture = {
+  id: "palette",
+  type: "image",
+  title: "Palette.webp",
+  mimeType: "image/webp",
+  download: { mode: "bytes" },
+};
+const paletteWebP =
+  "UklGRgoBAABXRUJQVlA4TP4AAAAvm8AZAC9AJm3j31AVVMvufWNOiLRt5t/gbAydXjEkSYzH+hukQzqG9Jj/6Pk8KdQibAOwGkmSXPVPAfAxBNoQTMDvIDAtFX8wO9vTVvk+pIj+T8Cx8uCVVnn6r/xiExxfCCZxCZiGHiehxmloxRy1WAilqKASS6ETNdRhMVSiiirMb5Z9gAuwGXehSLWVzYJ6m/Wuw2xLbBZQ22S7SmRaakOSN8Um30V4FrzytRxvDab6JWgZXgImukzk2hqHpsaVfik46NTxmTxugDiD3QBeh5sgykzEqyATRSbjNRCKEhPyCkhFgUn5HMR8BqbmOZieZ2CXwGPF8kLuVvmtCA==";
+function catalogReply(send) {
+  if (holdCatalogs) {
+    heldCatalogs.push(send);
+  } else {
+    send();
+  }
+}
 const attachmentMode = process.argv.includes("--attachments");
 const attachmentMessage = attachmentMode
   ? JSON.parse(
@@ -165,16 +218,40 @@ const approval = {
     host: "gateway",
   },
 };
-const sessions = Array.from({ length: attachmentMode ? 1 : 205 }, (_, i) => ({
-  key: i === 0 ? "agent:main:main" : `agent:main:navigation-${i}`,
-  displayName: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
-  label: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
-  kind: "direct",
-  updatedAt: created - i * 1000,
-  totalTokens: 100 + i,
-  inputTokens: 80 + i,
-  outputTokens: 20,
-}));
+const sessions = Array.from(
+  { length: sessionMutationMode ? 3 : attachmentMode ? 1 : 205 },
+  (_, i) => ({
+    key: i === 0 ? "agent:main:main" : `agent:main:navigation-${i}`,
+    displayName: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
+    label: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
+    kind: "direct",
+    updatedAt: created - i * 1000,
+    ...(chatInfoMode ? { contextTokens: 1000, totalTokensFresh: true } : {}),
+    totalTokens: 100 + i,
+    inputTokens: 80 + i,
+    outputTokens: 20,
+  }),
+);
+const searchTitles = [
+  "Release checklist",
+  "Release notes",
+  "Keyboard",
+  "Settings",
+  "Sidebar",
+  "Tabs",
+  "Icons",
+  "Onboarding",
+  "Activity",
+  "Navigation",
+].map((title) => "iOS " + title);
+const searchRows = searchTitles.map((label, i) =>
+  Object.assign({}, sessions[i + 1], { label, sessionId: "search-" + i }),
+);
+const archivedSearchRow = { ...sessions[15], label: "iOS Release archive", archived: true };
+const searchMessages = [
+  { ...sessions[16], label: "Release discussion" },
+  { ...sessions[17], label: "Past discussion", archived: true },
+];
 const methods = [
   "health",
   "config.get",
@@ -195,7 +272,14 @@ const methods = [
   "sessions.preview",
   "chat.send",
   ...(workspacePaginationMode ? ["agents.workspace.list", "agents.workspace.get"] : []),
-  ...(attachmentMode ? ["artifacts.download"] : []),
+  ...(workspacePreviewMode && !workspacePaginationMode
+    ? ["agents.workspace.list", "agents.workspace.get"]
+    : []),
+  ...(sessionMutationMode ? ["users.prefs.get", "users.prefs.set"] : []),
+  ...(searchOrderMode ? ["sessions.search", "skills.status"] : []),
+  ...(settingsAccountMode ? ["users.self"] : []),
+  ...(attachmentMode || chatInfoMode ? ["artifacts.download"] : []),
+  ...(chatInfoMode ? ["artifacts.list"] : []),
 ];
 
 function policyCatalog() {
@@ -321,6 +405,74 @@ const server = createServer((req, res) => {
     return;
   }
   const url = new URL(req.url, "http://127.0.0.1");
+  if (
+    chatInfoMode &&
+    req.method === "POST" &&
+    ["/chat-info/hold", "/chat-info/release"].includes(url.pathname)
+  ) {
+    holdCatalogs = url.pathname.endsWith("/hold");
+    const held = heldCatalogs.length;
+    if (!holdCatalogs) {
+      heldCatalogs.splice(0).forEach((send) => send());
+    }
+    const historyReads = requests.filter(({ method }) => method === "chat.history").length;
+    res.end(JSON.stringify({ held, thumbnailReads, historyReads }));
+    return;
+  }
+  if (settingsAccountMode && url.pathname === "/api/users/avery/avatar") {
+    avatarReads++;
+    res.setHeader("content-type", "image/png");
+    res.end(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    );
+    return;
+  }
+  if (
+    settingsAccountMode &&
+    req.method === "POST" &&
+    ["/settings-account/hold", "/settings-account/release", "/settings-account/reconnect"].includes(
+      url.pathname,
+    )
+  ) {
+    holdSelf = !url.pathname.endsWith("release");
+    const pending = pendingSelf.length;
+    if (!holdSelf) {
+      pendingSelf.splice(0).forEach((send) => send());
+    }
+    if (url.pathname.endsWith("reconnect")) {
+      for (const socket of wss.clients) {
+        if (socket.proofRole === "operator") {
+          socket.close(1012, "Synthetic reconnect");
+        }
+      }
+    }
+    const operatorConnections = requests.filter(
+      (request) => request.method === "connect" && request.role === "operator",
+    ).length;
+    res.end(JSON.stringify({ pending, avatarReads, operatorConnections }));
+    return;
+  }
+  if (workspacePreviewMode && url.pathname === "/workspace-preview") {
+    const phase = url.searchParams.get("phase");
+    if (req.method === "POST") {
+      if (
+        !["missing", "too-large", "unsupported", "unavailable", "restored", "updated"].includes(
+          phase,
+        )
+      ) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: "Unknown workspace preview phase" }));
+        return;
+      }
+      workspacePreviewPhase = phase;
+    }
+    res.end(JSON.stringify({ phase: workspacePreviewPhase, requests }));
+    return;
+  }
+
   if (workspacePaginationMode && url.pathname === "/workspace-pagination") {
     if (req.method === "POST") {
       workspacePageRejected = url.searchParams.get("reject") !== "0";
@@ -329,6 +481,36 @@ const server = createServer((req, res) => {
     workspacePageWaiters.add(waiter);
     res.once("close", () => workspacePageWaiters.delete(waiter));
     notifyWorkspacePageWaiters();
+    return;
+  }
+  if (searchOrderMode && req.method === "POST" && url.pathname === "/search-update") {
+    const updates = [
+      { ...searchRows[1], label: "iOS Release notes updated", updatedAt: Date.now() + 1000 },
+      { ...searchMessages[0], label: "iOS Release discussion" },
+    ];
+    for (const ws of wss.clients) {
+      if (ws.readyState !== WebSocket.OPEN || ws.proofRole !== "operator") {
+        continue;
+      }
+      ws.searchUpdates = updates;
+      for (const session of updates) {
+        ws.send(
+          JSON.stringify({
+            type: "event",
+            event: "sessions.changed",
+            payload: { sessionKey: session.key, session },
+          }),
+        );
+      }
+    }
+    res.end(JSON.stringify({ updated: updates[0].key }));
+    return;
+  }
+  if (sessionMutationMode && url.pathname === "/session-mutations") {
+    if (req.method === "POST") {
+      sessionListRejected = url.searchParams.get("rejectList") === "1";
+    }
+    res.end(JSON.stringify({ sessions, requests, sessionListRejected, pinRejected }));
     return;
   }
   if (attachmentMode && url.pathname === "/attachment-ready") {
@@ -383,6 +565,8 @@ const server = createServer((req, res) => {
 });
 const wss = new WebSocketServer({ server });
 wss.on("connection", (ws) => {
+  const currentSearchRow = (row) =>
+    ws.searchUpdates?.find((update) => update.key === row.key) ?? row;
   ws.send(
     JSON.stringify({
       type: "event",
@@ -414,17 +598,18 @@ wss.on("connection", (ws) => {
       sessionKey: params.sessionKey,
       artifactId: params.artifactId,
       ...(guestModelPolicy ? { key: params.key } : {}),
+      ...(workspacePreviewMode ? { path: params.path, phase: workspacePreviewPhase } : {}),
     });
     notifyAttachmentReadyWaiters();
     const reply = (payload) =>
       ws.send(JSON.stringify({ type: "res", id: req.id, ok: true, payload }));
-    const fail = (message) =>
+    const fail = (message, details) =>
       ws.send(
         JSON.stringify({
           type: "res",
           id: req.id,
           ok: false,
-          error: { code: "INVALID_REQUEST", message },
+          error: { code: "INVALID_REQUEST", message, ...(details ? { details } : {}) },
         }),
       );
     console.log(JSON.stringify(requests.at(-1)));
@@ -442,7 +627,40 @@ wss.on("connection", (ws) => {
       return;
     }
     switch (req.method) {
+      case "users.self": {
+        if (!settingsAccountMode) {
+          fail("Unsupported synthetic method");
+          break;
+        }
+        const send = () => {
+          if (ws.readyState === WebSocket.OPEN) {
+            reply({ profile: settingsProfile });
+          }
+        };
+        if (holdSelf) {
+          pendingSelf.push(send);
+        } else {
+          send();
+        }
+        break;
+      }
       case "agents.workspace.list": {
+        if (workspacePreviewMode) {
+          if (!workspacePreviewMode) {
+            fail(`Unsupported synthetic method: ${req.method}`);
+            break;
+          }
+          reply({
+            agentId: "main",
+            path: "",
+            totalEntries: 1,
+            offset: 0,
+            entries: [
+              { path: "Project notes.txt", name: "Project notes.txt", kind: "file", size: 24 },
+            ],
+          });
+          break;
+        }
         if (!workspacePaginationMode) {
           fail(`Unsupported synthetic method: ${req.method}`);
           break;
@@ -472,6 +690,44 @@ wss.on("connection", (ws) => {
         break;
       }
       case "agents.workspace.get":
+        if (workspacePreviewMode) {
+          if (
+            !workspacePreviewMode ||
+            params.agentId !== "main" ||
+            params.path !== "Project notes.txt"
+          ) {
+            fail("Unexpected synthetic workspace read");
+            break;
+          }
+          const types = {
+            missing: "workspace_file_not_found",
+            "too-large": "workspace_file_too_large",
+            unsupported: "workspace_file_unsupported",
+          };
+          if (types[workspacePreviewPhase]) {
+            fail("Synthetic workspace diagnostic", {
+              type: types[workspacePreviewPhase],
+              path: params.path,
+            });
+          } else if (workspacePreviewPhase === "unavailable") {
+            fail("Private synthetic server diagnostic: /synthetic/internal/read-failure");
+          } else {
+            const content = workspacePreviewText[workspacePreviewPhase];
+            reply({
+              agentId: "main",
+              file: {
+                path: params.path,
+                name: params.path,
+                size: Buffer.byteLength(content),
+                updatedAtMs: created,
+                mimeType: "text/plain",
+                encoding: "utf8",
+                content,
+              },
+            });
+          }
+          break;
+        }
         if (
           !workspacePaginationMode ||
           !workspaceEntries.some((entry) => entry.path === params.path)
@@ -517,11 +773,23 @@ wss.on("connection", (ws) => {
                     "exec.approval.requested",
                     "tick",
                     ...(connectionStateMode ? ["chat"] : []),
+                    ...(searchOrderMode ? ["sessions.changed"] : []),
                   ],
                   ...(connectionStateMode ? { capabilities: ["chat-send-routing-contract"] } : {}),
                 },
             snapshot: {
-              presence: [],
+              presence: settingsAccountMode
+                ? [
+                    {
+                      connectionId: "synthetic",
+                      ts: 1,
+                      user: {
+                        id: settingsProfile.id,
+                        identity: { type: "profile", id: settingsProfile.id },
+                      },
+                    },
+                  ]
+                : [],
               health: { ok: true },
               stateVersion: { presence: 1, health: 1 },
               uptimeMs: 1000,
@@ -597,7 +865,46 @@ wss.on("connection", (ws) => {
           agents: [{ id: "main", name: "Navigation proof" }],
         });
         break;
+      case "skills.status":
+        if (searchOrderMode) {
+          reply({ skills: [{ name: "iOS design" }, { name: "iOS builds" }] });
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
+      case "sessions.search":
+        if (searchOrderMode) {
+          reply({
+            sessions: searchMessages.map(currentSearchRow),
+            results: searchMessages.map((row, i) => ({
+              sessionKey: row.key,
+              snippet: "iOS release planning",
+              score: 2 - i,
+            })),
+          });
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
       case "sessions.list": {
+        if (searchOrderMode) {
+          const rows =
+            params.archived === true
+              ? [archivedSearchRow]
+              : [sessions[0], ...searchRows, searchMessages[0]];
+          reply({
+            ts: created,
+            count: rows.length,
+            totalCount: rows.length,
+            defaults: {},
+            sessions: rows.map(currentSearchRow),
+          });
+          break;
+        }
+        if (sessionMutationMode && sessionListRejected) {
+          fail("Synthetic session list refused");
+          break;
+        }
         if (guestModelPolicy) {
           reply({
             ts: Date.now(),
@@ -649,21 +956,29 @@ wss.on("connection", (ws) => {
         reply({
           sessionKey: params.sessionKey ?? "agent:main:main",
           sessionId: guestModelPolicy ? "synthetic-policy-session" : "synthetic-session",
-          messages: connectionStateMode
-            ? connectionMessages
-            : guestModelPolicy
-              ? [
-                  {
-                    role: "assistant",
-                    content: [{ type: "text", text: policyHistoryText }],
-                    timestamp: created,
-                    model: "excluded",
-                    provider: "fixture",
-                  },
-                ]
-              : attachmentMode
-                ? [attachmentMessage]
-                : [],
+          messages: sessionMutationMode
+            ? [
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: `Opened ${params.sessionKey}` }],
+                  timestamp: created,
+                },
+              ]
+            : connectionStateMode
+              ? connectionMessages
+              : guestModelPolicy
+                ? [
+                    {
+                      role: "assistant",
+                      content: [{ type: "text", text: policyHistoryText }],
+                      timestamp: created,
+                      model: "excluded",
+                      provider: "fixture",
+                    },
+                  ]
+                : attachmentMode
+                  ? [attachmentMessage]
+                  : [],
         });
         break;
       case "chat.send": {
@@ -705,7 +1020,19 @@ wss.on("connection", (ws) => {
         );
         break;
       }
+      case "artifacts.list":
+        if (chatInfoMode) {
+          catalogReply(() => reply({ artifacts: [picture] }));
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
       case "artifacts.download":
+        if (chatInfoMode && params.artifactId === picture.id && params.previewWidth) {
+          thumbnailReads++;
+          reply({ artifact: picture, encoding: "base64", data: paletteWebP });
+          break;
+        }
         if (
           !attachmentMode ||
           params.artifactId !== document.artifactId ||
@@ -737,7 +1064,22 @@ wss.on("connection", (ws) => {
         fail("Navigation proof never executes or approves commands");
         break;
       case "cron.list":
-        reply({ jobs: [] });
+        if (chatInfoMode && params.compact) {
+          // The default next-run order changes after a run; alphabetical order does not.
+          const jobs = (
+            params.sortBy === "name" || !holdCatalogs
+              ? ["Archive", "Weekly"]
+              : ["Weekly", "Archive"]
+          ).map((name) => ({
+            id: name,
+            name,
+            enabled: true,
+            schedule: { kind: "every", everyMs: 3600000 },
+          }));
+          catalogReply(() => reply({ jobs, total: jobs.length }));
+        } else {
+          reply({ jobs: [] });
+        }
         break;
       case "cron.status":
         reply({ enabled: true, jobs: 0 });
@@ -774,6 +1116,29 @@ wss.on("connection", (ws) => {
           reply(policyCatalog());
         }
         notifyPolicyWaiters();
+        break;
+      }
+      case "users.prefs.get":
+        if (!sessionMutationMode || !params.keys?.includes("ui.railShortcuts")) {
+          fail("Unexpected synthetic preference read");
+        } else {
+          reply({ status: "ok", entries: { "ui.railShortcuts": railShortcuts } });
+        }
+        break;
+      case "users.prefs.set": {
+        const entries = params.entries?.["ui.railShortcuts"];
+        const expected = params.expectedEntries?.["ui.railShortcuts"];
+        if (!sessionMutationMode || !Array.isArray(entries)) {
+          fail("Unexpected synthetic preference write");
+        } else if (JSON.stringify(expected) !== JSON.stringify(railShortcuts)) {
+          reply({ status: "conflict" });
+        } else if (pinRejected) {
+          pinRejected = false;
+          fail("Synthetic pin refused");
+        } else {
+          railShortcuts = entries;
+          reply({ status: "ok" });
+        }
         break;
       }
       case "sessions.patch":

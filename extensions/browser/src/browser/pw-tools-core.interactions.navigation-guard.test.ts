@@ -13,7 +13,7 @@ const session = harness.getPwToolsCoreSessionMocks();
 const complete = session.assertPageNavigationCompletedSafely;
 const checkFrame =
   harness.getPwToolsCoreNavigationGuardMocks().assertBrowserNavigationResultAllowed;
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 const strict = () => ({ ...target, ssrfPolicy: { allowPrivateNetwork: false } });
 const privateFrameUrl = "http://169.254.169.254/latest/meta-data/";
 const localPageUrl = "http://127.0.0.1:9222/json/version";
@@ -39,10 +39,20 @@ function installAt(url: string, locator: Record<string, unknown>) {
   return page;
 }
 function expectComplete(page: Record<string, unknown>) {
-  expect(complete).toHaveBeenCalledWith({ ...strict(), page, response: null });
+  expect(complete).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    ssrfPolicy: strict().ssrfPolicy,
+    page,
+    response: null,
+  });
 }
 function expectQuarantine(page: Record<string, unknown>) {
-  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({ ...target, page });
+  expect(session.quarantineBlockedNavigationTarget).toHaveBeenCalledWith({
+    cdpUrl: target.cdpUrl,
+    targetId: target.targetId,
+    page,
+  });
 }
 function captureDownloads(
   drain: ReturnType<typeof session.beginActionDownloadCaptureOnPage>["drain"],
@@ -323,13 +333,7 @@ describe("pw-tools-core interaction navigation guard", () => {
     const dispose = captureDownloads(drain);
     install(page);
     await expect(
-      act(
-        { kind: "wait", fn: "() => false" },
-        {
-          evaluateEnabled: true,
-          signal: ctrl.signal,
-        },
-      ),
+      act({ kind: "wait", fn: "() => false" }, { evaluateEnabled: true, signal: ctrl.signal }),
     ).rejects.toThrow("aborted by test");
     expect(drain).toHaveBeenCalledWith(downloadGrace);
     expect(dispose).toHaveBeenCalledOnce();
@@ -342,35 +346,38 @@ describe("pw-tools-core interaction navigation guard", () => {
       name: "SsrFBlockedError",
     });
     const page = { url: vi.fn(() => currentUrl) };
-    install(page, {
-      hover: vi.fn(async () => {
-        currentUrl = "https://example.org/safe";
-        setTimeout(() => {
-          currentUrl = "http://127.0.0.1:18080/private-final";
-        }, 200);
-      }),
+    const hover = vi.fn(async () => {
+      currentUrl = "https://example.org/safe";
+      setTimeout(() => (currentUrl = "http://127.0.0.1:18080/private-final"), 200);
     });
+    install(page, { hover });
     complete.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
       expect(currentUrl).toBe("http://127.0.0.1:18080/private-final");
       await session.quarantineBlockedNavigationTarget({ ...target, page });
       throw blocked;
     });
     await withFakeTimers(async () => {
-      const guardSettled = vi.fn();
-      session.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
-        try {
-          return await action(page.url());
-        } finally {
-          guardSettled();
-        }
-      });
-      const task = act(hoverAction);
-      const rejected = expect(task).rejects.toBe(blocked);
-      await vi.advanceTimersByTimeAsync(249);
-      expect(guardSettled).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      await rejected;
-      expect(guardSettled).toHaveBeenCalledOnce();
+      const monotonic = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const wallClock = vi.spyOn(Date, "now").mockReturnValueOnce(1_000).mockReturnValue(101_000);
+      try {
+        const guardSettled = vi.fn();
+        session.withPageNavigationRequestGuard.mockImplementationOnce(async ({ action }) => {
+          try {
+            return await action(page.url());
+          } finally {
+            guardSettled();
+          }
+        });
+        const rejected = expect(act(hoverAction)).rejects.toBe(blocked);
+        await vi.advanceTimersByTimeAsync(249);
+        expect(guardSettled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await rejected;
+        expect(guardSettled).toHaveBeenCalledOnce();
+      } finally {
+        monotonic.mockRestore();
+        wallClock.mockRestore();
+      }
     });
     expect(complete).toHaveBeenCalledTimes(2);
     expectQuarantine(page);
@@ -410,7 +417,10 @@ describe("resident interaction authority", () => {
           await effect();
           return { dispose: async () => {} };
         },
-        waitForFunction: effect,
+        waitForFunction: async () => {
+          await effect();
+          return { dispose: async () => {} };
+        },
       });
       const opts = {
         ...target,

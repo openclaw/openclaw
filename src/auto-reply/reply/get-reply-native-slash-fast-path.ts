@@ -33,7 +33,6 @@ import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { initFastReplySessionState } from "./get-reply-fast-path.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { stripStructuralPrefixes } from "./mentions.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
@@ -86,7 +85,7 @@ function shouldRunNativeSlashCommandFastPath(ctx: MsgContext): boolean {
   if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
     return false;
   }
-  const commandName = resolveSlashCommandName(stripStructuralPrefixes(ctx.commandText ?? ""));
+  const commandName = resolveSlashCommandName(ctx.commandText);
   if (
     !commandName ||
     commandName === "new" ||
@@ -118,10 +117,10 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   agentCfg: AgentDefaults;
   commandAuthorized: boolean;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  model: string;
+  model: string | undefined;
   workspaceDir: string;
   typing: ReturnType<typeof createTypingController>;
   preparedModelCatalog?: ModelCatalogSnapshot;
@@ -131,9 +130,11 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   | { handled: true; reply: ReplyPayload | ReplyPayload[] | undefined }
   | { handled: false; queueModeOverride?: QueueMode }
 > {
-  if (!shouldRunNativeSlashCommandFastPath(params.ctx)) {
+  // Without any model, the main reply pipeline owns the missing-model reply.
+  if (!shouldRunNativeSlashCommandFastPath(params.ctx) || !params.model) {
     return { handled: false };
   }
+  const model = params.model;
 
   const sessionState = await initFastReplySessionState(params);
   if (params.commandAuthorized) {
@@ -187,6 +188,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     cfg: params.cfg,
     agentId: params.agentId,
     sessionKey: sessionState.sessionKey,
+    runtimePolicySessionKey: sessionState.runtimePolicySessionKey,
     sessionScope: sessionState.sessionScope,
     storePath: sessionState.storePath,
     workspaceDir: params.workspaceDir,
@@ -196,7 +198,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     const targetSessionEntry =
       sessionState.sessionStore[sessionState.sessionKey] ?? sessionState.sessionEntry;
     const canApplyStoredModel =
-      params.provider === params.defaultProvider && params.model === params.defaultModel;
+      params.provider === params.defaultProvider && model === params.defaultModel;
     const storedModelOverride = canApplyStoredModel
       ? await resolveStoredModelOverrideAsync({
           sessionEntry: targetSessionEntry,
@@ -246,8 +248,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     // with status's selected/active-model owner, which also supplies thinking defaults.
     const statusProvider =
       resolvedInheritedModel?.provider ?? resolvedChannelModel?.ref.provider ?? params.provider;
-    const statusModel =
-      resolvedInheritedModel?.model ?? resolvedChannelModel?.ref.model ?? params.model;
+    const statusModel = resolvedInheritedModel?.model ?? resolvedChannelModel?.ref.model ?? model;
     const resolvedThinkLevel = normalizeThinkLevel(targetSessionEntry?.thinkingLevel);
     // This fast path has no model-state owner; prepare side-effect-free catalog facts directly.
     const thinkingCatalog = await readPreparedModelCatalog({
@@ -348,11 +349,11 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
         resolvedBlockStreamingBreak: "text_end",
         resolveDefaultThinkingLevel: async () => undefined,
         provider: params.provider,
-        model: params.model,
+        model,
         contextTokens: resolveContextTokens({
           cfg: params.cfg,
           provider: params.provider,
-          model: params.model,
+          model,
         }),
         ...createSkillCommandLoaders(skillCommandsRuntimeLoader.load, {
           workspaceDir: params.workspaceDir,
@@ -408,6 +409,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
 
   const directiveResult = await resolveReplyDirectives({
     ...params,
+    model,
     ...sessionState,
     conversation: prepareReplyConversation({
       ctx: sessionState.sessionCtx,
@@ -423,7 +425,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
             (sessionModelSelectionLocked ? params.defaultProvider : params.provider),
           model:
             selectedChannelModel?.ref.model ??
-            (sessionModelSelectionLocked ? params.defaultModel : params.model),
+            (sessionModelSelectionLocked ? (params.defaultModel ?? model) : model),
           primaryProvider: selectedChannelModel?.ref.provider ?? params.defaultProvider,
           primaryModel: selectedChannelModel?.ref.model ?? params.defaultModel,
           hasResolvedTurnModelOverride,

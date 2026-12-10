@@ -16,13 +16,13 @@ import { withEnv } from "../test-utils/env.js";
 import { readConfiguredLogTail } from "./log-tail.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import {
+  flushLogger,
   getChildLogger,
   getLogger,
   resetLogger,
   setLoggerOverride,
   toPinoLikeLogger,
 } from "./logger.js";
-import { testApi as loggerTest } from "./logger.test-support.js";
 import { registerSecretValueForRedaction } from "./secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "./secret-redaction-registry.test-support.js";
 import { createDiagnosticLogRecordCapture } from "./test-helpers/diagnostic-log-capture.js";
@@ -35,7 +35,7 @@ const logPathTracker = createSuiteLogPathTracker("openclaw-log-redaction-");
 let logPath: string;
 
 async function readLogFile(): Promise<string> {
-  await loggerTest.flushFileLogQueueForTests();
+  await flushLogger();
   return fs.readFileSync(logPath, "utf8");
 }
 

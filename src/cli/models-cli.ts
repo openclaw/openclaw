@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
-import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { ModelsAccountsOptions } from "../commands/models/accounts.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
@@ -38,7 +39,7 @@ async function withModelsRuntime(
 }
 
 // Ownership is selected before loading any mutation-capable auth runtime.
-function runAuthModelCommand<T extends object>(
+export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
   load: () => Promise<(opts: T, runtime: ModelsCliRuntime["defaultRuntime"]) => Promise<void>>,
@@ -111,33 +112,65 @@ function runAuthModelCommand<T extends object>(
       return;
     }
     const pasteApiKey = command.name() === "paste-api-key";
-    const { provider, profileId } = command.opts<{ provider?: string; profileId?: string }>();
+    const listProfiles = command.name() === "list";
+    const orderGet = command.name() === "get" && command.parent?.name() === "order";
+    const { provider, profileId, json } = command.opts<{
+      provider?: string;
+      profileId?: string;
+      json?: boolean;
+    }>();
+    const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
-      method: pasteApiKey ? "models.authSetApiKey" : "models.auth",
+      method: pasteApiKey
+        ? "models.authSetApiKey"
+        : listProfiles || orderGet
+          ? "models.authStatus"
+          : "models.auth",
       params: pasteApiKey
         ? async (signal) => {
             // Read-only input collection stays behind Gateway owner selection.
             const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
-            return readGatewayApiKeyParams({ provider, agent }, signal);
+            return readGatewayApiKeyParams(
+              { provider, agent, profileId: requestedProfileId },
+              signal,
+            );
           }
         : {},
       target:
         command.name() === "paste-token"
           ? "token credentials (models.authSetApiKey cannot store token types or --expires-in)"
           : "system/agent credentials",
-      requireLocalBackendSharedAuth: pasteApiKey,
+      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet,
       requiredCapabilities: pasteApiKey
-        ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER]
+        ? [
+            GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
+            ...(requestedProfileId ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID] : []),
+          ]
         : undefined,
-      onForeignOwner: !pasteApiKey
-        ? "refuse"
-        : profileId?.trim()
-          ? async () => {
-              throw new Error(
-                "--profile-id is not supported by models.authSetApiKey. Omit --profile-id to use the Gateway's API-key profile, or stop the Gateway through its service owner and rerun this command.",
+      onForeignOwner: listProfiles
+        ? async ({ requestOwner }) => {
+            const status = await requestOwner<
+              import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+            >("models.authStatus", agent ? { agentId: agent } : {});
+            const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
+            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
+          }
+        : orderGet
+          ? async ({ requestOwner }) => {
+              const status = await requestOwner<
+                import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+              >("models.authStatus", agent ? { agentId: agent } : {});
+              const { renderGatewayModelsAuthOrderGet } =
+                await import("../commands/models/auth-order.js");
+              renderGatewayModelsAuthOrderGet(
+                status,
+                { provider: provider ?? "", agent, json },
+                defaultRuntime,
               );
             }
-          : undefined,
+          : !pasteApiKey
+            ? "refuse"
+            : undefined,
       runLocal: async () => {
         const run = await load();
         await run(opts, defaultRuntime);
@@ -146,6 +179,12 @@ function runAuthModelCommand<T extends object>(
     if (result) {
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
+      }
+      // The Gateway logged these in its own process; older Gateways omit the field.
+      for (const line of Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings
+        : []) {
+        defaultRuntime.error(sanitizeTerminalText(line));
       }
       defaultRuntime.log(
         `Auth profile: ${sanitizeTerminalText(result.profileId)} (${sanitizeTerminalText(result.provider)}/api_key)`,
@@ -422,8 +461,8 @@ export function registerModelsCli(program: Command) {
       .description(`List ${noun} models`)
       .option("--json", "Output JSON", false)
       .option("--plain", "Plain output", false)
-      .action(async (opts) => {
-        await withModelsRuntime(async ({ defaultRuntime }) => {
+      .action(async (opts, command: Command) => {
+        await withGlobalModelsRuntime(command, `${name} list`, async ({ defaultRuntime }) => {
           const { listFallbacksCommand } = await import("../commands/models/fallbacks-shared.js");
           await listFallbacksCommand(
             params,
@@ -510,6 +549,8 @@ export function registerModelsCli(program: Command) {
     .command("auth")
     .description("Manage system/agent credentials on this machine");
   auth.option("--agent <id>", "Agent id for auth commands");
+  const mutationAgentHelp =
+    "Agent id (default: the only configured agent; required when multiple agents are configured)";
   auth.action(() => {
     auth.help();
   });
@@ -531,7 +572,7 @@ export function registerModelsCli(program: Command) {
   auth
     .command("add")
     .description("Interactive auth helper (provider auth or paste token)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .action((_opts, command) =>
       runAuthModelCommand(
         command,
@@ -544,7 +585,7 @@ export function registerModelsCli(program: Command) {
     .command("activate")
     .description("Test a saved sign-in and use it for this agent")
     .argument("<profileId>", "Saved sign-in id from models auth list")
-    .option("--agent <id>", "Agent id (default: the only configured agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .action((profileId: string, _opts, command) =>
       runAuthModelCommand(
         command,
@@ -557,7 +598,7 @@ export function registerModelsCli(program: Command) {
     .command("logout")
     .description("Remove a saved auth profile (see `models auth list` for ids)")
     .argument("<profileId>", "Auth profile id (e.g. openai:manual)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .option("--yes", "Skip the confirmation prompt", false)
     .action((profileId: string, opts: { agent?: string; yes?: boolean }, command) =>
       runAuthModelCommand(
@@ -570,7 +611,7 @@ export function registerModelsCli(program: Command) {
   auth
     .command("login")
     .description("Sign in for system/agent use on this machine (OAuth/API key)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .option("--provider <id>", "Provider id registered by a plugin")
     .option("--method <id>", "Provider auth method id")
     .option("--device-code", "Use the provider device-code auth method", false)
@@ -583,7 +624,7 @@ export function registerModelsCli(program: Command) {
     )
     .action(async ({ deviceCode, ...opts }: ModelsAuthLoginOptions, command) => {
       if (deviceCode && typeof opts.method === "string" && opts.method !== "device-code") {
-        throw new Error(
+        throwExpectedCliError(
           "--device-code cannot be combined with --method unless method is device-code.",
         );
       }
@@ -597,7 +638,7 @@ export function registerModelsCli(program: Command) {
   auth
     .command("setup-token")
     .description("Run a provider CLI to create/sync a token (TTY required)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .option("--provider <name>", "Provider id")
     .option("--yes", "Skip confirmation", false)
     .action((opts: { provider?: string; agent?: string; yes?: boolean }, command) =>
@@ -617,7 +658,7 @@ export function registerModelsCli(program: Command) {
       .description(
         `Save ${name === "paste-token" ? "a" : "an"} ${noun} in an auth profile and update config`,
       )
-      .option("--agent <id>", "Agent id (default: configured default agent)")
+      .option("--agent <id>", mutationAgentHelp)
       .requiredOption("--provider <name>", `Provider id (e.g. ${exampleProvider})`)
       .option("--profile-id <id>", "Auth profile id (default: <provider>:manual)");
     if (name === "paste-token") {
@@ -638,7 +679,7 @@ export function registerModelsCli(program: Command) {
   auth
     .command("login-github-copilot")
     .description("Login to GitHub Copilot via GitHub device flow (TTY required)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .option("--yes", "Overwrite existing profile without prompting", false)
     .action((opts: { agent?: string; yes?: boolean }, command) =>
       runAuthModelCommand(
@@ -668,7 +709,7 @@ export function registerModelsCli(program: Command) {
     .command("set")
     .description("Set per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .argument("<profileIds...>", "Auth profile ids (e.g. anthropic:default)")
     .action((profileIds: string[], opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
@@ -682,7 +723,7 @@ export function registerModelsCli(program: Command) {
     .command("clear")
     .description("Clear per-agent auth profile order override")
     .requiredOption("--provider <name>", "Provider id (e.g. anthropic)")
-    .option("--agent <id>", "Agent id (default: configured default agent)")
+    .option("--agent <id>", mutationAgentHelp)
     .action((opts: ModelsAuthOrderOptions, command) =>
       runAuthModelCommand(
         command,

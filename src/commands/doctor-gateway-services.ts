@@ -75,6 +75,7 @@ import * as auditUi from "./doctor-service-audit.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   shouldManageGatewayService,
@@ -243,8 +244,10 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
-  const serviceRepairPolicy = resolveServiceRepairPolicy();
-  const serviceRepairDeferred = isServiceRepairDeferred(serviceRepairPolicy);
+  if (!options.serviceMaintenance && (await hasOperatorDisabledGateway(process.env))) {
+    return cfg;
+  }
+  const serviceRepairDeferred = isServiceRepairDeferred();
 
   const platform = process.platform;
   const service = resolveGatewayService();
@@ -403,7 +406,7 @@ export async function maybeRepairGatewayServiceConfig(
       message:
         "Gateway service entrypoint does not match the current install." +
         (installationDrift
-          ? ` ${formatGatewayServiceInstallationDrift(installationDrift, serviceInstallEnv)}`
+          ? ` ${formatGatewayServiceInstallationDrift(installationDrift, serviceInstallEnv, { command })}`
           : ""),
       detail: `${serviceLayout?.entrypoint} -> ${runtimeLayout?.entrypoint}`,
       level: "recommended",
@@ -440,19 +443,6 @@ export async function maybeRepairGatewayServiceConfig(
     serviceLayout,
     definitionRepair,
   );
-  if (installationDrift && expectedRoot && !serviceRepairDeferred) {
-    try {
-      await assertGatewayServiceInstallationRepairAllowed({
-        service,
-        command,
-        activeRoot: expectedRoot,
-        maintenance: options.serviceMaintenance,
-      });
-    } catch (error) {
-      note(String(error), "Gateway service installation");
-      return cfg;
-    }
-  }
   audit.issues = audit.issues.filter((issue) => issue.repair !== "host");
   if (audit.issues.length === 0 && !definitionRepair) {
     return cfg;
@@ -518,6 +508,20 @@ export async function maybeRepairGatewayServiceConfig(
     return cfg;
   }
 
+  if (installationDrift && expectedRoot) {
+    try {
+      await assertGatewayServiceInstallationRepairAllowed({
+        service,
+        command,
+        activeRoot: expectedRoot,
+        maintenance: options.serviceMaintenance,
+      });
+    } catch (error) {
+      note(String(error), "Gateway service installation");
+      return cfg;
+    }
+  }
+
   const gatewayTokenForRepair = expectedGatewayToken ?? readEmbeddedGatewayToken(managedDefinition);
   const configuredGatewayToken =
     typeof cfg.gateway?.auth?.token === "string"
@@ -580,6 +584,8 @@ export async function maybeRepairGatewayServiceConfig(
   let cfgForServiceInstall = cfg;
   if (needsConfigWrite && gatewayTokenForRepair) {
     try {
+      // Revalidate update admission before the secret-store write; native reads skip it.
+      await options.serviceMaintenance?.beforeMutation?.();
       const { ref, reused, backupPath } = await preserveGatewayAuthTokenForService({
         cfg,
         env: serviceInstallEnv,

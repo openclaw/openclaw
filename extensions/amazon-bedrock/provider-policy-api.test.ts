@@ -21,6 +21,14 @@ describe("amazon-bedrock provider-policy-api", () => {
     expect(profile?.defaultLevel).toBe("adaptive");
   });
 
+  it("offers only the five always-on Ergo efforts", () => {
+    const profile = resolveThinkingProfile({
+      provider: "amazon-bedrock",
+      modelId: "amazon-bedrock/global.amazon.ergo-1.0",
+    });
+    expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
   it("caps Bedrock Claude Sonnet 4.6 at high effort", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",

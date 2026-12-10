@@ -41,7 +41,16 @@ vi.mock("../agents/tools/gateway.js", async (importOriginal) => ({
 // requester's profile is current, so an owner child gets the owner scope.
 vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: () => ({ assertCurrent: () => {} }),
+  captureResidentUserProfileAccess: (profileId: string) => ({
+    assertCurrent: () => {},
+    readCurrentFacts: () => ({
+      profileId,
+      emails: [],
+      assignedRole: null,
+      githubLogin: null,
+      openclawIdAccountIds: [],
+    }),
+  }),
 }));
 
 const { consumeCronNextCheckProposal } = await import("../infra/agent-run-registry.automation.js");
@@ -147,7 +156,7 @@ async function admitRun(stored: CronStoredJob, runKey: string, toolsAllow: strin
     agentId: "main",
     trigger: "cron",
   });
-  const scheduledExecution = occurrence.mint({
+  const scheduledExecution = await occurrence.mint({
     cfg: CFG,
     agentId: "main",
     runId: "run-1",
@@ -319,7 +328,7 @@ describe("scheduled automations scope", () => {
       expect(dispatched()).toEqual(["cron.list"]);
     });
 
-    it.each(["embedded", "cli"] as const)("%s run ends on yield", async (runtime) => {
+    it.each(["embedded", "cli"] as const)("%s empty yield stays active", async (runtime) => {
       const run = await admitRun(entry.job, entry.runKey, ["*"]);
       const onYield = vi.fn();
       const tools =
@@ -328,10 +337,10 @@ describe("scheduled automations scope", () => {
       expect(yieldTool).toBeDefined();
       const result = await yieldTool!.execute("yield", {}, undefined, undefined);
       expect(result.details).toMatchObject({
-        status: "yielded",
-        note: expect.stringContaining("scheduler"),
+        status: "nothing_pending",
+        message: expect.stringContaining("Nothing is pending"),
       });
-      expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
+      expect(onYield).not.toHaveBeenCalled();
     });
   });
 

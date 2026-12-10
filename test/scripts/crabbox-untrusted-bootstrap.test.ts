@@ -7,7 +7,17 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const source = readFileSync("scripts/crabbox-untrusted-bootstrap.sh", "utf8");
 const historicalPnpmSpec =
-  "pnpm@12.1.0+sha512.d9b8276d97f6ec86e49815877f91ee9f63cee61f2063b304e43b6dab8fa07ce8a9afd46d2facd39f921e6a9d06b3c75a81349c7b888c2d22886bae0229901037";
+  "pnpm@12.10.1+sha512.ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c";
+const affectedHistoricalPnpmSpecs = [
+  "pnpm@12.9.0+sha512.8f64efa0b792986ca98ae568791bcd7722807e274c4f0c1d9853c62116495c584119db98762a2a5343b1684d361b9ae26fdd16d551666d7635346d3fae830ddd",
+  "pnpm@12.7.0+sha512.9c56477e360068d6e9dca6a92efb4e46b3dc5a52fcebf3d84d78b9736c0ded589a561621a52f68219a7a39facc63cdc079c3226ef9c9d5f02b79f74e69a807b6",
+  "pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f",
+  "pnpm@12.5.0+sha512.9cdbaa34ffacae1768635ac0d23e94db6201c7d59bf3da236b23d67c8f6b794d1dab323bcd5bcc51b55c8cafbf6f19a24e4aa61d6ab7772aa3b5cc85e325dc4d",
+  "pnpm@12.4.2+sha512.08adc6613180275c7c9edada39dcf08c9c61ad4e7eaf330a4f3461f102b0f907423454d117f98e72d47fef0616070644d7bffc973a6a57f5090a6d7c368b07c9",
+  "pnpm@12.4.0+sha512.37536c26ed40ab4134b6511e09f6b27f3ebb45687468f2406ca3805279a4e5ca158c1931350ad9774d6ab2108d71b3dbaeb39943159294375e4d053e8e05685c",
+  "pnpm@12.3.4+sha512.961aa41fb077da3a04a441d9f8e15ebc0c96da8ef710b2eb67bf9ee7cb0610eabd48f1fd85f51cffe73846785fa0f87c56a3a872a1d893f8446741b5cce45457",
+  "pnpm@12.1.0+sha512.d9b8276d97f6ec86e49815877f91ee9f63cee61f2063b304e43b6dab8fa07ce8a9afd46d2facd39f921e6a9d06b3c75a81349c7b888c2d22886bae0229901037",
+];
 const roots = useAutoCleanupTempDirTracker(afterEach);
 
 function executable(path: string, body: string) {
@@ -101,11 +111,21 @@ exit 1
   executable(join(bin, "git"), "#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
   executable(join(bin, "uname"), "#!/bin/sh\necho x86_64\n");
   executable(join(bin, "sudo"), '#!/bin/sh\nexec "$@"\n');
+  executable(
+    join(bin, "apt-get"),
+    `#!/bin/bash
+if [[ $1 == install && " $* " == *" unzip "* ]]; then
+  ln -s /usr/bin/true ${JSON.stringify(join(bin, "unzip"))}
+fi
+`,
+  );
   for (const algorithm of [256, 512]) {
     executable(join(bin, `sha${algorithm}sum`), `#!/bin/sh\nexec shasum -a ${algorithm} "$@"\n`);
   }
   let script = source
-    .replaceAll(/\/usr\/bin\/(curl|git|uname|sha)/gu, (_, binary: string) => join(bin, binary))
+    .replaceAll(/\/usr\/bin\/(apt-get|curl|git|sha|uname|unzip)/gu, (_, binary: string) =>
+      join(bin, binary),
+    )
     .replaceAll(/\/usr\/bin\/(mkdir|ln)/gu, "/bin/$1")
     .replaceAll("/usr/local/bin", bin)
     .replaceAll("sudo ", `${JSON.stringify(join(bin, "sudo"))} `)
@@ -204,6 +224,7 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
     expect(f.downloads()).toBe("");
     expect(f.read("install-log")).toBe("frozen\nfrozen\n");
     expect(f.read("ran")).toBe("ran\nran\n");
+    expect(f.exists("bin/unzip")).toBe(true);
   });
 
   it("prepares the approved historical pin outside the checkout before frozen installation", () => {
@@ -217,6 +238,29 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
     expect(f.read("install-log")).toBe("frozen\n");
     expect(f.read("ran")).toBe("ran\n");
   });
+
+  it.each(affectedHistoricalPnpmSpecs)(
+    "rejects the affected historical pin %s before package-manager acquisition",
+    (spec) => {
+      const f = fixture();
+      writeFileSync(join(f.root, "package.json"), JSON.stringify({ packageManager: spec }));
+      const result = f.run();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("packageManager pin differs from trusted main");
+      expect(result.stderr).toContain("Preserve existing work; do not reset or rebase");
+      expect(result.stderr).toContain(`set package.json packageManager to ${f.spec}`);
+      expect(result.stderr).toContain("regenerate pnpm-lock.yaml");
+      expect(result.stderr).toContain(
+        "pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts",
+      );
+      expect(result.stderr).toContain("Limit the recovery change to those two files");
+      expect(result.stderr).toContain("commit and push it when authorized");
+      expect(result.stderr).toContain("stop the old untrusted lease");
+      expect(result.stderr).toContain("fresh lease bound to the full new head SHA");
+      expect(f.downloads()).toBe("");
+      expect(["corepack-log", "ran", "install-log"].map(f.exists)).toEqual([false, false, false]);
+    },
+  );
 
   it.each(["node", "wrapper", "native"])(
     "rejects a %s cache substitution despite forged adjacent metadata",

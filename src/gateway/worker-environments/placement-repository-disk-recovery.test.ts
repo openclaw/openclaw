@@ -42,7 +42,6 @@ describe("repository disk authority and pending-result recovery", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   async function fixture(executionMode: "worker-turn" | "remote-exec" = "worker-turn") {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     const database = support.testState.stateDb;
     const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
     const repositories = createSessionRepositoryWorkspaceStore({ path: database.path });

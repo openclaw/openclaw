@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import {
+  getPreparedRuntimeAuthProfileStoreSnapshot,
+  type AuthProfileStore,
+} from "../../agents/auth-profiles.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
@@ -28,11 +32,16 @@ import {
   assertPreparedAgentCurrent,
   authStoresCurrent,
   captureGenerationFacts,
+  ChatMetadataOwnerRetiredError,
   ChatMetadataSnapshotUnavailableError,
+  ChatMetadataStartingError,
   generationFactsMatch,
   type PreparedGenerationFacts,
 } from "./chat-metadata-facts.js";
-import { createChatMetadataModelList } from "./chat-metadata-model-list.js";
+import {
+  createChatMetadataModelList,
+  retainPublishedModelsList,
+} from "./chat-metadata-model-list.js";
 import {
   hasSessionCatalogContext,
   prepareChatMetadataModelProjection,
@@ -76,6 +85,7 @@ type PreparedMetadataGeneration = {
 type ChatMetadataRefreshOptions = { notifyIfUnchanged?: boolean };
 
 const CHAT_METADATA_CACHE_MAX_ENTRIES = 64;
+const EMPTY_AUTH_STORE: AuthProfileStore = { version: 1, profiles: {} };
 
 export function createGatewayChatMetadataRuntime(params: {
   getConfig: () => OpenClawConfig;
@@ -96,12 +106,16 @@ export function createGatewayChatMetadataRuntime(params: {
   refresh: (options?: ChatMetadataRefreshOptions) => Promise<void>;
   stop: () => Promise<void>;
   read: (params: ChatMetadataReadParams) => Promise<ChatMetadataResult>;
-  readModelsList: (params: PreparedModelsListRequest) => Promise<ModelsListResult | undefined>;
+  readModelsList: (
+    params: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
+  ) => Promise<ModelsListResult | undefined>;
   readStartup: (
     params: ChatStartupProjectionReadParams,
   ) => Promise<ChatStartupProjectionResult | undefined>;
 } {
   let current: PreparedMetadataGeneration | undefined;
+  let hasPublished = false;
   let lastError: Error | undefined;
   let replacement: Deferred | undefined;
   let failed = false;
@@ -321,6 +335,7 @@ export function createGatewayChatMetadataRuntime(params: {
       assertOpen();
       // Mid-refresh config changes are best effort; the next publication refreshes these facts.
       current = generation;
+      hasPublished ||= facts.agents.length > 0;
       notifyChanged(facts, options.notifyIfUnchanged);
     } else if (options.notifyIfUnchanged) {
       notifyChanged(facts, true);
@@ -369,6 +384,10 @@ export function createGatewayChatMetadataRuntime(params: {
     project: (generation: PreparedMetadataGeneration) => Promise<PreparedProjection<Result>>,
   ): Promise<Result> => {
     assertOpen();
+    // Empty startup catch-up is not a publication; terminal failures and retired owners stay errors.
+    if (!hasPublished && !lastError) {
+      throw new ChatMetadataStartingError("Chat metadata is starting; retry shortly.");
+    }
     await pending;
     if (!current && replacement) {
       await replacement.promise;
@@ -384,7 +403,21 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readProjection = await project(generation);
+    const readProjection = await project(generation).catch((error: unknown) => {
+      // Only owner retirement can move this read to a published replacement, never access loss.
+      if (error instanceof ChatMetadataOwnerRetiredError && current) {
+        const id = normalizeAgentId(agentId);
+        const ownerForAgent = (facts: PreparedGenerationFacts) =>
+          facts.agents.find((agent) => agent.agentId === id)?.owner;
+        const retired = ownerForAgent(generation.facts);
+        const successor = ownerForAgent(current.facts);
+        // A config stamp can wrap the same owner without changing its currency predicate.
+        if (successor && successor.isCurrent !== retired?.isCurrent) {
+          return project(current);
+        }
+      }
+      throw error;
+    });
     assertOpen();
     if (!readProjection.isCurrent()) {
       throw new ChatMetadataSnapshotUnavailableError();
@@ -393,8 +426,15 @@ export function createGatewayChatMetadataRuntime(params: {
     return readProjection.read();
   };
 
-  // Catalog changes during a rebuild are best effort; serve the last rendered list until publication.
-  const publishedModelLists = new Map<string, ModelsListResult>();
+  // Retained rows remain visible only while their provider config and credentials are unchanged.
+  const publishedModelLists = new Map<
+    string,
+    {
+      result: ModelsListResult;
+      source: Parameters<typeof retainPublishedModelsList>[1];
+      readAuthStore: () => AuthProfileStore;
+    }
+  >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
     const published = publishedModelLists.get(key);
     if (!published) {
@@ -410,10 +450,15 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
-    return published;
+    return retainPublishedModelsList(published.result, published.source, {
+      config: params.getConfig(),
+      agentId: published.source.agentId,
+      authStore: published.readAuthStore(),
+    });
   };
   const readModelsList = async (
     request: PreparedModelsListRequest,
+    options?: { retainedOnly?: boolean },
   ): Promise<ModelsListResult | undefined> => {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const agentId = normalizeAgentId(request.agentId);
@@ -432,14 +477,23 @@ export function createGatewayChatMetadataRuntime(params: {
       !authStoresCurrent(current.facts) ||
       current.facts.agents.some((agent) => !agent.owner.isCurrent());
     const retained = rebuilding ? await retainedModelsList(key, request) : undefined;
-    if (retained) {
+    if (retained || options?.retainedOnly) {
       return retained;
     }
+    let generation: PreparedMetadataGeneration | undefined;
     let result: ModelsListResult | undefined;
-    try {
-      result = await readCurrent(request.agentId, async (read) => {
+    const readPrepared = () =>
+      readCurrent(request.agentId, async (read) => {
+        generation = read;
         const prepared = await read.modelLists.read(request);
         return prepared ?? { isCurrent: () => true, read: () => undefined };
+      });
+    try {
+      result = await readPrepared().catch((error: unknown) => {
+        if (error instanceof ChatMetadataSnapshotUnavailableError) {
+          return readPrepared();
+        }
+        throw error;
       });
     } catch (error) {
       // A publication that retires the read's owner mid-flight is not a user-visible failure.
@@ -452,8 +506,21 @@ export function createGatewayChatMetadataRuntime(params: {
       }
       throw error;
     }
-    if (result) {
-      publishedModelLists.set(key, result);
+    const agent = generation?.facts.agents.find((candidate) => candidate.agentId === agentId);
+    if (result && generation && agent) {
+      const { agentDir, inheritedAuthDir, metadataSnapshot } = agent.owner;
+      publishedModelLists.set(key, {
+        result,
+        source: {
+          config: generation.facts.config,
+          agentId,
+          authStore: agent.authStore,
+          providerPlugins: metadataSnapshot.owners.providers,
+        },
+        readAuthStore: () =>
+          getPreparedRuntimeAuthProfileStoreSnapshot(agentDir, inheritedAuthDir) ??
+          EMPTY_AUTH_STORE,
+      });
       pruneMapToMaxSize(publishedModelLists, CHAT_METADATA_CACHE_MAX_ENTRIES);
     }
     return result;
@@ -676,7 +743,7 @@ export function createGatewayChatMetadataRuntime(params: {
     fail,
     invalidate,
     read: (readParams) => trackWork(read(readParams)),
-    readModelsList: (request) => trackWork(readModelsList(request)),
+    readModelsList: (request, options) => trackWork(readModelsList(request, options)),
     readStartup: (startupParams) => trackWork(readStartup(startupParams)),
     refresh: (options) => trackWork(refresh(options)),
     stop,

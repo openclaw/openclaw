@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -204,6 +203,7 @@ export async function replaceExecutingSessionGoal(params: {
                 entry.goal.updatedAt !== request.expectedGoalUpdatedAt ||
                 !isDirectChatGoalSession({
                   entry,
+                  allowVisibleSpawn: true,
                   acpMeta: entry.acp ?? null,
                   sessionKey: target.canonicalKey,
                   requestedSessionId: request.sessionId,
@@ -292,10 +292,7 @@ export async function replaceExecutingSessionGoal(params: {
                       params: abortParams,
                       sessionMutationAuthorization: authorization.authorization,
                       sessionMutationCommitGuard: assertInterrupt,
-                      respond: (ok, payload, error) => {
-                        if (isRecord(payload) && typeof payload.warning === "string") {
-                          interruptionWarning = payload.warning;
-                        }
+                      respond: (ok, _payload, error) => {
                         if (!ok) {
                           abortFailure = new Error(
                             error?.message ?? "Interruption was not confirmed.",
@@ -329,6 +326,9 @@ export async function replaceExecutingSessionGoal(params: {
                 }
                 if (active) {
                   await waitForChatAbortTerminalPersistence(active);
+                  // The stopped run's producer saves its partial and reports a lost one.
+                  const save = active.adapter.abortedPartialSave;
+                  interruptionWarning = save && (await waitForChatAbortAcknowledgment(save));
                 }
                 source();
                 // Stop permits partial-history warnings; replacement must not silently

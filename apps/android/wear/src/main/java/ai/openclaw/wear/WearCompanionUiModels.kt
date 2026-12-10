@@ -30,12 +30,6 @@ internal data class WearSessionSummary(
   val openOnWatch: Boolean = false,
 )
 
-internal data class WearModelSummary(
-  val ref: String,
-  val name: String,
-  val selected: Boolean,
-)
-
 internal data class WearConversationSnapshot(
   val gatewayState: WearGatewayState,
   val phoneNodeId: String? = null,
@@ -46,16 +40,17 @@ internal data class WearConversationSnapshot(
   val gatewayControlsSupported: Boolean = false,
   val activeSessionId: String? = null,
   val activeSessionTitle: String? = null,
+  val draftTarget: WearDraftTarget? = null,
   val sessions: List<WearSessionSummary> = emptyList(),
   val sessionSearchQuery: String? = null,
   val sessionSearchResults: List<WearSessionSummary> = emptyList(),
   val sessionSearchHasMore: Boolean = false,
   val sessionSearchSupported: Boolean = false,
-  val models: List<WearModelSummary> = emptyList(),
+  val models: List<WearModel> = emptyList(),
   val modelCatalogRefreshFailed: Boolean = false,
   val sessionModelCatalogSupported: Boolean = false,
   val modelSearchQuery: String? = null,
-  val modelSearchResults: List<WearModelSummary> = emptyList(),
+  val modelSearchResults: List<WearModel> = emptyList(),
   val modelControlsSupported: Boolean = false,
   val modelSearchSupported: Boolean = false,
   val messages: List<WearChatMessage> = emptyList(),
@@ -82,6 +77,19 @@ internal enum class WearConversationFailure(
   INTERNAL_ERROR(R.string.something_went_wrong, R.string.try_again),
 }
 
+internal sealed class WearDraftNotice(
+  @StringRes val title: Int,
+  @StringRes val detail: Int,
+) {
+  data object Saved : WearDraftNotice(R.string.draft_saved, R.string.draft_saved_detail)
+
+  data object Sent : WearDraftNotice(R.string.draft_sent, R.string.draft_sent_detail)
+
+  class Unconfirmed(
+    val attempt: WearSendAttempt?,
+  ) : WearDraftNotice(R.string.draft_delivery_unconfirmed, R.string.draft_delivery_unconfirmed_detail)
+}
+
 internal enum class WearInteractionState {
   READY,
   LISTENING,
@@ -105,13 +113,6 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
       openOnWatch = session.key == selectedSession?.key,
     )
 
-  fun modelSummary(model: WearModel) =
-    WearModelSummary(
-      ref = model.ref,
-      name = model.name,
-      selected = model.ref == selectedModelRef,
-    )
-
   return WearConversationSnapshot(
     phoneNodeId = phoneNodeId,
     activeAgentId = selectedSession?.agentId ?: activeAgentId,
@@ -122,12 +123,13 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
     gatewayControlsSupported = WearProxyCapability.GatewayControls in proxyCapabilities,
     activeSessionId = selectedSession?.key,
     activeSessionTitle = selectedSession?.title,
+    draftTarget = draftTarget,
     sessions = sessions.map(::sessionSummary),
     sessionSearchQuery = sessionSearchQuery,
     sessionSearchResults = sessionSearchResults.map(::sessionSummary),
     sessionSearchHasMore = sessionSearchHasMore,
     sessionSearchSupported = WearProxyCapability.SessionSearchPagination in proxyCapabilities,
-    models = models.map(::modelSummary),
+    models = models,
     modelControlsSupported = WearProxyCapability.ModelControls in proxyCapabilities,
     modelCatalogRefreshFailed = modelCatalogRefreshFailed,
     sessionModelCatalogSupported = WearProxyCapability.SessionScopedModelCatalog in proxyCapabilities,
@@ -135,7 +137,7 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
       WearProxyCapability.ModelCatalogSearch in proxyCapabilities &&
         WearProxyCapability.SessionScopedModelCatalog in proxyCapabilities,
     modelSearchQuery = modelSearchQuery,
-    modelSearchResults = modelSearchResults.map(::modelSummary),
+    modelSearchResults = modelSearchResults,
     messages = messages,
     streamingAssistantText = streamText,
     selectedModelRef = selectedModelRef,

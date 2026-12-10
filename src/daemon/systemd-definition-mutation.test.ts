@@ -62,7 +62,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   const publish = (file: string, contents: string, mode = 0o600) =>
     mutate((mutation) => mutation.publish(file, contents, mode));
   const changed = (operation: Promise<unknown>) =>
-    expect(operation).rejects.toThrow("changed during publication");
+    expect(operation).rejects.toThrow("Service files changed during installation");
   const exists = (file = unitPath) =>
     fs.access(file).then(
       () => true,
@@ -337,7 +337,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     if (scenario === "retargeted alias") {
       await expect(stage()).rejects.toThrow();
     } else {
-      await expect(stage()).rejects.toThrow("changed during publication");
+      await expect(stage()).rejects.toThrow("Service files changed during installation");
     }
     await expectEmpty(target, replacement, stateDir);
   });
@@ -366,7 +366,9 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     expect(await readCapability()).toEqual({ kind: "writable" });
     const originalUnit = await read(unitPath);
     afterRename(unitPath, () => writeFixtureFile(shared, policy(60)));
-    await changed(stage());
+    await expect(stage()).rejects.toThrow(
+      `Service files changed during installation: ${shared}. Wait for other service-file changes to finish, then retry installation.`,
+    );
     await expectFiles({ [unitPath]: originalUnit, [environmentPath]: "OPERATOR=unchanged\n" });
     expect(await read(shared)).toContain("60s");
   });
@@ -387,6 +389,89 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     expect(await read(shared)).toContain("30s");
     await expectNoTemporaryFiles(path.dirname(unitPath), stateDir);
   });
+
+  it("admits unit drop-ins provisioned before a first publication, not later ones", async () => {
+    const dropIn = path.join(`${unitPath}.d`, "10-limits.conf");
+    managerDefinition(unitPath, [dropIn], [], exists);
+    afterRename(unitPath, () => writeFixtureFile(dropIn, policy(60)), true);
+    await changed(stage());
+    await missing(unitPath);
+
+    await writeFixtureFile(dropIn, policy(30));
+    await expect(stage()).resolves.toMatchObject({ unitPath });
+    expect(await read(dropIn)).toBe(policy(30));
+  });
+
+  it.each([
+    { homeSpelling: "real", withDropIn: false },
+    { homeSpelling: "real", withDropIn: true },
+    { homeSpelling: "symlink", withDropIn: false },
+  ] as const)(
+    "publishes a first unit when systemd reports a symlinked-home FragmentPath ($homeSpelling home, withDropIn=$withDropIn)",
+    async ({ homeSpelling, withDropIn }) => {
+      const realHome = path.join(root, "fedora/var/home/user");
+      const aliasedHome = path.join(root, "fedora/home/user");
+      await fs.mkdir(path.join(realHome, ".config/systemd/user"), { recursive: true, mode: 0o755 });
+      await fs.symlink("var/home", path.join(root, "fedora/home"));
+      const [processHome, managerHome] =
+        homeSpelling === "real" ? [realHome, aliasedHome] : [aliasedHome, realHome];
+      env = { ...env, HOME: processHome };
+      unitPath = path.join(processHome, ".config/systemd/user/openclaw-owned.service");
+      const managerUnit = path.join(managerHome, ".config/systemd/user/openclaw-owned.service");
+      const shared = await input("distribution-user/service.d/10-timeout-abort.conf", policy(45));
+      const dropIn = path.join(`${unitPath}.d`, "10-limits.conf");
+      const managerDropIn = path.join(`${managerUnit}.d`, "10-limits.conf");
+      if (withDropIn) {
+        await writeFixtureFile(dropIn, policy(30));
+      }
+      onStat((file, stat) => {
+        if (file === shared || file === path.dirname(shared)) {
+          setOwner(stat);
+        }
+      });
+      mockMount(
+        shared,
+        `1 0 0:1 / / rw - tmpfs tmpfs rw\n2 1 0:2 / ${shared} ro - tmpfs tmpfs ro\n`,
+        (handle) => mockOpenedStat(handle, setOwner),
+      );
+      managerDefinition(managerUnit, withDropIn ? [managerDropIn, shared] : [shared], [], exists);
+
+      await expect(stage()).resolves.toMatchObject({ unitPath });
+      const command = await readSystemdServiceExecStart(env, { requireEffective: true });
+      expect(command).toMatchObject({
+        sourcePath: unitPath,
+        definitionPaths: withDropIn ? [unitPath, dropIn, shared] : [unitPath, shared],
+        managedOverrides: {},
+      });
+      expect(command?.managedDefinition).toBeDefined();
+    },
+  );
+
+  it.each(["hardlink", "symlink"] as const)(
+    "does not alias a %s unit fragment in another directory",
+    async (kind) => {
+      await writeFixtureFile(unitPath, baseUnit);
+      const competing = path.join(root, "other", path.basename(unitPath));
+      await fs.mkdir(path.dirname(competing), { recursive: true, mode: 0o755 });
+      if (kind === "hardlink") {
+        await fs.link(unitPath, competing);
+      } else {
+        await fs.symlink(unitPath, competing);
+      }
+      managerDefinition(competing);
+
+      const command = await readSystemdServiceExecStart(env, { requireEffective: true });
+      expect(command?.sourcePath).toBe(competing);
+      expect(command?.managedDefinition).toBeUndefined();
+      if (kind === "symlink") {
+        expect(await readCapability()).toMatchObject({
+          kind: "unknown",
+          reason: "symlink",
+          path: competing,
+        });
+      }
+    },
+  );
 
   it("rejects changed uid between lstat and open", async () => {
     await writeFixtureFile(unitPath, baseUnit);
@@ -594,15 +679,31 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     ).toEqual([]);
   });
 
-  it("refuses unsafe directories with repairable units", async () => {
-    await writeFixtureFile(unitPath, previousUnit);
-    await fs.chmod(unitPath, 0o664);
-    await fs.chmod(path.dirname(unitPath), 0o775);
+  it.each(["service", "definition"])(
+    "identifies the unsafe %s directory without changing it",
+    async (kind) => {
+      await writeFixtureFile(unitPath, previousUnit);
+      await fs.chmod(unitPath, 0o664);
+      const directory = kind === "service" ? path.dirname(unitPath) : path.join(root, "operator");
+      if (kind === "definition") {
+        const dropIn = await input(
+          "operator/custom.conf",
+          "[Service]\nEnvironment=FIXTURE=retained\n",
+        );
+        managerDefinition(dropIn);
+      }
+      await fs.chmod(directory, 0o775);
 
-    await expect(stage()).rejects.toThrow("SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]");
-    await expectFiles({ [unitPath]: { contents: previousUnit, mode: 0o664 } });
-    expect(await fs.readdir(path.dirname(unitPath))).toEqual([path.basename(unitPath)]);
-  });
+      await expectRefusal(
+        { kind: "unknown", reason: "unsafe-permissions", path: directory },
+        "SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]",
+        JSON.stringify(directory),
+      );
+      expect((await fs.stat(directory)).mode & 0o777).toBe(0o775);
+      await expectFiles({ [unitPath]: { contents: previousUnit, mode: 0o664 } });
+      expect(await fs.readdir(path.dirname(unitPath))).toEqual([path.basename(unitPath)]);
+    },
+  );
 
   it("repairs owned writable state dirs before publication", async () => {
     const mode = 0o777;

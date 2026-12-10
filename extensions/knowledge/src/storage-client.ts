@@ -8,6 +8,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { VaultAccess } from "./access.js";
+import type { LiveState } from "./live-state.js";
 import { pluginFilesLocation } from "./plugin-files.js";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
@@ -54,6 +55,17 @@ export function sdkUrls(): Record<string, string> {
   return urls;
 }
 
+export type StorageWorkerInit = { config: StoreConfig; signal: SharedArrayBuffer; watch: boolean };
+
+/** Unbound workers only import code. The first accepted store call supplies its configuration. */
+export function createStorageWorker(init?: StorageWorkerInit): Worker {
+  const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(storageEntrypoint), {
+    workerData: { sdk: sdkUrls(), files: pluginFilesLocation(), ...init },
+  });
+  worker.unref();
+  return worker;
+}
+
 /** Main-thread handle to one store's storage worker. Authorization stays here: the
  * worker receives only the resolved scope and asks this thread to re-check the
  * caller's live authority whenever storage calls `access.assertCurrent`. */
@@ -62,7 +74,15 @@ export class StorageClient {
   private readonly signal = new Int32Array(new SharedArrayBuffer(8));
   private readonly calls = new Map<number, Call>();
   private nextId = 0;
-  constructor(readonly config: StoreConfig) {}
+  liveState: LiveState["state"] = "stopped";
+  constructor(
+    readonly config: StoreConfig,
+    private readonly changed?: () => void,
+    private readonly takePrepared?: () => Worker | undefined,
+  ) {}
+  invalidate() {
+    this.worker?.postMessage({ type: "invalidate" } satisfies HostMessage);
+  }
   call<Op extends keyof StorageOperations>(
     op: Op,
     access: VaultAccess,
@@ -100,6 +120,7 @@ export class StorageClient {
   async close() {
     const worker = this.worker;
     this.worker = undefined;
+    this.liveState = "stopped";
     this.fail(
       new KnowledgeRestartError(
         "storage-stopped",
@@ -112,15 +133,9 @@ export class StorageClient {
     if (this.worker) {
       return this.worker;
     }
-    const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(storageEntrypoint), {
-      workerData: {
-        sdk: sdkUrls(),
-        files: pluginFilesLocation(),
-        config: this.config,
-        signal: this.signal.buffer,
-      },
-    });
-    worker.unref();
+    const init = { config: this.config, signal: this.signal.buffer, watch: Boolean(this.changed) };
+    const prepared = this.takePrepared?.();
+    const worker = prepared ?? createStorageWorker(init);
     worker.on("message", (message: WorkerMessage) => this.receive(message, worker));
     worker.on("error", (error) => {
       if (this.worker === worker) {
@@ -135,9 +150,18 @@ export class StorageClient {
       }
     });
     this.worker = worker;
+    if (prepared) {
+      worker.postMessage(init, []);
+    }
     return worker;
   }
   private receive(message: WorkerMessage, worker: Worker) {
+    if (message.type === "changed") {
+      if (this.worker === worker) {
+        this.changed?.();
+      }
+      return;
+    }
     const call = this.calls.get(message.id);
     if (message.type === "assert") {
       // Answer through shared memory: the worker is blocked waiting for it.
@@ -165,6 +189,7 @@ export class StorageClient {
       worker.unref();
     }
     if (message.ok) {
+      this.liveState = message.live;
       call.resolve(message.value);
       return;
     }

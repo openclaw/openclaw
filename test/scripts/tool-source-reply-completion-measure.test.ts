@@ -13,10 +13,12 @@ it("benchmarks current and pre-agent-core completion owners through the CLI", ()
   mkdirSync(path.join(legacy, "src/agents"), { recursive: true });
   writeFileSync(
     path.join(legacy, ownerPath),
-    readFileSync(ownerPath, "utf8").replace(
-      "../../packages/agent-core/src/internal-hooks.js",
-      "./runtime/internal-hooks.js",
-    ),
+    readFileSync(ownerPath, "utf8")
+      .replace("../../packages/agent-core/src/internal-hooks.js", "./runtime/internal-hooks.js")
+      .replace(
+        "return { inputSettled: batchByCell.size === 0, delivered: settled && delivered };",
+        "return settled && delivered;",
+      ),
   );
   const result = spawnSync(
     resolveTestNodeExecPath(),

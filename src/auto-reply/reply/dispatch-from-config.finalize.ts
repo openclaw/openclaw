@@ -325,7 +325,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await clearPendingFinalDeliveryAfterSuccess(pendingFinalDeliveryIdentity);
     }
     // Register any remaining cleanup before honoring a late abort. The outer
-    // settle owner still runs it from finally (#89115).
+    // settle owner still runs it from finally.
     throwIfDispatchOperationAborted();
   }
   if (
@@ -443,6 +443,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const missingReplyNoticeAllowed =
     queueCapRejected ||
     shouldDeliverMissingReplyNotice({
+      replyOperation: state.getDispatchReplyOperation(),
       terminalReplyExpectation: state.replyOperationRunState.replyCompletion?.expectation,
       config: cfg,
       sessionKey,
@@ -462,12 +463,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !channelTransformSuppressed &&
     !replyAcceptedByActiveRun;
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed()) {
+  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
     // Only a turn that still looks empty pays for settlement: pending admissions
     // must resolve (beforeDeliver cancellation, pre-transport failure) before the
-    // silence verdict. Turns with settled visibility or a policy-suppressed
-    // fallback skip the wait, so deliveries that legitimately outlive the turn
-    // (queued same-session mirroring) cannot deadlock the gate on themselves.
+    // silence verdict. A silent turn that still queued an earlier steered answer
+    // also waits, so that send starts before this dispatch's plugin scope closes.
+    // Turns with settled visibility or a policy-suppressed fallback skip the wait,
+    // so deliveries that legitimately outlive the turn (queued same-session
+    // mirroring) cannot deadlock the gate on themselves.
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
   }
   if (queuedSettleResult === "settled") {
@@ -612,6 +615,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const result = state.attachSourceReplyDeliveryMode({
     queuedFinal,
     counts,
+    ...(state.resolvedCommandReply && !agentRunTerminalOutcome ? { commandReply: true } : {}),
+    ...(queueCapRejected ? { queueCapRejected: true as const } : {}),
     ...(collaborativeSteeringRefused ? { collaborativeSteeringRefused: true as const } : {}),
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }

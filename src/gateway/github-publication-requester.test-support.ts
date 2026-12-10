@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, vi, type Mock } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
@@ -8,6 +10,11 @@ import {
   createPluginStateKeyedStore,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
@@ -19,6 +26,7 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { listProfiles } from "../state/user-profile-reads.js";
 import {
   ensureCanonicalUserProfileForEmail,
@@ -30,16 +38,22 @@ import { prepareGitHubPublicationRequesterV2 } from "./github-publication-reques
 import { readRepositoryGitHubPublicationFixture as readRepositoryGitHubPublication } from "./github-publication-store.test-support.js";
 import { readGitHubPublicationRequest } from "./github-publication-store.worker.js";
 import {
+  BRANCH,
+  NEW_HEAD,
   createRealPublicationWorkspace,
   createTestGitHubPublicationCoordinator,
   overrideCommands,
   persistPublicationTestSession,
   root,
+  SESSION_ID,
+  SESSION_KEY,
 } from "./github-publication.test-support.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication-store.js";
 import { createRepositoryPublicationFixture } from "./github-repository-publication.test-support.js";
+import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "./operator-scopes.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   REQUEST,
   seedActivePlacement,
@@ -55,6 +69,26 @@ export const publicationGuestEmail = "publication-guest@example.test";
 export const publicationBackends = ["local", "repository"] as const;
 export const forPublicationBackends = <T extends string>(changes: readonly T[]) =>
   publicationBackends.flatMap((backend) => changes.map((change) => ({ backend, change })));
+
+export const publicationPullRequest = (
+  overrides: Partial<{
+    url: string;
+    state: string;
+    body: string;
+    headSha: string;
+    baseRef: string;
+  }> = {},
+  backend: Backend = "local",
+) => ({
+  url: `https://github.com/${backend === "local" ? "openclaw/openclaw/pull/125200" : "owner/repository/pull/1"}`,
+  userId: 42,
+  state: "open",
+  body: "",
+  headSha: NEW_HEAD,
+  headRef: BRANCH,
+  baseRef: "main",
+  ...overrides,
+});
 
 export function createPublicationRepositories(fork = false) {
   const baseRepo = {
@@ -139,6 +173,7 @@ export async function createGitHubPublicationRequesterFixture(params: {
   sessionKey: string;
   agentId: string;
   getCommittedRuntimeConfig?: () => OpenClawConfig;
+  openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
 }) {
   const [{ createOperatorWsClient }, { prepareGatewayConnectOperatorAccess }] = await Promise.all([
     import("./server/ws-connection/authenticated-request-dispatch.test-support.js"),
@@ -155,6 +190,14 @@ export async function createGitHubPublicationRequesterFixture(params: {
     hasAvatar: false,
     updatedAt: 1,
   };
+  if (params.openclawIdPrincipal) {
+    client.internal = { ...client.internal, openclawIdPrincipal: params.openclawIdPrincipal };
+    if (params.openclawIdPrincipal.kind === "owner") {
+      client.internal.authenticatedOperator = true;
+      client.internal.operatorRoleActor = { kind: "system" };
+    }
+  }
+  onTestFinished((await prepareUserProfileCatalog()).release);
   prepareGatewayConnectOperatorAccess(client);
   const context = {
     getRuntimeConfig: currentGitHubPublicationConfig,
@@ -207,13 +250,16 @@ async function createRequesterPolicySources(
   const maintainerSource = await capture(maintainerProfile, ["operator.admin"]);
   const database = openOpenClawStateDatabase();
   const publishedTitles: string[] = [];
+  const publishedBodies: string[] = [];
   const externalWrites: string[] = [];
   overrideCommands((argv, input) => {
     if (argv.includes("push") || argv.includes("POST") || argv.includes("graphql")) {
       externalWrites.push(argv.join(" "));
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
-      publishedTitles.push(JSON.parse(input!).title);
+      const { title, body } = JSON.parse(input!);
+      publishedTitles.push(title);
+      publishedBodies.push(body);
     }
   });
   return {
@@ -227,6 +273,7 @@ async function createRequesterPolicySources(
     maintainerSource,
     maintainerProfile,
     publishedTitles,
+    publishedBodies,
     externalWrites,
     async revoke() {
       await setCanonicalUserProfileRole(guestProfile, "revoked");
@@ -242,32 +289,64 @@ export async function createRequesterPolicyFixture(
   return await createRequesterPolicySources(session, "/repo/worktree");
 }
 
+export const createLocalPublicationFixture = () =>
+  createRequesterPublicationFixture(vi.fn(), "local", {
+    sessionId: SESSION_ID,
+    sessionKey: SESSION_KEY,
+  });
+
+export async function useRealSessionReads() {
+  const actual = await vi.importActual<typeof import("./session-utils-store-worker.js")>(
+    "./session-utils-store-worker.js",
+  );
+  const store = await import("./session-utils-store-worker.js");
+  const read = vi
+    .spyOn(store, "loadGatewaySessionEntryReadOnlyInWorker")
+    .mockImplementation(actual.loadGatewaySessionEntryReadOnlyInWorker);
+  onTestFinished(() => read.mockRestore());
+}
+
+export async function readPublicationWorktreeState(
+  workspace: Awaited<ReturnType<typeof createRealPublicationWorkspace>>,
+) {
+  return {
+    head: await workspace.git("rev-parse", "HEAD"),
+    index: await fs.readFile(path.join(workspace.cwd, ".git/index")),
+    diff: await workspace.git("diff", "HEAD"),
+  };
+}
+
 export async function createRequesterPublicationFixture(
   checkpoint: Mock,
   backend: Backend,
   session: { sessionId: string; sessionKey: string } = REQUEST,
-  repositoryOptions: {
+  options: {
     requestedRef?: Parameters<typeof createRepositoryPublicationFixture>[1];
     baseFiles?: Record<string, string>;
     sourceHistory?: Parameters<typeof createRepositoryPublicationFixture>[5];
     initialCheckpoint?: boolean;
+    initialLocalChanges?: boolean;
   } = {},
 ) {
   const repository =
     backend === "repository"
       ? await createRepositoryPublicationFixture(
           checkpoint,
-          repositoryOptions.requestedRef,
+          options.requestedRef,
           session,
-          repositoryOptions.baseFiles,
-          repositoryOptions.initialCheckpoint,
-          repositoryOptions.sourceHistory,
+          options.baseFiles,
+          options.initialCheckpoint,
+          options.sourceHistory,
         )
       : undefined;
   await persistPublicationTestSession(session.sessionKey);
   const local =
     backend === "local"
-      ? await createRealPublicationWorkspace(undefined, session.sessionKey)
+      ? await createRealPublicationWorkspace(
+          undefined,
+          session.sessionKey,
+          options.initialLocalChanges,
+        )
       : undefined;
   const policy = await createRequesterPolicySources(session, local?.cwd ?? "/repo/worktree");
   const placements =
@@ -309,20 +388,24 @@ export async function createRequesterPublicationFixture(
       );
     },
     removeRequesterSnapshot(requestId: string) {
+      this.replaceRequesterSnapshot(requestId, null);
+    },
+    replaceRequesterSnapshot(requestId: string, json: string | null) {
       runOpenClawStateWriteTransaction(({ db }) => {
         if (backend === "repository") {
           const row = readRepositoryGitHubPublication(requestId)!;
           db.prepare(
-            "UPDATE github_repository_publication_requests SET requester_authority_json = NULL, request_digest = ? WHERE request_id = ?",
+            "UPDATE github_repository_publication_requests SET requester_authority_json = ?, request_digest = ? WHERE request_id = ?",
           ).run(
-            repositoryGitHubPublicationDigest({ ...row, requester_authority_json: null }),
+            json,
+            repositoryGitHubPublicationDigest({ ...row, requester_authority_json: json }),
             requestId,
           );
           return;
         }
         db.prepare(
-          "UPDATE github_publication_session_lifecycles SET requester_authority_json = NULL WHERE publication_kind = 'shared' AND request_id = ?",
-        ).run(requestId);
+          "UPDATE github_publication_session_lifecycles SET requester_authority_json = ? WHERE publication_kind = 'shared' AND request_id = ?",
+        ).run(json, requestId);
       });
     },
   };
@@ -378,7 +461,7 @@ export function withPublicationGuestRole(
   };
 }
 
-export async function prepareVisitorPublicationFixture(f: {
+async function prepareVisitorPublicationFixture(f: {
   config: OpenClawConfig;
   session: { sessionKey: string };
   maintainer: Requester;
@@ -463,6 +546,21 @@ export async function prepareVisitorPublicationFixture(f: {
     senderIsOwner: true,
     assertInvocationCurrent: f.maintainer.assertCurrent,
   };
+  const context = createContext([], () => config);
+  context.resolveGatewayContext = () => context;
+  const resources = new LegacyPluginSdkResourceHost();
+  bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, resources);
+  onTestFinished(() => resources.close());
+  const subagent: PluginRuntime["subagent"] = {
+    complete: unexpected,
+    forkSession: unexpected,
+    runForkedTurn: unexpected,
+    run: unexpected,
+    waitForRun: unexpected,
+    getSessionMessages: unexpected,
+    deleteSession: unexpected,
+  };
+  bindGatewayContextResolver(subagent, context.resolveGatewayContext);
   const register = async () => {
     const registry = await loader.loadAndActivateRootPluginRegistry({
       config,
@@ -474,15 +572,7 @@ export async function prepareVisitorPublicationFixture(f: {
       runtimeOptions: {
         gateway,
         // Service node setup reads this host facet even when Visitor never invokes nodes.
-        subagent: {
-          complete: unexpected,
-          forkSession: unexpected,
-          runForkedTurn: unexpected,
-          run: unexpected,
-          waitForRun: unexpected,
-          getSessionMessages: unexpected,
-          deleteSession: unexpected,
-        },
+        subagent,
       },
     });
     const loaded = registry.plugins.find(({ id }) => id === "visitor-access");

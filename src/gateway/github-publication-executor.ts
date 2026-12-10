@@ -1,11 +1,13 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import type { GitHubPublicationExecutionRow } from "../state/github-publication-read.types.js";
-import { prepareGitHubPublicationContent } from "./github-publication-content.js";
+import {
+  prepareGitHubPublicationContent,
+  publicationParticipantDisplayName,
+} from "./github-publication-content.js";
+import { readCreatedGitHubPullRequestUrl } from "./github-publication-execution-effects.js";
 import {
   createGitHubPublicationExecutionIdentity,
   GitHubPublicationAuthorityLostError,
@@ -40,6 +42,7 @@ import {
   requirePublicationCommand as requireCommand,
   runPublicationCommand as runCommand,
 } from "./github-publication-git-transport.js";
+import { assertParticipantPullRequestReuse } from "./github-publication-inspect.js";
 import {
   findGitHubPublicationPullRequest,
   reconcileGitHubPublicationPullRequest,
@@ -262,9 +265,8 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     if (preparation.status === "reconcile") {
       return await reconcileObservedPublication();
     }
-    const { target } = preparation;
-    const { pushRepository, repository, branch, baseBranch, pushOwner, githubHost } = target;
-    const { publishedPullRequest } = target;
+    const { pushRepository, repository, branch, baseBranch } = preparation.target;
+    const { pushOwner, githubHost, publishedPullRequest } = preparation.target;
     const remoteBaseSha = await readGitHubPublicationBaseSha(
       run,
       repository,
@@ -274,19 +276,19 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     );
     await step(() => assertSafeGitPublicationWorkspace(worktree.path, runCommand));
     identity = await refreshIdentity();
-    const baseTransportEnv = {
-      ...identity.env,
-      GIT_CONFIG_GLOBAL: gitNullConfigPath(),
-      GIT_CONFIG_SYSTEM: gitNullConfigPath(),
-    };
     await requireGitHubPublicationCommit(
       run,
       repository,
       remoteBaseSha,
       githubHost,
       worktree.path,
-      baseTransportEnv,
+      {
+        ...identity.env,
+        GIT_CONFIG_GLOBAL: gitNullConfigPath(),
+        GIT_CONFIG_SYSTEM: gitNullConfigPath(),
+      },
       "GitHub publication workspace base could not be materialized.",
+      { baseBranch },
     );
     // Reflogs can expire or restart when a branch is recreated; commits own its history.
     const lineage = await run(["git", "merge-base", sourceHeadCommit, remoteBaseSha], {
@@ -334,6 +336,8 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
         host: githubHost,
         headCommit,
         marker: pullRequestMarker,
+        assertReuse: (url) =>
+          assertParticipantPullRequestReuse(params.requester?.(), url, assertCurrent),
         refreshIdentity,
         recordObserved: async (url) => {
           await params.recordEffect?.("pull_request", { url });
@@ -385,6 +389,7 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
         worktree.path,
         transportEnv,
         "GitHub publication remote branch could not be verified.",
+        { baseBranch },
       );
       const ancestry = await run(["git", "merge-base", "--is-ancestor", remoteHead, headCommit], {
         cwd: worktree.path,
@@ -417,17 +422,23 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       assertCurrent();
     };
     assertPublicationAction();
+    const { login, accountId } = identity.account;
+    const publisherEmail = `${accountId}+${login}@users.noreply.github.com`;
+    const publisherSignoff = `Signed-off-by: ${login} <${publisherEmail}>`;
     const content = await prepareGitHubPublicationContent({
+      emptyMarkerSignoff:
+        !markerPresent && currentTree === workspaceTree ? publisherSignoff : undefined,
       row,
       requesterProfileId: params.requesterProfileId?.(),
+      participantDisplayName: publicationParticipantDisplayName(params.requester?.()),
       storePath: loaded.storePath,
       accountId: identity.account.accountId,
       host: githubHost,
       assertCurrent: assertPublicationAction,
       readCurrentEntry: () => currentWorktree().loaded.entry,
-      description:
-        row.body?.trim() ||
-        "Published by the Gateway after authoritative workspace reconciliation.",
+      defaultDescription: "Published by the Gateway after authoritative workspace reconciliation.",
+      history: { cwd: worktree.path, base: remoteBaseSha, head: sourceHeadCommit, run },
+      existingPullRequest,
     });
     const { assertAction } = content;
     const completePublished = async (url: string, publishedHead: string) =>
@@ -445,7 +456,17 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
     if (
       markerPresent &&
       remoteHead !== headCommit &&
-      !hasGitHubPublicationMessageFooter(currentMessage, content.trailers, marker)
+      !hasGitHubPublicationMessageFooter(currentMessage, content.trailers, marker) &&
+      !(
+        hasGitHubPublicationMessageFooter(
+          currentMessage,
+          [...content.trailers, publisherSignoff],
+          marker,
+        ) &&
+        (await command(["git", "rev-parse", `${sourceHeadCommit}^{tree}`], {
+          cwd: worktree.path,
+        })) === workspaceTree
+      )
     ) {
       throw new GitHubPublicationCreditChangedError();
     }
@@ -503,10 +524,10 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       identity = await refreshIdentity();
       const authorEnv = {
         ...identity.env,
-        GIT_AUTHOR_NAME: identity.account.login,
-        GIT_COMMITTER_NAME: identity.account.login,
-        GIT_AUTHOR_EMAIL: `${identity.account.accountId}+${identity.account.login}@users.noreply.github.com`,
-        GIT_COMMITTER_EMAIL: `${identity.account.accountId}+${identity.account.login}@users.noreply.github.com`,
+        GIT_AUTHOR_NAME: login,
+        GIT_COMMITTER_NAME: login,
+        GIT_AUTHOR_EMAIL: publisherEmail,
+        GIT_COMMITTER_EMAIL: publisherEmail,
         GIT_AUTHOR_DATE: timestamp,
         GIT_COMMITTER_DATE: timestamp,
       };
@@ -594,9 +615,8 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       };
       remoteHead = await step(observeRemoteHead);
       if (remoteHead !== headCommit) {
-        const login = identity.account.login;
         throw gitHubPublicationPushFailure(pushed, remoteHead === expectedRemoteHead, {
-          login,
+          login: identity.account.login,
           pushRepository,
         });
       }
@@ -654,16 +674,7 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
         },
       );
       if (created.code === 0) {
-        let value: unknown;
-        try {
-          value = JSON.parse(created.stdout.toString("utf8"));
-        } catch (error) {
-          throw new Error("GitHub pull request creation returned invalid JSON", { cause: error });
-        }
-        if (!isRecord(value)) {
-          throw new Error("GitHub pull request creation returned an invalid response");
-        }
-        pullRequestUrl = readNonBlankString(value.html_url);
+        pullRequestUrl = readCreatedGitHubPullRequestUrl(created.stdout.toString("utf8"));
       }
       await params.recordEffect?.("pull_request", pullRequestUrl ? { url: pullRequestUrl } : {});
       if (!pullRequestUrl) {
