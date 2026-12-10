@@ -304,7 +304,7 @@ export async function mutateChatPendingInput(
     } else {
       view.error =
         !actionLoaded && action.kind === "steer-queued"
-          ? t("chat.pendingInputs.steerLoadFailed")
+          ? t("chat.queue.steerLoadFailed")
           : formatUiError(error);
     }
   } finally {

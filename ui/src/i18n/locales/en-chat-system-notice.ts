@@ -15,7 +15,6 @@ const reason = {
 const catalog = {
   chat: {
     pendingInputs: {
-      steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",
       reason,
       endCause: {
         ...reason,
