@@ -9,7 +9,6 @@ import type {
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -31,8 +30,6 @@ import {
 
 export type { PendingSteer } from "./chat-pending-input-display.ts";
 export { buildPendingInputQueueItems } from "./chat-pending-input-presentation.ts";
-
-registerChatSystemNoticeEnglish();
 
 export function isPendingInputDismissHidden(view: ChatPendingInputView, id: string): boolean {
   return Boolean(view.dismissing?.has(id) || view.dismissed?.has(id));
