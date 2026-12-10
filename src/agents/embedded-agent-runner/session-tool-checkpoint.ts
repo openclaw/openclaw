@@ -4,7 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
-import { isKnowledgeScribeScope } from "../knowledge-scribe-scope.js";
+import { isKnowledgeScribeScope, isMemoryScribeSelection } from "../knowledge-scribe-scope.js";
 import {
   participationToolConstraints,
   type ParticipationCeiling,
@@ -74,8 +74,12 @@ export function resolveSessionToolPolicyDigest(
   agentId: string,
   participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  tools?: readonly ToolDefinition[],
 ) {
   const scribe = toolBindings?.knowledge_scribe;
+  const memoryImport = isMemoryScribeSelection(scribe)
+    ? tools?.find((tool) => tool.name === "knowledge_memory_import_progress")
+    : undefined;
   return sha256Hex(
     stableStringify([
       config?.tools,
@@ -87,6 +91,9 @@ export function resolveSessionToolPolicyDigest(
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       isKnowledgeScribeScope(scribe) ? scribe : null,
+      ...(memoryImport
+        ? [{ memoryImport: [memoryImport.description, memoryImport.parameters] }]
+        : []),
       // Hard participation ceilings must not revive the creator's pinned tools or
       // leave the next creator turn pinned to a participant's narrower inventory.
       ...(participationCeiling

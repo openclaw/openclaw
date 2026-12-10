@@ -111,7 +111,8 @@ checks.
   value is the usual source fingerprint. The original ID stays in LanceDB.
   It copies supporting text directly from the saved row. Each reply delivers one passage
   that fits the model’s output budget and the existing 16 KiB evidence limit.
-  The final passage completes the row.
+  The final passage completes the row. In an OpenClaw model session, a change to the
+  import tool’s definition starts a new tool listing in the same Scribe conversation.
   Facts, preferences and decisions keep their claim kinds. For entity and other
   rows, the Scribe chooses a claim kind from the text. An explicit event date
   takes precedence over the row’s creation time. Importance scores and

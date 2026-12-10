@@ -21,6 +21,11 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import {
+  prepareSessionToolSurface,
+  retainEmbeddedSessionPromptState,
+} from "../src/agents/embedded-agent-runner/session-prompt-state.js";
+import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
@@ -69,7 +74,14 @@ function savedCap(name: string) {
 
 it("publishes one source selector for a Memory completion across provider schemas", async () => {
   const f = await register();
-  f.context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const name = "knowledge_memory_import_progress";
+  f.context.toolBindings = { knowledge_scribe: "memory" };
+  const legacy = expectDefined(
+    f.registeredTools().find((t) => t.name === name),
+    "released workspace tool",
+  );
+  const scope = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  f.context.toolBindings = scope;
   const tools = applyEmbeddedAttemptToolsAllow(
     f.registeredTools(),
     savedCap("knowledge_memory_import_progress"),
@@ -108,6 +120,23 @@ it("publishes one source selector for a Memory completion across provider schema
   expect(prepare(originalCheck)).toEqual({ operation: "check", file: { path: "workspace" } });
   const noSource = { operation: "complete" };
   expect(prepare(noSource)).toBe(noSource);
+  const oldTool = {
+    ...legacy,
+    parameters: normalizeToolParameterSchema(legacy.parameters, { modelProvider: "openai" }),
+  };
+  using held = retainEmbeddedSessionPromptState(randomUUID());
+  const session = {
+    state: held.state,
+    routeKey: "test",
+    entries: [],
+    toolPolicy: resolveSessionToolPolicyDigest({}, "main", undefined, scope),
+  };
+  prepareSessionToolSurface({ ...session, tools: [oldTool] });
+  const policy = resolveSessionToolPolicyDigest({}, "main", undefined, scope, [tool]);
+  const [restored] = prepareSessionToolSurface({ ...session, toolPolicy: policy, tools: [tool] });
+  expect(Check(restored!.parameters, prepare(originalCheck))).toBe(true);
+  expect(Check(restored!.parameters, noSource)).toBe(false);
+  expect(resolveSessionToolPolicyDigest({}, "main", undefined, scope, [restored!])).toBe(policy);
   const skipped = { kind: "skip", text: "No additional durable facts." };
   const preference = { kind: "preference", text: "The user prefers the Cedarorbit notebook." };
   for (const modelProvider of ["openai", "anthropic", "google", "openai-compatible", "deepseek"]) {
