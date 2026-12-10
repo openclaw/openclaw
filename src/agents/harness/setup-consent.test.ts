@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../../test/helpers/wizard-prompter.js";
 import { hasRememberedNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { AgentsSchema } from "../../config/zod-schema.agents.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
 import { requestNativeRuntimeConsent } from "./setup-consent.js";
 
@@ -12,6 +13,19 @@ const harness = {
 } as const;
 
 describe("native runtime setup consent", () => {
+  it.each([
+    [undefined, true, false],
+    [[], false, false],
+    [["other"], false, true],
+  ] as const)("replaces default consent with the agent list %j", (list, fixture, other) => {
+    const agents = AgentsSchema.parse({
+      defaults: { nativeRuntimeConsent: [harness.id] },
+      entries: { MAIN: list ? { nativeRuntimeConsent: list } : {} },
+    });
+    expect(hasRememberedNativeRuntimeConsent({ agents }, "main", harness.id)).toBe(fixture);
+    expect(hasRememberedNativeRuntimeConsent({ agents }, "main", "other")).toBe(other);
+  });
+
   it("stages only the chosen agent's consent and skips a repeated setup", async () => {
     const config: OpenClawConfig = {
       agents: { entries: { main: { nativeRuntimeConsent: ["previous"] }, other: {} } },

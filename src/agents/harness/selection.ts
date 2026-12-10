@@ -47,6 +47,7 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  type NativePermissionConsent,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
@@ -285,7 +286,7 @@ export async function runAgentHarnessAttempt(
   const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
   const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
   assertHarnessModelPolicySupport(harness, params);
-  let nativePermissionsConsented = false;
+  let nativePermissionsConsented: NativePermissionConsent = false;
   const runPreparedAttempt = async (
     prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
@@ -329,7 +330,7 @@ export async function runAgentHarnessAttempt(
               ...params,
               config: readRuntimeConfig(),
             });
-            if (nativePermissionsConsented && !currentConsent) {
+            if (nativePermissionsConsented && currentConsent !== nativePermissionsConsented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
@@ -467,7 +468,7 @@ export async function runAgentHarnessAttempt(
           assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
-              !nativePermissionsConsented,
+              nativePermissionsConsented !== true,
           );
           // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(

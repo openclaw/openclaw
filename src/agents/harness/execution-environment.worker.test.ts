@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -69,5 +70,60 @@ it("evaluates agent-scoped remembered consent each turn without copying it into 
     await update({ sandboxMode: "off" });
     config.agents.entries.main.nativeRuntimeConsent = [];
     await check(params).resolves.toBe(false);
+  });
+});
+
+it("keeps inherited consent within the active owner's native policy", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { defaults: { nativeRuntimeConsent: [harness.id] }, entries: { main: {} } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { params } = await createSession("inherited", config, {
+      permissionMode: undefined,
+      sandboxMode: undefined,
+    });
+    const owner = { ...params, permissionMode: undefined, senderIsOwner: true };
+    await check(owner).resolves.toBe("defaults");
+    await check({ ...owner, senderIsOwner: false }).rejects.toThrow("owner turn");
+    await check({ ...owner, toolsAllow: ["read"] }).rejects.toThrow("owner turn");
+    for (const tools of [{ deny: ["exec"] }, { allow: ["read"] }, { profile: "coding" as const }]) {
+      await check({ ...owner, config: { ...config, tools } }).rejects.toThrow("tool policy");
+    }
+    await check({
+      ...owner,
+      config: { agents: { ...config.agents, defaults: { ...config.agents?.defaults, sandbox } } },
+    }).rejects.toThrow("outside the sandbox");
+    const hidden = { ...owner, sessionKey: "agent:main:subagent:inherited" };
+    await upsertSessionEntryCore(hidden, {
+      sessionId: hidden.sessionId,
+      updatedAt: 1,
+      createdVia: "spawn",
+      spawnedBy: owner.sessionKey,
+      spawnDepth: 1,
+    });
+    await check(hidden).rejects.toThrow("tool policy");
+    const scoped = { ...owner, conversationToolPolicy: { deny: ["exec"] } };
+    await check(scoped).rejects.toThrow("tool policy");
+    await check({
+      ...owner,
+      config: { agents: { defaults: { nativeRuntimeConsent: ["different"] } } },
+    }).resolves.toBe(false);
+    const required = {
+      ...owner,
+      sessionKey: "agent:main:subagent:required",
+      sessionId: "required",
+    };
+    const stored = await upsertSessionEntryCore(required, {
+      sessionId: required.sessionId,
+      updatedAt: 1,
+      ...buildSessionCreationStamp({
+        via: "spawn",
+        actor: { type: "agent", id: "main" },
+        sandbox: "required",
+      }),
+    });
+    expect(stored?.sandbox).toBe("required");
+    await check(required).rejects.toThrow("requires a sandbox");
   });
 });

@@ -166,7 +166,7 @@ src/agents/prepared-model-runtime.catalog-publication.ts	1
 src/agents/prepared-model-runtime.catalog-source.ts	3
 src/agents/prepared-model-runtime.full-catalog.ts	1
 src/agents/prepared-model-runtime.publication-events.ts	2
-src/agents/prompt-cache-keep-warm.ts	3
+src/agents/prompt-cache-keep-warm.ts	2
 src/agents/provider-attribution.ts	55
 src/agents/provider-local-service-target.ts	4
 src/agents/provider-request-config.ts	3

@@ -12,6 +12,8 @@ import {
   isSystemAgentOnlyAllowlist,
   preparePluginHarnessToolPolicies,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
+  assertDefaultNativeRuntimeToolPolicy,
+  type NativePermissionConsent,
   type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
@@ -22,7 +24,7 @@ export async function preparePluginHarnessParams<
 >(
   params: T,
   harness: AgentHarnessImplementation,
-  nativePermissionsConsented: boolean,
+  nativePermissionsConsented: NativePermissionConsent,
   setInputAttachmentReadAllowed: (allowed: boolean) => void,
   hasRuntimePluginToolGrant: boolean,
   webSearchModel?: ModelRef | null,
@@ -53,6 +55,9 @@ export async function preparePluginHarnessParams<
         }
       : webSearchModel,
   );
+  if (nativePermissionsConsented === "defaults") {
+    assertDefaultNativeRuntimeToolPolicy(harness, policies);
+  }
   if (policies.requiresLiveToolAuthority) {
     // Native-runtime consent does not waive a separate revocable delegation grant.
     assertPluginHarnessConversationToolPolicySupport(harness, true);

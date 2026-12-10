@@ -165,8 +165,8 @@ export async function finalizeCronCompletionAnnouncement(params: {
               },
             }),
         onDeliveryReceipt: (receipt) => (delivery.receipts ??= []).push(receipt),
-        onDeliveryAttempt: (reachedRecipient) => {
-          mayHaveReachedRecipient ||= reachedRecipient;
+        onDeliveryState: (status) => {
+          mayHaveReachedRecipient = status !== "not-delivered";
         },
       });
       if (result.status !== "sent") {
