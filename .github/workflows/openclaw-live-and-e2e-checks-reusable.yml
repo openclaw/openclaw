@@ -1964,6 +1964,7 @@ jobs:
         env: &docker_e2e_image_load_env
           BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
           FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
+          CRON_REQUESTER_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.cron_requester_image }}
           NEEDS_BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_bare_image }}
           NEEDS_FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_functional_image }}
           PACKAGE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}
@@ -1981,6 +1982,9 @@ jobs:
           fi
           if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
             images+=("$FUNCTIONAL_IMAGE")
+          fi
+          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
+            images+=("$CRON_REQUESTER_IMAGE")
           fi
           OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256" \
             OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
@@ -2618,6 +2622,7 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       bare_image: ${{ steps.image.outputs.bare_image }}
       functional_image: ${{ steps.image.outputs.functional_image }}
+      cron_requester_image: ${{ steps.cron_requester_image.outputs.image }}
       needs_bare_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_bare_image }}
       needs_e2e_image: ${{ steps.plan.outputs.needs_e2e_image }}
       needs_functional_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_functional_image }}
@@ -2839,6 +2844,14 @@ jobs:
           plan_path=".artifacts/docker-tests/plan.json"
           node .release-harness/scripts/test-docker-all.mjs --plan-json > "$plan_path"
           node .release-harness/scripts/docker-e2e.mjs github-outputs "$plan_path" >> "$GITHUB_OUTPUT"
+          execution_plan_path="$plan_path"
+          if [[ "$PREPARE_ONLY" != "true" && -n "$LANES" ]]; then
+            execution_plan_path=".artifacts/docker-tests/execution-plan.json"
+            OPENCLAW_DOCKER_ALL_LANES="$LANES" OPENCLAW_DOCKER_ALL_PLAN_RELEASE_ALL=0 \
+              node .release-harness/scripts/test-docker-all.mjs --plan-json > "$execution_plan_path"
+          fi
+          needs_cron_requester_image="$(node -e 'const p=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(p.lanes.some(l=>l.stateScenario==="upgrade-survivor"&&l.name.endsWith("-cron-requester-admission"))?"1":"0")' "$execution_plan_path")"
+          printf 'needs_cron_requester_image=%s\n' "$needs_cron_requester_image" >> "$GITHUB_OUTPUT"
           if [[ "$PREPARE_ONLY" == "true" ]]; then
             grep -Fxq "needs_bare_image=1" "$GITHUB_OUTPUT" &&
               grep -Fxq "needs_functional_image=1" "$GITHUB_OUTPUT" || {
@@ -2848,6 +2861,12 @@ jobs:
           fi
           printf 'plan_sha256=%s\n' "$(sha256sum "$plan_path" | awk '{print $1}')" \
             >> "$GITHUB_OUTPUT"
+
+      - name: Validate cron requester image source
+        if: steps.plan.outputs.needs_cron_requester_image == '1' && (inputs.prepare_only || inputs.shared_image_policy != 'no-push-artifact' || inputs.shared_image_artifact_id != '')
+        run: |
+          echo "cron-requester-admission requires a freshly prepared no-push image artifact." >&2
+          exit 1
 
       - name: Build full release candidate request
         id: candidate_request
@@ -3399,6 +3418,25 @@ jobs:
             "${cache[@]}" \
             .release-harness
 
+      - name: Build cron requester browser image artifact
+        id: cron_requester_image
+        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_cron_requester_image == '1' && inputs.shared_image_artifact_id == ''
+        shell: bash
+        env:
+          FUNCTIONAL_IMAGE: ${{ steps.image.outputs.functional_image }}
+          OPENCLAW_SKIP_DOCKER_BUILD: "0"
+        run: |
+          set -euo pipefail
+          ROOT_DIR="$GITHUB_WORKSPACE"
+          source .release-harness/scripts/lib/docker-e2e-image.sh
+          image_context="$(mktemp -d "${RUNNER_TEMP}/cron-requester-browser.XXXXXX")"
+          trap 'rm -rf -- "$image_context"' EXIT
+          base_id="$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$FUNCTIONAL_IMAGE")"
+          image_ref="$(docker_e2e_cron_requester_image_definition "$FUNCTIONAL_IMAGE" "$base_id" "$image_context")"
+          docker_e2e_build_or_reuse "$image_ref" upgrade-survivor-requester-browser \
+            "$image_context/Dockerfile" "$image_context" "" 0
+          printf 'image=%s\n' "$image_ref" >> "$GITHUB_OUTPUT"
+
       - name: Pack Docker E2E image artifact
         id: image_artifact
         if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_artifact_id == ''
@@ -3406,6 +3444,7 @@ jobs:
         env:
           BARE_IMAGE: ${{ steps.image.outputs.bare_image }}
           FUNCTIONAL_IMAGE: ${{ steps.image.outputs.functional_image }}
+          CRON_REQUESTER_IMAGE: ${{ steps.cron_requester_image.outputs.image }}
           NEEDS_BARE_IMAGE: ${{ steps.plan.outputs.needs_bare_image }}
           NEEDS_FUNCTIONAL_IMAGE: ${{ steps.plan.outputs.needs_functional_image }}
           PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
@@ -3422,6 +3461,9 @@ jobs:
           fi
           if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
             images+=("$FUNCTIONAL_IMAGE")
+          fi
+          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
+            images+=("$CRON_REQUESTER_IMAGE")
           fi
           OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
             bash .release-harness/scripts/docker/shared-image-artifact.sh \
