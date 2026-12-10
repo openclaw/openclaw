@@ -42,11 +42,7 @@ export function copyToolAllowlist(toolsAllow: readonly string[]): string[] {
 }
 
 export function isExactToolAllowlist(toolsAllow: readonly string[] | undefined): boolean {
-  return (
-    (toolsAllow as (readonly string[] & { [EXACT_TOOL_ALLOWLIST]?: true }) | undefined)?.[
-      EXACT_TOOL_ALLOWLIST
-    ] === true
-  );
+  return toolsAllow !== undefined && Reflect.get(toolsAllow, EXACT_TOOL_ALLOWLIST) === true;
 }
 
 /**
