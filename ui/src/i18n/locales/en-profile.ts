@@ -43,6 +43,8 @@ const enProfile = {
     openclawId: {
       title: "OpenClaw ID",
       notLinked: "Not linked",
+      notLinkedHelp:
+        "Link connects your OpenClaw ID when it uses the same verified email as this sign-in. Otherwise an owner invites it to your profile.",
       unavailable: "Link over a personal sign-in, such as Tailscale",
       loadFailed: "Couldn’t load your OpenClaw ID link.",
       link: "Link OpenClaw ID",
@@ -51,8 +53,10 @@ const enProfile = {
       ownerOf: "{email} · Owner of {claw}",
       linkedElsewhere:
         "This OpenClaw ID is already linked to another profile. Unlink it from that profile first. If both profiles belong to you, an admin can merge them instead.",
+      approvalRequired:
+        "You can link this OpenClaw ID yourself only if its verified email matches the email you signed in with. Otherwise, ask a Claw owner to invite it to your profile and approve your request in People.",
       profileLinked:
-        "This profile is already linked to an OpenClaw ID. Unlink it first to link another.",
+        "This profile already has an OpenClaw ID. To link another, use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links.",
       failed: "Couldn’t update the OpenClaw ID link. Try again.",
     },
     access: {
@@ -131,7 +135,7 @@ const enProfile = {
       avatarErrors: {
         invalid: "Couldn’t process that image. Try another image.",
         sourceTooLarge: "Choose an image that is 10 MB or smaller.",
-        tooLarge: "The processed avatar is larger than 512 KB.",
+        tooLarge: "The image is over 512 KB after processing. Choose another image.",
       },
     },
   },

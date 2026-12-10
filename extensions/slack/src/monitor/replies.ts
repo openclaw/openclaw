@@ -46,12 +46,8 @@ import {
   resolveSlackReplyBlocks,
   type PreparedSlackReply,
 } from "../reply-blocks.js";
-import {
-  sendMessageSlack,
-  updateMessageSlack,
-  type SlackSendIdentity,
-  type SlackSendResult,
-} from "../send.js";
+import type { SlackSendResult } from "../send-results.js";
+import { sendMessageSlack, updateMessageSlack, type SlackSendIdentity } from "../send.js";
 import { resolveSlackReplyThreadTs } from "../thread-ts.js";
 import type { SlackEventScope } from "./event-scope.js";
 import {
@@ -354,9 +350,15 @@ export function createSlackReplyDeliveryPlan(params: {
     startId: params.messageTs,
     hasReplied: params.hasRepliedRef.value,
   });
+  const currentReplyReference = () => {
+    if (params.hasRepliedRef.value) {
+      replyReference.markSent();
+    }
+    return replyReference;
+  };
   return {
-    peekThreadTs: () => replyReference.peek(),
-    nextThreadTs: () => replyReference.use(),
+    peekThreadTs: () => currentReplyReference().peek(),
+    nextThreadTs: () => currentReplyReference().use(),
     markSent: () => {
       replyReference.markSent();
       params.hasRepliedRef.value = replyReference.hasReplied();

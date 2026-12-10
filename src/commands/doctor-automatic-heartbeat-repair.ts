@@ -78,7 +78,7 @@ export async function projectLegacyConfigForUpdateAdmission(
   }
   if (
     resolveIsConfigReadOnly(env) ||
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -113,7 +113,7 @@ export async function prepareAutomaticHeartbeatRepair(
   }
   const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   if (
-    !canPlanAutomaticConfigRepair(snapshot, true) ||
+    !canPlanAutomaticConfigRepair(snapshot) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot, env })
   ) {
     return undefined;
@@ -138,11 +138,15 @@ export async function prepareAutomaticHeartbeatRepair(
     }
   }
   if (
-    !(await planAutomaticConfigRepair(snapshot, {
-      config,
-      changes: migrated.changes,
-      pendingStateMigration: true,
-    }))
+    !(await planAutomaticConfigRepair(
+      snapshot,
+      {
+        config,
+        changes: migrated.changes,
+        pendingStateMigration: true,
+      },
+      env,
+    ))
   ) {
     return undefined;
   }

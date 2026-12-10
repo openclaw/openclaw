@@ -1,5 +1,5 @@
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { resolveDefaultAgentId, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope.js";
 import { resolveKnownModelRefMigrationTarget } from "../commands/doctor/shared/codex-route-warnings.js";
 import { getModelCatalogWarnings, readModelCatalog } from "../commands/models/catalog-warnings.js";
 import {
@@ -21,8 +21,6 @@ export const modelReferenceCheck: HealthCheck = {
       ctx.allowExecSecretRefs !== true &&
       (await hasActiveGatewayExecCredential({ cfg: ctx.cfg, env: ctx.env }));
     const catalog = catalogSkipped ? undefined : await readModelCatalog(ctx.cfg);
-    // An unscoped models.list answers for the ambient owner agent; judge that agent's decision.
-    const agentId = tryResolveAmbientOwnerAgentId(ctx.cfg) ?? resolveDefaultAgentId(ctx.cfg);
     const findings = inspectConfiguredModelReferences({
       cfg: ctx.cfg,
       env: ctx.env,
@@ -83,8 +81,10 @@ export const modelReferenceCheck: HealthCheck = {
       });
       return findings;
     }
-    // The Gateway's agent-scoped utility decision: nothing offered means the main model runs.
+    // Only judge the Gateway's agent-scoped utility decision when it has an ambient owner.
+    const agentId = tryResolveAmbientOwnerAgentId(ctx.cfg);
     if (
+      agentId &&
       isUtilityModelNotOffered({
         cfg: ctx.cfg,
         agentId,

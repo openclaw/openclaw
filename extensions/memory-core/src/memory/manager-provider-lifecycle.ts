@@ -40,6 +40,7 @@ import type {
   MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
 import {
+  matchesPublishedSettings,
   resolveMemoryIndexProviderIdentities,
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -257,20 +258,34 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   protected async adoptPublishedFallbackProviderIfMatched(
     indexState?: MemoryRetrievalIndexState,
+    releaseReadGeneration?: () => Promise<void>,
   ): Promise<boolean> {
     if (this.fallbackFrom || !this.provider) {
       return false;
     }
     const { fallbackRequest } = this.resolveConfiguredFallbackProvider();
     const meta = indexState ? indexState.meta : this.database.facts.meta;
-    if (
-      !fallbackRequest ||
-      !meta ||
-      meta.provider !== fallbackRequest.provider ||
-      meta.model !== fallbackRequest.model
-    ) {
+    if (!fallbackRequest || !meta) {
       return false;
     }
+    // The request model is the adapter default; its configured index model can differ.
+    const identity = this.resolveConfiguredIndexIdentity(fallbackRequest);
+    if (!identity || identity.provider.id !== meta.provider) {
+      return false;
+    }
+    const matches = identity.cacheKeyData
+      ? resolveMemoryIndexProviderIdentities({
+          ...identity,
+          documentPrefix: this.settings.inputFormat?.document,
+        }).some(
+          ({ model, providerKey }) =>
+            model === meta.model && matchesPublishedSettings(providerKey, meta.providerKey),
+        )
+      : identity.provider.model === meta.model;
+    if (!matches) {
+      return false;
+    }
+    await releaseReadGeneration?.();
     const activated = await this.activateFallbackProvider(
       "published memory index uses the configured fallback provider",
     );
@@ -395,7 +410,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.embeddingBootstrapFailure !== undefined &&
         !this.provider &&
         this.getCachedEmbeddingAvailability() === null;
-      if (!bootstrapRetryDue) {
+      if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
         return;
       }
@@ -463,7 +478,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     this.providerKey = this.computeProviderKey();
     this.batch = this.resolveBatchConfig();
     this.vector.semanticAvailable = false;
-    log.warn("memory embeddings: local provider degraded after transport failure", {
+    log.warn("memory embeddings: local provider degraded after an embedding failure", {
       error: message,
     });
   }
@@ -664,9 +679,10 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         this.vector.semanticAvailable = false;
         return false;
       }
-      const ready = await this.probeVectorStoreAvailabilityAdmitted();
-      this.vector.semanticAvailable = ready;
-      return ready;
+      const storeReady = await this.probeVectorStoreAvailabilityAdmitted();
+      this.vector.semanticAvailable =
+        storeReady && this.getCachedEmbeddingAvailability()?.ok !== false;
+      return this.vector.semanticAvailable;
     });
   }
 

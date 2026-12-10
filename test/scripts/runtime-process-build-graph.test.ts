@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, type Metafile } from "esbuild";
 import { describe, expect, it } from "vitest";
 import {
   getStandaloneRuntimeProcessOutputOptions,
@@ -42,6 +42,23 @@ const codeSplitWorkers = new Set(
       getStandaloneRuntimeProcessOutputOptions(name).codeSplitting,
   ),
 );
+
+let runtimeInputGraph: Promise<Metafile["inputs"]> | undefined;
+function readRuntimeInputGraph() {
+  // Resolve shared modules once, but retain each worker's complete scanned
+  // input closure, including dynamic and subsequently tree-shaken imports.
+  return (runtimeInputGraph ??= build({
+    absWorkingDir: repoRoot,
+    entryPoints: Object.values(standaloneRuntimeProcessBuildEntries),
+    outdir: path.join(repoRoot, ".artifacts/runtime-process-graph"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    write: false,
+    metafile: true,
+  }).then((result) => result.metafile.inputs));
+}
 
 /** Build one complete packaged worker group, without its declarations or maps. */
 async function buildStandaloneRuntimeProcesses(names: readonly string[]) {
@@ -227,19 +244,25 @@ describe("standalone runtime process build graph", () => {
   it.each(Object.entries(standaloneRuntimeProcessBuildEntries))(
     "keeps %s out of the Gateway server graph",
     async (name, entry) => {
-      const result = await build({
-        absWorkingDir: repoRoot,
-        entryPoints: [entry],
-        bundle: true,
-        platform: "node",
-        format: "esm",
-        packages: "external",
-        write: false,
-        metafile: true,
-      });
-      const inputs = Object.keys(result.metafile.inputs).map((input) =>
-        input.replaceAll("\\", "/"),
-      );
+      const graph = await readRuntimeInputGraph();
+      const reached = new Set<string>();
+      const visit = (input: string) => {
+        if (reached.has(input)) {
+          return;
+        }
+        const source = graph[input];
+        if (!source) {
+          throw new Error(`Missing standalone runtime input: ${input}`);
+        }
+        reached.add(input);
+        for (const imported of source.imports) {
+          if (!imported.external) {
+            visit(imported.path);
+          }
+        }
+      };
+      visit(path.relative(repoRoot, entry).replaceAll("\\", "/"));
+      const inputs = [...reached].map((input) => input.replaceAll("\\", "/"));
       expect(
         inputs.filter((input) => forbiddenInputs.some((pattern) => pattern.test(input))),
       ).toEqual([]);

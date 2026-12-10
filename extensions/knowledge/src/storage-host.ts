@@ -38,6 +38,8 @@ const attribution = (origin?: string, who?: string) =>
 export const operations = {
   sessionActivity: (s: Storage, a: Access, input: import("./session-activity.js").ActivityInput) =>
     s.sessionActivity(input, a),
+  scribeCheckpoint: (s: Storage, a: Access, input: In<Storage["scribeCheckpoint"]>) =>
+    s.scribeCheckpoint(input, a),
   verify: (s: Storage, a: Access, input: In<Storage["verify"]>) => s.verify(input, a),
   sourceCheck: (s: Storage, a: Access, input: In<Storage["sourceCheck"]>) =>
     s.sourceCheck(input, a),
@@ -79,8 +81,11 @@ export const operations = {
     a: Access,
     window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
   ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
-  remember: (s: Storage, a: Access, input: In<Storage["remember"]>) =>
-    s.remember(input, a, "agent"),
+  remember: (
+    s: Storage,
+    a: Access,
+    input: { value: In<Storage["remember"]>; legacyFlushRequestId?: string },
+  ) => s.remember(input.value, a, "agent", input.legacyFlushRequestId),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

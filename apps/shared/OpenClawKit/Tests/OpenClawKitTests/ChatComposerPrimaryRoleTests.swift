@@ -12,28 +12,25 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         blocking: Bool = false,
         capture: Bool = false,
         talk: Bool = true,
-        live: Bool = false) -> ChatComposerPrimaryRole
+        live: Bool = false) -> ChatComposerPrimaryRole?
     {
         ChatComposerPrimaryRole.resolve(
             hasDraftToSend: draft,
             canSendDraft: canSend,
-            hasOwnReply: reply || sentJustNow,
-            hasReplyRunningElsewhere: elsewhere || abortableElsewhere,
+            hasReplyToStop: reply || sentJustNow || abortableElsewhere,
+            hasReplyRunningElsewhere: elsewhere,
             // A reply this client can stop is always blocking run activity.
             hasBlockingRunActivity: blocking || reply || elsewhere || abortableElsewhere,
             isLocalVoiceCaptureActive: capture,
             talk: live ? .live(canStop: reply || abortableElsewhere) : (talk ? .available : .unavailable))
     }
 
-    func testLiveTalkWithoutAnAbortableRunShowsEndTalk() {
-        // Listening, speaking: nothing else is running.
-        XCTAssertEqual(self.role(live: true), .talk)
-        // Thinking: the Talk turn is a run this client did not start, which alone would show an inert Stop.
-        XCTAssertEqual(self.role(elsewhere: true, live: true), .talk)
-        XCTAssertEqual(self.role(sentJustNow: true, live: true), .talk)
-        // A draft kept from before Talk waits under the Talk surface; the button still ends Talk.
-        XCTAssertEqual(self.role(draft: true, canSend: true, live: true), .talk)
-        XCTAssertEqual(self.role(blocking: true, live: true), .talk)
+    func testLiveTalkLeavesPrimarySlotEmptyWithoutAnAbortableRun() {
+        XCTAssertNil(self.role(live: true))
+        // No inert Stop for a reply we cannot abort, and no Send for the draft held under the call row.
+        XCTAssertNil(self.role(elsewhere: true, live: true))
+        XCTAssertNil(self.role(sentJustNow: true, live: true))
+        XCTAssertNil(self.role(draft: true, canSend: true, live: true))
     }
 
     func testIdleComposerFollowsTheDraft() {
@@ -51,16 +48,9 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
         XCTAssertEqual(self.role(abortableElsewhere: true), .stop)
     }
 
-    func testLiveTalkControlOrderKeepsStopTrailing() {
-        let running = self.role(abortableElsewhere: true, live: true)
-        let idle = self.role(live: true)
-        let detached = self.role(abortableElsewhere: true)
-
-        XCTAssertEqual([running.leadingPhoneRole(isTalkLive: true), running].compactMap(\.self), [.talk, .stop])
-        XCTAssertEqual([idle.leadingPhoneRole(isTalkLive: true), idle].compactMap(\.self), [.talk])
-        // In the detached composer, the existing compact Talk button precedes the primary slot.
-        XCTAssertNil(detached.leadingPhoneRole(isTalkLive: false))
-        XCTAssertEqual(detached, .stop)
+    func testDetachedRunLetsYouSendAnEligibleFollowUpOrStopWhenItCannotSend() {
+        XCTAssertEqual(self.role(draft: true, canSend: true, abortableElsewhere: true), .send)
+        XCTAssertEqual(self.role(draft: true, canSend: false, abortableElsewhere: true), .stop)
     }
 
     func testRunningReplyShowsStopUntilASendableDraftExists() {

@@ -729,6 +729,7 @@ async function runEmbeddedAgentForSession(
           sessionKey: params.sessionKey,
           sessionId: params.sessionId,
           agentId: params.agentId,
+          storePath: params.sessionTarget?.storePath,
         },
         owners: requestOwners,
         abortSignal: params.abortSignal,

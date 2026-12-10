@@ -58,6 +58,25 @@ The baseline list should stay broad enough to cover:
 - repo-reading and docs-reading
 - one small build task such as Lobster Invaders
 
+### Gateway update outcomes
+
+A flow that updates its Gateway gets an independent serving check before QA Lab records a pass.
+An `update.run` acknowledgement starts work; it does not prove the update activated. QA Lab follows
+that run ID, checks its launcher trial, and compares the live Gateway version and build ID with
+`package/dist/build-info.json` in the selected `OPENCLAW_CURRENT_PACKAGE_TGZ`. An already-current
+run can pass without a new trial only when the selected build is already serving. Unrelated flows
+do not poll the update service.
+For a process-isolated Gateway, QA reads the trial through the authenticated, read-only
+`qa-lab.update.trial` method. The Gateway reads its own private state; the scenario host does not
+need filesystem access, and missing or invalid evidence still fails verification.
+
+Set `scenario.execution.expectedUpdateOutcome` to `preparation` for a deliberately staged
+release or `rollback` for a deliberately rejected candidate. These require the corresponding new
+trial and must leave the previous build serving; they do not disable verification. Use
+`activation` when a flow drives an update outside
+its Gateway RPC adapter and specifically requires a fresh activation. Installed-package Docker
+scenarios verify their own serving process before teardown, not the outer QA Gateway.
+
 ### Native tool discovery proof
 
 A flow can declare a model-specific configured runtime route:
@@ -82,6 +101,27 @@ Provider identity alone does not establish that capability. Shared searchable
 fixtures require linked `tool_search` receipts only in Codex execution cells;
 direct OpenClaw cells still prove tool calls and results. `sessions_spawn`
 remains the always-direct control and does not require discovery receipts.
+
+### Runtime efficiency benchmark
+
+The nightly core sweep runs two independent pairs over the same scenarios and
+models. Functional parity uses `qa suite --runtime-pair openclaw,codex`. This
+gives forced Codex cells direct access to all parity tools. The efficiency
+sweep uses `qa suite --token-efficiency` and selects each runtime through its
+model configuration, including ordinary Codex tool discovery. Choose primary and
+alternate models that both runtimes can execute. The live collector checks provider
+selection before starting either cell.
+
+Generate the efficiency report from the second suite summary with
+`qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
+A live pair counts only when both cells pass, record configured selection, and their
+billed assistant turns came from the expected runtimes. Failed or skipped cells
+appear under **Gate Failures**; their pairs receive no efficiency grade and do not
+enter the aggregate. If either runtime records
+no usage for a required scenario, the report names the scenario and runtime under
+**Gate Failures**. The pair does not count as a saving or enter the aggregate.
+A resumed Codex turn cannot supply the missing usage for a turn that yielded.
+Mock estimates remain available offline.
 
 ## Provider mock lanes
 

@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -250,7 +250,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,
@@ -374,10 +379,17 @@ export function buildPluginManifestRegistry(
       return file.ok ? `${manifestRes.manifestPath}:${file.hash}` : manifestRes.manifestPath;
     })();
 
+    const nativeManifest = isBundleRecord
+      ? loadPluginManifest(candidate.rootDir, rejectHardlinks)
+      : undefined;
     const record = isBundleRecord
       ? buildBundleManifestRecord({
           // SAFETY: discovery pairs bundle candidates with the bundle parser above.
           manifest: manifest as Parameters<typeof buildBundleManifestRecord>[0]["manifest"],
+          nativeName:
+            nativeManifest?.ok && nativeManifest.manifest.id === manifest.id
+              ? nativeManifest.manifest.name
+              : undefined,
           candidate,
           manifestPath: manifestRes.manifestPath,
           rejectHardlinks,

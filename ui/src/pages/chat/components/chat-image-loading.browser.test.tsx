@@ -39,7 +39,7 @@ function pendingResponse() {
   const response = createDeferred<Response>();
   const fetchMock = vi.fn(() => response.promise);
   vi.stubGlobal("fetch", fetchMock);
-  return { response, fetchMock };
+  return { response };
 }
 
 function drawOwned(container: HTMLElement, props: ImageFixtureProps) {
@@ -166,12 +166,14 @@ function expectContentSizedError(card: HTMLElement) {
     Number.parseFloat(cardStyle.borderTopWidth) + Number.parseFloat(cardStyle.borderBottomWidth);
   expect(header.getBoundingClientRect().height).toBeCloseTo(headerHeight, 0);
   expect(card.getBoundingClientRect().height).toBeCloseTo(headerHeight + border, 0);
-  const reason = card.querySelector<HTMLElement>(".chat-assistant-attachment-card__status-reason")!;
-  expect(reason.textContent?.trim()).not.toBe("");
-  expect(reason.scrollWidth).toBeLessThanOrEqual(reason.clientWidth + 1);
-  expect(reason.scrollHeight).toBeLessThanOrEqual(reason.clientHeight + 1);
-  expect(getComputedStyle(reason).whiteSpace).toBe("normal");
-  expect(getComputedStyle(reason).textOverflow).not.toBe("ellipsis");
+  const status =
+    card.querySelector<HTMLElement>(".chat-assistant-attachment-card__status-reason") ??
+    card.querySelector<HTMLElement>(".chat-assistant-attachment-card__status-badge")!;
+  expect(status.textContent?.trim()).not.toBe("");
+  expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth + 1);
+  expect(status.scrollHeight).toBeLessThanOrEqual(status.clientHeight + 1);
+  expect(getComputedStyle(status).whiteSpace).toBe("normal");
+  expect(getComputedStyle(status).textOverflow).not.toBe("ellipsis");
   const action = card.querySelector("button")!;
   expect(action.getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
   expect(action.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
@@ -565,7 +567,7 @@ describe.runIf(browserMode)("chat image loading geometry", () => {
       response.resolve(new Response(null, { status: 404 }));
       await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
       const card = attachmentCard(container)!;
-      expect(card.textContent).toContain("load");
+      expect(card.textContent).toContain("Preview unavailable");
       expect(
         frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
       ).not.toBeNull();

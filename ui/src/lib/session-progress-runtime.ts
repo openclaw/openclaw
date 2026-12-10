@@ -5,6 +5,7 @@ export type SessionProgressCardRuntime = {
   hasActiveSubagentRun?: boolean;
   lastRunError?: string;
   childError?: string;
+  waitingOn?: string;
   /** Exact counts only after the session's own child roster has loaded. */
   children?: {
     running: number;

@@ -8,7 +8,7 @@ import {
 import { decideTurnGrant } from "../operator-admission.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
-import { captureChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
+import { prepareChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import {
   installQuestionTestHooks,
@@ -28,6 +28,7 @@ it.each([
   "queued",
   "command",
   "form",
+  "host-decision",
   "foreign-requester",
   "released-requester",
   "other-requester-first",
@@ -36,6 +37,9 @@ it.each([
   "native-app",
   "system-input",
   "read-only",
+  "frozen-allow",
+  "frozen-deny",
+  "requester-retired-after-admission",
 ] as const)("keeps composer replacement at the question owner: %s", async (kind) => {
   const ordinary = requestParams.questions[0]!;
   const questions: Question[] =
@@ -82,6 +86,7 @@ it.each([
   const { id } = manager.request({
     ...requestParams,
     id: "current",
+    ...(kind === "host-decision" ? { authorizeClient: () => true } : {}),
     ...(kind === "without-display-run-id" ? { runId: undefined } : {}),
     questions,
     timeoutMs: 60_000,
@@ -93,16 +98,26 @@ it.each([
   if (kind === "released-requester") {
     releaseAgentRunDelegatedAuthority(requesterAuthority);
   }
-  const client = { connect: gatewayConnect(["operator.admin"]), connId: "composer" };
+  const client = {
+    connect: gatewayConnect([
+      kind === "frozen-deny" ? "operator.sessions.write" : "operator.admin",
+    ]),
+    connId: "composer",
+  };
   const request: NormalizedChatSendRequest = {
     p: {
       sessionKey: requestParams.sessionKey,
       message: "Use another approach",
       idempotencyKey: "replacement",
-      queueMode: kind === "queued" ? "followup" : "steer",
+      queueMode:
+        kind === "queued"
+          ? "followup"
+          : ["host-decision", "frozen-allow", "frozen-deny"].includes(kind)
+            ? undefined
+            : "steer",
     },
     rawMessage: "Use another approach",
-    inboundMessage: "Use another approach",
+    inboundMessage: kind === "command" ? "/status" : "Use another approach",
     chatSendReceivedAtMs: performance.now(),
     clientInfo:
       kind === "native-app"
@@ -119,20 +134,20 @@ it.each([
     reconnectResumeRequested: kind === "reconnect-resume",
   };
   const cfg = {};
-  const replace = captureChatSendQuestionReplacement(
+  const getRuntimeConfig = vi.fn(() => cfg);
+  const replace = await prepareChatSendQuestionReplacement(
     {
       req: { type: "req", id: "replacement", method: "chat.send", params: request.p },
       params: request.p,
       client,
       respond: vi.fn(),
       isWebchatConnect: () => true,
-      context: createDirectChatContext({ questionManager: manager, getRuntimeConfig: () => cfg }),
+      context: createDirectChatContext({ questionManager: manager, getRuntimeConfig }),
     },
     request,
     kind === "child" ? "agent:main:parent" : requestParams.sessionKey,
     requestParams.runId,
-    kind === "command",
-    decideTurnGrant(kind === "read-only" ? ["operator.read"] : ["operator.admin"]),
+    decideTurnGrant(kind === "read-only" ? ["operator.read"] : (client.connect.scopes ?? [])),
   );
   const replaced =
     kind === "multiple" ||
@@ -141,11 +156,22 @@ it.each([
     kind === "other-requester-first" ||
     kind === "without-display-run-id" ||
     kind === "reconnect-resume" ||
+    kind === "frozen-allow" ||
     // One grant answers every client and start: same person, same answer.
     kind === "native-app" ||
     kind === "system-input";
-  expect(Boolean(replace)).toBe(replaced);
-  await replace?.(() => {});
+  expect(Boolean(replace)).toBe(replaced || kind === "requester-retired-after-admission");
+  if (kind === "frozen-allow" || kind === "frozen-deny") {
+    client.connect.scopes = [kind === "frozen-allow" ? "operator.read" : "operator.admin"];
+    getRuntimeConfig.mockClear();
+  }
+  if (kind === "requester-retired-after-admission") {
+    releaseAgentRunDelegatedAuthority(requesterAuthority);
+  }
+  replace?.();
+  if (kind === "frozen-allow" || kind === "frozen-deny") {
+    expect(getRuntimeConfig).not.toHaveBeenCalled();
+  }
   expect(manager.get(id)).toMatchObject(
     replaced
       ? { status: "cancelled", resolvedBy: "chat-composer-replacement" }

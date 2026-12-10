@@ -249,6 +249,26 @@ describe("system-scope effective command", () => {
     });
   });
 
+  it.each([
+    { caller: account("gateway", 2001), serviceUser: "gateway", foreign: undefined },
+    { caller: account("gateway", 2001), serviceUser: "2001", foreign: undefined },
+    { caller: account("gateway", 2001), serviceUser: "other", foreign: "other" },
+    { caller: account("gateway", 2001), serviceUser: "", foreign: "root" },
+    { caller: account("root", 0), serviceUser: "other", foreign: undefined },
+    { caller: account("root", 0), serviceUser: "", foreign: undefined },
+  ])(
+    "marks a non-strict read of User=$serviceUser as foreign=$foreign for uid $caller.uid",
+    async ({ caller, serviceUser, foreign }) => {
+      vi.spyOn(os, "userInfo").mockReturnValue(caller);
+      state.serviceUser = serviceUser;
+      const command = await readSystemdServiceExecStart(env, {
+        requireLoaded: true,
+        systemdReadTarget: target,
+      });
+      expect(command?.foreignServiceAccount).toBe(foreign);
+    },
+  );
+
   it("refuses cross-account inspection before manager reads without root", async () => {
     vi.spyOn(process, "geteuid").mockReturnValue(2001);
     await expect(readSystemdServiceExecStartAsRoot(env, target, "gateway")).rejects.toMatchObject({

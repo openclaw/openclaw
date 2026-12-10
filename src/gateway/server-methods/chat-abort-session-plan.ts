@@ -1,8 +1,10 @@
+import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -128,8 +130,9 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
+  const keepQueued = params.keepQueued === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
-    chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
     authority,
   );
   const {
@@ -155,7 +158,11 @@ export function prepareChatSessionAbort(
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
-  const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
+  const candidates = captureSessionControllerStop({
+    targets,
+    resolveGatewayContext,
+    ...(keepQueued ? { includeQueued: false } : {}),
+  });
   const candidateInputs = candidates.inputs.filter(
     (input) => includesSource(input) && inIncarnation(input),
   );
@@ -228,6 +235,24 @@ export function prepareChatSessionAbort(
     operations: controllerStop?.operations,
     effects: controllerStop.effects,
   });
+  const mcpRetirements = new Map(
+    (params.announceRunStopped ? [...stopCapture.activeInputs, ...stopCapture.operations] : []).map(
+      (target) => {
+        const operation = "instance" in target ? target.claim?.operation : target;
+        const sessionIds = operation
+          ? [...operation.captureOwnedSessionIds()]
+          : "instance" in target
+            ? [getSessionControllerSourceIdentity(target).sessionId]
+            : [];
+        return [
+          target,
+          sessionIds.flatMap(
+            (sessionId) => captureSessionMcpRuntimeRetirement({ sessionId }) ?? [],
+          ),
+        ] as const;
+      },
+    ),
+  );
   const terminalWrites: Promise<unknown>[] = [];
   const persistSessionAbort = createSessionAbortPersistence({
     sessionKey: params.sessionKey,
@@ -310,6 +335,11 @@ export function prepareChatSessionAbort(
       }
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
+      for (const retirement of mcpRetirements.get(target) ?? []) {
+        const closing = retirement.retire(() => {});
+        terminalWrites.push(closing);
+        void closing.catch(() => undefined);
+      }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
       const controllerRun = controllerRuns.get(target);
       if (source) {
@@ -379,8 +409,10 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
+        // Newly stopped commands name the runs that started them, so the reply is never
+        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
-          result.aborted = true;
+          commands.requestRunIds.forEach(recordRun);
         }
       }
     };

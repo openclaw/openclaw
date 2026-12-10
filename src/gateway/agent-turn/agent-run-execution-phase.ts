@@ -5,6 +5,7 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
@@ -110,6 +111,9 @@ async function executeAgentRun(
   let dispatched = false;
   let executionSettled = false;
   let runtimeDisposed = false;
+  if (params.io.emitModelOutput) {
+    modelRunOutputObservers.set(prepared.operationalRunInstance, params.io.emitModelOutput);
+  }
   try {
     await using runtimeResources = {
       stack: new AsyncDisposableStack(),
@@ -478,6 +482,7 @@ async function executeAgentRun(
                 privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
+                runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
                 senderIsOwner: prepared.userTurn.senderIsOwner,
                 sessionEffects: params.sessionEffects,
                 skipInitialSessionTouch: params.skipAgentInitialSessionTouch,
@@ -537,7 +542,9 @@ async function executeAgentRun(
                 },
                 workspaceDir: workspaceOverride ?? replyDispatchRuntime.workspaceDir,
                 cwd: resolveSessionRuntimeCwd({
-                  requestedCwd: params.request.cwd,
+                  requestedCwd:
+                    params.request.cwd ??
+                    prepared.trustedInternalHandoff?.settleBatch?.requesterCwd,
                   sessionEntry: params.sessionEntry,
                 }),
                 allowGatewaySubagentBinding: true,
@@ -586,6 +593,9 @@ async function executeAgentRun(
     executionSettled = true;
     deliverFinal?.();
   } finally {
+    if (params.io.emitModelOutput) {
+      modelRunOutputObservers.delete(prepared.operationalRunInstance);
+    }
     // Shutdown joins the execution through asynchronous runtime disposal, not just bookkeeping.
     try {
       prepared.releaseCallerAuthority?.();

@@ -1,3 +1,4 @@
+import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { assert, expect, it, vi } from "vitest";
 import plugin from "./index.js";
@@ -20,9 +21,12 @@ it("keeps registration synchronous and charges cold image loading to each caller
   const provider = captured.imageGenerationProviders.find((entry) => entry.id === "clawrouter");
   assert(provider);
   expect(provider.models).toEqual([]);
+  expect(provider.defaultTimeoutMs).toBeUndefined();
   expect(Object.keys(provider.capabilitiesByModel ?? {}).toSorted()).toEqual([
     "google/gemini-3-pro-image",
     "google/gemini-3.1-flash-image",
+    "minimax/MiniMax-H3-Image",
+    "minimax/MiniMax-H3-Image-Highspeed",
   ]);
   expect(
     captured.modelCatalogProviders.find((entry) => entry.kinds.includes("image_generation")),
@@ -47,21 +51,45 @@ it("keeps registration synchronous and charges cold image loading to each caller
     .spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("unexpected image request"));
   const clock = vi.spyOn(performance, "now");
+  const runtimeDeps = {
+    getProvider: (id?: string) => (id === "clawrouter" ? provider : undefined),
+    listProviders: () => [provider],
+    log: { warn() {} },
+  };
+  const cases = [
+    ["openai/gpt-image-2.5-flare", 60_000, "image generation timed out after 60000ms"],
+    ["google/gemini-3-pro-image", 60_000, "Google images timed out after 60000ms"],
+    ["minimax/MiniMax-H3-Image", 60_000, "MiniMax H3 images timed out after 60000ms"],
+    ["openai/gpt-image-2.5-flare", undefined, "image generation timed out after 180000ms"],
+    ["google/gemini-3-pro-image", undefined, "Google images timed out after 180000ms"],
+    ["minimax/MiniMax-H3-Image", undefined, "MiniMax H3 images timed out after 610000ms"],
+  ] as const;
   try {
-    const requests = Promise.allSettled([
-      provider.generateImage(request),
-      provider.generateImage({ ...request, model: "google/gemini-3-pro-image" }),
-    ]);
+    const start = performance.now();
+    clock.mockReturnValue(start);
+    const requests = Promise.allSettled(
+      cases.map(([model, timeoutMs]) =>
+        generateImage(
+          {
+            cfg: {},
+            prompt: "a square",
+            modelOverride: `clawrouter/${model}`,
+            autoProviderFallback: false,
+            ...(timeoutMs ? { timeoutMs } : {}),
+          },
+          runtimeDeps,
+        ),
+      ),
+    );
     await imageSdk.entered.promise;
-    clock.mockReturnValue(performance.now() + request.timeoutMs + 1);
+    clock.mockReturnValue(start + 610_001);
     release.resolve();
-    expect(await requests).toEqual([
-      {
-        status: "rejected",
-        reason: new Error("ClawRouter image generation timed out after 60000ms"),
-      },
-      { status: "rejected", reason: new Error("ClawRouter Google images timed out after 60000ms") },
-    ]);
+    const reasons = (await requests).map((o) =>
+      o.status === "rejected" ? String(o.reason) : "ok",
+    );
+    expect(reasons).toEqual(
+      cases.map((entry) => expect.stringContaining(`ClawRouter ${entry[2]}`)),
+    );
     expect(imageSdk.loaded).toHaveBeenCalledOnce();
     expect(fetchSpy).not.toHaveBeenCalled();
   } finally {

@@ -9,7 +9,6 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import { listMediaGenerationOperations } from "./media-generation-activity.js";
 import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
-import { buildSessionAsyncTaskStatusDetails } from "./session-async-task-status.js";
 
 /** Marks media as ready while requester delivery is still being confirmed. */
 export const MEDIA_GENERATION_DELIVERING_COMPLETION_PROGRESS =
@@ -182,8 +181,17 @@ export function createMediaGenerationTaskStatusOwner(params: {
   ): Record<string, unknown> {
     const provider = getMediaGenerationTaskProviderId(task, params.toolName);
     return {
-      ...buildSessionAsyncTaskStatusDetails(task),
+      async: true,
       active: isTaskStillBlockingDuplicateGuard(task),
+      existingTask: true,
+      status: task.status,
+      task: {
+        taskId: task.taskId,
+        ...(task.runId ? { runId: task.runId } : {}),
+      },
+      ...(task.taskKind ? { taskKind: task.taskKind } : {}),
+      ...(task.progressSummary ? { progressSummary: task.progressSummary } : {}),
+      ...(task.sourceId ? { sourceId: task.sourceId } : {}),
       ...(provider ? { provider } : {}),
       ...(task.model ? { model: task.model } : {}),
     };

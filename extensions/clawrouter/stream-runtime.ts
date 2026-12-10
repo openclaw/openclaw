@@ -7,8 +7,6 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
-  mapAssistantMessageStream,
-  transformProviderStreamMessages,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -17,8 +15,15 @@ import {
   normalizeFastMode,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
+import {
+  bridgeOpenCodeProxySession,
+  restoreClawRouterResponseModel,
+  wrapOpenCodeProxyStream,
+} from "./opencode-session.js";
 import { prepareClawRouterRequestModel } from "./provider-catalog.js";
 import { resolveClawRouterServiceTiers, resolveNativeWebSearch } from "./provider-policy-api.js";
+
+export { resolveOpenCodeProxyTurnState } from "./opencode-session.js";
 
 const ENV_API_KEY_MARKER = "CLAWROUTER_API_KEY";
 const ATTRIBUTION_VALUE_MAX_LENGTH = 256;
@@ -134,6 +139,7 @@ export function wrapClawRouterStream(
           : model.api === "openai-responses" && model.id.startsWith("xai/")
             ? (xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
             : streamFn;
+    const decorated = wrapOpenCodeProxyStream(ctx, model, underlying);
     const apiKey = options?.apiKey?.trim();
     const dispatchKey = apiKey && apiKey !== ENV_API_KEY_MARKER ? apiKey : undefined;
     const preparedModel = prepareClawRouterRequestModel(model);
@@ -167,7 +173,7 @@ export function wrapClawRouterStream(
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
           streamFn: (requestModel, requestContext, requestOptions) =>
-            underlying(requestModel, requestContext, {
+            decorated(requestModel, requestContext, {
               ...requestOptions,
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
@@ -203,19 +209,19 @@ export function wrapClawRouterStream(
               return fast === true && !tiers.includes("priority") ? undefined : fast;
             },
           },
-        }) ?? underlying)
-      : underlying;
-    const response = stream({ ...preparedModel, headers }, context, options);
+        }) ?? decorated)
+      : decorated;
+    const requestOptions = bridgeOpenCodeProxySession({
+      model,
+      sourceApi: ctx.sourceApi,
+      headers,
+      options,
+    });
+    const response = stream({ ...preparedModel, headers }, context, requestOptions);
     if (preparedModel.id === model.id) {
       return response;
     }
-    // Upstream IDs belong on the wire; session state needs the resolvable catalog ID.
-    // Keep responseModel intact so genuine upstream reroutes remain observable.
-    return mapAssistantMessageStream(response, (output) =>
-      transformProviderStreamMessages(output, (message) => {
-        message.model = model.id;
-      }),
-    );
+    return restoreClawRouterResponseModel(response, model);
   };
   // Evaluate catalog facts before dispatch removes private route metadata.
   return createOpenAIHostedWebSearchWrapper(

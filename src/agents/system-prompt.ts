@@ -264,6 +264,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     ...visibleTools.keys(),
     ...normalizeStringEntriesLower(params.capabilityToolNames),
   ]);
+  const presentationTools = new Set(
+    normalizeStringEntriesLower(params.capabilityToolNames ?? [...visibleTools.keys()]),
+  );
   const resolveToolName = (normalized: string) => visibleTools.get(normalized) ?? normalized;
   const hasSessionsSpawn = availableTools.has("sessions_spawn");
   const sessionLookupTools = ["sessions_list", "sessions_search"].filter((name) =>
@@ -364,7 +367,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? sanitizedSandboxContainerWorkspace
       : sanitizedWorkspaceDir;
-  // Reply file paths (#202534): repo-relative paths in a reply opened from the session
+  // Reply file paths: repo-relative paths in a reply opened from the session
   // workspace instead of the repository, so chat file links showed "session file not found".
   const workspaceGuidance =
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
@@ -489,7 +492,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       renderOpenClawToolWorkflowHints && [
         waitHints.length > 0 && `Wait: end turn if exit wakes you, else ${waitHints.join(" or ")}.`,
         sessionsSpawnHint,
-        availableTools.has("screen") &&
+        presentationTools.has("screen") &&
           "`screen` present: web/app turn may drive UI; messaging turn: don't.",
         // The repeat is noticed during ordinary work, not while reading the
         // automations schema, so this trigger cannot live in that tool's
@@ -635,15 +638,15 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     ui_presentation: () =>
       !isMinimal &&
       buildUiPresentationPrompt({
-        screenToolName: availableTools.has("screen") ? resolveToolName("screen") : undefined,
-        messageTool: messageToolAvailable ? params.messageTool : undefined,
-        showWidgetToolName: availableTools.has("show_widget")
+        screenToolName: presentationTools.has("screen") ? resolveToolName("screen") : undefined,
+        messageTool: presentationTools.has("message") ? params.messageTool : undefined,
+        showWidgetToolName: presentationTools.has("show_widget")
           ? resolveToolName("show_widget")
           : undefined,
-        dashboardToolName: availableTools.has("dashboard")
+        dashboardToolName: presentationTools.has("dashboard")
           ? resolveToolName("dashboard")
           : undefined,
-        portalToolName: availableTools.has("portal") ? resolveToolName("portal") : undefined,
+        portalToolName: presentationTools.has("portal") ? resolveToolName("portal") : undefined,
       }),
     control_ui: () =>
       !isMinimal &&

@@ -6,11 +6,11 @@ import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
-  type ClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
 const OVERSIZED_JSONL_LINE_CHARS = 1024 * 1024;
 const OVERSIZED_HISTORY_PLACEHOLDER =
@@ -89,6 +89,7 @@ function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliPro
           tool_use_id: toolUseId,
           ...(block.is_error === true ? { is_error: true } : {}),
           content: OVERSIZED_HISTORY_PLACEHOLDER,
+          __openclaw: { truncated: true, reason: "oversized" },
         });
       }
     }

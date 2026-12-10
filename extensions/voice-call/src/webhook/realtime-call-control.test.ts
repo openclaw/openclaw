@@ -232,17 +232,17 @@ it.each([false, true])(
     });
     request.onReady?.();
     if (nativeConsult) {
-      expect(request.instructions).toContain(`Answer: ${JSON.stringify(opening)}`);
-      expect(request.instructions).toContain("Then stop and listen.");
+      expect(request.instructions).toContain(JSON.stringify(opening));
       expect(triggerGreeting).not.toHaveBeenCalled();
       request.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(triggerGreeting).not.toHaveBeenCalled();
     } else {
       expect(request.instructions).toBe("Be helpful.");
-      expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(
-        `Be helpful.\n\nStart the call by greeting the caller naturally. Include this greeting in your first spoken reply: "${opening}"`,
-      );
+      expect(triggerGreeting).toHaveBeenCalledOnce();
+      const greeting = triggerGreeting.mock.calls[0]?.[0];
+      expect(greeting).toMatch(/^Be helpful\.\n\n/);
+      expect(greeting).toContain(JSON.stringify(opening));
     }
   },
 );

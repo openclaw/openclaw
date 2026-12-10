@@ -24,6 +24,7 @@ import {
   schtasksRegistration,
   schtasksResponses,
   withWindowsEnv,
+  writeGatewayScript,
   type SpawnSyncResult,
 } from "./test-helpers/schtasks-fixtures.js";
 
@@ -164,6 +165,63 @@ describe("Windows Startup launcher", () => {
     });
   });
 
+  it.each(["generated", "customized", "customized pair"] as const)(
+    "preserves a %s Windows login item on reinstall",
+    async (kind) => {
+      await withWindowsEnv("openclaw-win-legacy-", async ({ env }) => {
+        await writeGatewayScript(env);
+        const cmd = resolveStartupEntryPath(env, "cmd");
+        const scriptPath = resolveTaskScriptPath(env);
+        const entry = [
+          "@echo off",
+          "rem OpenClaw Gateway (v2026.4.21)",
+          `start "" /min cmd.exe /d /c ${scriptPath}`,
+          ...(kind === "generated" ? [] : ["rem Operator-owned startup action"]),
+          "",
+        ].join("\r\n");
+        await fs.mkdir(path.dirname(cmd), { recursive: true });
+        await fs.writeFile(cmd, entry);
+        const hidden = resolveStartupEntryPath(env, "vbs");
+        const existingVbs = "' operator-owned login item\r\n";
+        if (kind === "customized pair") {
+          await fs.writeFile(hidden, existingVbs);
+        }
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18789,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+        await installScheduledTask({
+          env,
+          stdout: new PassThrough(),
+          programArguments: ["C:\\node.exe", "gateway", "--port", "18789"],
+          environment: {
+            OPENCLAW_SERVICE_KIND: "gateway",
+            OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: "1",
+          },
+        });
+        expect(await fs.readFile(cmd, "utf8")).toBe(entry);
+        if (kind === "generated") {
+          await expect(fs.access(hidden)).rejects.toMatchObject({ code: "ENOENT" });
+        } else if (kind === "customized") {
+          expect(await fs.readFile(hidden, "utf16le")).toContain(scriptPath);
+        } else {
+          expect(await fs.readFile(hidden, "utf8")).toBe(existingVbs);
+        }
+      });
+    },
+  );
+
   it.each(["stop", "restart", "reinstall"] as const)(
     "%s extinguishes the installed supervisor tree without touching another checkout",
     async (action) => {
@@ -249,6 +307,68 @@ describe("Windows Startup launcher", () => {
 
         expect(alive).toEqual(new Set([6161]));
         expect(spawn).toHaveBeenCalledTimes(action === "stop" ? 0 : 1);
+      });
+    },
+  );
+
+  it.each(["cmd", "vbs"] as const)(
+    "restores the prior .%s Startup entry and task script on a rejected spawn",
+    async (extension) => {
+      await withWindowsEnv("openclaw-win-reinstall-", async ({ env }) => {
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18790,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        const install = (port: string, hidden: boolean) => {
+          schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          return installScheduledTask({
+            env,
+            stdout: new PassThrough(),
+            programArguments: [
+              "C:\\node.exe",
+              "C:\\openclaw\\dist\\index.js",
+              "gateway",
+              "--port",
+              port,
+            ],
+            environment: {
+              OPENCLAW_SERVICE_KIND: "gateway",
+              OPENCLAW_GATEWAY_PORT: port,
+              OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: hidden ? "1" : "0",
+            },
+          });
+        };
+        const { scriptPath } = await install("18789", extension === "vbs");
+        const entry = resolveStartupEntryPath(env, extension);
+        if (extension === "vbs") {
+          // The single-line launcher shipped before the hidden supervisor launcher.
+          await fs.writeFile(
+            entry,
+            Buffer.from(
+              `\uFEFFWScript.Quit CreateObject("WScript.Shell").Run("""${scriptPath}""", 0, True)\r\n`,
+              "utf16le",
+            ),
+          );
+        }
+        const originalEntry = await fs.readFile(entry);
+        const original = await fs.readFile(scriptPath);
+        spawn.mockImplementationOnce(() =>
+          createSpawnChild(childUnref, new Error("spawn UNKNOWN")),
+        );
+        await expect(install("18790", true)).rejects.toThrow("spawn UNKNOWN");
+        expect(await fs.readFile(scriptPath)).toEqual(original);
+        expect(await fs.readdir(path.dirname(entry))).toEqual([path.basename(entry)]);
+        expect(await fs.readFile(entry)).toEqual(originalEntry);
       });
     },
   );

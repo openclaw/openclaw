@@ -600,14 +600,12 @@ export function createWorkerWorkspaceActions(
         }
         await assertWorkspaceMatchesManifest({
           root: stagingRoot,
-          manifest: current,
           entries: current.entries.filter((entry) => transferPathSet.has(entry.path)),
         });
       }
       const gitPackPath = await historyTransfer.downloadPack();
       return await acceptLocal({
         stagingRoot,
-        base,
         current,
         baseRaw,
         currentRaw,

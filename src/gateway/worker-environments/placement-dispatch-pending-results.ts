@@ -22,6 +22,7 @@ import {
   recoverSessionWorkspaceCheckpoint,
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -582,10 +583,16 @@ export async function recoverPendingWorkspaceResults(
                 return;
               }
               recovery.assertCurrent();
+              const error =
+                workerDisappearanceError(environment) ??
+                new Error(`Pending cloud workspace result lost its worker: ${pending.sessionId}`);
               const failed = await placements.failWorkspaceResultAndReleaseTurn(
                 pending,
-                workerDisappearanceError(environment) ??
-                  new Error(`Pending cloud workspace result lost its worker: ${pending.sessionId}`),
+                pending.workspaceAcceptedAtMs === null
+                  ? new Error(
+                      `Workspace recovery ended before the result was accepted: ${error.message}`,
+                    )
+                  : error,
                 recovery.assertCurrent,
               );
               if (failed.state === "failed") {
@@ -699,10 +706,14 @@ export async function recoverPendingWorkspaceResults(
             });
           } catch (error) {
             try {
+              if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+                await environments.recoverDisconnectedNode(
+                  pendingPlacement.environmentId,
+                  pendingPlacement.activeOwnerEpoch,
+                );
+              }
+            } finally {
               await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
-            } catch {
-              // Reporting failure cannot revive a retired result; its durable
-              // failed placement still records why the preserved ref was refused.
             }
           }
         },

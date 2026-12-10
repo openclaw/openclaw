@@ -42,10 +42,11 @@ const voiceButton = (container: Element) =>
 
 async function mountTalk(
   catalog: { transcription: { ready: boolean }; realtime?: { ready: boolean } },
-  overrides: Parameters<typeof props>[0] = {},
+  overrides: Parameters<typeof props>[0],
   session = false,
 ) {
   vi.useFakeTimers();
+  const addEventListener = vi.fn<GatewayBrowserClient["addEventListener"]>(() => () => undefined);
   const request = vi.fn(async (method: string) => {
     if (method === "talk.config") {
       return { config: {} };
@@ -69,7 +70,7 @@ async function mountTalk(
     {
       gatewayClient: {
         request,
-        ...(session ? { addEventListener: vi.fn(() => () => undefined) } : {}),
+        ...(session ? { addEventListener } : {}),
       } as unknown as GatewayBrowserClient,
       onToggleRealtimeTalk: vi.fn(),
       ...overrides,
@@ -80,7 +81,7 @@ async function mountTalk(
     expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
   );
   await vi.advanceTimersByTimeAsync(0);
-  return { ...view, request };
+  return { ...view, request, addEventListener };
 }
 
 // Safari AutoFill reads a field's label element; with only aria-label it guesses the
@@ -401,6 +402,7 @@ it.each([
       : { offline: true }),
   });
   expect(query("textarea")).toMatchObject({ disabled: true });
+  expect(query(`button[aria-label="${t("chat.composer.dismissVoiceInputError")}"]`)).toBeNull();
   if (busy) {
     expect(query(".agent-chat__input")?.getAttribute("aria-busy")).toBe("true");
     const status = query('.agent-chat__composer-status[data-tone="info"]');
@@ -429,6 +431,7 @@ it("keeps send and dictation distinct for attachment-only drafts", () => {
 });
 
 it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
+  const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
   openMicrophoneMock.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
   const { container, query, request } = await mountTalk(
@@ -445,11 +448,78 @@ it("keeps the dictation button stable when tapped and blocks Talk while recordin
   );
   expect(button(container, t("chat.composer.dictationStopAndKeep"))).toBe(mic);
   expect(talk()).toBeNull();
-  expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull();
+  await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+  expect(query(".agent-chat__dictation-phase--listening")).toBeNull();
+  processor.mock.results[0]?.value.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(4096) },
+  });
+  await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
 });
 
-it("keeps the microphone picker open without turning an unavailable dictation tap into Talk", async () => {
-  discoverRealtimeTalkInputsMock.mockResolvedValue({ devices: [], issue: "none-found" });
+it.each([
+  {
+    partial: "new words",
+    expectedDraft: "Before new words after",
+    recovery: "Text kept in your draft.",
+  },
+  {
+    partial: "",
+    expectedDraft: "Before after",
+    recovery: "Check microphone access and transcription settings, then try again.",
+  },
+])(
+  "reports what happened to the draft when dictation fails after partial %j",
+  async ({ partial, expectedDraft, recovery }) => {
+    const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+    openMicrophoneMock.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    let draft = "Before after";
+    const onSend = vi.fn();
+    const { container, query, textarea, addEventListener } = await mountTalk(
+      { transcription: { ready: true } },
+      {
+        draft,
+        getDraft: () => draft,
+        onDraftChange: (value) => {
+          draft = value;
+        },
+        onSend,
+      },
+      true,
+    );
+    textarea.setSelectionRange(6, 6);
+    voiceButton(container).click();
+    await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+    processor.mock.results[0]?.value.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(4096) },
+    });
+    await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
+    const event = (payload: Record<string, unknown>) => {
+      for (const [listener] of addEventListener.mock.calls) {
+        listener({
+          type: "event",
+          event: "talk.event",
+          payload: { transcriptionSessionId: "dictation-1", ...payload },
+        });
+      }
+    };
+    if (partial) {
+      event({ type: "partial", text: partial });
+      await vi.waitFor(() => expect(textarea.value).toBe(expectedDraft));
+    }
+    expect(draft).toBe("Before after");
+    event({ type: "error", message: "Local transcription failed." });
+    await vi.waitFor(() => expect(draft).toBe(expectedDraft));
+    expect(textarea.value).toBe(expectedDraft);
+    expect(textarea.readOnly).toBe(false);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(query('.agent-chat__composer-status-band[role="alert"]')?.textContent).toBe(
+      "Local transcription failed. " + recovery,
+    );
+  },
+);
+
+it("does not discover microphones or start Talk when dictation is unavailable", async () => {
   const onToggleRealtimeTalk = vi.fn();
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: false } },
@@ -459,12 +529,8 @@ it("keeps the microphone picker open without turning an unavailable dictation ta
   microphone.click();
   await vi.advanceTimersByTimeAsync(0);
   const dropdown = query(".chat-talk-input-picker");
-  expect(dropdown?.hasAttribute("open")).toBe(true);
-  await vi.waitFor(() =>
-    expect(
-      query('[data-chat-talk-capability="dictation"][data-status="unavailable"]'),
-    ).not.toBeNull(),
-  );
+  expect(dropdown?.hasAttribute("open")).toBe(false);
+  expect(discoverRealtimeTalkInputsMock).not.toHaveBeenCalled();
 
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
 });
@@ -493,6 +559,45 @@ it("shows an actionable error status and returns the microphone to idle on start
   expect(status?.textContent).toContain(t("chat.composer.dictationStartRecovery"));
   expect(query(".chat-send-btn--dictating")).toBeNull();
   expect(query(".chat-send-btn--voice")).not.toBeNull();
+});
+
+it("dismisses only the current dictation failure without changing the draft", async () => {
+  openMicrophoneMock.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+  const draft = "Keep this draft";
+  const {
+    container,
+    query,
+    textarea,
+    props: currentProps,
+  } = await mountTalk({ transcription: { ready: true } }, { draft }, true);
+  const alert = () => query('.agent-chat__composer-status [role="alert"]');
+  const failDictation = async () => {
+    voiceButton(container).click();
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() =>
+      expect(alert()?.textContent).toContain(t("chat.composer.dictationStartRecovery")),
+    );
+  };
+
+  await failDictation();
+  const dismiss = button(alert()!, t("chat.composer.dismissVoiceInputError"));
+  dismiss.focus();
+  renderComposerInto(container, {
+    ...currentProps,
+    runStatus: {
+      phase: "done",
+      runId: "run-1",
+      sessionKey: currentProps.sessionKey,
+      occurredAt: 1,
+    },
+  });
+  expect(document.activeElement).toBe(dismiss);
+  dismiss.click();
+  await vi.waitFor(() => expect(alert()).toBeNull());
+  expect(textarea.value).toBe(draft);
+
+  await failDictation();
+  expect(openMicrophoneMock).toHaveBeenCalledTimes(2);
 });
 
 it("keeps every concurrent gateway question reachable", async () => {

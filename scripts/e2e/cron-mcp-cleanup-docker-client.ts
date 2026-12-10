@@ -101,25 +101,8 @@ export async function waitForProbePid(
   return undefined;
 }
 
-async function waitForProbeExit(params: {
-  pid: number;
-  label: string;
-  timeoutMs?: number;
-}): Promise<void> {
-  const { pid, label, timeoutMs = 30_000 } = params;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    const args = await describeProbePid(pid);
-    if (!args || !args.includes("openclaw-cron-mcp-cleanup-probe")) {
-      return;
-    }
-    await delay(100);
-  }
-  const args = await describeProbePid(pid);
-  throw new Error(`${label} MCP probe process still alive after run: pid=${pid} args=${args}`);
-}
-
 async function waitForAllProbeExits(params: {
+  calledPid: number;
   pidsPath: string;
   label: string;
   timeoutMs: number;
@@ -128,18 +111,21 @@ async function waitForAllProbeExits(params: {
   let observed: number[] = [];
   while (Date.now() - startedAt < params.timeoutMs) {
     observed = await readProbePids(params.pidsPath);
-    if (observed.length > 0) {
-      let allExited = true;
-      for (const pid of observed) {
-        const args = await describeProbePid(pid);
-        if (args?.includes("openclaw-cron-mcp-cleanup-probe")) {
-          allExited = false;
-          break;
-        }
+    if (!observed.includes(params.calledPid)) {
+      throw new Error(
+        `${params.label} MCP probe PID ${params.calledPid} missing from ${params.pidsPath}`,
+      );
+    }
+    let allExited = true;
+    for (const pid of observed) {
+      const args = await describeProbePid(pid);
+      if (args?.includes("openclaw-cron-mcp-cleanup-probe")) {
+        allExited = false;
+        break;
       }
-      if (allExited) {
-        return observed;
-      }
+    }
+    if (allExited) {
+      return observed;
     }
     await delay(100);
   }
@@ -154,7 +140,14 @@ async function waitForAllProbeExits(params: {
 async function runCronCleanupScenario(params: {
   gateway: GatewayRpcClient;
   pidPath: string;
-}): Promise<{ jobId: string; runId?: string; pid: number; status?: unknown }> {
+  pidsPath: string;
+}): Promise<{
+  jobId: string;
+  runId?: string;
+  pid: number;
+  exitedPids: number[];
+  status?: unknown;
+}> {
   const harness = await loadMcpChannelsHarness();
   const assert: McpChannelsHarness["assert"] = harness.assert;
   const { waitFor } = harness;
@@ -201,7 +194,7 @@ async function runCronCleanupScenario(params: {
   const pid = await waitForProbePid(pidPath);
   assert(
     pid,
-    `cron MCP probe did not start within ${PROBE_PID_WAIT_MS}ms; missing pid file at ${pidPath}; events=${JSON.stringify(
+    `cron did not call the MCP probe within ${PROBE_PID_WAIT_MS}ms; missing pid file at ${pidPath}; events=${JSON.stringify(
       gateway.events.slice(-10),
     )}`,
   );
@@ -225,11 +218,17 @@ async function runCronCleanupScenario(params: {
   assert(finished, "missing cron finished event");
   assertCronFinishedOk(finished);
 
-  await waitForProbeExit({ pid, label: "cron" });
+  const exitedPids = await waitForAllProbeExits({
+    calledPid: pid,
+    pidsPath: params.pidsPath,
+    label: "cron",
+    timeoutMs: 30_000,
+  });
   return {
     jobId: job.id,
     runId: run.runId,
     pid,
+    exitedPids,
     status: finished.status,
   };
 }
@@ -239,7 +238,7 @@ async function runSubagentCleanupScenario(params: {
   pidPath: string;
   pidsPath: string;
   exitPath: string;
-}): Promise<{ runId: string; exitedPids: number[]; pids: number[] }> {
+}): Promise<{ runId: string; pid: number; exitedPids: number[]; pids: number[] }> {
   const harness = await loadMcpChannelsHarness();
   const assert: McpChannelsHarness["assert"] = harness.assert;
   const { gateway, pidPath, pidsPath, exitPath } = params;
@@ -280,13 +279,17 @@ async function runSubagentCleanupScenario(params: {
     `subagent cleanup run did not finish ok: ${JSON.stringify(finished)}`,
   );
 
+  const pid = await readProbePid(pidPath);
+  assert(pid, "subagent finished without calling the MCP cleanup probe");
   const exitedPids = await waitForAllProbeExits({
+    calledPid: pid,
     pidsPath,
     label: "subagent",
     timeoutMs: 240_000,
   });
   return {
     runId: run.runId,
+    pid,
     exitedPids,
     pids: await readProbePids(pidsPath),
   };
@@ -311,7 +314,7 @@ async function main() {
     bindFreshDevice: true,
   });
   try {
-    const cron = await runCronCleanupScenario({ gateway, pidPath });
+    const cron = await runCronCleanupScenario({ gateway, pidPath, pidsPath });
     const subagent = await runSubagentCleanupScenario({ gateway, pidPath, pidsPath, exitPath });
     process.stdout.write(
       JSON.stringify({

@@ -68,7 +68,22 @@ function addresses(text) {
   return found;
 }
 
-const decode = (data) => Buffer.from(String(data), "base64url").toString("utf8");
+// The charset a text part declares, as the Gmail API keeps it on the part's Content-Type.
+const charsetOf = (part) =>
+  /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(partHeader(part, "content-type") ?? "")?.[1];
+
+// Part bodies arrive as the sender encoded them, not always UTF-8. Decode with the declared
+// charset and fail on invalid bytes rather than writing replacement characters into knowledge.
+class MimeBodyDecodeError extends Error {}
+
+const decode = (data, label = "utf-8") => {
+  const bytes = Buffer.from(String(data), "base64url");
+  try {
+    return new TextDecoder(label, { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new MimeBodyDecodeError(error.message, { cause: error });
+  }
+};
 
 // Text parts of a Gmail payload of one MIME type, in order.
 function partText(part, mime) {
@@ -76,7 +91,7 @@ function partText(part, mime) {
     return "";
   }
   if (part.mimeType === mime && typeof record(part.body)?.data === "string" && !part.filename) {
-    return decode(part.body.data);
+    return decode(part.body.data, charsetOf(part));
   }
   return (Array.isArray(part.parts) ? part.parts : [])
     .map((child) => partText(record(child), mime))
@@ -130,19 +145,82 @@ const flatHtml = (html) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
+const isReadableBody = (text) => text.trim() && !text.includes("\uFFFD") && !text.includes("\0");
+
+// After a decode failure, only an explicit alternative covering the entire body
+// can replace it. Do not infer coverage across mixed body sections or wrappers.
+function fullHtmlAlternative(payload) {
+  const bodyParts = (part) =>
+    (Array.isArray(part?.parts) ? part.parts : [])
+      .map(record)
+      .filter(
+        (child) =>
+          child && !/^attachment(?:\s*;|$)/i.test(partHeader(child, "content-disposition") ?? ""),
+      );
+  let alternative = payload;
+  if (payload?.mimeType === "multipart/mixed") {
+    const parts = bodyParts(payload);
+    if (parts.length !== 1) {
+      return "";
+    }
+    [alternative] = parts;
+  }
+  if (alternative?.mimeType !== "multipart/alternative") {
+    return "";
+  }
+  for (const part of bodyParts(alternative).toReversed()) {
+    if (
+      part.mimeType !== "text/html" ||
+      part.filename ||
+      typeof record(part.body)?.data !== "string"
+    ) {
+      continue;
+    }
+    try {
+      const text = fromHtml(decode(part.body.data, charsetOf(part)));
+      if (isReadableBody(text)) {
+        return text;
+      }
+    } catch (error) {
+      if (!(error instanceof MimeBodyDecodeError)) {
+        throw error;
+      }
+    }
+  }
+  return "";
+}
+
 // The message body: plain text first, then Composio's text, then HTML, then the preview.
 function bodyOf(message) {
   const payload = record(message.payload);
-  const plain = partText(payload, "text/plain");
-  if (plain.trim()) {
-    return plain;
-  }
-  if (typeof message.messageText === "string" && message.messageText.trim()) {
-    return message.messageText;
-  }
-  const html = partText(payload, "text/html");
-  if (html.trim()) {
-    return fromHtml(html);
+  const supplied = typeof message.messageText === "string" ? message.messageText : "";
+  try {
+    const plain = partText(payload, "text/plain");
+    if (plain.trim()) {
+      return plain;
+    }
+    if (isReadableBody(supplied)) {
+      return supplied;
+    }
+    const html = partText(payload, "text/html");
+    if (supplied.trim()) {
+      return supplied;
+    }
+    if (html.trim()) {
+      return fromHtml(html);
+    }
+  } catch (error) {
+    if (!(error instanceof MimeBodyDecodeError)) {
+      throw error;
+    }
+    if (isReadableBody(supplied)) {
+      return supplied;
+    }
+    const html = fullHtmlAlternative(payload);
+    if (html) {
+      return html;
+    }
+    throw error;
   }
   return String(record(message.preview)?.body ?? message.snippet ?? "");
 }
@@ -264,38 +342,49 @@ function parse(message, threadId, account) {
 }
 
 // The threads in the inputs, by thread ID; a message read more than once keeps the later read.
+// A thread that cannot be read whole — an unsupported charset or invalid body bytes — becomes a
+// failure naming it, so one bad thread does not hide the readable threads beside it in a batch.
 async function readThreads(inputs, account) {
   const threads = new Map();
+  const failures = [];
   for (const file of inputs) {
-    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)));
-    const { body, messages } = messagesOf(data, file);
-    const threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
-    if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
-      throw new Error(file + " names no Gmail thread ID");
-    }
-    const thread = threads.get(threadId) ?? {
-      id: threadId,
-      historyId: undefined,
-      messages: new Map(),
-    };
-    if (body.historyId !== undefined) {
-      thread.historyId = String(body.historyId);
-    }
-    for (const raw of messages) {
-      if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
-        throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+    let threadId = "";
+    try {
+      const data = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(await readFile(file)),
+      );
+      const { body, messages } = messagesOf(data, file);
+      threadId = String(body.id ?? body.threadId ?? messages[0]?.threadId ?? "");
+      if (!/^[0-9a-f]{6,32}$/i.test(threadId)) {
+        throw new Error(file + " names no Gmail thread ID");
       }
-      const message = parse(raw, threadId, account);
-      thread.messages.set(message.id, message);
+      const thread = threads.get(threadId) ?? {
+        id: threadId,
+        historyId: undefined,
+        messages: new Map(),
+      };
+      if (body.historyId !== undefined) {
+        thread.historyId = String(body.historyId);
+      }
+      for (const raw of messages) {
+        if (raw.threadId !== undefined && String(raw.threadId) !== threadId) {
+          throw new Error(file + " mixes messages of threads " + threadId + " and " + raw.threadId);
+        }
+        const message = parse(raw, threadId, account);
+        thread.messages.set(message.id, message);
+      }
+      threads.set(threadId, thread);
+    } catch (error) {
+      failures.push({ thread_id: threadId || file, error: error.message });
     }
-    threads.set(threadId, thread);
   }
-  return [...threads.values()].map((thread) => {
+  const parsed = [...threads.values()].map((thread) => {
     const messages = [...thread.messages.values()]
       .filter((message) => !message.draft)
       .toSorted((a, b) => a.at - b.at || a.id.localeCompare(b.id));
     return { id: thread.id, historyId: thread.historyId, messages };
   });
+  return { threads: parsed, failures };
 }
 
 const link = (account, threadId) =>
@@ -489,13 +578,35 @@ async function run(argv) {
   if (!inputs.length) {
     throw new Error("--input is required");
   }
-  const threads = await readThreads(inputs, account);
+  const { threads, failures } = await readThreads(inputs, account);
   let lines;
   if (command === "triage") {
-    lines = threads
-      .map((thread) => triage(thread, account))
-      .toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    // Readable threads triage as usual; a thread that could not be decoded gets an error row
+    // naming it, so the scribe leaves it for a later run instead of marking it complete. A
+    // failed input to a thread that an earlier input read still counts as a failure: the
+    // earlier read may hold only part of the thread, so the error row replaces its success row.
+    const failed = new Set(failures.map((failure) => failure.thread_id));
+    lines = [
+      ...threads
+        .filter((thread) => !failed.has(thread.id))
+        .map((thread) => triage(thread, account)),
+      ...failures.map((failure) => ({ thread_id: failure.thread_id, error: failure.error })),
+    ].toSorted((a, b) => a.thread_id.localeCompare(b.thread_id));
+    if (failures.length) {
+      process.exitCode = 1;
+    }
   } else if (command === "messages") {
+    // A failed input can leave the one thread merged only halfway; publishing an incomplete
+    // export would make a complete manifest reconcile the missing messages as deletions.
+    if (failures.length) {
+      if (!threads.length && failures.length === 1) {
+        throw new Error(failures[0].error);
+      }
+      throw new Error(
+        "messages normalizes one thread; the inputs failed: " +
+          failures.map((failure) => failure.thread_id).join(", "),
+      );
+    }
     if (threads.length !== 1) {
       throw new Error("messages normalizes one thread; the inputs hold " + threads.length);
     }

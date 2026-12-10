@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
-import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-pane-events.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { mcpAppWidgetNameForViewId, type BoardProvider } from "../../../lib/board/provider.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
@@ -55,7 +55,7 @@ const widgets = new Map<
 
 function documentPreview(
   id: string,
-  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas" }>> = {},
+  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas"; render: "url" }>> = {},
 ) {
   return {
     ...canvasPreview,

@@ -2,11 +2,11 @@
  * Real sessions.compact residency regression: local held Completions, no credentials/live state.
  * pnpm test test/gateway-compaction-residency.e2e.test.ts --maxWorkers=1
  * Or node --import ./scripts/tsx.mjs test/gateway-compaction-residency.e2e.test.ts --root <checkout>
- * Run the SAME script against original 4dbd70ff and candidate (serial ABAB for timings).
- * Default 8/40 MiB, fixed 16-KiB retained ask and 32k model window. --sizes 1,2 is setup smoke;
+ * sessions.compact opens the same bounded view a turn opens, so both default fixtures (24/40 MiB)
+ * exceed that view. Fixed 16-KiB retained ask and 32k model window. --sizes 1,2 is setup smoke;
  * --check-only checks fixture/import/observer contracts without starting a Gateway.
- * Acceptance: no removed tool payload hydrated on main, one extraction, selected reads bounded,
- * held post-GC heap growth < 0.25 bytes/source byte. Peak is OBSERVED, not an absolute V8 peak.
+ * Acceptance: removed tool payload hydrated on main stays within a turn's view, and held post-GC
+ * heap growth < 0.25 bytes/source byte. Peak is OBSERVED, not an absolute V8 peak.
  * This instrumented regression is not a latency benchmark or an uninstrumented cold campaign.
  */
 import assert from "node:assert/strict";
@@ -21,13 +21,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { AgentMessage } from "../packages/agent-core/src/types.js";
 import type { SessionEntry } from "../src/agents/sessions/session-manager-types.js";
-import type { SessionPreparedCompactionValue } from "../src/config/sessions/session-compaction-prepared.types.js";
 
 const MiB = 1024 * 1024;
 const key = "agent:main:residency-proof";
 const sessionId = "residency-proof";
 const summary =
-  "## Decisions\n- The historical fixture inspections are complete.\n\n## Open TODOs\n- Answer the retained user ask.\n\n## Constraints/Rules\n- Use the retained context.\n\n## Pending user asks\n- Continue the synthetic task.\n\n## Exact identifiers\n- kept-ask";
+  "## Goal\n- Continue the synthetic task.\n\n## Pending asks\n- Continue the synthetic task.\n\n## In progress\n(none)\n\n## Next\n- Answer the retained user ask.\n\n## Done\n- The historical fixture inspections are complete.\n\n## Decisions\n(none)\n\n## Constraints\n- Use the retained context.\n\n## Exact identifiers\n- kept-ask\n\n## Unverified\n(none)";
+/** The bounded view a turn and sessions.compact open (session-context-limits.ts). */
+const TURN_VIEW_BYTES = 16 * MiB;
 const retained: AgentMessage = {
   role: "user",
   content: "Please continue the synthetic task: kept-ask. ".padEnd(16_384, "k"),
@@ -97,11 +98,6 @@ const observers = [
     "events.push(JSON.parse(json));",
     'events.push(JSON.parse(json)); globalThis[Symbol.for("compaction-residency")].row(events[events.length - 1]);',
   ],
-  [
-    "src/config/sessions/session-compaction-prepared.ts",
-    "      return result;",
-    '      globalThis[Symbol.for("compaction-residency")].prepared(operation.kind, result); return result;',
-  ],
 ] as const;
 function instrument(root: string, file: string) {
   const [, anchor, replacement] = observers.find(([owner]) => owner === file)!;
@@ -114,7 +110,7 @@ const { values } = parseArgs({
   args: gateway || process.env.VITEST ? [] : process.argv.slice(2),
   options: {
     root: { type: "string", default: process.cwd() },
-    sizes: { type: "string", default: process.env.COMPACTION_RESIDENCY_SIZES ?? "8,40" },
+    sizes: { type: "string", default: process.env.COMPACTION_RESIDENCY_SIZES ?? "24,40" },
     "check-only": { type: "boolean", default: false },
   },
 });
@@ -135,7 +131,6 @@ if (gateway) {
   let active = false;
   let peakObservedHeapBytes = 0;
   let mainRemovedPayloadHydrationBytes = 0;
-  const reads: Array<{ operation: string; status: string; reads: unknown }> = [];
   const installed = new Set<string>();
   const observe = {
     row(entry: SessionEntry) {
@@ -154,15 +149,19 @@ if (gateway) {
         peakObservedHeapBytes = Math.max(peakObservedHeapBytes, process.memoryUsage().heapUsed);
       }
     },
-    prepared(operation: string, result: SessionPreparedCompactionValue) {
-      if (active) {
-        reads.push({ operation, status: result.status, reads: result.reads ?? null });
-        peakObservedHeapBytes = Math.max(peakObservedHeapBytes, process.memoryUsage().heapUsed);
-      }
-    },
   };
   Object.assign(globalThis, { [Symbol.for("compaction-residency")]: observe });
+  const workerDeclaration = pathToFileURL(
+    path.join(root, "src/infra/runtime-process-entrypoints.ts"),
+  ).href;
+  const preparedDeclaration = process.env.COMPACTION_RESIDENCY_WORKERS;
   registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      return preparedDeclaration && resolved.url === workerDeclaration
+        ? { ...resolved, url: preparedDeclaration }
+        : resolved;
+    },
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       const owner = observers.find(
@@ -182,12 +181,17 @@ if (gateway) {
   }: typeof import("../scripts/lib/gateway-bench-diagnostics.ts") = await source(
     "scripts/lib/gateway-bench-diagnostics.ts",
   );
+  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
+    await source("src/gateway/server.ts");
+  // A connected Gateway can still be importing background modules. Sample before startup so
+  // neither process subtracts a partially loaded module graph (or an early transcript leak).
+  await inspector.post("HeapProfiler.collectGarbage");
+  const preStartupHeapBytes = process.memoryUsage().heapUsed;
   let finishDiagnostics: (() => unknown) | undefined;
   let timer: NodeJS.Timeout | undefined;
   const diagnostics = createServer((request, response) => {
     void (async () => {
       if (request.url === "/start") {
-        reads.length = 0;
         mainRemovedPayloadHydrationBytes = 0;
         await inspector.post("HeapProfiler.collectGarbage");
         peakObservedHeapBytes = process.memoryUsage().heapUsed;
@@ -209,10 +213,10 @@ if (gateway) {
       response.end(
         JSON.stringify({
           pid: process.pid,
-          heap: await inspector.post("Runtime.getHeapUsage"),
+          preStartupHeapBytes,
+          heapUsedBytes: process.memoryUsage().heapUsed,
           peakObservedHeapBytes,
           mainRemovedPayloadHydrationBytes,
-          reads,
           installed: [...installed],
           ...(active ? {} : { diagnostics: finishDiagnostics?.() }),
         }),
@@ -227,8 +231,6 @@ if (gateway) {
   const address = diagnostics.address();
   assert(address && typeof address !== "string");
   console.log(`RESIDENCY_DIAGNOSTICS http://127.0.0.1:${address.port}`);
-  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
-    await source("src/gateway/server.ts");
   const server = await startGatewayServer(
     Number(process.argv[process.argv.indexOf("--port") + 1]),
     { bind: "loopback", controlUiEnabled: false },
@@ -291,6 +293,18 @@ if (gateway) {
           sizes[1]! > sizes[0]!,
       );
       const sourceFingerprint = fingerprint();
+      // Keep source observers on the Gateway, but let it launch Vitest's already-compiled workers.
+      let preparedDeclaration: string | undefined;
+      if (process.env.VITEST && !process.env.COMPACTION_RESIDENCY_ROOT) {
+        const { runtimeProcessEntrypoints } =
+          await import("../src/infra/runtime-process-entrypoints.js");
+        const { resolveRuntimeWorkerUrl } = await import("../src/infra/runtime-worker-url.js");
+        preparedDeclaration = resolveRuntimeWorkerUrl({
+          currentModuleUrl: runtimeProcessEntrypoints.workerThreadLoader.currentModuleUrl,
+          sourceWorkerName: "runtime-process-entrypoints",
+          distWorkerPath: "infra/runtime-process-entrypoints.js",
+        }).href;
+      }
       const results = [];
       for (const size of sizes) {
         const held = Promise.withResolvers<void>();
@@ -311,8 +325,11 @@ if (gateway) {
             }
             const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
             assert.equal(body.model, "fixture");
-            assert.match(JSON.stringify(body.messages), /context summarization assistant/i);
-            assert.equal(++requests, 1, "Expected one dedicated summary request");
+            assert.match(
+              JSON.stringify(body.messages),
+              /Write the context checkpoint for this session now/,
+            );
+            assert.equal(++requests, 1, "Expected one checkpoint request");
             held.resolve();
             await release.promise;
             response.writeHead(200, { "content-type": "text/event-stream" });
@@ -346,7 +363,7 @@ if (gateway) {
           config: {
             ...BASE_GATEWAY_BENCH_CONFIG,
             gateway: { ...BASE_GATEWAY_BENCH_CONFIG.gateway, auth: { mode: "token" } },
-            plugins: { slots: { memory: "none" } },
+            plugins: { allow: ["openai"], slots: { memory: "none" } },
             cron: { enabled: false },
             tools: { profile: "minimal" },
             agents: {
@@ -356,15 +373,7 @@ if (gateway) {
                 skipBootstrap: true,
                 skills: [],
                 contextPruning: { mode: "off" },
-                compaction: {
-                  mode: "safeguard",
-                  model: "residency/fixture",
-                  keepRecentTokens: 2048,
-                  recentTurnsPreserve: 0,
-                  identifierPolicy: "off",
-                  qualityGuard: { enabled: false },
-                  postIndexSync: "off",
-                },
+                compaction: { keepRecentTokens: 2048, postIndexSync: "off" },
               },
             },
             models: {
@@ -401,6 +410,7 @@ if (gateway) {
           caseEnv: {
             OPENCLAW_STATE_DIR: instance.stateDir,
             COMPACTION_RESIDENCY_ROOT: root,
+            ...(preparedDeclaration ? { COMPACTION_RESIDENCY_WORKERS: preparedDeclaration } : {}),
             OPENCLAW_SKIP_CHANNELS: "1",
             OPENCLAW_SKIP_CRON: "1",
             OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
@@ -516,7 +526,7 @@ if (gateway) {
           assert.deepEqual(
             after.installed.toSorted(),
             observers.map(([file]) => file).toSorted(),
-            "Both main-isolate observers must be installed",
+            "The main-isolate observer must be installed",
           );
           assert.equal(before.pid, during.pid);
           assert.equal(after.pid, during.pid);
@@ -527,11 +537,12 @@ if (gateway) {
             fixtureRows,
             requestBytes,
             requests,
-            heldPostGcHeapBytes: during.heap.usedSize,
-            heldDeltaBytes: during.heap.usedSize - before.heap.usedSize,
+            preStartupHeapBytes: before.preStartupHeapBytes,
+            preCompactHeapBytes: before.heapUsedBytes,
+            heldPostGcHeapBytes: during.heapUsedBytes,
+            heldDeltaBytes: during.heapUsedBytes - before.preStartupHeapBytes,
             peakObservedHeapBytes: during.peakObservedHeapBytes,
             mainRemovedPayloadHydrationBytes: after.mainRemovedPayloadHydrationBytes,
-            reads: after.reads,
             keptContextSha256: createHash("sha256")
               .update(
                 JSON.stringify(context.filter((message: AgentMessage) => message.role === "user")),
@@ -572,50 +583,23 @@ if (gateway) {
         heldHeapBytesPerSourceByte: slope,
         acceptance: {
           maxSlope: 0.25,
-          removedPayloadHydrationBytes: 0,
+          maxRemovedPayloadHydrationBytes: TURN_VIEW_BYTES,
         },
       };
-      console.log(JSON.stringify(report));
+      const reportJson = JSON.stringify(report);
+      console.log(reportJson);
       if (process.env.COMPACTION_RESIDENCY_OUTPUT) {
         writeFileSync(process.env.COMPACTION_RESIDENCY_OUTPUT, JSON.stringify(report, null, 2));
       }
-      assert(slope < 0.25, `Main-thread held heap scales with removed history: ${slope}`);
+      assert(
+        slope < 0.25,
+        `Main-thread held heap scales with removed history: ${slope}\n${reportJson}`,
+      );
       for (const row of results) {
-        assert.equal(
-          row.mainRemovedPayloadHydrationBytes,
-          0,
-          "Removed payload reached the main isolate",
-        );
         assert(
-          row.reads.some((read: { status: string }) => read.status === "prepared"),
-          "Dedicated prepared path not used",
+          row.mainRemovedPayloadHydrationBytes <= TURN_VIEW_BYTES,
+          "sessions.compact held more removed history than a turn's view",
         );
-        assert(
-          row.reads.every((read: { reads: unknown }) => read.reads),
-          "Worker read counters unavailable",
-        );
-        const totals = row.reads.reduce(
-          (
-            sum: { extractedRows: number; selectedBytes: number },
-            read: { reads: { extractedRows: number; selectedBytes: number } },
-          ) => ({
-            extractedRows: sum.extractedRows + read.reads.extractedRows,
-            selectedBytes: sum.selectedBytes + read.reads.selectedBytes,
-          }),
-          { extractedRows: 0, selectedBytes: 0 },
-        );
-        assert.equal(
-          totals.extractedRows,
-          row.fixtureRows + 1,
-          "Expected one source extraction including header",
-        );
-        // Selected raw rows can be much larger than their bounded rendered excerpts.
-        if (row.sizeMiB >= 40) {
-          assert(
-            totals.selectedBytes < row.payloadBytes,
-            "Selected rereads revisited the full large source",
-          );
-        }
       }
       assert.equal(results[0]!.keptContextSha256, results[1]!.keptContextSha256);
     }

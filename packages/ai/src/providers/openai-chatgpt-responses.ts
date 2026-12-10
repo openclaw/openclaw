@@ -13,26 +13,15 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
-import { buildManagedModelFetch } from "../transports/host-policy.js";
-import {
-  claimResponsesCompactRequest,
-  copyResponsesCompactRequest,
-} from "../transports/openai-responses-compact-request.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  suppressOpenAIResponsesCompaction,
-  type OpenAIResponsesReplayMode,
-} from "../transports/openai-responses-compaction-replay.js";
-import { createResponsesV2CompactionCollector } from "../transports/openai-responses-compaction-v2.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
-  commitResponsesEncryptedContentAttempt,
   isInvalidEncryptedContentError,
   resolveNextResponsesEncryptedContentAttempt,
   type ResponsesEncryptedContentAttempt,
 } from "../transports/openai-responses-replay-internal.js";
+import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
 import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
@@ -40,6 +29,7 @@ import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
 } from "../transports/openai-transport-shared.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../transports/provider-replay-context.js";
 import {
   assignTransportErrorDetails,
   notifyProviderStreamOpened,
@@ -216,11 +206,6 @@ export const streamOpenAICodexResponses: StreamFunction<
   OpenAICodexResponsesOptions
 > = (model, context, options) => {
   const stream = new AssistantMessageEventStream();
-  const compactRequest = claimResponsesCompactRequest(options);
-  const v2Compaction =
-    compactRequest?.mode === "v2"
-      ? createResponsesV2CompactionCollector(compactRequest.replayBudget)
-      : undefined;
 
   void (async () => {
     const startedAt = Date.now();
@@ -231,9 +216,6 @@ export const streamOpenAICodexResponses: StreamFunction<
     const output = createResponsesAssistantOutput(model);
 
     try {
-      if (compactRequest && (!v2Compaction || responsesRequestLifecycle.get(options))) {
-        throw new Error("Native ChatGPT compaction requires an unreviewed V2 request");
-      }
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
       // WebSocket auth has no fetch seam; unwrap immediately before request construction.
       const transportHost = getAiTransportHost();
@@ -243,16 +225,10 @@ export const streamOpenAICodexResponses: StreamFunction<
       const optionHeaders = resolveAiTransportHeaderSentinels(options?.headers);
 
       const accountId = extractOpenAICodexAccountId(apiKey);
-      const buildBody = (replayMode: OpenAIResponsesReplayMode) =>
-        buildHookedRequestBody({ model, context, options, replayMode, v2Compaction });
       let semanticAttempt: ResponsesEncryptedContentAttempt<RequestBody> = {
         kind: "initial",
-        request: await buildBody("checkpoint"),
+        request: await buildHookedRequestBody({ model, context, options }),
       };
-      const commitSemanticAttempt = (attempt: ResponsesEncryptedContentAttempt<RequestBody>) =>
-        commitResponsesEncryptedContentAttempt(attempt, (checkpoint) =>
-          suppressOpenAIResponsesCompaction(output, model, options, checkpoint),
-        );
       const observePromptEgress = createResponsesPromptEgressObserver(options, context);
       // Without a session id, each WebSocket request gets independent affinity.
       const sessionId = clampOpenAIPromptCacheKey(options?.sessionId);
@@ -270,49 +246,26 @@ export const streamOpenAICodexResponses: StreamFunction<
       const requestOptions =
         activeSignal === options?.signal ? options : { ...options, signal: activeSignal };
       const processStream: ProcessCodexStream = (events, streamOptions, activitySignal) =>
-        processResponsesStream(
-          v2Compaction ? v2Compaction.observe(events) : events,
-          output,
-          stream,
-          model,
-          {
-            serviceTier: streamOptions?.serviceTier,
-            firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
-            abortFirstEventStream: firstEventAbort?.abort,
-            onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
-            // Activity belongs to the caller signal, not the request-scoped abort composite.
-            signal: activitySignal ?? streamOptions?.signal,
-            reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
-              sessionId: streamOptions?.sessionId,
-            }),
-            resolveServiceTier: resolveCodexServiceTier,
-            applyServiceTierPricing: (usage, serviceTier) =>
-              applyResponsesServiceTierPricing(usage, serviceTier, model),
-          },
-        );
-      const completeStream = (
-        terminal: CompletedResponse | null | undefined,
-        attempt: ResponsesEncryptedContentAttempt<RequestBody>,
-        ErrorType: new (message: string) => Error,
-      ) => {
+        processResponsesStream(events, output, stream, model, {
+          serviceTier: streamOptions?.serviceTier,
+          firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
+          abortFirstEventStream: firstEventAbort?.abort,
+          onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
+          // Activity belongs to the caller signal, not the request-scoped abort composite.
+          signal: activitySignal ?? streamOptions?.signal,
+          reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
+            sessionId: streamOptions?.sessionId,
+          }),
+          resolveServiceTier: resolveCodexServiceTier,
+          applyServiceTierPricing: (usage, serviceTier) =>
+            applyResponsesServiceTierPricing(usage, serviceTier, model),
+        });
+      const completeStream = (ErrorType: new (message: string) => Error) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
-        }
-        if (v2Compaction && compactRequest) {
-          const compacted = v2Compaction.finish({
-            terminal: terminal ?? undefined,
-            input: attempt.request.input ?? [],
-            model,
-            options: {
-              signal: options?.signal,
-              sessionId: options?.sessionId,
-              authProfileId: options?.authProfileId,
-            },
-          });
-          compactRequest.resolve({ ...compacted, modelUsage: output.usage });
         }
         stream.push({
           type: "done",
@@ -363,7 +316,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            const terminal = await processWebSocketStream(
+            await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -372,9 +325,6 @@ export const streamOpenAICodexResponses: StreamFunction<
               model,
               () => {
                 websocketStarted = true;
-              },
-              () => {
-                commitSemanticAttempt(activeAttempt);
               },
               requestOptions,
               processStream,
@@ -385,7 +335,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(terminal, activeAttempt, CodexApiError);
+            completeStream(CodexApiError);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
@@ -397,9 +347,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               !websocketStarted &&
               error instanceof CodexApiError &&
               isInvalidEncryptedContentError(error)
-                ? await resolveNextResponsesEncryptedContentAttempt(activeAttempt, error, {
-                    buildFullHistoryRequest: () => buildBody("full-history"),
-                  })
+                ? await resolveNextResponsesEncryptedContentAttempt(activeAttempt, error)
                 : undefined;
             if (nextSemanticAttempt) {
               semanticAttempt = nextSemanticAttempt;
@@ -481,7 +429,7 @@ export const streamOpenAICodexResponses: StreamFunction<
 
         let attemptResponse: Response;
         try {
-          const requestFetch = buildManagedModelFetch(model, transportHost) ?? fetch;
+          const requestFetch = buildManagedResponsesFetch(model, transportHost) ?? fetch;
           const lifecycle = responsesRequestLifecycle.get(options);
           if (lifecycle) {
             await lifecycle.beforeDispatch(activeSignal);
@@ -525,7 +473,6 @@ export const streamOpenAICodexResponses: StreamFunction<
           if (activeSignal?.aborted) {
             throw transportAbortError(activeSignal);
           }
-          commitSemanticAttempt(activeAttempt);
           break;
         }
 
@@ -556,7 +503,6 @@ export const streamOpenAICodexResponses: StreamFunction<
         const nextSemanticAttempt = await resolveNextResponsesEncryptedContentAttempt(
           activeAttempt,
           terminalResponseError,
-          { buildFullHistoryRequest: () => buildBody("full-history") },
         );
         if (!nextSemanticAttempt) {
           throw terminalResponseError;
@@ -575,8 +521,8 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      const terminal = await processStream(hookedResponseStream, options);
-      completeStream(terminal, semanticAttempt, Error);
+      await processStream(hookedResponseStream, options);
+      completeStream(Error);
     } catch (error) {
       // A timeout can detach the iterator while its acceptance write is still settling.
       await responsesRequestLifecycle
@@ -590,7 +536,6 @@ export const streamOpenAICodexResponses: StreamFunction<
         requestTimedOut && requestTimeoutMs !== undefined
           ? formatRequestTimeoutError(requestTimeoutMs, error)
           : error;
-      compactRequest?.reject(normalizedError);
       const providerRefusal = readCodexProviderRefusal(normalizedError);
       if (providerRefusal) {
         appendAssistantMessageDiagnostic(output, {
@@ -639,7 +584,6 @@ export const streamSimpleOpenAICodexResponses: StreamFunction<
       ?.authProfileId,
     reasoningEffort: resolveOpenAISimpleReasoningEffort(model, options?.reasoning),
   } satisfies OpenAICodexResponsesOptions;
-  copyResponsesCompactRequest(options, resolvedOptions);
   responsesPromptObserver.copy(options, resolvedOptions);
   const lifecycle = responsesRequestLifecycle.get(options);
   if (lifecycle) {
@@ -1127,7 +1071,6 @@ async function processWebSocketStream(
   stream: AssistantMessageEventStream,
   model: Model<"openai-chatgpt-responses">,
   onFirstProviderEvent: () => void,
-  onStart: () => void,
   options: OpenAICodexResponsesOptions | undefined,
   processStream: ProcessCodexStream,
   observePromptEgress?: ObserveResponsesPromptEgress,
@@ -1158,7 +1101,6 @@ async function processWebSocketStream(
       if (!started) {
         started = true;
         onFirstProviderEvent();
-        onStart();
         await notifyProviderStreamOpened({
           options,
           cancelStream: () => {
@@ -1364,5 +1306,3 @@ function buildSSEHeaders(
 
   return headers;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

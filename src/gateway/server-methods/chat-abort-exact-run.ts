@@ -1,13 +1,17 @@
+import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
+  getRpcSourceStartedAt,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -53,9 +57,18 @@ export async function stopExactClientRun(params: {
   onAborted?: () => void;
 }): Promise<ExactClientRunStopResult> {
   const { ops, runId, active } = params;
+  const accessLoss =
+    params.stopReason === "access-removed" || params.stopReason === "access-reduced";
   // Capture the exact input before any await can select a successor.
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
+  const mcpRetirements =
+    params.stoppedSession && capture.activeInputs.includes(active.input)
+      ? [...(active.input.claim?.operation?.captureOwnedSessionIds() ?? [sessionId])].flatMap(
+          (ownedSessionId) =>
+            captureSessionMcpRuntimeRetirement({ sessionId: ownedSessionId }) ?? [],
+        )
+      : [];
   const result: ExactClientRunStopResult = { aborted: false };
   const markAborted = () => {
     if (!result.aborted) {
@@ -72,7 +85,7 @@ export async function stopExactClientRun(params: {
   };
   try {
     await stopSession({
-      source: "client-run",
+      source: accessLoss ? "access-loss" : "client-run",
       capture,
       assertCurrent,
       reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.diagnosticReason),
@@ -115,7 +128,14 @@ export async function stopExactClientRun(params: {
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {
-        result.descendants = await abortControlledSubagents({
+        const operation = active.input.claim?.operation;
+        const stopPreparing =
+          accessLoss &&
+          getRpcSourceStartedAt(active) === undefined &&
+          (!operation || !hasReplyOperationExecutionStarted(operation));
+        let parentStop: Promise<boolean> | undefined;
+        const stopParent = () => (parentStop ??= applyParentStop());
+        const descendants = abortControlledSubagents({
           cfg: params.cfg,
           sessionKey,
           agentId,
@@ -123,10 +143,17 @@ export async function stopExactClientRun(params: {
           sessionId,
           lifecycleRevision: params.lifecycleRevision,
           assertCurrent,
-          beforeKill: applyParentStop,
+          beforeKill: stopParent,
           parentStopAccepted: () => result.aborted,
           stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
         });
+        // Descendant selection has captured its owners. A preparing parent cannot wait
+        // for async reservations; both paths join the same parent cancellation.
+        const settled = await Promise.allSettled([descendants, stopPreparing && stopParent()]);
+        if (settled[0].status === "fulfilled") {
+          result.descendants = settled[0].value;
+        }
+        throwIfSettledRejected(settled, "Exact run cancellation failed");
         return {
           stopped: result.descendants?.killed ?? 0,
           failed: result.descendants?.status === "error" ? result.descendants.failed : 0,
@@ -142,6 +169,20 @@ export async function stopExactClientRun(params: {
       };
     } else {
       result.failure = { error };
+    }
+  }
+  if (result.aborted) {
+    const retired = await Promise.allSettled(
+      mcpRetirements.map((retirement) => retirement.retire(() => {})),
+    );
+    const errors = retired.flatMap((entry) => (entry.status === "rejected" ? [entry.reason] : []));
+    if (errors.length) {
+      result.failure = {
+        error: new AggregateError(
+          [...(result.failure ? [result.failure.error] : []), ...errors],
+          "Stopped MCP runtime cleanup failed",
+        ),
+      };
     }
   }
   return result;

@@ -234,6 +234,48 @@ async function runProcessEntry() {
 }
 
 describe("CLI process harness cleanup", () => {
+  it("retires an activated CLI plugin without a harness at command exit", async () => {
+    const dir = temp.make("cli-root-registry-");
+    const id = "cli-retirement-fixture";
+    const event = "openclaw:test:cli-root-retired";
+    const cleanup = vi.fn();
+    fs.writeFileSync(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id, configSchema: { type: "object", additionalProperties: false } }),
+    );
+    const entry = path.join(dir, "index.cjs");
+    fs.writeFileSync(
+      entry,
+      'module.exports = { id: "' +
+        id +
+        '", register(api) {' +
+        'api.registerRuntimeLifecycle({ id: "close", cleanup() { process.emit("' +
+        event +
+        '"); } }); } };',
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(dir, "state"));
+    process.on(event, cleanup);
+    dispatch.run = async () => {
+      const { ensureCliPluginRegistryLoaded } = await import("./plugin-registry-loader.js");
+      await ensureCliPluginRegistryLoaded({
+        scope: "all",
+        config: { plugins: { allow: [id], load: { paths: [entry] }, slots: { memory: "none" } } },
+      });
+      expect(runtime.getActivePluginRegistry()?.plugins).toContainEqual(
+        expect.objectContaining({ id, status: "loaded" }),
+      );
+      expect(cleanup).not.toHaveBeenCalled();
+    };
+    try {
+      await runProcessEntry();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(runtime.getActivePluginRegistry()).toBeNull();
+    } finally {
+      process.off(event, cleanup);
+      await runtime.clearActivePluginRegistry();
+    }
+  });
+
   it("reclaims earlier CLI captures and owns periodic cleanup until command exit", async () => {
     const stateDir = temp.make("cli-capture-orphans-");
     const source = path.join(stateDir, "fixture");

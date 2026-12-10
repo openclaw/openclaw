@@ -6,7 +6,7 @@ import path from "node:path";
  * the package at the same path below its own directory:
  * npm: `<prefix>/lib/node_modules/<name> -> <prefix>/releases/<id>/lib/node_modules/<name>`;
  * Git: `<prefix>/<name> -> <prefix>/releases/<id>/<name>`, outside any `node_modules`, where
- * Node refuses to strip the types of the release's plugin sources (#201874).
+ * Node refuses to strip the types of the release's plugin sources.
  * The link is the only record of which release is selected. On Windows the link is an
  * NTFS directory junction, which needs no administrator rights. Only the Git install
  * layout uses it there: Windows npm launchers are files, so npm keeps a plain package

@@ -37,6 +37,7 @@ import type {
   SessionActorPhaseInputs,
   SessionActorPhaseResults,
   SessionActorTarget,
+  SessionActorWorkerInput,
 } from "./session-actor-contract.js";
 import type { SessionActorExecutor, SessionActorExecutorGuards } from "./session-actor-executor.js";
 import { SessionActorReadInvalidatedError } from "./session-actor-read-error.js";
@@ -85,8 +86,7 @@ type TransportScope = Parameters<Parameters<SessionActorTransport["run"]>[0]>[0]
 const executePhase: {
   [Phase in SessionActorPhase]: (
     scope: TransportScope,
-    input: SessionActorCommandContext &
-      SessionActorPhaseInputs[Phase] & { target: SessionActorTarget; entryReference?: string },
+    input: SessionActorWorkerInput<Phase>,
   ) => Promise<SessionActorOperations[`session.actor.${Phase}`]["output"]>;
 } = {
   acceptInput: (scope, input) => scope.execute({ type: "session.actor.acceptInput", input }),
@@ -143,23 +143,26 @@ export function createSqliteSessionActorExecutor(
           ? request.facts.publication
           : request.facts;
       if (isRecord(facts) && facts.kind === "session-actor-admission") {
-        actorAdmissionSeen = true;
+        const projected = facts.snapshot;
         if (
           (request.stage !== "transaction" && request.stage !== "commit") ||
-          !isRecord(facts.snapshot) ||
-          !isDeepStrictEqual(facts.snapshot.target, target)
+          (projected !== true &&
+            (!isRecord(projected) || !isDeepStrictEqual(projected.target, target)))
         ) {
           throw new Error("Session actor admission belongs to another target");
         }
-        // SAFETY: The paired kernel owns these facts; references require its exact preimage.
-        let snapshot = facts.snapshot as SessionActorAuthorityFacts & { writeToken?: string };
-        if ("entryReference" in facts.snapshot) {
+        let snapshot;
+        if (projected === true) {
           const preimage = entryReference?.();
-          if (!preimage || facts.snapshot.entryReference !== preimage.writeToken) {
+          if (!preimage || (!actorAdmissionSeen && request.stage === "commit")) {
             throw new Error("Session actor admission entry reference is unavailable");
           }
           snapshot = { target: preimage.target, entry: preimage.entry };
+        } else {
+          // SAFETY: The paired worker constructs the snapshot for the checked target.
+          snapshot = projected as SessionActorAuthorityFacts & { writeToken?: string };
         }
+        actorAdmissionSeen = true;
         const publication = facts.publication;
         observe?.(native, publication, request.stage, snapshot);
         authority.authorize(
@@ -311,6 +314,9 @@ export function createSqliteSessionActorExecutor(
               ...captured,
               target,
               entryReference: entryReference?.writeToken,
+              reusePreparedAppendMessage: observer?.preparedAppendMessage
+                ? (true as const)
+                : undefined,
             }).then(
               (value) => ({ ok: true as const, value }),
               (error: unknown) => ({ ok: false as const, error }),
@@ -356,7 +362,8 @@ export function createSqliteSessionActorExecutor(
                 committed = restoreSessionActorCommittedOutcome(
                   // SAFETY: The paired worker constructs the typed result; native admission validates its settlement envelope.
                   evidence as SessionActorCommittedWireOutcome<SessionActorPhaseResults[Phase]>,
-                  entryReference,
+                  capturedPreviousEntry ? entryReference : undefined,
+                  observer?.preparedAppendMessage,
                 );
                 if (!reply.ok) {
                   preserveFailure(reply.error, "response");

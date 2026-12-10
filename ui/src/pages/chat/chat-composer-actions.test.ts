@@ -18,7 +18,7 @@ import { placeComposerDictation } from "./composer-dictation-session.ts";
 
 afterEach(() => resetComposerFixture());
 
-function renderComposer(overrides: Partial<ChatComposerProps> = {}) {
+function renderComposer(overrides: Partial<ChatComposerProps>) {
   const view = renderComposerFixture(overrides);
   return { ...view, onSend: view.props.onSend, onDraftChange: view.props.onDraftChange };
 }
@@ -172,7 +172,7 @@ describe("renderChatComposer controls", () => {
 
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
-    expect(query(container, ".chat-mobile-primary-action > openclaw-tooltip > button")).toBe(stop);
+    expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);
     expect(container.querySelectorAll(".chat-send-btn--stop")).toHaveLength(1);
     stop.click();
     expect(onAbort).toHaveBeenCalledOnce();
@@ -185,7 +185,10 @@ describe("renderChatComposer controls", () => {
   function renderDictatingComposer({
     submitDisabledReason,
     finalizing = false,
-  }: { submitDisabledReason?: string; finalizing?: boolean } = {}) {
+  }: {
+    submitDisabledReason?: string;
+    finalizing?: boolean;
+  }) {
     let draft = "Typed beginning";
     const onSend = vi.fn();
     const { container, props } = renderComposer({

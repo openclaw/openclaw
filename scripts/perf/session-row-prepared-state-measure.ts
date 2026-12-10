@@ -126,6 +126,7 @@ const owner: Parameters<typeof readPreparedSessionRows>[0] = {
   isCurrent: () => true,
   readChildVisibility: unused,
   readChildActivity: unused,
+  readLinkedSubagentWork: unused,
   readSource: unused,
   describe: unused,
   readMembership: unused,

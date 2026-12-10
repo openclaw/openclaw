@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { assertServingUpdate } from "../../../../extensions/qa-lab/update-oracle.ts";
 import { assertTerminalUpdateReceipt } from "../../../lib/update-receipt.mjs";
 import { readDatabase } from "./observations.mjs";
 
@@ -88,14 +90,38 @@ export function assertPreparedFirstHop(before, run, expectedVersion, trial) {
   );
 }
 
-export function assertActivatedFirstHop(prepared, settled, probe, expectedVersion) {
+export async function waitForUpdateActivation(stateDir, runId) {
+  const database = path.join(stateDir, "state/openclaw.sqlite");
+  const trialPath = path.join(stateDir, "git-install/releases/.trial");
+  for (const deadline = Date.now() + 12 * 60_000; Date.now() < deadline;) {
+    const trial = read(trialPath);
+    if (trial.runId === runId && trial.phase === "rolled-back") {
+      return;
+    }
+    const receipt = readDatabase(database, (db) =>
+      db
+        .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
+        .get(runId),
+    );
+    if (receipt && receipt.status !== "running") {
+      assertTerminalUpdateReceipt(receipt, "succeeded");
+      return;
+    }
+    await delay(250);
+  }
+  assert.fail("release update did not finish");
+}
+
+export function assertActivatedFirstHop(prepared, settled, probe, candidate, trial) {
   const serving = probe.targets.find((entry) => entry.url === "ws://127.0.0.1:18789");
   assert.equal(serving?.connect.ok, true, "prepared Gateway must answer authenticated RPC");
-  assert.equal(serving.server.version, expectedVersion);
-  assert.equal(serving.server.buildId, prepared.after.buildId);
-  assert.equal(settled.runId, prepared.runId, "activation settled a different update");
+  assert.equal(trial.runId, prepared.runId, "launcher settled a different update");
+  assertServingUpdate(candidate.buildId, serving.server.buildId, trial);
+  assert.equal(serving.server.version, candidate.version);
+  assert.equal(prepared.after.buildId, candidate.buildId, "Updater prepared a different build");
+  assert.equal(settled?.runId, prepared.runId, "activation settled a different update");
   assertTerminalUpdateReceipt(settled, "succeeded");
-  assert.equal(settled.after.version, expectedVersion);
+  assert.equal(settled.after.version, candidate.version);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -106,10 +132,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const trial = path.join(args[3], "git-install/releases/.trial");
     fs.copyFileSync(trial, args[4]);
     assertPreparedFirstHop(read(args[0]), read(args[1]), args[2], read(args[4]));
+  } else if (command === "wait") {
+    await waitForUpdateActivation(args[1], read(args[0]).runId);
   } else if (command === "activated") {
-    assertActivatedFirstHop(read(args[0]), read(args[1]), read(args[2]), args[3]);
-    write(args[4], { status: "passed", runId: read(args[0]).runId, version: args[3] });
+    const prepared = read(args[0]);
+    const candidate = read(args[3]);
+    const settled = read(args[1]).lastRun;
+    assertActivatedFirstHop(prepared, settled, read(args[2]), candidate, read(args[4]));
+    write(args[6], settled);
+    write(args[5], { status: "passed", runId: prepared.runId, version: candidate.version });
   } else {
-    throw new Error("Expected snapshot, prepared, or activated first-hop assertion mode");
+    throw new Error("Expected snapshot, prepared, wait, or activated first-hop assertion mode");
   }
 }

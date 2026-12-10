@@ -34,6 +34,7 @@ export async function inspectGatewayRestart(params: {
   /** Diagnostic-only; protocol reachability never establishes process ownership. */
   allowUnattributedDiagnosticProbe?: boolean;
   probeContext?: GatewayRestartProbeContext;
+  loadProbeContext?: () => Promise<GatewayRestartProbeContext>;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   probeHosts?: readonly string[];
   signal?: AbortSignal;
@@ -82,12 +83,13 @@ export async function inspectGatewayRestart(params: {
     params.requireOwnedListener === true ||
     params.requireChannelHealth === false;
   let reachability: GatewayReachability | null = null;
-  const loadReachability = () =>
-    read("gateway-health", () =>
+  const loadReachability = async () => {
+    const context = params.probeContext ?? (await params.loadProbeContext?.());
+    return read("gateway-health", () =>
       confirmGatewayReachable({
         assertCurrent: params.assertCurrent,
         port: params.port,
-        ...params.probeContext,
+        ...context,
         ...(params.configuredProbe ? { configuredProbe: params.configuredProbe } : {}),
         env,
         allowHttpVerification: Boolean(expectedVersion) && params.requireChannelHealth === false,
@@ -95,6 +97,7 @@ export async function inspectGatewayRestart(params: {
         ...(signal ? { signal } : {}),
       }),
     );
+  };
   let runtime: GatewayServiceRuntime;
   try {
     runtime = await read("service-runtime", () =>
@@ -243,6 +246,7 @@ export async function inspectGatewayRestart(params: {
 
   const {
     gatewayBootId,
+    healthRpcVerified,
     gatewayVersion,
     gatewayBuildId,
     probeError,
@@ -261,6 +265,7 @@ export async function inspectGatewayRestart(params: {
     portUsage,
     healthy,
     staleGatewayPids,
+    ...(healthRpcVerified ? { healthRpcVerified } : {}),
     ...(gatewayBootId ? { gatewayBootId } : {}),
     ...(gatewayVersion !== undefined ? { gatewayVersion } : {}),
     ...(gatewayBuildId !== undefined ? { gatewayBuildId } : {}),

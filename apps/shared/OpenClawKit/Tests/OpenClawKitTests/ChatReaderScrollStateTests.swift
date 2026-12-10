@@ -85,7 +85,7 @@ struct ChatReaderScrollStateTests {
     }
 
     @Test func `streaming at the live edge never offers a latest jump`() {
-        // #108693: the first Writing tick of a turn makes structural "newer content" true
+        // The first Writing tick of a turn makes structural "newer content" true
         // while the reader is still at the bottom; the geometry gate must win.
         #expect(!chatReaderShowsJumpToLatest(
             hasNewerContentBelow: true,

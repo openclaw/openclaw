@@ -109,7 +109,11 @@ export async function prepareReplySourceInput(
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey: sourceSessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
-  const policy = resolveQueueSettingsCore({ cfg, channel: ctx.Provider ?? ctx.Surface });
+  const policy = resolveQueueSettingsCore({
+    cfg,
+    channel: ctx.Provider ?? ctx.Surface,
+    chatType: ctx.ChatType,
+  });
   // Ambient events may not preempt a user turn. Full directive
   // resolution refines policy on this same input before queue publication.
   if (ctx.InboundEventKind === "room_event") {

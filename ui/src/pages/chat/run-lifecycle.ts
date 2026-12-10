@@ -106,7 +106,6 @@ type RunLifecycleHost = ToolStreamState &
     sessionKey: string;
     chatRunError?: ChatRunError | null;
     chatRunLifecycleGeneration?: number;
-    chatRunSessionAbortable?: boolean;
     compactionClearTimer?: TimerHandle | number | null;
     fallbackClearTimer?: TimerHandle | number | null;
     chatRunStatus?: ChatRunUiStatus | null;
@@ -253,9 +252,9 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
     key &&
     host.sessionsResult?.sessions.some(
       (session) =>
-        normalizeDefaultMainSessionAliasForUi(session.key) === key &&
         (isSessionRunStateActive(session) ||
-          (includeSubagents && session.hasActiveSubagentRun === true)),
+          (includeSubagents && session.hasActiveSubagentRun === true)) &&
+        normalizeDefaultMainSessionAliasForUi(session.key) === key,
     ),
   );
 }
@@ -372,7 +371,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
   const access = readChatSessionActionAccess(
     { client, hello: host.hello, phase: "connected" },
     true,
-    { session, sessionAbortable: intent.sessionAbortable, runId: intent.runId },
+    { session, runId: intent.runId },
   ).abort;
   if (
     !access.allowed &&
@@ -572,12 +571,11 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
       host.chatRunLifecycleGeneration = (host.chatRunLifecycleGeneration ?? 0) + 1;
     }
     host.chatRunId = null;
-    host.chatRunSessionAbortable = undefined;
   }
   if (options.clearToolStream) {
     resetToolStream(host);
   } else if (options.clearToolStreamForRun && runId) {
-    resetToolStreamRun(host, runId);
+    resetToolStreamRun(host, runId, { preserveInlineViews: Boolean(options.outcome) });
   }
   if (options.outcome) {
     const status: ChatRunUiStatus = {
@@ -627,7 +625,7 @@ function currentSessionRow(host: RunLifecycleHost) {
 // terminal to that row — but only while its active-run identity exactly
 // matches the locally completed run. Keep that identity tombstone until the
 // Gateway reports terminal state or a different run, because poll lag has no
-// safe time bound. (#87875)
+// safe time bound.
 function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycleHost): boolean {
   const recent = host.lastLocalTerminalReconcile;
   if (

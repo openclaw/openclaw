@@ -78,6 +78,7 @@ export function runBeforeToolCallHook(args: {
   toolKind?: PluginHookToolKind;
   toolInputKind?: PluginHookToolInputKind;
   toolCallId?: string;
+  attemptId?: string;
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
@@ -108,6 +109,7 @@ export async function runBeforeToolCallHookForRun(
       args.ctx?.cwd || args.ctx?.sandbox
         ? {
             ...(args.ctx.cwd ? { cwd: args.ctx.cwd } : {}),
+            ...(args.ctx.remoteCwd ? { remoteCwd: true } : {}),
             ...(args.ctx.sandbox ? { sandbox: args.ctx.sandbox } : {}),
             ...(args.signal ? { signal: args.signal } : {}),
           }
@@ -267,6 +269,7 @@ export async function runBeforeToolCallHookForRun(
           ...policyAdjustedToolIdentity,
           ...(args.ctx?.runId && { runId: args.ctx.runId }),
           ...(args.toolCallId && { toolCallId: args.toolCallId }),
+          ...(args.attemptId && { attemptId: args.attemptId }),
           ...(policyAdjustedDerivedToolParams.derivedPaths
             ? { derivedPaths: policyAdjustedDerivedToolParams.derivedPaths }
             : {}),

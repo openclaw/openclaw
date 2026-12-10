@@ -192,6 +192,8 @@ export type OpenClawPluginToolOptions = {
   name?: string;
   names?: string[];
   optional?: boolean;
+  /** Host-distributed tools may confirm a manifest-declared read on their own result. */
+  verifyRead?: (result: object) => boolean;
   /** False: independent; execute: pure factory with workspace use; true/omitted: factory may use it. */
   workspaceAccess?: boolean | "execute";
   /**

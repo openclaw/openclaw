@@ -82,9 +82,13 @@ export const UserProfileSchema = closedObject({
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
   effectiveRole: Type.Optional(UserProfileRoleSchema),
+  /** Presentation from the effective policy; absent when no named policy is available. */
+  isGuest: Type.Optional(Type.Boolean()),
   roleSource: Type.Optional(
     Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
   ),
+  /** Invited and not yet joined; sent only to clients advertising `invite-pending-profiles`. */
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
 export const UsersListParamsSchema = closedObject({

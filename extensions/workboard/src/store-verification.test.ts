@@ -49,7 +49,7 @@ it("keeps verifications store-owned and inside the room other records leave", as
 });
 
 it("carries checker verdicts out of main's evidence list without evicting card records", async () => {
-  // Cards written by main between #197471 and the verifications-only cutover.
+  // Cards written when automation.evidence held both checker verdicts and other records.
   const verdict = { id: "v1", recordedAt: 3, checkerId: "reviewer", checkedOwnWork: false };
   const evidence = [
     { kind: "claim", id: "c1", recordedAt: 1, claimedBy: "worker", statement: "c".repeat(300) },

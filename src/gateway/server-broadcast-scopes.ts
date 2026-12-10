@@ -7,6 +7,7 @@ import {
   GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
   GATEWAY_EVENT_CATALOG_ROUTES_CHANGED,
   GATEWAY_EVENT_UPDATE_RUN_CHANGED,
+  MODEL_RUN_OUTPUT,
 } from "./events.js";
 import {
   ADMIN_SCOPE,
@@ -27,6 +28,7 @@ import type { GatewayWsClient } from "./server/ws-types.js";
 // must not passively receive chat-class broadcasts.
 const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   agent: [SESSION_READ_SCOPE],
+  [MODEL_RUN_OUTPUT]: [WRITE_SCOPE],
   [GATEWAY_EVENT_ID_PEOPLE_CHANGED]: [ADMIN_SCOPE],
   chat: [SESSION_READ_SCOPE],
   // This keyless, redacted invalidation tells session readers to refresh their own projection.
@@ -46,7 +48,8 @@ const EVENT_SCOPE_GUARDS: Record<string, string[]> = {
   "exec.approval.resolved": [APPROVALS_SCOPE],
   "question.requested": [QUESTIONS_SCOPE],
   "question.resolved": [QUESTIONS_SCOPE],
-  heartbeat: [],
+  // Carries a proactive check's reply preview and delivery target; same scope as last-heartbeat.
+  heartbeat: [READ_SCOPE],
   "plugin.approval.requested": [APPROVALS_SCOPE],
   "plugin.approval.resolved": [APPROVALS_SCOPE],
   "openclaw.approval.requested": [APPROVALS_SCOPE],

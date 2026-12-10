@@ -33,7 +33,6 @@ import { createReplyOperation } from "../../../sessions/session-controller.opera
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
-import * as embeddedRuns from "../../embedded-agent-runner/runs.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { deliverSubagentAnnouncement, testing } from "./subagent-announce-delivery.test-support.js";
@@ -56,7 +55,7 @@ const queued = {
 const sessionKey = "agent:main:requester-settle";
 const sourceRunId = "announce-requester-settle";
 
-function setup(sourceTool = "subagent_settle") {
+function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
   const controller = new AbortController();
   let ownedDelivery: ReturnType<typeof deliverSubagentAnnouncement> | undefined;
   const dispatchEntered = createDeferredCore();
@@ -76,7 +75,7 @@ function setup(sourceTool = "subagent_settle") {
   const cfg: OpenClawConfig = { session: { store: storePath } };
   const target = captureSessionTarget({
     storeScope: storePath,
-    sessionKey,
+    sessionKey: requesterKey,
     agentId: "main",
     incarnation: initialEntry.sessionId,
   });
@@ -109,7 +108,7 @@ function setup(sourceTool = "subagent_settle") {
       canonicalKey: key,
       agentId: "main",
       storePath,
-      entry: key === sessionKey ? state.entry : (state.childEntry ?? state.entry),
+      entry: key === requesterKey ? state.entry : (state.childEntry ?? state.entry),
     }),
     getRequesterSessionActivity: () => ({
       sessionId: initialEntry.sessionId,
@@ -120,9 +119,9 @@ function setup(sourceTool = "subagent_settle") {
     sendMessage: send,
   });
   const params: Parameters<typeof deliverSubagentAnnouncement>[0] = {
-    requesterSessionKey: sessionKey,
+    requesterSessionKey: requesterKey,
     requesterAgentId: "main",
-    targetRequesterSessionKey: sessionKey,
+    targetRequesterSessionKey: requesterKey,
     triggerMessage: "All children settled",
     directOrigin: { channel: "slack", to: "channel:C123", accountId: "acct-1" },
     sourceTool,
@@ -444,61 +443,47 @@ it.each([false, true])("preserves a committed direct completion (restart=%s)", a
   expect(options).toMatchObject({ controllerInput: input, replyExpectation: "optional" });
 });
 
-it("keeps the same completion input when timeout recovery ends without a backend", async ({
+it("hands off a child result while its cron requester holds the turn without a backend", async ({
   signal,
 }) => {
-  const fixture = setup("subagent_announce");
-  const recoveryEntered = createDeferredCore();
-  const releaseRecovery = createDeferredCore();
-  const recovery = withSessionTurn(
-    { target: fixture.target, sessionKey, sessionId: fixture.state.entry.sessionId },
+  const cronSessionKey = "agent:main:cron:job:run:run-1";
+  const fixture = setup("subagent_announce", cronSessionKey);
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  const parent = withSessionTurn(
+    {
+      target: fixture.target,
+      sessionKey: cronSessionKey,
+      sessionId: fixture.state.entry.sessionId,
+    },
     async (operation) => {
-      assert(operation, "Missing timeout recovery operation");
+      assert(operation);
       operation.setPhase("preflight_compacting");
-      recoveryEntered.resolve();
-      await releaseRecovery.promise;
+      entered.resolve();
+      await release.promise;
     },
   );
-  const abandonment = vi
-    .spyOn(embeddedRuns, "resolveEmbeddedRunAbandonment")
-    .mockReturnValue("recovering_timeout");
-  fixture.state.active = true;
   let input: ReturnType<typeof reserveSessionControllerSource> | undefined;
   let delivery: ReturnType<typeof fixture.startDelivery> | undefined;
   try {
-    await withinTest(recoveryEntered.promise, signal);
-    input = reserveSessionControllerSource(sessionKey, {
+    await withinTest(entered.promise, signal);
+    input = reserveSessionControllerSource(cronSessionKey, {
       target: fixture.target,
       policy: { mode: "followup" },
     });
-    const parentClaim = input.mailbox.claim;
     fixture.params.controllerInput = input;
     delivery = fixture.startDelivery();
-    expect(input.mailbox.claim).toBe(parentClaim);
-    expect(input.phase).not.toBe("consumed");
-    releaseRecovery.resolve();
-    await recovery;
-    await withinTest(
-      awaitGateBeforeSettlement(
-        fixture.dispatchEntered.promise,
-        delivery,
-        "Completion lost its controller input",
-      ),
-      signal,
-    );
-    expect(fixture.dispatch.mock.calls[0]?.[2]?.controllerInput).toBe(input);
-    expect(input.phase).not.toBe("consumed");
-    fixture.dispatchDone.resolve(response([{ text: "Recovered completion" }], sentDeliveryStatus));
-    await expect(delivery).resolves.toMatchObject({ delivered: true, path: "direct" });
-    expectNoReplay(fixture);
+    expect(await withinTest(delivery, signal)).toMatchObject({
+      delivered: false,
+      reason: "completion_handoff_pending",
+    });
+    expectNoReplay(fixture, 0);
   } finally {
-    releaseRecovery.resolve();
-    fixture.dispatchDone.resolve(response());
+    release.resolve();
     if (input) {
       retireSessionControllerInput(input);
     }
-    await Promise.allSettled([recovery, delivery, input?.settlement.promise]);
-    abandonment.mockRestore();
+    await Promise.allSettled([parent, delivery, input?.settlement.promise]);
   }
 });
 

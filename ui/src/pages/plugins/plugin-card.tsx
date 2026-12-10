@@ -18,17 +18,21 @@ const INSTALLED_PLUGIN_STATUS = {
 export function renderPluginStateStatus(state: InstalledPluginState, showInstalledLabel = false) {
   const [labelKey, tone] = INSTALLED_PLUGIN_STATUS[state];
   const label = t(labelKey);
-  const installedLabel = showInstalledLabel ? t("pluginsPage.installed") : undefined;
+  const visibleLabel = showInstalledLabel
+    ? t("pluginsPage.installed")
+    : state === "needs-setup"
+      ? t("pluginsPage.needsSetup")
+      : undefined;
   return (
     <span
       class={["plugin-catalog-card__status", "settings-status", `settings-status--${tone}`]}
       data-plugin-state={state}
       role="img"
-      aria-label={installedLabel ? `${installedLabel} (${label})` : label}
+      aria-label={visibleLabel ? `${visibleLabel} (${label})` : label}
       title={label}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {installedLabel}
+      {visibleLabel}
     </span>
   );
 }

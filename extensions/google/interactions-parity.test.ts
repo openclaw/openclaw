@@ -1,4 +1,4 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleProvider } from "./provider-registration.js";
 
@@ -38,6 +38,87 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it("keeps runtime context append-only through a tool loop", async () => {
+    const id = "gemini-4-neon";
+    const requestModel = { ...model, id };
+    const provider = buildGoogleProvider();
+    const selected = select(requestModel);
+    assert(selected, "Google must own the Interactions stream");
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "google",
+      modelId: id,
+      streamFn: selected,
+    });
+    assert(wrapped, "Google must provide the transport wrapper");
+    const payloads: Array<{ input: unknown[] }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (typeof init?.body !== "string") {
+          throw new Error("Expected serialized Interactions input");
+        }
+        payloads.push(JSON.parse(init.body));
+        return success();
+      }),
+    );
+    const first = await (
+      await wrapped(requestModel, context, { apiKey: "synthetic-key" })
+    ).result();
+    const messages: Context["messages"] = [
+      ...context.messages,
+      first,
+      { role: "user", content: "Which project is current?", timestamp: 1 },
+      {
+        role: "user",
+        content: "The current project is amber.",
+        timestamp: 2,
+        runtimeContext: {},
+      },
+    ];
+    const toolContext = {
+      messages,
+      tools: [{ name: "lookup", description: "Look up", parameters: { type: "object" } }],
+    };
+    const result = await (
+      await wrapped(requestModel, toolContext, { apiKey: "synthetic-key" })
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    const toolLoop = await (
+      await wrapped(
+        requestModel,
+        {
+          ...toolContext,
+          messages: [
+            ...messages,
+            {
+              ...result,
+              content: [{ type: "toolCall", id: "lookup_1", name: "lookup", arguments: {} }],
+              stopReason: "toolUse",
+            },
+            {
+              role: "toolResult",
+              toolCallId: "lookup_1",
+              toolName: "lookup",
+              content: [{ type: "text", text: "Amber project details" }],
+              isError: false,
+              timestamp: 3,
+            },
+          ],
+        },
+        { apiKey: "synthetic-key" },
+      )
+    ).result();
+    expect(toolLoop.stopReason).toBe("stop");
+    const request = payloads[1]?.input;
+    expect(payloads[2]?.input.slice(0, request?.length)).toEqual(request);
+    expect(request).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "hello" }] },
+      { type: "model_output", content: [{ type: "text", text: "recovered" }] },
+      { type: "user_input", content: [{ type: "text", text: "Which project is current?" }] },
+      { type: "user_input", content: [{ type: "text", text: "The current project is amber." }] },
+    ]);
+  });
+
   it.each([
     { proxy: { mode: "explicit-proxy", url: "http://8.8.8.8:8080" } },
     { tls: { insecureSkipVerify: false } },
@@ -75,6 +156,109 @@ describe("Google Interactions provider parity", () => {
     expect(headers.get("authorization")).toBe("Bearer oauth-token");
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
+
+  it("preserves a plan allowance decision and reset without rotating to an API key", async () => {
+    vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: {
+            code: 429,
+            message: "Request cannot be served.",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "PlanTokensPerMonth" }],
+              },
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1051200s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const streamFn = select(model);
+    assert(streamFn);
+    const result = await (
+      await streamFn(model, context, { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) })
+    ).result();
+    expect(result.retryAfterMs).toBe(1_051_200_000);
+    expect(
+      buildGoogleProvider().formatUserFacingError?.({
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+      }),
+    ).toBe(
+      "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toContain("/interactions:createPerUserQuota");
+  });
+
+  it.each([
+    {
+      status: 400,
+      error: {
+        code: "invalid_request",
+        message: "Model gemini-2.5-flash is not supported for per-user quota requests.",
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    {
+      status: 429,
+      error: {
+        code: 429,
+        message: "Request cannot be served.",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{ quotaId: "PlanTokensPerMonth", quotaValue: "0" }],
+          },
+        ],
+      },
+      expectedCode: "google_plan_not_on_plan",
+      expectedCopy: "This model or feature isn't included in your Google AI Ultra plan.",
+    },
+    ...["invalid_request", "failed_precondition", 400].map((code) => ({
+      status: 400,
+      error: { code, message: "User location is not supported for the API use." },
+      expectedCode: "google_plan_region_unsupported",
+      expectedCopy: "Google AI Ultra plan access isn't available in your region.",
+    })),
+  ])(
+    "preserves a terminal plan refusal without paid-key rotation: $expectedCode",
+    async (testCase) => {
+      vi.stubEnv("GEMINI_API_KEYS", "synthetic-paid-key");
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ error: testCase.error }, { status: testCase.status }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const streamFn = select(model);
+      assert(streamFn);
+      const result = await (
+        await streamFn(model, context, {
+          apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+        })
+      ).result();
+      expect(result.errorCode).toBe(testCase.expectedCode);
+      expect(result.errorType).toBeUndefined();
+      const provider = buildGoogleProvider();
+      const failure = {
+        errorMessage: result.errorMessage ?? "",
+        code: result.errorCode,
+        errorType: result.errorType,
+        status: testCase.status,
+      };
+      expect(provider.classifyFailoverReason?.(failure)).toBe("route_unavailable");
+      const copy = provider.formatUserFacingError?.(failure);
+      expect(copy).toContain(testCase.expectedCopy);
+      expect(copy).not.toContain("allowance");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each([
     ["none", "none"],

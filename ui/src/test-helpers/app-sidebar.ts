@@ -230,8 +230,9 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       })),
     }),
   );
-  const subscribeMessages = vi.fn((key: string, options?: { agentId?: string | null }) =>
-    Promise.resolve({ key, agentId: options?.agentId ?? null }),
+  const subscribeMessages = vi.fn(
+    (key: string, options?: Parameters<SessionCapability["subscribeMessages"]>[1]) =>
+      Promise.resolve({ key, agentId: options?.agentId ?? null }),
   );
   const unsubscribeMessages = vi.fn(
     (_subscription: Parameters<SessionCapability["unsubscribeMessages"]>[0]) => Promise.resolve(),

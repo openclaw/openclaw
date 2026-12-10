@@ -12,11 +12,12 @@ import type {
 import { formatSetExplicitDefaultInstruction } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
 import {
   listTelegramAccountIds,
-  resolveDefaultTelegramAccountSelection,
-} from "./account-selection.js";
+  mergeTelegramAccountConfig,
+  resolveTelegramAccountConfig,
+} from "./account-config.js";
+import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
 import type { TelegramTransport } from "./fetch.js";
 import { resolveTelegramToken } from "./token.js";
 
@@ -25,7 +26,7 @@ type CredentialUnavailableDiagnostic = NonNullable<
 >[number];
 
 export { mergeTelegramAccountConfig, resolveTelegramAccountConfig } from "./account-config.js";
-export { listTelegramAccountIds } from "./account-selection.js";
+export { listTelegramAccountIds } from "./account-config.js";
 
 const log = createSubsystemLogger("telegram/accounts");
 

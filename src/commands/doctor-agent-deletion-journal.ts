@@ -71,7 +71,7 @@ export async function repairDoctorAgentDeletionJournal(params: {
   preflight: DoctorDatabasePreflight;
   shouldRepair: boolean;
   env: NodeJS.ProcessEnv;
-}): Promise<{ changes: string[]; warnings: string[] }> {
+}): Promise<{ changes: string[]; warnings: string[]; ownershipUnverified?: true }> {
   const discovery = params.preflight.agentDatabaseMigrationDiscovery?.discovery;
   const changes: string[] = [];
   const recoveryWarnings: string[] = [];
@@ -132,6 +132,7 @@ export async function repairDoctorAgentDeletionJournal(params: {
       warnings: [
         "Agent deletion journal missing; stores remain held because the ownership configuration could not be verified. Repair the configuration, then rerun openclaw doctor --fix.",
       ],
+      ownershipUnverified: true,
     };
   }
   if (params.shouldRepair) {

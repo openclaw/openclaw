@@ -57,50 +57,76 @@ it("keeps pasted /exit in chat and /stop shared", async ({ signal }) => {
   }
 }, 25_000);
 
-for (const flush of ["before", "after"]) {
-  it(`keeps a /btw draft when the input buffer flushes ${flush} reset finishes`, async ({
-    signal,
-  }) => {
-    const resetReleasePath = path.join(tempDirs.make("openclaw-btw-reset-"), "release");
+it("keeps a blocked first prompt in the newly created chat for the next Enter", async ({
+  signal,
+}) => {
+  const release = path.join(tempDirs.make("openclaw-new-"), "release");
+  const fixture = await startTuiFixture({ env: { OPENCLAW_TUI_PTY_CREATE_RELEASE_PATH: release } });
+  const draft = "First prompt for the new chat";
+  try {
+    await fixture.run.waitForOutput("local ready", 20_000);
+    await fixture.run.write("/new\r", { delay: false });
+    await fixture.waitForLogEntry((entry) => entry.method === "createSession", signal);
+    await fixture.run.write(`${draft}\r`, { delay: false });
+    await fixture.run.waitForOutput("wait for /new to finish");
+    await writeFile(release, "");
+    await fixture.run.waitForOutput("new session:");
+    expect(await sentEntries(fixture.logPath)).toEqual([]);
+    await fixture.run.write("\r", { delay: false });
+    const sent = await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
+    expect(sent.payload).toMatchObject({
+      message: draft,
+      sessionKey: expect.stringMatching(/^agent:main:tui-/),
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+}, 25_000);
+
+for (const [draft, flush] of [
+  ["/btw What did that mean?", "before"],
+  ["/btw What did that mean?", "after"],
+  ["/followup Keep these notes", "before"],
+] as const) {
+  it(`keeps "${draft}" when input flushes ${flush} reset finishes`, async ({ signal }) => {
+    const resetReleasePath = path.join(tempDirs.make("openclaw-command-reset-"), "release");
     const fixture = await startTuiFixture({
       env: {
         OPENCLAW_TUI_PTY_RESET_RELEASE_PATH: resetReleasePath,
         OPENCLAW_TUI_PTY_SUBMIT_BURST_WINDOW_MS: "50",
       },
     });
-    const question = "/btw What did that mean?";
     const warning = "session change in progress; wait for /reset to finish";
     try {
       await fixture.run.waitForOutput("local ready", 20_000);
       await fixture.run.write("/reset\r", { delay: false });
       await fixture.waitForLogEntry((entry) => entry.method === "resetSession", signal);
-      await fixture.run.write(`${question}\r`, { delay: false });
+      await fixture.run.write(`${draft}\r`, { delay: false });
       if (flush === "before") {
         await fixture.run.waitForOutput(warning);
       } else {
         await fixture.waitForLogEntry(
           (entry) =>
-            entry.method === "submitBurstCaptured" && objectFieldEquals(entry, "value", question),
+            entry.method === "submitBurstCaptured" && objectFieldEquals(entry, "value", draft),
           signal,
         );
       }
       await writeFile(resetReleasePath, "released\n");
       await fixture.run.waitForOutput("session main (Reset session after)");
-      if (flush === "after") {
-        await waitForSynchronizedFrameRows(
-          fixture.run,
-          (rows) =>
-            rows.some((row) => row.includes(warning)) && rows.some((row) => row.includes(question)),
-          OUTPUT_TIMEOUT_MS,
-        );
-      }
+      await waitForSynchronizedFrameRows(
+        fixture.run,
+        (rows) =>
+          rows.some((row) => row.includes(draft)) &&
+          (flush === "before" || rows.some((row) => row.includes(warning))),
+        OUTPUT_TIMEOUT_MS,
+      );
       expect(await sentEntries(fixture.logPath)).toEqual([]);
       await fixture.run.write("\r", { delay: false });
       await fixture.waitForLogEntry((entry) => entry.method === "sendChat", signal);
       await fixture.run.write("/exit\r", { delay: false });
       expect((await fixture.run.waitForExit()).exitCode).toBe(0);
       expect(await sentEntries(fixture.logPath)).toMatchObject([
-        { payload: { message: question, sessionKey: "agent:main:main" } },
+        { payload: { message: draft, sessionKey: "agent:main:main" } },
       ]);
     } finally {
       await fixture.cleanup();

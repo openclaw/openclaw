@@ -1,4 +1,5 @@
 // @vitest-environment node
+
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
@@ -12,6 +13,7 @@ import {
   getChatItemsGeneration,
   resetChatThreadState,
 } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 function deepFreeze(value: unknown): void {
   if (value && typeof value === "object" && !Object.isFrozen(value)) {
@@ -165,8 +167,12 @@ it.each([
   {},
   { runWorking: true },
   { subagentWait: { runId: "child", startedAt: 1 } },
-  { runWorking: true, searchOpen: true, searchQuery: "unmatched" },
-  { subagentWait: { runId: "child", startedAt: 1 }, searchOpen: true, searchQuery: "unmatched" },
+  { runWorking: true, searchOpen: true, searchQuery: compileTranscriptSearch("unmatched") },
+  {
+    subagentWait: { runId: "child", startedAt: 1 },
+    searchOpen: true,
+    searchQuery: compileTranscriptSearch("unmatched"),
+  },
 ])("does not rebuild populated history when background loading changes for %j", (progress) => {
   resetChatThreadState();
   try {
@@ -231,11 +237,17 @@ describe("incremental history build equivalence", () => {
     { searchOpen: true, showToolCalls: false },
   ])("preserves cold output with search=$searchOpen tools=$showToolCalls", (options) => {
     const { props: base, older } = fixture();
-    const props = { ...base, ...options, searchQuery: "needle" };
-    const prepended = { ...props, messages: [...older, ...props.messages] };
+    const withQuery = (data: BuildChatItemsProps) => ({
+      ...data,
+      ...options,
+      searchQuery: compileTranscriptSearch("needle"),
+    });
+    const withOlder = { ...base, messages: [...older, ...base.messages] };
+    const props = withQuery(base);
+    const prepended = withQuery(withOlder);
     // New object identities guarantee cold normalization and turn-coalescing inputs.
-    const coldInitial = buildChatItems(structuredClone(props));
-    const coldPrepended = buildChatItems(structuredClone(prepended));
+    const coldInitial = buildChatItems(withQuery(structuredClone(base)));
+    const coldPrepended = buildChatItems(withQuery(structuredClone(withOlder)));
     freezeNormalizedMessages(prepended);
     const initial = buildChatItems(props);
     freezeProjectedMessages(initial);
@@ -479,6 +491,36 @@ describe("older-page prepend reuse", () => {
     resetChatThreadState();
   });
 
+  it("moves the fallback notice to its first occurrence even beyond the rebuilt seam", () => {
+    const transition = (id: string, seq: number) =>
+      message(id, "assistant", seq, "", {
+        openclawDeliveryMirror: {
+          kind: "model-fallback",
+          runId: id,
+          fromModel: "demo/large",
+          toModel: "demo/mini",
+        },
+      });
+    const recent = [
+      ...Array.from({ length: 8 }, (_, i) => [
+        message("u-" + i, "user", 2 + 2 * i, "Check " + i),
+        message("a-" + i, "assistant", 3 + 2 * i, "Done " + i),
+      ]).flat(),
+      transition("repeat", 20),
+    ];
+    const keys = (session: string, messages: unknown[]) =>
+      build(session, messages, {})
+        .filter((item) => item.kind === "divider")
+        .map((item) => item.key);
+    expect(keys("paged", recent)).toEqual([expect.stringContaining("repeat")]);
+    expect(keys("paged", [transition("first", 1), ...recent])).toEqual([
+      expect.stringContaining("first"),
+    ]);
+    expect(keys("independent", structuredClone(recent))).toEqual([
+      expect.stringContaining("repeat"),
+    ]);
+  });
+
   it("builds only an older page and its seam turns", () => {
     resetChatThreadState();
     const corpus = createPrependCorpus(3_000);
@@ -492,7 +534,11 @@ describe("older-page prepend reuse", () => {
     [{}, {}, 120],
     [{ showToolCalls: false }, { seed: 3 }, 120],
     [{ archiveNotice: { kind: "notice", key: "archive", text: "", timestamp: 1e13 } }, {}, 120],
-    [{ searchOpen: true, searchQuery: "needle" }, { edges: true, seed: 5 }, 10],
+    [
+      { searchOpen: true, searchQuery: compileTranscriptSearch("needle") },
+      { edges: true, seed: 5 },
+      10,
+    ],
     [{ replyLocalPerson: "local" }, { solo: true, edges: true }, 120],
     [{ replyLocalPerson: "local" }, { solo: true, collision: "person" }, 10],
     ...(["id", "prompt", "reply", "canvas", "model", "divider"] as const).map(

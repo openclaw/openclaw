@@ -232,52 +232,46 @@ describe("update restart verification ownership", () => {
     },
   );
 
-  it.each(["api"] as const)(
-    "preserves managed %s verification after replacement startup",
-    async (trigger) => {
-      prepareRestartState("update-managed-boot-");
-      const version = resolveRuntimeServiceVersion();
-      const run = createUpdateRun({ trigger, target: { version } });
-      recordUpdateRunPhase(run.runId, "verifying", { after: { version } });
-      const payload = buildUpdateRestartSentinelPayload({
-        result: { status: "ok", mode: "npm", after: { version }, steps: [], durationMs: 1 },
-        meta: { runId: run.runId, handoffId: "managed-update-handoff" },
-      });
-      expect(await finalizeRestartUpdateRun(payload, true)).toMatchObject({
-        status: "running",
-        phase: "verifying",
-        finishedAtMs: null,
-        verification: { booted: true, serviceRunning: true, versionMatch: true },
-      });
-    },
-  );
+  it("preserves managed api verification after replacement startup", async () => {
+    prepareRestartState("update-managed-boot-");
+    const version = resolveRuntimeServiceVersion();
+    const run = createUpdateRun({ trigger: "api", target: { version } });
+    recordUpdateRunPhase(run.runId, "verifying", { after: { version } });
+    const payload = buildUpdateRestartSentinelPayload({
+      result: { status: "ok", mode: "npm", after: { version }, steps: [], durationMs: 1 },
+      meta: { runId: run.runId, handoffId: "managed-update-handoff" },
+    });
+    expect(await finalizeRestartUpdateRun(payload, true)).toMatchObject({
+      status: "running",
+      phase: "verifying",
+      finishedAtMs: null,
+      verification: { booted: true, serviceRunning: true, versionMatch: true },
+    });
+  });
 
-  it.each(["api"] as const)(
-    "preserves the restored-version verification for a failed managed %s update",
-    async (trigger) => {
-      prepareRestartState("update-managed-restore-");
-      const restoredVersion = "1.2.3";
-      const targetVersion = "2.0.0";
-      vi.stubEnv("OPENCLAW_VERSION", restoredVersion);
-      runtimeBuildId = "build-restored";
-      // The failed update booting the old version records the target, not the
-      // restored disk version: after.version stays empty (staged-install
-      // verification failed), so the helper's restore verification is the only
-      // versionMatch fact. It compares the restored gateway against the
-      // restored disk version, not against the update target.
-      const payload = prepareManagedRestore(
-        { trigger, target: { version: targetVersion } },
-        { runningVersion: restoredVersion, runningBuildId: "build-restored" },
-      );
-      const observed = await finalizeRestartUpdateRun(payload, true);
-      // The restored gateway booted on the restored version. The helper already
-      // verified that identity; the boot must not regrade it against the
-      // update target.
-      expect(observed?.verification.versionMatch).toBe(true);
-      expect(observed?.verification.runningVersion).toBe(restoredVersion);
-      expect(observed).toMatchObject({ status: "running", phase: "verifying" });
-    },
-  );
+  it("preserves the restored-version verification for a failed managed api update", async () => {
+    prepareRestartState("update-managed-restore-");
+    const restoredVersion = "1.2.3";
+    const targetVersion = "2.0.0";
+    vi.stubEnv("OPENCLAW_VERSION", restoredVersion);
+    runtimeBuildId = "build-restored";
+    // The failed update booting the old version records the target, not the
+    // restored disk version: after.version stays empty (staged-install
+    // verification failed), so the helper's restore verification is the only
+    // versionMatch fact. It compares the restored gateway against the
+    // restored disk version, not against the update target.
+    const payload = prepareManagedRestore(
+      { trigger: "api", target: { version: targetVersion } },
+      { runningVersion: restoredVersion, runningBuildId: "build-restored" },
+    );
+    const observed = await finalizeRestartUpdateRun(payload, true);
+    // The restored gateway booted on the restored version. The helper already
+    // verified that identity; the boot must not regrade it against the
+    // update target.
+    expect(observed?.verification.versionMatch).toBe(true);
+    expect(observed?.verification.runningVersion).toBe(restoredVersion);
+    expect(observed).toMatchObject({ status: "running", phase: "verifying" });
+  });
 
   it("regrades a restored-version boot reporting a different build against the update target", async () => {
     prepareRestartState("update-managed-restore-build-mismatch-");

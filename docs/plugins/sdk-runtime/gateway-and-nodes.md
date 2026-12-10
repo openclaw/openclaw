@@ -165,6 +165,28 @@ observation means that owner is no longer current. Once `executionStarted` is
 true, the start watch is complete. See the
 [migration details](/plugins/sdk-migration#agent-turn-start-observation).
 
+### Owning a child follow-up completion
+
+A trusted plugin that already durably owns its own child's follow-up notice can
+pass `{ completionOwner: "caller" }` to
+`api.runtime.gateway.request("tools.invoke", params, options)`, with
+`params.name: "sessions_send"`, the canonical requester `params.sessionKey`, and
+the canonical child `params.args.sessionKey`. Other methods, other tools, or an
+invalid `completionOwner` value throw before dispatch.
+
+The declaration belongs only to that plugin's matching own-child invocation;
+nested requests do not inherit it and the existing request lifetime still applies.
+The current child row must carry this plugin's host-recorded ownership. Send
+permission, a trusted installation, or provider/model selection is not ownership.
+An absent or different owner keeps native delivery, including after a session is
+recreated at the same key. Historical native-collector provenance does not grant
+ownership of a later follow-up; registry-owned completions keep their existing path. The host reuses caller-owned completion, not
+a routing hook or new result access. Nonmatching sends keep native delivery.
+Inline, self-send, steering and registry-owned paths are unchanged; inspect the
+returned delivery status. Retain the plugin's obligation across restart and
+submit its notice through `system.enqueueSessionEvent` with a stable
+`idempotencyKey`. That input receipt does not acknowledge the child's result.
+
 ### Session resource methods
 
 A plugin can declare `sessionAccess` when registering an additive Gateway method:
@@ -571,6 +593,15 @@ applicable policy also requires fresh publication admission.
     optional `caps`. Use those facts to require supported command behavior, then
     dispatch through the supplied `invokeNode` callback, which revalidates the
     current connection and pairing before forwarding the command.
+
+    The policy context can include `runId` and `toolCallId`. The Gateway takes
+    these IDs from the admitted runtime. If it has only a turn credential,
+    `toolCallId` is absent. Never read the call ID from the idempotency key or
+    tool arguments. Neither ID grants permission to run the tool.
+
+    `ctx.approvals.request(...)` returns the approval ID and decision. The
+    result can also include `reviewerId` when an authenticated person decided.
+    A reused grant does not identify a new reviewer.
 
     A policy for `mcp.tools.call.v1` can provide
     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning

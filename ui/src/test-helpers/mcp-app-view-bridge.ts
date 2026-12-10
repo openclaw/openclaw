@@ -52,7 +52,6 @@ export function createMcpBridgeFixture(bridgeMocks: {
     payload: Record<string, unknown> = {},
     properties: Partial<McpAppViewProps> = {},
   ) {
-    vi.spyOn(HTMLIFrameElement.prototype, "contentWindow", "get").mockReturnValue(window);
     const frameReady = deferred<HTMLIFrameElement>();
     const frameSource = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "src")!;
     vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(function (

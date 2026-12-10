@@ -386,7 +386,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
               : {}),
           }),
       }),
-    // Failed installation must not carry a misleading linger warning (#107033).
+    // Failed installation must not carry a misleading linger warning.
     onVerified: () => warnIfSystemdUserLingerDisabled(warn),
   });
 }

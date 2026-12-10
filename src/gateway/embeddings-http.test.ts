@@ -10,13 +10,17 @@ import {
   resetConfigRuntimeState,
 } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import type { EmbeddingInput } from "../plugins/embedding-provider-runtime-types.js";
 import type { MemoryEmbeddingProvider } from "../plugins/memory-embedding-providers.js";
+import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { MemoryEmbeddingProviderAdapter } from "../plugins/registry-contribution-types.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { startGenericEmbeddingServer } from "./embeddings-http.test-helpers.js";
@@ -440,6 +444,56 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     },
   );
 
+  it("projects native Ollama embeddings and rejects widths the model cannot produce", async () => {
+    const { default: ollama } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({
+      pluginId: "ollama",
+      artifactBasename: "index.js",
+    });
+    ollama.register?.(createTestPluginApi({ id: "ollama", registerEmbeddingProvider }));
+    await withServer(
+      (req, res) => {
+        if (req.method !== "POST" || req.url !== "/api/embed") {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 1)] }));
+      },
+      async (baseUrl) => {
+        await writeEmbeddingConfig({
+          memory: {
+            search: {
+              provider: "ollama",
+              model: "nomic-embed-text",
+              outputDimensionality: 769,
+              remote: { baseUrl },
+            },
+          },
+        });
+        for (const dimensions of [768, 384]) {
+          const res = await post({ dimensions });
+          expect(res.status).toBe(200);
+          const vector = ((await res.json()) as EmbeddingsResponse).data?.[0]?.embedding;
+          expect(vector).toHaveLength(dimensions);
+          expect(vector?.[0]).toBeCloseTo(1 / Math.sqrt(dimensions), 8);
+        }
+        for (const body of [{ dimensions: 769 }, {}]) {
+          const res = await post(body);
+          expect(res.status).toBe(400);
+          expect(await res.json()).toEqual({
+            error: {
+              type: "invalid_request_error",
+              code: "embedding_dimensions_mismatch",
+              message: expect.stringContaining("returned 768 dimensions, but 769 were requested"),
+            },
+          });
+        }
+      },
+    );
+  });
+
   it("rejects disallowed x-openclaw-model provider overrides", async () => {
     registerEmbeddingProvider({
       id: "ollama",
@@ -453,7 +507,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
     );
   });
 
-  it("enforces trusted-proxy embedding scopes before provider work", async () => {
+  it("enforces trusted-proxy embedding scopes and agent access before provider work", async () => {
     await withEnvAsync(
       { OPENCLAW_GATEWAY_TOKEN: undefined, OPENCLAW_GATEWAY_PASSWORD: undefined },
       async () => {
@@ -462,6 +516,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
         testState.gatewayAuth = auth;
         let server: Awaited<ReturnType<typeof startOpenAiCompatGatewayServer>> | undefined;
         try {
+          testState.agentsConfig = { ownership: "explicit", entries: { main: {}, beta: {} } };
           await writeEmbeddingConfig({
             gateway: {
               auth,
@@ -470,7 +525,11 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
                 default: "reader",
                 definitions: {
                   reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "view" } },
-                  writer: { agents: "*", scopes: ["operator.write"], sessions: { others: "view" } },
+                  writer: {
+                    agents: ["main"],
+                    scopes: ["operator.write"],
+                    sessions: { others: "view" },
+                  },
                 },
               },
             },
@@ -486,7 +545,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
           for (const role of ["reader", "writer"]) {
             setUserProfileRole(ensureProfileForEmail(`${role}@embeddings.example.test`).id, role);
           }
-          const proxyPost = (role: "reader" | "writer", override?: string) =>
+          const proxyPost = (role: "reader" | "writer", override?: string, model?: string) =>
             fetch(`http://127.0.0.1:${portClaim.port}/v1/embeddings`, {
               method: "POST",
               headers: {
@@ -497,7 +556,7 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
                 "x-openclaw-scopes": role === "reader" ? "operator.read" : "operator.write",
                 ...(override ? { "x-openclaw-model": override } : {}),
               },
-              body: embeddingBody(),
+              body: embeddingBody({ model: model ?? "openclaw/main" }),
             });
           createProvider.mockClear();
           embedBatch.mockClear();
@@ -510,6 +569,13 @@ describe("OpenAI-compatible embeddings HTTP API (e2e)", () => {
           expect(await denied.json()).toMatchObject({
             error: { type: "forbidden", message: "missing scope: operator.write" },
           });
+          const excludedAgent = await proxyPost("writer", undefined, "openclaw/beta");
+          expect(excludedAgent.status).toBe(403);
+          expect(await excludedAgent.json()).toMatchObject({
+            error: { type: "forbidden", message: expect.stringContaining('agent "beta"') },
+          });
+          expect(createProvider).not.toHaveBeenCalled();
+          expect(embedBatch).not.toHaveBeenCalled();
           await expectDefaultResponse(await proxyPost("writer"));
           expect(createProvider).toHaveBeenCalledOnce();
           expect(embedBatch).toHaveBeenCalledOnce();

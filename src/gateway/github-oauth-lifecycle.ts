@@ -62,6 +62,7 @@ import {
   configuredOAuthIdentities,
   captureGitHubOAuthAuthorizationIdentity,
   createGitHubOAuthInventoryReader,
+  scheduleGitHubOAuthMaintenance,
   identityStillSelected,
   MAINTENANCE_INTERVAL_MS,
   nextGitHubOAuthMaintenanceAtMs,
@@ -130,12 +131,7 @@ export function createGitHubOAuthLifecycle(params: {
   });
   function scheduleMaintenance(atMs: number) {
     if (!stopping && Number.isFinite(atMs)) {
-      maintenanceScope?.schedule({
-        id: "maintenance:github-oauth",
-        atMs,
-        mode: "earliest",
-        run: maintain,
-      });
+      scheduleGitHubOAuthMaintenance(maintenanceScope, atMs, maintain);
     }
   }
   const warnMaintenanceError = (error: unknown) =>

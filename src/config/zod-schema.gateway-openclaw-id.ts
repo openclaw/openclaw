@@ -34,8 +34,8 @@ export const GatewayOpenClawIdConfigSchema = z.strictObject({
   clientId: z.string().trim().min(1).max(128).optional(),
   /** Discovery mirror and per-claw mailbox. */
   discoveryUrl: ServiceUrlSchema.optional(),
-  /** The only iroh relay in the tunnel endpoint's relay map. */
   relayUrl: ServiceUrlSchema.optional(),
+  relayUrls: z.array(ServiceUrlSchema).min(1).optional(),
   /** Loader domain; a linked claw is served at https://<name>-<account tag>.<loaderDomain>. */
   loaderDomain: z
     .string()

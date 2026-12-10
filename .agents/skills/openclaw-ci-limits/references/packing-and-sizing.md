@@ -87,7 +87,7 @@
   The exact singleton `gateway-core` selection of
   `src/gateway/mcp-app-extension-runtime.test.ts` and `agents-core` selection of
   `src/agents/cli-runner.helpers.test.ts` also qualify under these guards.
-  Their five-file serial replay at `137e7b2abc87` passed 56 tests on each of Bun
+  Their five-file serial replay passed 56 tests on each of Bun
   and Node, using four CPUs and 15.42 GiB RAM. Whole-machine peaks were 5.00 and
   5.22 GiB, with zero OOM kills and at most 268 KiB swap use. Other files in those
   configs and unbounded or parallel infra selections retain planned capacity.

@@ -10,7 +10,11 @@ import { onAgentEventForRun } from "../infra/agent-events.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
-import { claudeStreamEvent, claudeTextDelta } from "./cli-output.test-helpers.js";
+import {
+  claudeStopHookFeedback,
+  claudeStreamEvent,
+  claudeTextDelta,
+} from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
@@ -124,6 +128,10 @@ it("keeps earlier replies across a native session rotation, in native order", as
   await session.run([
     init("native-a"),
     reply("native-a", "a-1", "Here is the diagnosis. Which option do you want?"),
+    reply("native-a", "draft", "Rejected draft.", true),
+    claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+    claudeStopHookFeedback,
+    { type: "system", subtype: "notification", key: "stop-hook-error" },
     reply("native-a", "a-2", "First final."),
     result("native-a", "First final."),
   ]);
