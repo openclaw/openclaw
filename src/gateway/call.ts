@@ -635,6 +635,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     useStoredDeviceAuth ||
     opts.requireLocalBackendSharedAuth === true ||
     Boolean(opts.agentRuntimeIdentityToken);
+  const isNodeDiagnosticsDeviceAttempt =
+    useStoredDeviceAuth &&
+    opts.mode === GATEWAY_CLIENT_MODES.CLI &&
+    (opts.method === "node.list" || opts.method === "node.describe");
   return await new Promise<T>((resolve, reject) => {
     if (opts.signal?.aborted) {
       reject(createGatewayRequestAbortError(opts.method));
@@ -726,6 +730,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       deviceIdentity,
       ...(deviceAuthScope ? { deviceAuthScope } : {}),
       ...(storedAuth ? { preparedDeviceAuth: storedAuth } : {}),
+      debugConnectErrorDetailCodes: isNodeDiagnosticsDeviceAttempt
+        ? [ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED]
+        : undefined,
       ...(opts.sharedStateMode ? { sharedStateMode: opts.sharedStateMode } : {}),
       minProtocol: opts.minProtocol ?? MIN_CLIENT_PROTOCOL_VERSION,
       maxProtocol: opts.maxProtocol ?? PROTOCOL_VERSION,

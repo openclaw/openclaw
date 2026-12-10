@@ -172,6 +172,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     onEvent?: (evt: EventFrame) => void;
     onHelloOk?: (hello: HelloOk) => void;
     onConnectError?: (err: Error) => void;
+    debugConnectErrorDetailCodes?: readonly string[];
     onReconnectPaused?: (info: GatewayReconnectPausedInfo) => void;
     /** Report retryable startup closes for clients that present connection progress. */
     notifyOnStartupRetry?: boolean;
@@ -992,7 +993,8 @@ export class GatewayClient {
     if (
       this.opts.mode === GATEWAY_CLIENT_MODES.PROBE ||
       isGatewayClientStoppedError(error) ||
-      detailCode === ConnectErrorDetailCodes.AUTH_RATE_LIMITED
+      detailCode === ConnectErrorDetailCodes.AUTH_RATE_LIMITED ||
+      (detailCode !== null && this.opts.debugConnectErrorDetailCodes?.includes(detailCode))
     ) {
       this.logDebug(message);
     } else {
