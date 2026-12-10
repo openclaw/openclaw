@@ -8,7 +8,7 @@ export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 const REMEMBER_ITEMS_MAX = 20;
 
 const excerptGuidance =
-  "For a user quote, copy one continuous passage from the message that started this turn, including any correction. During a pre-compaction save, use one user message from the prepared conversation. Use that excerpt once for all the claims it supports. Put separate facts or paraphrases in items[].text.";
+  "Copy one continuous passage word for word, preserving its punctuation. For a user quote, use the message that started this turn, or one user message from the prepared conversation during pre-compaction. When one sentence supports several facts, quote the whole sentence once in excerpt and put each fact in items[].text in the same call.";
 export const UNVERIFIED_USER_EXCERPT =
   "Nothing was saved. The excerpt must match the user's words. " + excerptGuidance;
 
