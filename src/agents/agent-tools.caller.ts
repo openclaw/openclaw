@@ -101,7 +101,11 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventDelivery: false as const }
             : {}),
           ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
-          sessionEventCwd: options.cwd,
+          // Managed sandboxes derive their execution cwd from the session workspace on each turn.
+          sessionEventCwd:
+            options.sandbox?.enabled && options.sandbox.workspaceSource === "managed-worktree"
+              ? undefined
+              : options.cwd,
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
