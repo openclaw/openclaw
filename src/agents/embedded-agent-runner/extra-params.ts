@@ -228,7 +228,8 @@ function applyDefaultOpenAIGptRuntimeParams(
   params: { provider: string; modelId: string },
   merged: Record<string, unknown>,
 ): void {
-  if (params.provider !== "openai" || !/^gpt-5(?:[.-]|$)/i.test(params.modelId)) {
+  const major = params.provider === "openai" && /^gpt-(\d+)(?:[.-]|$)/i.exec(params.modelId)?.[1];
+  if (!major || Number(major) < 5) {
     return;
   }
   for (const [canonical, alias, value] of [
