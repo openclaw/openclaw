@@ -19,7 +19,9 @@ export function renderSessionActivityPulse(props: {
     const formats: Record<ActivityTimeFilter, Intl.DateTimeFormatOptions> = {
       "24h": { hour: "numeric" },
       "7d": { month: "short", day: "numeric" },
+      "15d": { month: "short", day: "numeric" },
       "30d": { month: "short", day: "numeric" },
+      "90d": { month: "short", day: "numeric" },
       all: { month: "short" },
     };
     const time = props.time;
