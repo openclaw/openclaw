@@ -300,6 +300,18 @@ it("gives Antigravity an empty tool-server override on a turn core serves no too
   });
 });
 
+it("retries retiring Antigravity after a failed switch to no tools", async () => {
+  toolsMock.open.mockResolvedValue(undefined);
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = toolsRuntime();
+  runtime.findSession.mockRejectedValueOnce(new Error("lookup failed"));
+  const input = () => makeInput({ sessionId: "no-tools-retry" });
+  await runToolsTurn(input(), runtime).catch(() => undefined);
+  await runToolsTurn(input(), runtime);
+  expect(runtime.findSession).toHaveBeenCalledTimes(2);
+  expect(runtime.close).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a completed reply while the tools drain past the deadline", async () => {
   const onAttemptTimeout = vi.fn();
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });

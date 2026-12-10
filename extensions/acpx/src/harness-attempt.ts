@@ -616,7 +616,9 @@ export async function runAcpHarnessAttempt(params: {
     if (approvalFailure) {
       throw approvalFailure;
     }
-    clearTimeout(timer);
+    if (loopback) {
+      clearTimeout(timer);
+    }
     toolFacts = await loopback?.close();
     assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
@@ -680,7 +682,7 @@ export async function runAcpHarnessAttempt(params: {
     clearTimeout(timer);
     const clean = !timedOut && !signal.aborted && !cancelled && !failure;
     toolFacts = (await loopback?.close().catch(() => undefined)) ?? toolFacts;
-    if (!clean && (loopback || toolsBefore !== undefined)) {
+    if (!clean && (loopback || toolsBefore !== undefined || params.nativeTools)) {
       toolServers.set(resourceKey, "");
     }
     signal.removeEventListener("abort", stopDelivery);
