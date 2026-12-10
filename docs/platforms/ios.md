@@ -295,7 +295,7 @@ not deduplicated, so do not resend it without checking the destination session.
 
 ## Sessions
 
-Child sessions start collapsed in the sidebar. Tap the arrow beside a parent session to show or hide its children. The app remembers that choice when you reopen it.
+The **Sessions** section of the sidebar lists up to 15 recent top-level chats. Pinned chats appear in their own section. Child sessions start collapsed. Tap the arrow beside a parent to show or hide its children. Opening a family adds rows beneath the parent and keeps the other chats in the sidebar. The app remembers that choice when you reopen it.
 
 Choose **All Sessions…** in the sidebar to browse **Active**, **Snoozed**,
 **Automations**, or **Archived** sessions. Automation-created sessions stay out of
