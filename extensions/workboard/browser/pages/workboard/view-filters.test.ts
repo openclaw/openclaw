@@ -293,6 +293,44 @@ describe("WorkboardView", () => {
     expect(empty.textContent).not.toContain("2 cards hidden");
   });
 
+  it.each([
+    ["status", { statusFilter: new Set(["running"]) }],
+    ["priority", { priorityFilter: new Set(["high"]) }],
+    ["done period", { donePeriod: "week" }],
+  ] as const)(
+    "does not offer to clear the agent scope when the %s filter still hides the cards",
+    (_name, filters) => {
+      const { state, container, renderView } = createWorkboardView({
+        scopeAgentId: "writer",
+        agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+        onClearAgentScope: vi.fn(),
+      });
+      state.cards = [
+        createWorkboardCard({ id: "main-1", title: "Main one", agentId: "main", status: "done" }),
+        createWorkboardCard({ id: "main-2", title: "Main two", agentId: "main", status: "done" }),
+      ];
+      Object.assign(state, filters);
+      renderView();
+      const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+      expect(empty.textContent).not.toContain("hidden by the current agent scope");
+      expect(empty.textContent).not.toContain("Show all agents");
+      state.cards = [
+        ...state.cards,
+        createWorkboardCard({
+          id: "main-3",
+          title: "Main three",
+          agentId: "main",
+          status: "running",
+          priority: "high",
+        }),
+      ];
+      renderView();
+      expect(container.querySelector(".workboard-empty-state")?.textContent).toContain(
+        "1 cards hidden by the current agent scope.",
+      );
+    },
+  );
+
   it("keeps list group actions independent of its disclosure while collapsed", () => {
     const { state, container, renderView } = createWorkboardView({ canWrite: true });
     state.viewMode = "list";
