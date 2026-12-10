@@ -200,3 +200,35 @@ it("keeps inherited consent within the active owner's native policy", async () =
     await check(required).rejects.toThrow("requires a sandbox");
   });
 });
+
+it("applies remembered consent to a scheduled owner run with no tool cap", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = { agents: { entries: { main: { nativeRuntimeConsent: ["fixture"] } } } };
+    setRuntimeConfigSnapshot(config);
+    const { params } = await createSession("scheduled-native", config, {
+      sandboxMode: undefined,
+      permissionMode: undefined,
+    });
+    const scheduled = {
+      ...params,
+      permissionMode: undefined,
+      toolsAllow: ["*"],
+      scheduledToolPolicy: { version: 1 as const, mode: "trusted" as const },
+    };
+    await check(scheduled).resolves.toBe(true);
+    for (const overrides of [
+      { senderIsOwner: false },
+      { toolsAllow: ["exec"] },
+      { toolsAllow: [] },
+      {
+        scheduledToolPolicy: {
+          ...scheduled.scheduledToolPolicy,
+          execTarget: { host: "gateway" as const, ask: "always" as const },
+        },
+      },
+    ]) {
+      await check({ ...scheduled, ...overrides }).resolves.toBe(false);
+    }
+    await check({ ...params, permissionMode: undefined }).resolves.toBe(false);
+  });
+});

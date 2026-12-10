@@ -223,6 +223,7 @@ type ExecutionEnvironmentParams = Pick<
   | "disableTools"
   | "swarmCollector"
   | "senderIsOwner"
+  | "scheduledToolPolicy"
 > &
   Partial<Pick<EmbeddedRunAttemptParams, "provider" | "modelId">>;
 
@@ -324,8 +325,8 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
   const remembered = resolveRememberedNativeRuntimeConsent(params.config, agentId, harness.id);
   // Per-chat consent belongs to this incarnation; agent consent authorizes the selected harness.
   // Only a live owner sender counts; a stored spawn receipt is not current authority.
-  const modes =
-    entry && withOwnerNativeConsentModes(entry, params.senderIsOwner, runtime.sandboxed);
+  const ownerTurn = params.senderIsOwner ?? params.scheduledToolPolicy !== undefined;
+  const modes = entry && withOwnerNativeConsentModes(entry, ownerTurn, runtime.sandboxed);
   const eligible =
     entry?.sessionId === params.sessionId &&
     modes?.permissionMode === "full" &&
@@ -333,7 +334,9 @@ async function assertPreparedAgentHarnessExecutionEnvironment(
     !params.sandbox?.enabled &&
     modes.sandboxMode === "off" &&
     !params.disableTools &&
-    params.toolsAllow === undefined &&
+    (params.toolsAllow === undefined ||
+      (params.toolsAllow.length > 0 && !toolPolicyRestrictsTools({ allow: params.toolsAllow }))) &&
+    !params.scheduledToolPolicy?.execTarget?.ask &&
     !params.swarmCollector;
   const explicit =
     eligible &&
