@@ -340,7 +340,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       if (
         runtimeNote &&
         !(await ctx.prompter.confirm({
-          message: `${runtimeNote} Use cached ${candidate.model.name} on Gateway host ${os.hostname()} with the verified CPU runtime?`,
+          message: `${runtimeNote}\nUse cached ${candidate.model.name} on Gateway host ${os.hostname()} with the verified CPU runtime?`,
           initialValue: false,
         }))
       ) {
