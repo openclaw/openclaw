@@ -850,14 +850,19 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  // A differing message keeps its settings when it still names a generated settings line.
+  // A differing message keeps its settings when its Settings block names their lines in order.
   // Matched by its source settings alone, so a message from before run amounts keeps them.
-  const lines = new Set(message.split("\n"));
-  const named = choices.find((options) =>
-    workSettings(ongoingSetup(scribe, options), {
+  const block =
+    message
+      .split("\n\n")
+      .find((part) => part.startsWith("Settings:\n"))
+      ?.split("\n") ?? [];
+  const named = choices.find((options) => {
+    let at = 0;
+    return workSettings(ongoingSetup(scribe, options), {
       access: CURRENT_WORDING.access,
-    }).every((line) => lines.has(`- ${line}`)),
-  );
+    }).every((line) => (at = block.indexOf(`- ${line}`, at) + 1) > 0);
+  });
   const target = named ?? scheduled ?? defaultOptions(scribe);
   if (scribe.supplied) {
     return { state: "differs", current: generate(target) };

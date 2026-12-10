@@ -223,3 +223,33 @@ it("keeps a saved choice whose words begin with another choice's when the instru
   const check = checkRunMessage(next!, message, { kind: "cron", expr: "0 * * * *" });
   expect(check.state === "differs" && check.current).toContain("Include archived notes");
 });
+
+it("keeps each saved choice when two settings share a line and the instructions change", () => {
+  const setting = (id: string, choices: [string, string][]) => ({
+    id,
+    label: id,
+    line: "Notes",
+    choices: choices.map(([value, words]) => ({ value, label: value, words })),
+  });
+  const settings = [
+    setting("dates", [
+      ["all", "all dates"],
+      ["recent", "recent dates"],
+    ]),
+    setting("who", [
+      ["everyone", "all dates"],
+      ["mine", "only my notes"],
+    ]),
+  ];
+  const [saved] = parseScribesAnswer(answer("Notes A", scribe(WORK, { settings })), "notes-a");
+  const [next] = parseScribesAnswer(
+    answer("Notes A", scribe("Read every note.", { settings })),
+    "notes-a",
+  );
+  const options = { choices: { dates: "all", who: "mine" }, schedule: "0 * * * *" };
+  const check = checkRunMessage(next!, runPrompt(ongoingSetup(saved!, options)), {
+    kind: "cron",
+    expr: "0 * * * *",
+  });
+  expect(check.state === "differs" && check.current).toBe(runPrompt(ongoingSetup(next!, options)));
+});
