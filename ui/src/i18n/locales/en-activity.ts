@@ -38,22 +38,11 @@ const enActivity = {
       merged: "Merged",
       closed: "Closed",
     },
-    currentWork: {
-      title: "Active sessions",
-      loading: "Loading active sessions…",
-      empty: "No active sessions.",
-      disconnected: "OpenClaw needs a Gateway connection to check for active sessions.",
-      loadFailed: "Couldn’t load active sessions. Try again.",
-      queued: "Queued",
-      limit: "Showing {count} of {total} active sessions.",
-    },
     status: {
       running: "Running",
       done: "Done",
     },
     runInspector: {
-      activityView: "Activity view",
-      liveMode: "Current work",
       mode: "Run inspector",
       intro:
         "Durable Gateway-backed identity evidence for one run. Reloading this page queries the Gateway again.",
@@ -267,7 +256,7 @@ const enActivity = {
       "People and counts describe visible recorded session associations; retained history and this people list may be incomplete.",
     partialHistoryTooltip:
       "Counts cover recorded sessions you can access. Older history and people may be missing.",
-    sessionsMode: "Sessions",
+    deliveredImages: "Images delivered in this session",
     searchPlaceholder: "Search sessions…",
     time: "Time",
     time7d: "Last 7 days",

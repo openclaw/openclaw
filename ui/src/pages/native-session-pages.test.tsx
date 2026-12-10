@@ -70,13 +70,10 @@ describe("native session pages", () => {
         expect(content.classList.contains("content--settings-workspace")).toBe(true);
         if (page === "activity") {
           expect(content.classList.contains("content--activity-page")).toBe(true);
-          expect(host?.querySelector("#activity-live-panel")).not.toBeNull();
+          expect(host?.querySelector(".activity-feed")).not.toBeNull();
+          expect(host?.querySelector('[role="tablist"]')).toBeNull();
           setActivityLocation({ pathname: "/activity", search: "", hash: "" });
-          await waitForSolid(() =>
-            expect(
-              host?.querySelector("#activity-mode-panel")?.getAttribute("aria-labelledby"),
-            ).toBe("activity-mode-tab-sessions"),
-          );
+          await waitForSolid(() => expect(host?.querySelector(".activity-feed")).not.toBeNull());
           expect(content.querySelector("openclaw-activity-page")).toBe(host);
         }
         setVisible(false);

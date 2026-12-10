@@ -219,8 +219,8 @@ suite.define(() => {
           const toggle = page.locator(".settings-toggle__input:not(:checked)").first();
           await toggle.scrollIntoViewIfNeeded();
           await frame(page, label + "-switch-off", toggle.locator(".."));
-          await page.goto(suite.server.baseUrl + "activity?view=live");
-          const work = page.locator(".activity-current-work__row").first();
+          await page.goto(suite.server.baseUrl + "activity");
+          const work = page.locator(".activity-feed__session-row").first();
           await work.waitFor();
           await page.mouse.move(1000, 650);
           await frame(page, label + "-activity-rest", work);

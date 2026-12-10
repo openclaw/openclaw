@@ -32,64 +32,10 @@ openclaw-activity-page {
 }
 
 /* Constrain the reading column, not the feed’s native scrolling surface. */
-.activity-mode-tabs,
 .activity-feed__toolbar,
-#activity-live-panel,
 .activity-run-inspector-back,
 #activity-mode-panel > .run-inspector {
   margin-inline: var(--activity-inset);
-}
-
-.activity-current-work {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-height: 0;
-  margin-bottom: var(--space-3);
-}
-
-.activity-current-work__rows {
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.activity-current-work__row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--list-row-padding);
-  color: var(--text);
-  min-height: var(--list-row-min-height);
-}
-
-a.activity-current-work__row:hover {
-  background: var(--surface-hover);
-}
-
-.activity-current-work__copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.activity-current-work__title {
-  color: var(--text-strong);
-  font-weight: var(--list-row-title-weight);
-}
-
-.activity-current-work__agent,
-.activity-current-work__feedback {
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-}
-
-.activity-current-work__feedback {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
 }
 
 .activity-feed__toolbar {
@@ -99,6 +45,10 @@ a.activity-current-work__row:hover {
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-3) 0;
+}
+
+.activity-feed:not(.activity-feed--profile) > .activity-feed__toolbar {
+  padding-top: var(--space-5);
 }
 
 /* Reserve feedback outside the scroll content so errors and retries never shift results. */
@@ -421,10 +371,20 @@ a.activity-current-work__row:hover {
   cursor: var(--cursor-action);
 }
 
-.activity-feed__automation-group:focus-visible,
-.activity-feed__session:focus-visible {
+.activity-feed__automation-group:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
+}
+
+.activity-feed__session-title {
+  color: inherit;
+  text-decoration: none;
+}
+
+.activity-feed__session-title:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .activity-feed__automation-group-icon,
@@ -601,11 +561,6 @@ a.activity-current-work__row:hover {
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Align the first tab’s label, not the edge of its padded hit target. */
-  .activity-mode-tabs {
-    margin-inline-start: calc(var(--activity-inset) - var(--space-2));
-  }
-
   main.content--activity-page {
     overflow-y: auto;
 
@@ -646,14 +601,6 @@ a.activity-current-work__row:hover {
   .activity-feed__people-control {
     margin-left: 0;
   }
-
-  /* The page scrolls here, so Active sessions takes the height it needs instead of
-     clipping a row inside a second scroller. */
-  .activity-current-work__rows {
-    overflow: clip;
-  }
-
-  /* Live rows separate by spacing, not hairlines. */
 
   /* Feedback keeps its reserved box but no longer holds a gap open: it floats over
      the content when there is something to say, so results still never shift. */
@@ -1326,8 +1273,68 @@ a.activity-current-work__row:hover {
 }
 
 .activity-feed .activity-feed__recap,
-.activity-feed .activity-feed__git {
+.activity-feed .activity-feed__git,
+.activity-feed .activity-feed__thumbs {
   padding-inline: calc(32px + var(--space-3)) 0;
+}
+
+.activity-feed__session-meta:not(:has(.session-row__fact, .activity-feed__git)) {
+  display: none;
+}
+
+.activity-feed__session:not(:has(.session-row__fact, .activity-feed__git)) {
+  min-height: 0;
+
+  .session-row__lead {
+    height: 0;
+  }
+
+  .session-row__end {
+    height: 0;
+  }
+}
+
+.activity-feed__images {
+  display: block;
+}
+
+.activity-feed__thumbs {
+  display: flex;
+  gap: 6px;
+  padding: 0 0 var(--space-3);
+}
+
+.activity-feed__thumb {
+  position: relative;
+  flex: none;
+  width: 76px;
+  height: 50px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--surface-hover);
+}
+
+.activity-feed__thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.activity-feed__thumb::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .activity-feed__thumb {
+    width: 64px;
+    height: 44px;
+  }
 }
 
 .activity-feed .activity-feed__inspect-run {
@@ -1529,13 +1536,6 @@ a.activity-current-work__row:hover {
 .activity-feed__select:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
-}
-
-.activity-current-work__title,
-.activity-current-work__agent {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .activity-run-inspector-back svg {

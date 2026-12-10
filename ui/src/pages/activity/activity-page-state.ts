@@ -13,7 +13,6 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
   activityRunInspectorSearch,
   mergeDecisionPage,
@@ -136,11 +135,7 @@ export function createActivityPageState(context: ApplicationContext) {
       !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null);
     void sessionActivity.load(
       accessLost ? null : snapshot.client,
-      routeData?.mode === "sessions"
-        ? routeData.filters
-        : routeData?.mode === "live"
-          ? "current"
-          : null,
+      routeData?.mode === "sessions" ? routeData.filters : null,
       reason,
       canCallGatewayMethod(snapshot, ACTIVITY_SUMMARY_ENSURE_METHOD, "operator.write", {
         requireAdvertisement: false,
@@ -346,13 +341,7 @@ export function createActivityPageState(context: ApplicationContext) {
     if (context.gateway !== gateway) {
       return;
     }
-    const change =
-      event.event === "session.message" ? readSessionChangedEvent(event.payload) : null;
-    const terminalMessage =
-      change &&
-      (change.hasActiveRun === false ||
-        (change.status !== null && change.status !== "running" && change.status !== "queued"));
-    if (event.event === "sessions.changed" || (routeData?.mode === "live" && terminalMessage)) {
+    if (event.event === "sessions.changed") {
       sessionActivity.invalidate(event.payload);
     }
     if (event.event === "presence") {

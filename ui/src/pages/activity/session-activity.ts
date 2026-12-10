@@ -18,7 +18,7 @@ import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
 import type { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
-import type { CurrentWorkChange } from "./current-work.ts";
+import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 
 /** Day periods offered on Activity and on a person's profile. */
 export const ACTIVITY_TIME_FILTERS = ["7d", "15d", "30d", "90d"] as const;
@@ -141,10 +141,32 @@ export function reconcileSessionActivityRead(
   };
 }
 
+export type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
+  snapshot?: unknown;
+};
+
+export function readSessionActivityChange(payload: unknown): SessionActivityChange | null {
+  const parsed = parseSessionChangedEvent(payload);
+  const change = parsed?.[0];
+  const snapshot =
+    Array.isArray(parsed?.[1].ancestorSessions) && parsed?.[1].session ? payload : undefined;
+  if (
+    !change?.sessionId ||
+    (!snapshot &&
+      change.hasActiveRun === null &&
+      change.activeRunIds === undefined &&
+      change.status === null &&
+      change.reason !== "delete")
+  ) {
+    return null;
+  }
+  return snapshot ? { ...change, snapshot } : change;
+}
+
 /** Unfiltered Activity holds its admitted window; aggregate facets refresh separately. */
 export function reconcileSessionActivity(
   result: SessionsListResult,
-  changes: Iterable<CurrentWorkChange>,
+  changes: Iterable<SessionActivityChange>,
   provenance: ActivityRowProvenance,
   revision: number,
 ): { result: SessionsListResult; requiresRefresh: boolean } {

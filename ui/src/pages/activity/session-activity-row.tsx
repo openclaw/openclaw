@@ -3,6 +3,7 @@ import { dynamic } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { sessionMachineParts } from "../../components/session-machine.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
@@ -33,11 +34,13 @@ import "../../styles/sessions.css";
 import {
   isViewerUnread,
   SessionAgentAvatar,
+  type SessionFact,
   sessionFacts,
   SessionStateSlot,
 } from "../sessions/session-row.tsx";
 import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
+import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
 import { sessionActivityOwner } from "./session-activity.ts";
 
@@ -80,7 +83,7 @@ export function SessionLinkView(props: {
         })
       : null,
   );
-  const SessionLink = dynamic(() => (target() ? "a" : "div"));
+  const SessionLink = dynamic(() => (target() ? "a" : "span"));
   const agents = sharedAgentsProjection(context.agents);
   const agentIdentity = sharedAgentIdentityProjection(context.agentIdentity);
   const owner = createMemo(() =>
@@ -98,10 +101,40 @@ export function SessionLinkView(props: {
     const identity = agentIdentity.read().get(agentId());
     return identity ? { [agentId()]: identity } : {};
   });
-  // Branch and pull request chips carry the diff, so the plain branch fact is left to them.
-  const facts = createMemo(() => {
+  const rowFacts = createMemo(() => {
     getLocale();
-    return sessionFacts(props.row).filter((fact) => fact.key !== "branch");
+    return sessionFacts(props.row);
+  });
+  // Branch and pull request chips carry the diff; the row's branch only fills in for them.
+  const branch = () => rowFacts().find((fact) => fact.key === "branch")?.text;
+  const facts = createMemo((): SessionFact[] => {
+    const placement = props.row.placement;
+    const worker =
+      placement &&
+      placement.state !== "local" &&
+      placement.state !== "requested" &&
+      placement.state !== "reclaimed"
+        ? placement
+        : undefined;
+    const others = rowFacts().filter((fact) => fact.key !== "branch");
+    if (!worker) {
+      return others;
+    }
+    const environment = {
+      key: "environment",
+      text:
+        [worker.providerId, worker.profileId].filter(Boolean).join(" · ") ||
+        t("sessionsView.cloudWorkerPlacement", { state: worker.state }),
+      icon: "globe" as const,
+    };
+    const machine = sessionMachineParts(worker.machine).filter(Boolean).join(" · ");
+    const host = others.some((fact) => fact.key === "host");
+    return [
+      ...others.filter((fact) => fact.key === "group"),
+      environment,
+      ...(machine && !host ? [{ key: "machine", text: machine, icon: "server" as const }] : []),
+      ...others.filter((fact) => fact.key !== "group"),
+    ];
   });
   const unread = createMemo(() =>
     isViewerUnread(props.row, context.gateway.snapshot.selfUser?.id ?? null),
@@ -174,18 +207,7 @@ export function SessionLinkView(props: {
         context.navigate(face(), destination.options);
       }}
     >
-      <SessionLink
-        class="activity-feed__session"
-        data-activity-session={props.row.key}
-        href={target()?.href ?? undefined}
-        onClick={(event: MouseEvent) => {
-          const destination = target();
-          if (destination && shouldHandleNavigationClick(event)) {
-            event.preventDefault();
-            context.navigate(face(), destination.options);
-          }
-        }}
-      >
+      <div class="activity-feed__session" data-activity-session={props.row.key}>
         <span class={["session-row__lead", { "session-row__lead--creator": creator() !== null }]}>
           <Show
             when={!isUnresolvedPerson(owner()) || owner().avatarUrl}
@@ -202,9 +224,19 @@ export function SessionLinkView(props: {
           />
         </span>
         <span class="activity-feed__session-main">
-          <span class="session-row__title activity-feed__session-title">
+          <SessionLink
+            class="session-row__title activity-feed__session-title"
+            href={target()?.href ?? undefined}
+            onClick={(event: MouseEvent) => {
+              const destination = target();
+              if (destination && shouldHandleNavigationClick(event)) {
+                event.preventDefault();
+                context.navigate(face(), destination.options);
+              }
+            }}
+          >
             {resolveSessionDisplayName(props.row.key, props.row)}
-          </span>
+          </SessionLink>
           <span class="activity-feed__session-meta">
             <span class="session-row__facts">
               <For each={facts()} keyed={(fact) => fact.key}>
@@ -226,13 +258,14 @@ export function SessionLinkView(props: {
               context={context}
               sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
               agentId={agentId()}
+              fallbackBranch={branch()}
             />
           </span>
         </span>
         <span class="session-row__end activity-feed__session-end">
           <SessionStateSlot row={props.row} unread={unread()} idle={relativeTime()} />
         </span>
-      </SessionLink>
+      </div>
       <div
         class="activity-feed__recap"
         data-activity-recap={props.row.key}
@@ -282,6 +315,11 @@ export function SessionLinkView(props: {
           </p>
         </Show>
       </div>
+      <ActivitySessionImages
+        context={context}
+        sessionKey={props.row.key}
+        agentId={props.row.agentId ?? undefined}
+      />
       <Show when={activeObserverRunId()}>
         {(runId) => (
           <a

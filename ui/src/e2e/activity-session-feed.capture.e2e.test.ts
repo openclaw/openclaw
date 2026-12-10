@@ -195,8 +195,8 @@ suite.define(() => {
         const left = (selector: string) =>
           activity.locator(selector).evaluate((element) => element.getBoundingClientRect().left);
         expect(
-          Math.abs((await left(".page-title")) - (await left(".activity-mode-tabs"))),
-        ).toBeLessThanOrEqual(8);
+          Math.abs((await left(".page-title")) - (await left(".activity-feed__search"))),
+        ).toBeLessThanOrEqual(1);
         const people = activity.locator(".activity-feed__people-trigger");
         await people.click();
         const paint = await readThemedPopupPaint(
@@ -364,14 +364,7 @@ suite.define(() => {
             Math.abs((await activity.locator(selector).first().boundingBox())!.x - pageEdge),
           ).toBeLessThanOrEqual(1);
         }
-        const tabLabelEdge = await activity
-          .getByRole("tab", { name: "Sessions" })
-          .evaluate((tab) => {
-            const label = document.createRange();
-            label.selectNodeContents(tab);
-            return label.getBoundingClientRect().left;
-          });
-        expect(Math.abs(tabLabelEdge - pageEdge)).toBeLessThanOrEqual(1);
+        expect(await activity.getByRole("tab").count()).toBe(0);
         const rowLink = (name: string) =>
           activity.locator(`[data-activity-session="agent:main:${name}"]`);
         const meta = (name: string) => rowLink(name).locator(".activity-feed__session-meta");

@@ -164,7 +164,9 @@ describe("session activity semantics", () => {
           : {}),
       } as unknown as ApplicationContext;
       show(input);
-      const links = container.querySelectorAll<HTMLAnchorElement>("[data-activity-session]");
+      const links = container.querySelectorAll<HTMLAnchorElement>(
+        "[data-activity-session] .activity-feed__session-title",
+      );
       expect(links).toHaveLength(rows.length);
       for (const [index, session] of rows.entries()) {
         const link = links[index]!;
@@ -229,7 +231,9 @@ describe("session activity semantics", () => {
       );
     }
     const item = container.querySelector<HTMLElement>(
-      surface === "activity" ? "[data-activity-session]" : ".dashboard-card__main",
+      surface === "activity"
+        ? "[data-activity-session] .activity-feed__session-title"
+        : ".dashboard-card__main",
     )!;
     expect(item.textContent).toContain("Stored session");
     expect(item.getAttribute("href")).toBe(href);

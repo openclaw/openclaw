@@ -7,12 +7,7 @@ import {
   type MockGatewayControls,
   type MockGatewayRequest,
 } from "../test-helpers/control-ui-e2e.ts";
-import {
-  expectCount,
-  expectText,
-  setVisibility,
-  showText,
-} from "./activity-assertions.test-support.ts";
+import { expectCount, expectText, setVisibility } from "./activity-assertions.test-support.ts";
 import {
   captureUiProof,
   chatSessionListResponse,
@@ -89,51 +84,43 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
-  it.each(["current", "history"])(
-    "updates %s from certified row events without refetching the list",
-    async (view) => {
-      await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
-        const key = "agent:main:activity-row-delta";
-        const session = {
-          key,
-          agentId: "main",
-          sessionId: "activity-row-delta",
-          kind: "direct" as const,
-          label: "Initial current work",
-          updatedAt: 100,
-          snapshotAt: 100,
-          hasActiveRun: true,
-          activeRunIds: ["active-run"],
-          status: "running",
-        };
-        const gateway = await installMockGateway(page, {
-          sessionKey: key,
-          methodResponses: { "sessions.list": chatSessionListResponse([session]) },
-        });
-        await page.goto(`${suite.server.baseUrl}activity${view === "current" ? "?view=live" : ""}`);
-        const row =
-          view === "current"
-            ? page
-                .getByRole("region", { name: "Active sessions", exact: true })
-                .locator(`[data-session-key="${key}"]`)
-            : page.locator(`[data-activity-session="${key}"]`);
-        await expectText(row).toContain("Initial current work");
-        await page.clock.install();
-        await pauseVirtualClock(page);
-        const match = view === "current" ? { activeOnly: true } : { includePeople: true };
-        const initial = (await gateway.getRequests("sessions.list", match)).length;
-        await gateway.emitGatewayEvent("sessions.changed", {
-          agentId: "main",
-          reason: "patch",
-          ancestorSessions: [],
-          session: { ...session, label: "Updated by row event", updatedAt: 200, snapshotAt: 200 },
-        });
-        await expectText(row).toContain("Updated by row event");
-        await page.clock.runFor(59_999);
-        expect((await gateway.getRequests("sessions.list", match)).length).toBe(initial);
+  it("updates History from certified row events without refetching the list", async () => {
+    await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+      const key = "agent:main:activity-row-delta";
+      const session = {
+        key,
+        agentId: "main",
+        sessionId: "activity-row-delta",
+        kind: "direct" as const,
+        label: "Initial current work",
+        updatedAt: 100,
+        snapshotAt: 100,
+        hasActiveRun: true,
+        activeRunIds: ["active-run"],
+        status: "running",
+      };
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        methodResponses: { "sessions.list": chatSessionListResponse([session]) },
       });
-    },
-  );
+      await page.goto(`${suite.server.baseUrl}activity`);
+      const row = page.locator(`[data-activity-session="${key}"]`);
+      await expectText(row).toContain("Initial current work");
+      await page.clock.install();
+      await pauseVirtualClock(page);
+      const match = { includePeople: true };
+      const initial = (await gateway.getRequests("sessions.list", match)).length;
+      await gateway.emitGatewayEvent("sessions.changed", {
+        agentId: "main",
+        reason: "patch",
+        ancestorSessions: [],
+        session: { ...session, label: "Updated by row event", updatedAt: 200, snapshotAt: 200 },
+      });
+      await expectText(row).toContain("Updated by row event");
+      await page.clock.runFor(59_999);
+      expect((await gateway.getRequests("sessions.list", match)).length).toBe(initial);
+    });
+  });
 
   it("loads only the requested initial person-filtered Activity route", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
@@ -516,45 +503,6 @@ suite.define(() => {
         expect(await activityRequests()).toBe(initialRequests + 2);
         await page.screenshot({ path: path.join(suite.artifactDir, "03-visible-burst.png") });
         await page.clock.resume();
-
-        await gateway.setSessionsListResponse({
-          ...response("Latest activity"),
-          sessions: [
-            {
-              ...historyRow(key, "Latest activity"),
-              hasActiveRun: true,
-              status: "running",
-            },
-          ],
-          hasMore: true,
-          totalCount: 101,
-        });
-        await page.getByRole("tab", { name: "Current work", exact: true }).click();
-        const current = page.getByRole("region", { name: "Active sessions", exact: true });
-        await showText(current.locator(`[data-session-key="${key}"]`), "Latest activity");
-        await showText(current, "Showing 1 of 101 active sessions.");
-        await expect
-          .poll(() =>
-            current.evaluate((element) => {
-              const clip = element
-                .querySelector(".activity-current-work__rows")
-                ?.getBoundingClientRect();
-              const content = element
-                .querySelector(".activity-current-work__feedback")
-                ?.getBoundingClientRect();
-              return Boolean(
-                clip &&
-                content &&
-                content.height > 0 &&
-                content.top >= clip.top - 1 &&
-                content.bottom <= clip.bottom + 1,
-              );
-            }),
-          )
-          .toBe(true);
-        await page.screenshot({ path: path.join(suite.artifactDir, "05-live-burst.png") });
-        await page.getByRole("tab", { name: "Sessions", exact: true }).click();
-        await expectText(row).toContain("Latest activity");
       },
     );
   });

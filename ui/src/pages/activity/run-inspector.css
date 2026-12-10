@@ -1,15 +1,10 @@
-.activity-mode-tabs {
-  margin-bottom: var(--space-3);
-}
-
 .run-inspector button:focus-visible,
 .run-inspector__receipt-list a:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-.settings-workspace--fill-height #activity-mode-panel,
-.settings-workspace--fill-height #activity-live-panel {
+.settings-workspace--fill-height #activity-mode-panel {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;

@@ -439,3 +439,34 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   expect(request).toHaveBeenCalledTimes(4);
   expect(controller.result).toEqual(result);
 });
+
+it("retains certified rows through a busy overlapping read without overflowing", async () => {
+  // Keep the busy-read assertion separate from the owner's midnight rollover.
+  vi.setSystemTime(new Date(2026, 0, 15, 12));
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const sample = (at: number, label: string) => ({
+    ...active,
+    updatedAt: at,
+    snapshotAt: at,
+    label,
+  });
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, filters);
+  const pending = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(pending.promise);
+  void controller.load(client, filters, "refresh");
+  for (let revision = 1; revision <= 1_500; revision += 1) {
+    controller.invalidate({
+      agentId: active.agentId,
+      session: sample(100 + revision, `Revision ${revision}`),
+      ancestorSessions: [],
+      reason: "patch",
+    });
+  }
+  pending.resolve(sessionActivityListing([active]));
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(controller.result?.sessions).toEqual([sample(1_600, "Revision 1500")]);
+  expect(controller.loading).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  await advance(5_001, 3);
+});

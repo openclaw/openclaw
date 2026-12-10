@@ -44,7 +44,7 @@ export function getAgentIdentity(
 export type SessionFact = {
   key: string;
   text: string;
-  icon?: "gitBranch" | "server";
+  icon?: "gitBranch" | "server" | "globe";
   mono?: boolean;
 };
 
