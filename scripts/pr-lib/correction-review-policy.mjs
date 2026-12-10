@@ -104,6 +104,7 @@ export function validateCorrectionReview({
   const violations = validateReviewArtifacts({
     review,
     prMeta,
+    requireSimplification: forProof,
   });
   if (violations.length) {
     throw new Error(violations.join("\n"));

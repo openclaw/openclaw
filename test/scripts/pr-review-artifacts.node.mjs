@@ -18,6 +18,15 @@ const helper = join(scripts, "pr-lib/review-artifacts.mjs");
 const head = "b".repeat(40);
 const cli = (...args) => spawnSync(process.execPath, [helper, ...args], { encoding: "utf8" });
 
+function completeSimplification(review) {
+  review.simplification = {
+    performed: true,
+    head: review.pr.headSha,
+    summary: "The synthetic change has no unnecessary machinery.",
+    evidence: ["Inspected the complete fixture diff and its distinct regression boundaries."],
+  };
+}
+
 function fixture(t, runtime = false) {
   const root = mkdtempSync(join(tmpdir(), "pr-review-artifacts-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -53,6 +62,62 @@ for (const runtime of [false, true]) {
     assert.match(result.stdout, /performed must be true/);
   });
 }
+
+test("READY requires completed simplification evidence for the current head", (t) => {
+  const f = fixture(t);
+  f.review.recommendation = "READY FOR /prepare-pr";
+  Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
+  Object.assign(f.review.behavioralSweep, {
+    performed: true,
+    status: "not_applicable",
+    silentDropRisk: "none",
+  });
+  Object.assign(f.review.simplification, {
+    performed: true,
+    evidence: ["Inspected the complete diff."],
+  });
+  assert.equal(f.validate().status, 1, "No simplification result was authored.");
+  const completed = {
+    performed: true,
+    head,
+    summary: "No further reduction: the single documentation correction is the complete fix.",
+    evidence: ["Inspected the complete base-to-head diff; no unrelated hunks or added tests."],
+  };
+  for (const incomplete of [
+    undefined,
+    { ...completed, performed: false },
+    { ...completed, summary: " " },
+    { ...completed, evidence: [] },
+    { ...completed, evidence: [" "] },
+  ]) {
+    f.review.simplification = incomplete;
+    const rejected = f.validate();
+    assert.equal(rejected.status, 1, JSON.stringify(incomplete) ?? "missing simplification");
+    assert.match(rejected.stdout, /simplification/i);
+  }
+  f.review.simplification = completed;
+  assert.equal(f.validate().status, 0);
+  const rendered = cli("render", f.reviewPath);
+  assert.equal(rendered.status, 0);
+  assert.ok(rendered.stdout.includes(completed.summary));
+  assert.ok(rendered.stdout.includes(completed.evidence[0]));
+
+  const nextHead = "c".repeat(40);
+  f.review.pr.headSha = nextHead;
+  const meta = JSON.parse(readFileSync(f.metaPath, "utf8"));
+  meta.headRefOid = nextHead;
+  writeFileSync(f.metaPath, JSON.stringify(meta));
+  const stale = f.validate();
+  assert.equal(stale.status, 1);
+  assert.match(stale.stdout, /simplification/i);
+  f.review.simplification = {
+    ...completed,
+    head: nextHead,
+    summary: "Removed duplicate wording; the original correction remains.",
+    evidence: ["Re-inspected the changed paragraph and the complete final diff."],
+  };
+  assert.equal(f.validate().status, 0);
+});
 
 for (const [field, allowed, assign] of [
   [
@@ -192,6 +257,7 @@ test("empty required summaries and missing finding severity remain invalid", (t)
 
 test("JSON owns rendering and optional nit evidence remains validated", (t) => {
   const f = fixture(t);
+  completeSimplification(f.review);
   f.review.recommendation = "READY FOR /prepare-pr";
   Object.assign(f.review.issueValidation, {
     performed: true,
@@ -219,6 +285,7 @@ test("JSON owns rendering and optional nit evidence remains validated", (t) => {
 
 test("substantive findings and runtime proof still gate READY", (t) => {
   const f = fixture(t, true);
+  completeSimplification(f.review);
   f.review.recommendation = "READY FOR /prepare-pr";
   Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
   Object.assign(f.review.behavioralSweep, {
@@ -246,6 +313,7 @@ test("substantive findings and runtime proof still gate READY", (t) => {
 
 test("investigated local failures retain failed proof and gate READY on complete evidence", (t) => {
   const f = fixture(t, true);
+  completeSimplification(f.review);
   f.review.recommendation = "READY FOR /prepare-pr";
   Object.assign(f.review.issueValidation, { performed: true, status: "valid" });
   Object.assign(f.review.behavioralSweep, {
@@ -531,6 +599,7 @@ function correctionFixture(t, incomingPaths = ["docs/incoming.md"]) {
     const path = join(root, ".local/correction-review.json");
     const correction = JSON.parse(readFileSync(path, "utf8"));
     correction.recommendation = "READY FOR /prepare-pr";
+    completeSimplification(correction);
     correction.findings = [];
     Object.assign(correction.issueValidation, { performed: true, status: "valid" });
     Object.assign(correction.behavioralSweep, {
