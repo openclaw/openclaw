@@ -259,6 +259,8 @@ export {
   TalkClientTranscriptParamsSchema,
   TalkConfigParamsSchema,
   TalkConfigResultSchema,
+  TalkDictationRecoveryParamsSchema,
+  TalkDictationRecoveryResultSchema,
   TalkSessionAppendAudioParamsSchema,
   TalkSessionAcknowledgeMarkParamsSchema,
   TalkSessionCancelOutputParamsSchema,

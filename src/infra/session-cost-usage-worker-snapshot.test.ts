@@ -72,6 +72,11 @@ afterEach(() => vi.resetAllMocks());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const timestamp = Date.UTC(2026, 8, 18);
+// The usage tables index the agent schema's session rows.
+const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
+  session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
+  entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -79,6 +84,17 @@ function cacheDatabase() {
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
+  db.exec(SESSION_NODES_SQL);
+  // The refresh finds lagging usage rows through the agent schema's windows and events.
+  db.exec(`CREATE TABLE session_windows (
+    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+  ) STRICT;
+  CREATE TABLE transcript_events (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
+  ) STRICT;
+  CREATE TABLE transcript_rewrite_watermarks (
+    session_id TEXT NOT NULL PRIMARY KEY, generation TEXT NOT NULL
+  ) STRICT;`);
   ensureSessionUsageTables(db);
   return db;
 }
@@ -528,6 +544,7 @@ it("adds rollup facts to report tables created before them, again after a rollba
       source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
+    db.exec(SESSION_NODES_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")

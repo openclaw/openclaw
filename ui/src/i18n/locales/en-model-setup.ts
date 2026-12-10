@@ -61,6 +61,8 @@ const enModelSetup = {
       title: "Run a model locally",
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
+      addWithoutSwitching:
+        "Set up a local model without changing this agent’s primary. To switch, choose Test & use for this agent after setup.",
       ollamaButton: "Check & set up",
       providerNotReady:
         "Couldn’t find a usable local model from {provider}. Close this dialog and choose Check again.",

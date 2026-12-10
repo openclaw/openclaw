@@ -117,6 +117,22 @@ function runServiceChildRelay(): void {
   process.once("disconnect", notifyParentLoss);
   process.on("SIGTERM", notifyParentLoss);
   process.on("SIGINT", notifyParentLoss);
+  const forceAnchor = () => {
+    if (!anchor || anchorExit || anchor.killed) {
+      return;
+    }
+    try {
+      if (!anchor.kill("SIGKILL")) {
+        throw new Error("retained anchor SIGKILL was not delivered");
+      }
+    } catch (error) {
+      report({
+        type: "relay-error",
+        generation: generation!,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   const onMessage = async (raw: unknown) => {
     // SAFETY: the spawned host is the sole sender on this private IPC channel.
     const start = raw as ServiceChildStart | ServiceChildControlMessage | ServiceChildRelayRelease;
@@ -144,7 +160,6 @@ function runServiceChildRelay(): void {
     if (start?.type === "cancel") {
       if (
         !generation ||
-        !anchor ||
         start.generation !== generation ||
         start.signal !== "SIGKILL" ||
         !Number.isSafeInteger(start.sequence) ||
@@ -154,19 +169,7 @@ function runServiceChildRelay(): void {
         return;
       }
       forcedSequence = start.sequence;
-      if (!anchorExit) {
-        try {
-          if (!anchor.kill("SIGKILL")) {
-            throw new Error("retained anchor SIGKILL was not delivered");
-          }
-        } catch (error) {
-          report({
-            type: "relay-error",
-            generation,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      forceAnchor();
       return;
     }
     if (generation) {
@@ -257,6 +260,10 @@ function runServiceChildRelay(): void {
       } else {
         process.stdout.destroy();
         process.stderr.destroy();
+      }
+      if (forcedSequence !== undefined) {
+        forceAnchor();
+        return;
       }
       anchor?.send(start);
       if (parentLost) {

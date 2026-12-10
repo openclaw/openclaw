@@ -38,6 +38,7 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
+import { readGooglePlanAuthError } from "./plan-errors.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";
 
 // OpenClaw's Google `Desktop app` client, allowlisted by Google for OpenClaw only; forks must
@@ -70,7 +71,12 @@ const UNPAID_SERVICES_NOTE =
   "Requests run under the Gemini API Unpaid Services Terms (https://aistudio.google.com/docs/terms#unpaid-services): Google may use prompts and responses to improve its products. For Paid Services data terms, use a Gemini API key.";
 
 type DpopJwk = NonNullable<OAuthCredential["dpop"]>["jwk"];
-type TokenGrant = { form: Record<string, string>; key: KeyObject; nonce?: string };
+type TokenGrant = {
+  form: Record<string, string>;
+  key: KeyObject;
+  nonce?: string;
+  signIn?: Pick<ProviderAuthContext, "env">;
+};
 
 // RFC 9449 proof for Google's token endpoint: ES256 as raw R||S, and only kty/crv/x/y in the header.
 function dpopProof(key: KeyObject, jti: string, nonce: string | undefined, skewMs: number) {
@@ -92,7 +98,7 @@ function dpopProof(key: KeyObject, jti: string, nonce: string | undefined, skewM
 }
 
 async function postToken(
-  { form, key }: TokenGrant,
+  { form, key, signIn: signInContext }: TokenGrant,
   nonce: string | undefined,
   skewMs: number,
   signal?: AbortSignal,
@@ -124,7 +130,7 @@ async function postToken(
     requireHttps: true,
     auditContext: "google-plan-oauth-token",
   }).catch((cause: unknown) => {
-    if (!refreshing) {
+    if (!refreshing || signInContext) {
       throw new ProviderAuthFailure("network", { cause });
     }
     // Google documents refresh grants as reusable, so a lost request never ends the sign-in.
@@ -175,26 +181,58 @@ async function requestToken(grant: TokenGrant, signal?: AbortSignal) {
       ({ response, payload } = await postToken(grant, nonce, serverTime - Date.now(), signal));
     }
   }
-  if (refreshing && (!response.ok || !payload || readOAuthRefreshErrorReason(payload))) {
-    throw createOAuthRefreshResponseError(
-      "Google token refresh",
-      response.status,
-      payload,
-      "documented-reusable-grant",
-    );
-  }
-  if (!response.ok || !payload) {
+  if (!response.ok || !payload || (refreshing && readOAuthRefreshErrorReason(payload))) {
     const error = readNonBlankString(payload?.error);
+    const authError = readGooglePlanAuthError(
+      payload ? JSON.stringify(payload) : "",
+      response.status,
+    );
+    if (authError === "scope-missing") {
+      await requestGooglePlanReconsent(grant.signIn?.env);
+    }
+    const detail =
+      authError === "scope-missing"
+        ? 'Google sign-in no longer grants the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.'
+        : authError === "client-disabled"
+          ? "Google has disabled Gemini access for OpenClaw’s sign-in. Signing in again won’t help. Use a Gemini API key instead."
+          : error === "invalid_dpop_proof"
+            ? "Google couldn’t verify this device’s sign-in proof. Sync this device’s clock, then sign in again."
+            : error === "invalid_grant"
+              ? "Google rejected this sign-in grant. Check this device’s clock, then sign in again."
+              : `Google rejected this sign-in (${error ?? `HTTP ${response.status}`}).`;
+    if (refreshing && !grant.signIn) {
+      if (authError) {
+        throw createOAuthRefreshError(detail, {
+          version: 1,
+          phase: "token-response",
+          outcome: "rejected",
+          status: response.status,
+          reason: authError === "scope-missing" ? "invalid_scope" : "unauthorized_client",
+        });
+      }
+      throw createOAuthRefreshResponseError(
+        error === "invalid_dpop_proof" ? detail : "Google token refresh",
+        response.status,
+        payload,
+        "documented-reusable-grant",
+      );
+    }
     throw new ProviderAuthFailure(
-      response.status >= 500 || response.status === 429 ? "provider_unavailable" : "grant_rejected",
-      { providerDetail: `Google rejected this sign-in (${error ?? `HTTP ${response.status}`}).` },
+      authError === "scope-missing"
+        ? "scope_missing"
+        : authError === "client-disabled"
+          ? "client_misconfigured"
+          : response.status >= 500 || response.status === 429
+            ? "provider_unavailable"
+            : "grant_rejected",
+      { providerDetail: detail },
     );
   }
   const access = readNonBlankString(payload.access_token);
   const expires = resolveExpiresAtMsFromDurationSeconds(payload.expires_in, { nowMs: Date.now() });
   if (!access || expires === undefined) {
     const message = "Google token response had no usable access_token or expires_in.";
-    throw refreshing
+    throw refreshing && !grant.signIn
       ? createOAuthRefreshError(message, {
           version: 1,
           phase: "after-token-response",
@@ -266,13 +304,14 @@ async function exchangeCode(
         client_secret: CLIENT_SECRET,
       },
       key: privateKey,
+      signIn: ctx,
     },
     ctx.signal,
   );
   if (!hasPlanScope(token.scope) || !token.refresh) {
     // Google remembers a partial grant and can skip its consent screen next time, so the
     // next sign-in asks for consent again (Google: omit prompt unless the grant came back short).
-    await withReconsentStore(ctx, "save", (store) => store.register(RECONSENT_KEY, {}));
+    await requestGooglePlanReconsent(ctx.env);
     throw hasPlanScope(token.scope)
       ? new ProviderAuthFailure("grant_rejected", {
           providerDetail: "Google returned no refresh token for this sign-in.",
@@ -283,6 +322,26 @@ async function exchangeCode(
         });
   }
   const { sub, email } = readIdentity(token.idToken, attempt.nonce);
+  const refreshed = await requestToken(
+    {
+      form: {
+        grant_type: "refresh_token",
+        refresh_token: token.refresh,
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+      },
+      key: privateKey,
+      signIn: ctx,
+    },
+    ctx.signal,
+  );
+  if (refreshed.scope !== undefined && !hasPlanScope(refreshed.scope)) {
+    await requestGooglePlanReconsent(ctx.env);
+    throw new ProviderAuthFailure("scope_missing", {
+      providerDetail:
+        'Google sign-in validation lost the Gemini permission. Sign in again and keep "Use your Google Account to access generative AI capabilities" checked.',
+    });
+  }
   await withReconsentStore(ctx, "clear", (store) => store.delete(RECONSENT_KEY));
   // Signing in again keeps the account's existing profile (multi-account by Google `sub`).
   const existing = ctx.existingProfiles?.find(
@@ -293,26 +352,30 @@ async function exchangeCode(
         ? credential.accountId === sub
         : email !== undefined && credential.email === email),
   );
-  // Sign-in and refresh use separate server nonces, so the exchange nonce is not kept.
-  // SAFETY: Node exports a P-256 private key as an EC JWK with x, y and d.
-  const dpop = { jwk: privateKey.export({ format: "jwk" }) as DpopJwk };
+  const dpop = {
+    // SAFETY: Node exports this generated P-256 private key as an EC JWK with x, y, and d.
+    jwk: privateKey.export({ format: "jwk" }) as DpopJwk,
+    ...(refreshed.nonce ? { nonce: refreshed.nonce } : {}),
+  };
   return buildOauthProviderAuthResult({
     providerId: "google",
     defaultModel: GOOGLE_PLAN_DEFAULT_MODEL,
-    access: token.access,
-    refresh: token.refresh,
-    expires: token.expires,
+    access: refreshed.access,
+    refresh: refreshed.refresh ?? token.refresh,
+    expires: refreshed.expires,
     email,
     profileName: existing ? existing.profileId.slice("google:".length) : sub,
     credentialExtra: {
       accountId: sub,
       subscriptionType: "google-ai-ultra",
       dpop,
-      ...(token.refreshExpiresAt ? { refreshExpiresAt: token.refreshExpiresAt } : {}),
+      ...((refreshed.refreshExpiresAt ?? token.refreshExpiresAt)
+        ? { refreshExpiresAt: refreshed.refreshExpiresAt ?? token.refreshExpiresAt }
+        : {}),
     },
     notes: [
       `${connectedMessage(email)}.`,
-      "When a model reaches its daily limit, switch to another Gemini model or use a Gemini API key until the daily reset.",
+      "Your Google AI Ultra plan has one monthly allowance shared across all plan models. When it runs out, wait for it to refresh or use a Gemini API key.",
       UNPAID_SERVICES_NOTE,
     ],
   });
@@ -342,6 +405,10 @@ async function withReconsentStore<T>(
     );
     return undefined;
   }
+}
+
+export async function requestGooglePlanReconsent(env?: NodeJS.ProcessEnv): Promise<void> {
+  await withReconsentStore({ env }, "save", (store) => store.register(RECONSENT_KEY, {}));
 }
 
 function buildAuthorizeUrl(params: {
@@ -581,6 +648,7 @@ export async function refreshGooglePlanCredential(
     nonce: credential.dpop.nonce,
   });
   if (token.scope !== undefined && !hasPlanScope(token.scope)) {
+    await requestGooglePlanReconsent();
     throw createOAuthRefreshError(
       'Google sign-in no longer grants the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
       {
