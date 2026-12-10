@@ -68,8 +68,10 @@ export function claimsCitingImport(
         if (citation.attribution !== input.attribution && !legacy) {
           return false;
         }
-        if (citation.quote && !citation.quote.includes(quote)) {
-          return false;
+        const passage = inspector.inspect(citation, quote.length);
+        const retained = citation.quote ?? passage.excerpt;
+        if (citation.quote || !passage.excerptTruncated) {
+          return Boolean(retained.trim()) && (retained.includes(quote) || quote.includes(retained));
         }
         try {
           inspector.inspect({ ...citation, quote });

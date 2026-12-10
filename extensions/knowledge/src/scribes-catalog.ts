@@ -162,7 +162,7 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "memory",
     requiredTools: {
-      core: ["skills_read"],
+      core: ["read"],
       knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
     },
     title: "Learn from Memory",
@@ -439,7 +439,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Leave the originals unchanged.',
   notion:
     'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:
@@ -595,7 +595,9 @@ export function setupPrompt(setup: ScribeSetup) {
   return [
     `Run the Knowledge scribe "${scribe.title}" once, in this conversation. ${UNATTENDED}`,
     "",
-    `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
+    scribe.id === "memory"
+      ? PURPOSE[scribe.id]
+      : `${PURPOSE[scribe.id]} The ${scribe.skill} skill does the work.`,
     "",
     "Settings:",
     ...[

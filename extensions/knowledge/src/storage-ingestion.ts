@@ -481,6 +481,27 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
+    const evidenceRequestIds = assertion
+      ? input.items.map((_, index) =>
+          publicationRequestId(canonical(["remember-evidence", intent, index])),
+        )
+      : [];
+    if (evidenceRequestIds.length) {
+      const accepted = this.store.withDatabase((db) =>
+        executeSqliteQueryTakeFirstSync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .selectFrom("mutations")
+            .select("request")
+            .where("scope", "=", scope)
+            .where("request", "in", evidenceRequestIds)
+            .where("state", "=", "accepted"),
+        ),
+      );
+      if (accepted) {
+        this.resume(access, accepted.request);
+      }
+    }
     const { plan, fingerprint, support } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
@@ -555,9 +576,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
       const receipt = await this.annotate(
         {
-          requestId: publicationRequestId(
-            canonical(["remember-evidence", requestId, record.id, record.hash]),
-          ),
+          requestId: evidenceRequestIds[plan.findIndex((item) => item.duplicateOf === record.id)]!,
           id: record.id,
           expectedRevision: record.revision,
           expectedHash: record.hash,

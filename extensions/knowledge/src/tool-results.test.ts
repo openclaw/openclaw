@@ -50,7 +50,7 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
     claim_kind: "fact",
     assertion_origin: "user_belief",
     attribution: "Diary entry, June 10",
-    evidence: [await attach(original, "Dream diary", file.path)],
+    evidence: [{ ...(await attach(original, "Dream diary", file.path)), quote: old }],
   });
   const related = await write("knowledge_create_claim", {
     ...claim,
@@ -64,15 +64,36 @@ it("reuses retained diary observations on import, including withdrawn ones, and 
   context.workspaceDir = f.stateRoot;
   context.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["dreams"] } };
   Object.assign(f.api.runtime.state, { openKeyedStoreV2: () => ({}) });
-  const save = (text: string, kind = "fact") =>
+  const save = (text: string, kind = "fact", excerpt = text) =>
     tool("knowledge_memory_import_progress", {
       operation: "save",
       file,
-      result: { excerpt: text, items: [{ text, kind }] },
+      result: { excerpt, items: [{ text, kind }] },
     });
   expect((await save(old)).alreadyKnown).toBe(1);
   await write("knowledge_withdraw", { ...fence(legacy), reason: "Retire this observation." });
-  expect((await save(old, "preference")).alreadyKnown).toBe(1);
+  expect.soft((await save(old, "preference", original + fresh)).alreadyKnown).toBe(1);
+  const input = {
+    requestId: randomUUID(),
+    attribution: file.path,
+    excerpt: fresh,
+    items: [{ text: fresh, kind: "fact" as const }],
+  };
+  const access = accessFor(toolContext(f.api), true);
+  const options = { assertion: { kind: "belief", origin: "agent_inference" } } as const;
+  const interrupted = new KnowledgeStorage(f.config, undefined, (stage) => {
+    if (stage === "after-accept") throw new Error("interrupted evidence publication");
+  });
+  await expect(interrupted.remember(input, access, "agent", options)).rejects.toThrow(
+    "interrupted evidence publication",
+  );
+  const restarted = new KnowledgeStorage(f.config);
+  await expect(
+    restarted.remember({ ...input, requestId: randomUUID() }, access, "agent", options),
+  ).rejects.toThrow(/publication pending/);
+  await expect(restarted.remember(input, access, "agent", options)).resolves.toMatchObject({
+    items: [{ id: related.id, status: "duplicate" }],
+  });
   expect((await save(fresh)).alreadyKnown).toBe(1);
   const record = await tool("knowledge_record", { id: related.id, includeEvidence: true });
   expect(
