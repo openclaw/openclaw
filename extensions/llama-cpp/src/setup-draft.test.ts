@@ -65,7 +65,7 @@ it.each([
     });
     const ctx = authContext(scenario !== "declined");
     const confirm = vi.mocked(ctx.prompter.confirm);
-    const select = vi.fn(async (_input: unknown) => scenario !== "off");
+    const select = vi.fn(async (_input: unknown) => (scenario === "off" ? "off" : "on"));
     ctx.prompter.select = select as typeof ctx.prompter.select;
     if (scenario !== "first-setup") {
       ctx.config.models!.providers!["llama-cpp"]!.localService = { command: "/test/llama-server" };
@@ -138,8 +138,8 @@ it.each([
     const question = select.mock.calls[0]?.[0] as
       | {
           message: string;
-          options: { value: boolean; label: string }[];
-          initialValue: boolean;
+          options: { value: string; label: string }[];
+          initialValue: string;
         }
       | undefined;
     const enabled = ["qualified", "cached", "kept-on"].includes(scenario);
@@ -160,13 +160,13 @@ it.each([
       "failed-runtime",
     ].includes(scenario);
     expect(question !== undefined).toBe(offered);
-    expect(question?.initialValue).toBe(offered ? wasOn : undefined);
+    expect(question?.initialValue).toBe(offered ? (wasOn ? "on" : "off") : undefined);
     expect(
       vi.mocked(ctx.prompter.note).mock.calls.some(([text]) => text.includes("speed-up")),
     ).toBe(["moved-gpu", "failed-download", "failed-runtime"].includes(scenario));
-    expect(
-      confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
-    ).not.toContainEqual(expect.stringContaining("speed-up"));
+    expect(confirm.mock.calls.map(([input]) => input.message)).not.toContainEqual(
+      expect.stringContaining("speed-up"),
+    );
     if (question) {
       expect(question.message).toContain(
         `The speed-up model is ${wasOn ? "on" : "off"}. With it, Muse Glimmer 30B (Q4_K_M) replies faster and runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory).`,
@@ -174,12 +174,12 @@ it.each([
       expect(question.options).toEqual(
         wasOn
           ? [
-              { value: true, label: "Keep it on" },
-              { value: false, label: "Turn it off" },
+              { value: "on", label: "Keep it on" },
+              { value: "off", label: "Turn it off" },
             ]
           : [
-              { value: false, label: "Leave it off" },
-              { value: true, label: "Turn it on" },
+              { value: "off", label: "Leave it off" },
+              { value: "on", label: "Turn it on" },
             ],
       );
     }
@@ -252,7 +252,7 @@ it("turns the speed-up on and off in the activated preset without losing the use
   provider.localService = { command: "/test/llama-server", args: ["--models-preset", initial] };
   let presetPath = initial;
   const activate = async (speedUp: boolean) => {
-    ctx.prompter.select = vi.fn(async () => speedUp) as typeof ctx.prompter.select;
+    ctx.prompter.select = vi.fn(async () => (speedUp ? "on" : "off")) as typeof ctx.prompter.select;
     const result = await runLlamaCppSetup(ctx);
     provider.localService = result.configPatch!.models!.providers!["llama-cpp"]!.localService;
     const args = provider.localService!.args!;

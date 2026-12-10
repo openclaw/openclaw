@@ -591,14 +591,14 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   }
   if (plan.kind === "chat" && plan.draft) {
     const on = plan.draft.enabled;
-    const keep = { value: on, label: on ? "Keep it on" : "Leave it off" };
-    const change = { value: !on, label: on ? "Turn it off" : "Turn it on" };
+    const keep = { value: on ? "on" : "off", label: on ? "Keep it on" : "Leave it off" };
+    const change = { value: on ? "off" : "on", label: on ? "Turn it off" : "Turn it on" };
     plan.draft.enabled =
       (await ctx.prompter.select({
         message: `The speed-up model is ${on ? "on" : "off"}. With it, ${plan.candidate.model.name} replies faster and runs on the NVIDIA graphics card instead of the CPU (${plan.draft.cost}).`,
         options: [keep, change],
-        initialValue: on,
-      })) === true;
+        initialValue: keep.value,
+      })) === "on";
   }
 
   const progress = ctx.prompter.progress(
