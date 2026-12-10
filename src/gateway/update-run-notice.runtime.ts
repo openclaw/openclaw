@@ -147,7 +147,7 @@ export async function createUpdateRunNotifier(
         return {
           delivered: false,
           owned: kind === "finished",
-          ...(kind === "ack" ? { skipReason: currentTarget.reason } : {}),
+          ...(kind === "ack" ? { skipped: true } : {}),
         };
       }
       // Admission, the watcher, and successor startup share permanent delivery

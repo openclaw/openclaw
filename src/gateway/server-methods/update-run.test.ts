@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { validateUpdateRunResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -556,16 +557,18 @@ it("reports skipped completion notices when an owner updates from a Discord guil
     expect.objectContaining({ step: "notice:ack", status: "skipped", detail: reason }),
   );
   expect(send).not.toHaveBeenCalled();
+  const valid = validateUpdateRunResult(policyHost.payload);
+  expect.soft(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
   expect.soft(policyHost.payload).toMatchObject({
     ackDelivered: false,
     ackQueued: false,
-    noticeSkipReason: reason,
-    acknowledgement: expect.stringContaining("Automatic completion notices"),
+    acknowledgement: expect.stringMatching(
+      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+    ),
   });
   expect.soft(result.details).toMatchObject({
     ok: true,
-    noticeSkipReason: reason,
-    next: expect.stringContaining("openclaw update status"),
+    next: expect.stringMatching(/Reply with the update acknowledgement.+Do not wait/u),
   });
   expect(result.details).not.toMatchObject({
     next: expect.stringContaining("Wait for the automatic"),
