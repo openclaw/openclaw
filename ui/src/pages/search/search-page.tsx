@@ -700,7 +700,7 @@ export function SearchPage() {
                             description={<TestOutcome part="detail" />}
                             control={
                               <button
-                                class="btn"
+                                class="btn search-test-button"
                                 disabled={
                                   !canEdit() ||
                                   !query().trim() ||

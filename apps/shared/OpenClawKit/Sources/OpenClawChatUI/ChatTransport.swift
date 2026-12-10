@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
@@ -830,10 +831,12 @@ public enum OpenClawChatMediaKind: String, Sendable {
 public struct OpenClawChatMediaData: Sendable {
     public let data: Data
     public let mimeType: String
+    public let etag: String?
 
-    public init(data: Data, mimeType: String) {
+    public init(data: Data, mimeType: String, etag: String? = nil) {
         self.data = data
         self.mimeType = mimeType
+        self.etag = etag
     }
 }
 
@@ -1035,7 +1038,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
-    func loadSourceFavicon(host: String) async -> Data?
+    func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
     func setActiveSessionKey(_ sessionKey: String) async throws
@@ -1067,7 +1070,7 @@ extension OpenClawChatTransport {
         nil
     }
 
-    public func loadSourceFavicon(host _: String) async -> Data? {
+    public func loadSourceFavicon(host _: String) async -> CGImage? {
         nil
     }
 

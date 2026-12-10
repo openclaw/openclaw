@@ -167,7 +167,7 @@ describe("Cloud environments", () => {
         gatewayHelloForMethods(["environments.list", "environments.prepare"]),
       );
       await waitForSolid(() => expect(reads).toBe(2));
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(true));
+      await waitRebuild(page, true);
       expect(page.querySelector(".cloud-environments__row")).toBe(row);
       expect(sheet(page).textContent).toContain("01234567");
       refresh.resolve({ environments: [], profiles: [] });
@@ -246,7 +246,7 @@ describe("Cloud environments", () => {
       invalidate();
       await waitForSolid(() => expect(reads).toBe(2));
       invalidate();
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(true));
+      await waitRebuild(page, true);
       expect(reads).toBe(2);
       pending[0]!.resolve(inventory);
       await waitForSolid(() => expect(reads).toBe(3));
@@ -256,12 +256,12 @@ describe("Cloud environments", () => {
       pending[1]!.reject(new Error("Retired inventory failure"));
       await pending[1]!.promise.catch(() => {});
       flush();
-      expect(button(sheet(page), "Rebuild").disabled).toBe(true);
+      expect(rebuildUnavailable(page)).toBe(true);
       pending[2]!.resolve(inventory);
-      await waitForSolid(() => expect(button(sheet(page), "Rebuild").disabled).toBe(false));
-      expect(page.textContent).not.toContain("Retired inventory failure");
       // Reconnect's permission receipt and initial load coalesce into one trailing refresh.
-      expect(reads).toBe(5);
+      await waitForSolid(() => expect(reads).toBe(5));
+      await waitRebuild(page);
+      expect(page.textContent).not.toContain("Retired inventory failure");
       expect(page.querySelector('[role="alert"]')).toBeNull();
     } finally {
       for (const request of pending) {
@@ -561,9 +561,37 @@ const buildMethods = [
   "crabbox.images.recover",
 ];
 const rebuildButton = (page: Element) => button(sheet(page), "Rebuild");
+const rebuildUnavailable = (page: Element) =>
+  rebuildButton(page).matches(':disabled, [aria-disabled="true"]');
 const waitRebuild = (page: Element, disabled = false) =>
-  waitForSolid(() => expect(rebuildButton(page).disabled).toBe(disabled));
+  waitForSolid(() => expect(rebuildUnavailable(page)).toBe(disabled));
 const prepareParams = { profileId: "linux-build", projectPath: "/projects/app" };
+
+it("points invalid rebuild sources to the OpenClaw host without reporting a build start", async () => {
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Project must be an accessible local Git checkout root with committed files",
+          details: { code: "invalid_project" },
+        });
+      }
+      return undefined;
+    },
+  });
+
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  await waitText(() => page, "Couldn’t build the snapshot.");
+  expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+    "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
+  );
+  expect(page.textContent).not.toContain("Build started");
+  await waitRebuild(page);
+});
 
 it.each(["completion", "reconnect", "inventory refresh"] as const)(
   "admits one native rebuild and retires its presentation after %s",
@@ -590,7 +618,7 @@ it.each(["completion", "reconnect", "inventory refresh"] as const)(
       expect(
         request.mock.calls.filter(([method]) => method === "environments.prepare"),
       ).toHaveLength(1);
-      await waitRebuild(page, true);
+      await waitForSolid(() => expect(rebuild.disabled).toBe(true));
       if (mode === "reconnect") {
         harness.publish(false, client, null);
         harness.publish(true, client, gatewayHelloForMethods(buildMethods));

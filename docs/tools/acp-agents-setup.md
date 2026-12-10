@@ -204,7 +204,8 @@ behavior; those sessions also launch `agy acp` when `agy` is on `PATH`. Installa
 
 Antigravity asks some fixed-choice questions through ACP permission requests.
 acpx cancels those questions and reports that the answer needs an interactive
-Antigravity client; ordinary tool permissions still become OpenClaw approvals.
+Antigravity client. Ordinary tool permissions follow the chat's access: see
+[Permissions for native chat runtimes](#permissions-for-native-chat-runtimes).
 The native permission and sandbox boundaries below apply, including
 Antigravity's browser, scheduling, subagent and image tools.
 
@@ -245,6 +246,13 @@ before enabling it. Accepting remembers consent for the selected OpenClaw agent
 in the same config update as enablement. New chats using that runtime then start
 with **Full access** and optional sandboxing off, without repeating the prompt.
 Enabling a native app does not sign you in to that app.
+
+In a **Full access** chat, including a chat that runs with Full access through
+remembered consent, OpenClaw approves the agent's ACP tool permission requests
+without an approval prompt. A request still becomes an OpenClaw approval when
+the chat runs without Full access, or when the turn tightens exec with
+`/exec ask=...` or `/exec security=...` or the agent's own `tools.exec.ask` or
+`tools.exec.security`.
 
 The native agent uses its own permissions on the Gateway host. OpenClaw does not
 claim to enforce its optional tool restrictions inside that agent. Other agents

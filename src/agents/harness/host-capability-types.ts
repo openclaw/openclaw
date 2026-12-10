@@ -231,6 +231,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
     description: string;
     /** Full action evidence for authenticated reviewer surfaces, not channel messages. */
     detail?: string;
+    /** Complete evidence retained with this live request for authenticated review. */
+    reviewEvidence?: string;
     severity: "info" | "warning";
     toolName: string;
     toolCallId?: string;

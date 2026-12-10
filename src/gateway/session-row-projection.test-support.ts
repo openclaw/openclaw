@@ -462,6 +462,11 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    exactSharingTarget(config, query) {
+      return !disposed && config === cfg
+        ? (projection.sharingTarget(query) ?? undefined)
+        : undefined;
+    },
     get sharingRevision() {
       return revisionToken;
     },

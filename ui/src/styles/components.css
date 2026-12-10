@@ -2614,24 +2614,22 @@ openclaw-tooltip:last-child > .refresh-button,
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
 
-.agent-scope-control openclaw-agent-select {
-  min-width: 150px;
-  max-width: min(240px, 40vw);
-}
-
-.agent-scope-control .agent-select__trigger {
-  border-color: var(--border);
-  background: var(--bg-elevated);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-@media (max-width: 640px) {
-  .agent-scope-control openclaw-agent-select {
-    min-width: 128px;
-    max-width: 44vw;
+  openclaw-agent-select {
+    min-width: 150px;
+    max-width: min(240px, 40vw);
+  }
+  .agent-select__trigger {
+    border-color: var(--border);
+    background: var(--bg-elevated);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  @media (max-width: 640px) {
+    openclaw-agent-select {
+      min-width: 128px;
+      max-width: 44vw;
+    }
   }
 }
 
@@ -2661,14 +2659,30 @@ openclaw-tooltip:last-child > .refresh-button,
   font-size: var(--field-font-size);
   outline: none;
   text-align: left;
-}
 
-.agent-select__trigger > .oc-menu-item__label {
-  display: contents;
-}
-
-.agent-select__label {
-  flex: 0 1 auto;
+  .agent-select--compact &,
+  :root[data-theme-mode="light"] .agent-select--compact & {
+    width: auto;
+    height: 26px;
+    min-height: 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .agent-select--compact &:hover:not(:disabled),
+  .agent-select--compact &[aria-expanded="true"] {
+    color: var(--text);
+    background: color-mix(in srgb, var(--bg-hover) 84%, transparent);
+  }
+  @media (pointer: coarse) {
+    .agent-select--compact & {
+      min-height: var(--settings-touch-control-height);
+    }
+  }
 }
 
 .text-ellipsis,
@@ -2682,7 +2696,7 @@ openclaw-tooltip:last-child > .refresh-button,
 
 .agent-select__chevron {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: none;
   margin-inline-start: auto;
   color: var(--muted);
 }
@@ -2694,42 +2708,16 @@ openclaw-tooltip:last-child > .refresh-button,
   stroke-width: var(--chrome-icon-stroke);
 }
 
-.agent-select--compact .agent-select__trigger,
-:root[data-theme-mode="light"] .agent-select--compact .agent-select__trigger {
-  width: auto;
-  height: 26px;
-  min-height: 0;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.agent-select--compact .agent-select__trigger:hover:not(:disabled),
-.agent-select--compact .agent-select__trigger[aria-expanded="true"] {
-  color: var(--text);
-  background: color-mix(in srgb, var(--bg-hover) 84%, transparent);
-}
-
-.agent-select--compact .agent-select__avatar {
-  width: 16px;
-  height: 16px;
-}
-
-.agent-select--compact .agent-select__label {
-  max-width: min(32vw, 220px);
-}
-
-.agent-select--compact .agent-select__chevron {
-  margin-inline-start: 0;
-}
-
-@media (pointer: coarse) {
-  .agent-select--compact .agent-select__trigger {
-    min-height: var(--settings-touch-control-height);
+.agent-select--compact {
+  .agent-select__avatar {
+    width: 16px;
+    height: 16px;
+  }
+  .agent-select__label {
+    max-width: min(32vw, 220px);
+  }
+  .agent-select__chevron {
+    margin-inline-start: 0;
   }
 }
 
@@ -2739,7 +2727,7 @@ openclaw-tooltip:last-child > .refresh-button,
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  flex: 0 0 auto;
+  flex: none;
   object-fit: cover;
 }
 
@@ -2751,7 +2739,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .agent-select__badge {
-  flex: 0 0 auto;
+  flex: none;
   padding: 1px 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-full);
@@ -2766,21 +2754,21 @@ openclaw-tooltip:last-child > .refresh-button,
   color: var(--text);
   font: inherit;
   font-size: 13px;
-}
 
-.agent-select__option > .oc-menu-item__check {
-  display: none;
+  .agent-select__avatar {
+    width: 20px;
+    height: 20px;
+  }
 }
 
 .agent-select__option-state {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
 }
 
 .agent-select__option-check {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: none;
   color: var(--accent);
 }
 
@@ -2808,16 +2796,19 @@ openclaw-tooltip:last-child > .refresh-button,
   white-space: nowrap;
 }
 
+.agent-select--workspace-target {
+  .agent-select__option-label,
+  .agent-select__option-description {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .provider-brand-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--muted);
-}
-
-.agent-select__option .agent-select__avatar {
-  width: 20px;
-  height: 20px;
 }
 
 /* The search icon and text sit on the rows' avatar and name columns. */
@@ -3406,18 +3397,18 @@ openclaw-tooltip:last-child > .refresh-button,
   cursor: not-allowed;
 }
 
-.session-row-host:hover .session-action,
-.session-row-host:focus-within .session-action {
+:is(.session-row-host, .sidebar-automations__item):hover .session-action,
+.session-row-host:focus-within .session-action,
+.sidebar-automations__row:focus-visible + .session-action,
+.sidebar-automations__more:is(:focus-visible, [aria-expanded="true"]) {
   opacity: 1;
   pointer-events: auto;
 }
 
 /* Disabled actions still surface on hover (dimmed) so the tooltip can
    explain why archiving is unavailable instead of the button vanishing. */
-.session-row-host:hover .session-action:disabled,
-.session-row-host:focus-within .session-action:disabled {
+.session-row-host:is(:hover, :focus-within) .session-action:disabled {
   opacity: 0.35;
-  pointer-events: auto;
 }
 
 /* Touch rows keep management in one tappable menu, leaving room for titles at
@@ -3436,6 +3427,7 @@ openclaw-tooltip:last-child > .refresh-button,
     display: inline-flex;
   }
 
+  .sidebar-automations__more,
   .sidebar-recent-session .session-action {
     width: 44px;
     height: 44px;

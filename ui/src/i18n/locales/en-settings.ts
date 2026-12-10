@@ -1026,7 +1026,8 @@ const enSettings = {
       buildReused: "Reusing the build already in progress",
       capacity:
         "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
-      invalidProject: "Couldn’t build the snapshot. Choose a local Git checkout with a commit.",
+      invalidProject:
+        "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
       invalidProfile:
         "Couldn’t build the snapshot. Choose an available cloud device that supports project preparation, or check its settings.",
       cancelBuild: "Cancel build",
@@ -1074,7 +1075,7 @@ const enSettings = {
     settingsSaved: "Saved. Changes apply without restarting the Gateway.",
     adminRequired: "You need admin access to manage cloud device profiles.",
     reconnectRequired: "Reconnect to manage cloud device profiles.",
-    unavailableAccess: "Cloud devices aren’t available with your current access.",
+    unavailableAccess: "This connection doesn’t support changing cloud device settings.",
     catalogFailed: "Couldn’t load cloud device profiles. Try again. {error}",
     providerFact: "Provider: {provider}",
     backendFact: "Crabbox backend: {backend}",
