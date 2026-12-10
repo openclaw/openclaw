@@ -151,12 +151,14 @@ export async function containerState(
   options: { strict?: boolean; includePaused?: boolean } = {},
 ) {
   // .ID keeps Docker's typed template path; raw JSON can omit an empty Tmpfs field.
+  const createCommandField =
+    engine.id === "podman" ? ',"CreateCommand":{{json .Config.CreateCommand}}' : "";
   const result = await execContainer(
     engine,
     [
       "inspect",
       "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+      `{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"NetworkMode":{{json .HostConfig.NetworkMode}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}${createCommandField}}`,
       name,
     ],
     { allowFailure: true },
@@ -186,6 +188,18 @@ export async function containerState(
     throw new Error("Container inspect did not return runtime state.");
   }
   const configHash = isRecord(data.Labels) ? data.Labels["openclaw.configHash"] : null;
+  const configuredNetworks: string[] = [];
+  if (Array.isArray(data.CreateCommand)) {
+    for (let i = 0; i < data.CreateCommand.length; i += 1) {
+      const arg: unknown = data.CreateCommand[i];
+      const next: unknown = data.CreateCommand[i + 1];
+      if (arg === "--network" && typeof next === "string") {
+        configuredNetworks.push(next);
+      } else if (typeof arg === "string" && arg.startsWith("--network=")) {
+        configuredNetworks.push(arg.slice("--network=".length));
+      }
+    }
+  }
   return {
     exists: true as const,
     running: data.State.Running,
@@ -193,6 +207,7 @@ export async function containerState(
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
     networkMode: typeof data.NetworkMode === "string" ? data.NetworkMode : undefined,
+    configuredNetworks,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
   };

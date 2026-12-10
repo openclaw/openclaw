@@ -279,11 +279,14 @@ async function ensureSandboxContainerLifecycle<T>(
   let hashMismatch = false;
   const registryEntry = existingRegistryEntry;
   if (state.exists) {
-    if (engine.id === "podman" && params.cfg.dangerous_network_mode !== true) {
-      validateNetworkMode(state.networkMode, {
-        backend: engine.id,
-        allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
-      });
+    if (engine.id === "podman") {
+      for (const network of [state.networkMode, ...state.configuredNetworks]) {
+        validateNetworkMode(network, {
+          backend: engine.id,
+          allowContainerNamespaceJoin: params.cfg.docker.dangerouslyAllowContainerNamespaceJoin,
+          allowDangerousNetworkMode: params.cfg.dangerous_network_mode,
+        });
+      }
     }
     if (registryEntry?.runtimeState === "pending") {
       throw new Error(

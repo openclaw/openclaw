@@ -22,6 +22,7 @@ function freshSpawnState() {
     containerExists: true,
     inspectRunning: true,
     networkMode: "none",
+    createCommand: [] as string[],
     readOnlyRoot: true,
     inspectError: "",
     createError: "",
@@ -78,10 +79,11 @@ async function createNamespaceMock() {
 }
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
-  if (commandAndArgs[0] === "systemd-run") {
-    commandAndArgs = commandAndArgs.slice(commandAndArgs.indexOf("--") + 1);
-  }
-  const [command = "", ...rawArgs] = commandAndArgs;
+  const argv =
+    commandAndArgs[0] === "systemd-run"
+      ? commandAndArgs.slice(commandAndArgs.indexOf("--") + 1)
+      : commandAndArgs;
+  const [command = "", ...rawArgs] = argv;
   const globalArgs: string[] = [];
   let args = rawArgs;
   if (command === "podman") {
@@ -130,6 +132,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
               State: { Running: spawnState.inspectRunning, Paused: false },
               ReadonlyRootfs: spawnState.readOnlyRoot,
               NetworkMode: spawnState.networkMode,
+              CreateCommand: spawnState.createCommand,
               Labels: { "openclaw.configHash": spawnState.labelHash },
               Mounts: JSON.parse(spawnState.mounts),
               Tmpfs: spawnState.tmpfs,
