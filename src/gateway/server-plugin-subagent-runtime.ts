@@ -16,6 +16,7 @@ import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import type { NormalizedUsage } from "../agents/usage.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { resolveConversationAccessAllowed } from "../plugins/hook-policy-decisions.js";
@@ -687,8 +688,7 @@ export function createGatewaySubagentRuntime(
           });
           if (
             target.entry?.pluginOwnerId !== pluginId ||
-            target.entry.sessionId !== params.sessionId ||
-            (target.entry.lifecycleRevision ?? null) !== params.lifecycleRevision
+            !matchesSessionGeneration({ ...params, exact: "transcript" }, target.entry)
           ) {
             return null;
           }
@@ -698,10 +698,7 @@ export function createGatewaySubagentRuntime(
           const current = await getLatestSubagentRunByChildSessionKey(
             target.canonicalKey,
             target.agentId,
-            (entry) =>
-              (entry.taskRunId ?? entry.runId) === params.taskRunId &&
-              entry.childSessionIdentity?.sessionId === params.sessionId &&
-              (entry.childSessionIdentity.lifecycleRevision ?? null) === params.lifecycleRevision,
+            params,
           );
           assertCurrent();
           return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;

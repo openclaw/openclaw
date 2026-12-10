@@ -55,6 +55,10 @@ it("resolves only the owned task's exact incarnation, including retained finishe
         lifecycleRevision: "revision",
         taskRunId: "original",
       };
+      const unavailable = createOwnershipRegistry(createPluginRuntime(), cfg).createApi(
+        "unavailable-plugin",
+      ).api;
+      expect(await unavailable.runtime.subagent.getCurrentExecution?.(params)).toBeUndefined();
       const read = (input = params, client = owner, get = lookup) =>
         withPluginRuntimeGatewayRequestScope(
           { context, client, isWebchatConnect: () => false },

@@ -566,13 +566,34 @@ export function listSubagentRunsForRequester(
 export async function getLatestSubagentRunByChildSessionKey(
   childSessionKey: string,
   childAgentId?: string,
-  matches?: (entry: SubagentRunRecord) => boolean,
+  task?: { taskRunId: string; sessionId: string; lifecycleRevision: string | null },
 ): Promise<SubagentRunRecord | null> {
+  const runs = await getSubagentRunsSnapshotForChildSession(
+    subagentRuns,
+    childSessionKey,
+    childAgentId,
+  );
+  let candidates: Iterable<SubagentRunRecord> = runs.values();
+  if (task) {
+    const groups = new Map<string, SubagentRunRecord[]>();
+    for (const entry of runs.values()) {
+      const taskId = entry.taskRunId ?? entry.runId;
+      const group = groups.get(taskId);
+      if (group) {
+        group.push(entry);
+      } else {
+        groups.set(taskId, [entry]);
+      }
+    }
+    candidates = groups.get(task.taskRunId) ?? [];
+  }
   return (
     getLatestSubagentRunByChildSessionKeyFromRuns(
-      await getSubagentRunsSnapshotForChildSession(subagentRuns, childSessionKey, childAgentId),
+      candidates,
       childSessionKey,
-      matches,
+      task &&
+        ((entry) =>
+          matchesSessionGeneration({ ...task, exact: "transcript" }, entry.childSessionIdentity)),
       childAgentId,
     ) ?? null
   );

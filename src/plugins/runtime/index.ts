@@ -125,7 +125,6 @@ function createUnavailableSubagentRuntime(): PluginRuntime["subagent"] {
     forkSession: unavailable,
     runForkedTurn: unavailable,
     run: unavailable,
-    getCurrentExecution: unavailable,
     waitForRun: unavailable,
     getSessionMessages: unavailable,
     deleteSession: unavailable,
