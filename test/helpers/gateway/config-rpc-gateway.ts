@@ -44,18 +44,14 @@ export async function rpcReq<T extends Record<string, unknown>>(
   gatewayClient: GatewayClient,
   method: string,
   params?: unknown,
-  requestLimit: number | { signal: AbortSignal } = 10_000,
+  timeoutMs = 10_000,
 ): Promise<{
   ok: boolean;
   payload?: T;
   error?: { message?: string; code?: string; details?: unknown };
 }> {
-  const options =
-    typeof requestLimit === "number"
-      ? { timeoutMs: requestLimit }
-      : { timeoutMs: null, signal: requestLimit.signal };
   try {
-    return { ok: true, payload: await gatewayClient.request<T>(method, params, options) };
+    return { ok: true, payload: await gatewayClient.request<T>(method, params, { timeoutMs }) };
   } catch (error) {
     if (!(error instanceof GatewayClientRequestError)) {
       throw error;
@@ -266,7 +262,7 @@ export async function sendConfigSet(
   return await rpcReq(requireClient(), "config.set", params, timeoutMs);
 }
 
-export async function getCurrentConfigObject(signal?: AbortSignal) {
+export async function getCurrentConfigObject() {
   const current = await rpcReq<{
     raw?: string | null;
     valid?: boolean;
@@ -274,7 +270,7 @@ export async function getCurrentConfigObject(signal?: AbortSignal) {
     path?: string;
     config?: Record<string, unknown>;
     sourceConfig?: Record<string, unknown>;
-  }>(requireClient(), "config.get", {}, signal && { signal });
+  }>(requireClient(), "config.get", {});
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   expect(typeof current.payload?.path).toBe("string");
@@ -354,43 +350,40 @@ export function installSharedConfigWriteGatewayHooks({
   fixturePaths?: string[];
   restoreApplyTimeoutMs?: number;
 } = {}) {
-  let original: Awaited<ReturnType<typeof getCurrentConfigObject>> | undefined;
-  beforeAll(() => startConfigRpcGateway(options));
-  beforeEach(async ({ signal }) => {
-    original ??= await getCurrentConfigObject(signal);
+  let original: Awaited<ReturnType<typeof getCurrentConfigObject>>;
+  beforeAll(async () => {
+    await startConfigRpcGateway(options);
+    original = await getCurrentConfigObject();
+  });
+  beforeEach(() => {
     pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
     hotReloadRecovery.mockClear();
   });
-  afterEach(() => {
-    const snapshot = original;
-    return runQaGatewayFixture(
+  afterEach(() =>
+    runQaGatewayFixture(
       async () => resetGatewayRestartStateForInProcessRestart(),
       () => vi.restoreAllMocks(),
       async () => {
-        if (!snapshot) {
-          return;
-        }
         // Reset fixture data, then join the real reload owner before the next case.
         // config.set only acknowledges persistence; config.apply also joins application.
-        await restoreConfigFileForTest(snapshot);
+        await restoreConfigFileForTest(original);
         invalidateConfigGetResponseCache();
         const restored = await sendConfigApply(
-          configRawPayload(snapshot.config, await getConfigHash()),
+          configRawPayload(original.config, await getConfigHash()),
           restoreApplyTimeoutMs,
         );
         expect(restored.ok, restored.error?.message).toBe(true);
       },
       () =>
-        snapshot &&
         Promise.all(
           fixturePaths.map((name) =>
-            fs.rm(path.join(path.dirname(snapshot.path), name), { recursive: true, force: true }),
+            fs.rm(path.join(path.dirname(original.path), name), { recursive: true, force: true }),
           ),
         ),
       () => resetGatewayRestartStateForInProcessRestart(),
       () => expect(hotReloadRecovery).not.toHaveBeenCalled(),
-    );
-  });
+    ),
+  );
   afterAll(() => stopConfigRpcGateway());
 }
 
