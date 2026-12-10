@@ -19,7 +19,6 @@ import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
   resolveIdleCompactionSource,
-  settleIdleCompactionAppend,
 } from "../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmState,
@@ -240,6 +239,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
   }
 
+  private async reconcilePreparedAppend(
+    idle: PromptCacheIdleCompaction,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) {
+    const checkpoint = await resolveIdleCompactionAppend(idle, this.sessionManager, signal);
+    assertCurrent();
+    if (checkpoint) {
+      promptCacheKeepWarmState.held.settleAppend(idle, checkpoint === "unselected");
+    }
+    return checkpoint;
+  }
+
   async [agentSessionRecoverPreparedCompaction](
     idle: PromptCacheIdleCompaction,
     hooksHandled: boolean,
@@ -254,12 +266,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       this.assertContextReplacementActive?.();
     };
     assertActive();
-    const checkpoint = await resolveIdleCompactionAppend(idle, this.sessionManager, signal);
-    assertActive();
+    const checkpoint = await this.reconcilePreparedAppend(idle, assertActive, signal);
     if (!checkpoint) {
       throw new Error("Cannot verify the prepared compaction write from the selected transcript");
     }
-    settleIdleCompactionAppend(idle, checkpoint === "unselected");
     if (typeof checkpoint === "string") {
       this.emit({
         type: "compaction_end",
@@ -640,6 +650,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         entryId = await (target
           ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
           : append());
+        if (preparedIdle) {
+          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+        }
       } catch (error) {
         if (!preparedIdle) {
           throw error;
@@ -650,17 +663,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         }
         await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
         assertCommitCurrent();
-        const checkpoint = await resolveIdleCompactionAppend(
+        const checkpoint = await this.reconcilePreparedAppend(
           preparedIdle,
-          this.sessionManager,
+          assertCommitCurrent,
           options.signal,
         );
-        assertCommitCurrent();
         if (!checkpoint) {
           throw error;
         }
         if (typeof checkpoint === "string") {
-          settleIdleCompactionAppend(preparedIdle, checkpoint === "unselected");
           if (checkpoint === "unselected") {
             return unselectedCheckpoint;
           }
@@ -672,9 +683,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         } else {
           entryId = checkpoint.id;
         }
-      }
-      if (preparedIdle) {
-        promptCacheKeepWarmState.held.settleAppend(preparedIdle);
       }
       return {
         entryId,
