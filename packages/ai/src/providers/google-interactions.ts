@@ -25,7 +25,7 @@ import {
   parseTerminalToolCallArguments,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
-import { streamFragmentError } from "../transports/transport-utils.js";
+import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
 import type {
   Model,
   SimpleStreamOptions,
@@ -220,7 +220,8 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText =
+          (await readProviderErrorSnippet(response, "Google Interactions API")) ?? "";
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
