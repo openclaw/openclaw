@@ -157,17 +157,6 @@ it("holds a shrink above the reader during a top bounce that drops writes", () =
   position.reset();
 });
 
-it("keeps the message being read in range when a prepend regroups its row", () => {
-  const { rows, position } = readingPosition(200);
-  const bubble = rows[2]!.appendChild(document.createElement("div"));
-  bubble.dataset.messageId = "read";
-  bubble.style.height = "120px";
-  position.capture();
-  position.remap(new Map([["read", "regrouped"]]));
-  const range = { startIndex: 0, endIndex: 2, overscan: 0, count: 50 };
-  expect(position.extractRange(range, new Map([["regrouped", 42]]))).toContain(42);
-});
-
 it("retires a held correction after its row unmounts", () => {
   const { rows, position } = readingPosition(200);
   const { layout, offsetState, virtualizer } = position["host"];
