@@ -326,6 +326,7 @@ function classifyToolCall(toolName: string, args: unknown): ToolMutationState {
       break;
     case "exec":
     case "bash":
+    case "shell":
       mutatingAction = !isPlainReadOnlyShellCommand(readShellCommand(record));
       break;
     case "process":

@@ -107,7 +107,7 @@ export function buildToolCallSummary(
 }
 
 export function isExecToolName(toolName: string): boolean {
-  return toolName === "exec" || toolName === "bash";
+  return toolName === "exec" || toolName === "bash" || toolName === "shell";
 }
 
 export function buildCommandItemId(toolCallId: string): string {

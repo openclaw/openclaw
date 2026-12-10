@@ -220,6 +220,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           replayAllowedToolNames.add(controlName);
         }
       }
+      if (codeModeControlsEnabledForRun && visibleAllowedToolNames.has("shell")) {
+        replayAllowedToolNames.add("shell");
+      }
     }
     const catalogNames = (
       preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []

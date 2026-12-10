@@ -11,6 +11,7 @@ export type { ToolProfileId } from "./tool-catalog.js";
 
 const TOOL_NAME_ALIASES = new Map<string, string>([
   ["bash", "exec"],
+  ["shell", "exec"],
   ["apply-patch", "apply_patch"],
   // v2026.10.1 policies must still govern the renamed Tool Search dispatcher.
   ["tool_call", "dispatch_action"],

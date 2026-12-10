@@ -32,6 +32,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
       : promptSurface === "cli_backend"
         ? "Run shell on configured exec target"
         : "Run shell; pty for TTY CLIs",
+    shell: "Run shell commands",
     process: "Control background exec",
     web_search: "Web search",
     web_fetch: "Fetch/extract URL",

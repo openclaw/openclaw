@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
 import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
@@ -78,6 +79,7 @@ export type { CodeModeFailureCode, CodeModeHeadlessResult } from "./code-mode-ru
 type CodeModeToolContext = ToolSearchToolContext & { modelContextWindowTokens?: number };
 
 const MAX_CODE_MODE_CATALOG_INDEX_CHARS = 8_000;
+const SHELL_TOOL_NAME = "shell";
 
 const CODE_MODE_EXEC_PARAMETERS = Type.Object({
   title: Type.Optional(executionTitleSchema({ required: true })),
@@ -238,7 +240,7 @@ export function buildCodeModeCatalogPrompt(
   // Only the effective core binding proves shell capability after client overrides.
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool
-    ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
+    ? ` Run plain shell commands with the top-level \`${SHELL_TOOL_NAME}\` tool, not \`exec\`. Use \`exec\` to combine several tools or post-process results in one step; inside it \`${shellTool.callableName}({command})\` runs shell.`
     : "";
   const editTools = bindings.filter(
     (entry) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
@@ -467,9 +469,25 @@ export function applyCodeModeCatalog(params: {
         tool.name !== TOOL_CALL_RAW_TOOL_NAME),
   );
   const directToolNames = new Set(params.directToolNames);
+  const shell = tools.find(
+    (tool) =>
+      tool.name === "exec" &&
+      !isCodeModeControlTool(tool) &&
+      isDirectVisibleCatalogTool(tool, new Set()),
+  );
   const compacted = applyToolCatalogCompaction({
     ...params,
-    tools,
+    tools: shell
+      ? [
+          ...tools,
+          copyAgentToolMetadata(shell, {
+            ...shell,
+            name: SHELL_TOOL_NAME,
+            label: SHELL_TOOL_NAME,
+            catalogMode: "direct-only",
+          }),
+        ]
+      : tools,
     enabled: true,
     isVisibleControlTool: isCodeModeControlTool,
     // Code mode never exposes core shell/file tools just because structured
