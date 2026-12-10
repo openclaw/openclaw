@@ -85,6 +85,7 @@ export function toProjectedSessionSharingTarget(
 export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
   includeCatalog?: boolean;
+  scope?: { agentId?: string; configuredAgentsOnly?: boolean };
 };
 
 export type SessionRowPreparationOptions = {

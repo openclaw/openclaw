@@ -42,6 +42,30 @@ export function createSessionRowRelationReads(owner: {
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
 }) {
   return {
+    *linkedRows(
+      this: void,
+      targets: readonly records.Lookup[],
+      pendingChildren: ReadonlyMap<records.Row, readonly records.Row[]>,
+    ) {
+      const seen = new Set<records.Row>();
+      const pending = targets.flatMap((target) => owner.lookup(target) ?? []);
+      for (const row of pending) {
+        seen.add(row);
+      }
+      for (const row of pending) {
+        const children = Array.from(
+          records.dependents(row, owner.byParent, owner.referenced),
+          (id) => owner.rows.get(id),
+        );
+        for (const child of children.concat(pendingChildren.get(row) ?? [])) {
+          if (child && !seen.has(child)) {
+            seen.add(child);
+            pending.push(child);
+            yield child;
+          }
+        }
+      }
+    },
     readPreparedSpawnedBy(this: void, query: records.Lookup): string | undefined {
       if (!owner.isReady()) {
         return undefined;
@@ -202,6 +226,7 @@ export function createSessionRowAncestorReads(owner: {
   };
   referenced: (reference: string) => records.Row | undefined;
   lookup: (query: records.Lookup) => records.Row | undefined;
+  pendingLinkedRows: (queries: readonly records.Lookup[]) => readonly records.Lookup[];
   prepareExactRows: (
     queries: readonly records.Lookup[],
     fromSelection?: boolean,
@@ -249,7 +274,7 @@ export function createSessionRowAncestorReads(owner: {
       consume: (read: SessionRowReadView) => T,
       options?: SessionRowPreparationOptions,
     ): Promise<T> {
-      const selected = options?.includeAncestors
+      const selectWithAncestors = options?.includeAncestors
         ? (config: records.Inputs["cfg"]) => {
             const targets = queries(config);
             return owner.inOwnerContext(() => [
@@ -275,6 +300,13 @@ export function createSessionRowAncestorReads(owner: {
             ]);
           }
         : queries;
+      const selected =
+        typeof options?.selection === "object" && options.selection.scope
+          ? (config: records.Inputs["cfg"]) => {
+              const targets = selectWithAncestors(config);
+              return owner.inOwnerContext(() => [...targets, ...owner.pendingLinkedRows(targets)]);
+            }
+          : selectWithAncestors;
       const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
       // Reserve priority before topology can release both this request and a bulk drain.
       const releaseExactPreparation = owner.retainExactPreparation();
