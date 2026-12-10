@@ -59,7 +59,12 @@ export const RememberItem = Type.Object(
 export type RememberItem = Static<typeof RememberItem>;
 
 const documentLines = Type.Required(Type.Pick(Evidence, ["start_line", "end_line"])).properties;
-const document = Type.Union([
+const attribution = Type.Union([
+  Type.String({
+    minLength: 1,
+    maxLength: 1000,
+    description: "Speaker of the quoted user message.",
+  }),
   Type.Object(
     { filePath: text(4096), ...documentLines, sha256: Type.Optional(Evidence.properties.sha256) },
     { additionalProperties: false },
@@ -80,16 +85,11 @@ export const RememberInput = Type.Object(
       }),
     ),
     expectedVaultId: Type.Optional(requestId),
-    document: Type.Optional(document),
-    attribution: Type.String({
-      minLength: 1,
-      maxLength: 1000,
-      description: "Who said or wrote it, where and when.",
-    }),
+    attribution,
     excerpt: Type.String({
       minLength: 1,
       maxLength: REMEMBER_EXCERPT_MAX_BYTES,
-      description: `${excerptGuidance} For a file, supply document. Otherwise quote the current user input or prepared flush.`,
+      description: `${excerptGuidance} For a speaker, quote the active user input or prepared flush. For a file, quote the cited lines.`,
     }),
     items: Type.Array(RememberItem, {
       minItems: 1,

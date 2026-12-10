@@ -9,7 +9,7 @@ import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
 export async function retainRememberDocument(
-  document: NonNullable<RememberInput["document"]>,
+  document: Exclude<RememberInput["attribution"], string>,
   excerpt: string,
   root: string,
   workspace: string | undefined,

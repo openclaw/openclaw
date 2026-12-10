@@ -60,7 +60,11 @@ function legacyRememberBatchIntent(
   vaultId: string,
   receipt: Receipt,
   records: NonNullable<Plan["records"]>,
-): string {
+): string | undefined {
+  const attribution = input.attribution;
+  if (typeof attribution !== "string") {
+    return undefined;
+  }
   const items = (receipt.items ?? []).flatMap(({ key, id }) => {
     const item = /^i\d+$/.test(key) ? input.items[Number(key.slice(1))] : undefined,
       record = records.find((r) => r.id === id),
@@ -81,7 +85,7 @@ function legacyRememberBatchIntent(
                 sha256: digest(input.excerpt),
                 end_line: input.excerpt.split(/\r?\n/).length,
               },
-              input.attribution,
+              attribution,
             ),
           },
         ]
@@ -374,7 +378,7 @@ export class StorageIngestion extends StorageLifecycle {
       !Check(RememberInput, input) ||
       !input.requestId ||
       Buffer.byteLength(input.excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
-      !input.attribution.trim() ||
+      (typeof input.attribution === "string" && !input.attribution.trim()) ||
       input.items.some((i) => !i.text.trim())
     ) {
       throw new Error(
@@ -469,36 +473,46 @@ export class StorageIngestion extends StorageLifecycle {
     if (recoverOnly) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
-    const { plan, fingerprint, documentEvidence } = await this.run(access, async (vault) => {
-      let document;
-      if (input.document) {
-        const { retainRememberDocument } = await import("./remember-document.js");
-        document = await retainRememberDocument(
-          input.document,
-          input.excerpt,
-          path.join(this.config.root, scope),
-          workspace,
-          access.assertCurrent,
-          (chunk) => this.attach(chunk, access),
-        );
-      }
-      const data = await vault.scan(),
-        withdrawn = this.store.withDatabase((db) =>
-          withdrawnIds(db, this.retrievalBinding(access)),
-        );
-      return {
-        documentEvidence: document?.evidence,
-        plan: planRemember(
-          data,
-          eligible(data, withdrawn, false),
-          document
-            ? { ...input, attribution: document.evidence.attribution, excerpt: document.passage }
-            : input,
-          withdrawn,
-        ),
-        fingerprint: data.ontology?.fingerprint,
-      };
-    });
+    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+      access,
+      async (vault) => {
+        let document;
+        let attribution: string;
+        if (typeof input.attribution === "string") {
+          attribution = input.attribution;
+        } else {
+          const { retainRememberDocument } = await import("./remember-document.js");
+          document = await retainRememberDocument(
+            input.attribution,
+            input.excerpt,
+            path.join(this.config.root, scope),
+            workspace,
+            access.assertCurrent,
+            (chunk) => this.attach(chunk, access),
+          );
+          attribution = document.evidence.attribution;
+        }
+        const data = await vault.scan(),
+          withdrawn = this.store.withDatabase((db) =>
+            withdrawnIds(db, this.retrievalBinding(access)),
+          );
+        return {
+          attribution,
+          documentEvidence: document?.evidence,
+          plan: planRemember(
+            data,
+            eligible(data, withdrawn, false),
+            {
+              items: input.items,
+              attribution,
+              excerpt: document ? document.passage : input.excerpt,
+            },
+            withdrawn,
+          ),
+          fingerprint: data.ontology?.fingerprint,
+        };
+      },
+    );
     const inserts = plan.flatMap((p, n) => (p.duplicateOf || p.sameAs !== undefined ? [] : [n]));
     const uploadId = this.store.withDatabase((db) => {
       const find = (id: string) =>
@@ -526,7 +540,7 @@ export class StorageIngestion extends StorageLifecycle {
           requestId: uploadId,
           filename,
           mediaType,
-          attribution: input.attribution,
+          attribution,
           offset: 0,
           data: Buffer.from(input.excerpt).toString("base64"),
           final: true,
@@ -554,7 +568,7 @@ export class StorageIngestion extends StorageLifecycle {
           sha256: digest(excerpt),
           filename,
           mediaType,
-          attribution: input.attribution,
+          attribution,
           size: bytes.length,
         }),
         start_line: 1,
@@ -568,12 +582,7 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(
-              input.items[n]!,
-              plan[n]!,
-              evidence,
-              documentEvidence?.attribution ?? input.attribution,
-            ),
+            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
           })),
         },
         access,

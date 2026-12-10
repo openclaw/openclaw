@@ -138,7 +138,7 @@ completed path with the same hash is already covered. Leave all originals intact
 4. For `DREAMS.md`, save only grounded inferences with `knowledge_create_claim`,
    cite the diary entry, then complete its path and hash. A legacy file-only
    import that exposes `knowledge_remember` can save a file excerpt in one call. Set
-   `document` to the workspace `filePath` and its inclusive `start_line` and
+   `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
    `end_line`. For previously retained files, use `evidence.source` as `source`
    in place of `filePath`.
    Complete with the original path and hash.

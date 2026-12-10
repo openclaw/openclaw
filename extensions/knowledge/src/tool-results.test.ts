@@ -32,9 +32,11 @@ it("checks the excerpt source independently of its display attribution and repla
     tool("knowledge_remember", { ...input, ...extra });
   await expect(save({ excerpt: "We meet on Tuesday." })).rejects.toThrow(/nothing was saved/i);
   await expect(
+    save({ document: { filePath: "MEMORY.md", start_line: 1, end_line: 1 } }),
+  ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  await expect(
     save({
-      document: { filePath: "MEMORY.md", start_line: 1, end_line: 1 },
-      attribution: "Owner",
+      attribution: { filePath: "MEMORY.md", start_line: 1, end_line: 1 },
       excerpt: "Tuesday",
       items: [{ kind: "belief", origin: "user_belief", text: "We meet on Tuesday." }],
     }),
@@ -57,8 +59,7 @@ it("retains and cites the original workspace file on the first remember call", a
   context.workspaceDir = workspace;
   const input = {
     requestId: randomUUID(),
-    document: { filePath: "MEMORY.md", start_line: 2, end_line: 2 },
-    attribution: "Ada in this conversation",
+    attribution: { filePath: "MEMORY.md", start_line: 2, end_line: 2 },
     excerpt,
     items: [{ kind: "fact", text: excerpt }],
   };
@@ -76,7 +77,7 @@ it("retains and cites the original workspace file on the first remember call", a
   await expect(
     save({
       requestId: randomUUID(),
-      document: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
+      attribution: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
     }),
   ).rejects.toThrow(/locator/i);
   expect(readFileSync(path.join(f.root, "private", record.evidence[0].path), "utf8")).toBe(
@@ -269,12 +270,11 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
     const text = "The workshop opened.";
     const input = {
       requestId,
-      document: {
+      attribution: {
         source: (await attach(text, "Minutes")).source!,
         start_line: 1,
         end_line: 1,
       },
-      attribution: "Minutes",
       excerpt: text,
       items: [
         flush
