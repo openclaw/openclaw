@@ -484,11 +484,11 @@ function ChatCiAutomationContent(props: Props, host: SolidBridgeElement<Props>) 
         </Show>
       }
       loading={loading || isPending(model.read)}
-      disabledReason={
-        model.view().disabledReason ??
-        (props.menuPresentation && (loading || isPending(model.read)) && !error && !model.attempt()
-          ? t("common.loading")
-          : undefined)
+      reading={
+        !error &&
+        !model.attempt() &&
+        !model.view().disabledReason &&
+        (loading || (isPending(model.read) && !model.hasInventory()))
       }
       disabled={loading || Boolean(error) || model.view().disabled || !model.hasInventory()}
       error={error ? error() : null}
