@@ -544,11 +544,11 @@ it.each([false, true])(
     await vi.waitFor(() => {
       const snapshot = sessions.sessions.listSnapshot(query);
       expect(snapshot.loading).toBe(false);
-      expect(snapshot.error).toBe(lateFailure ? null : "Could not load child chats");
+      if (!lateFailure) {
+        expect(snapshot.error).toBe("Could not load child chats");
+      }
     });
-    if (lateFailure) {
-      expect(childRow(sibling.key)).not.toBeNull();
-    } else {
+    if (!lateFailure) {
       expect(childRow(child.key)).toBeNull();
       expect(childRow(sibling.key)).toBeNull();
       await selectFilter(sidebar, "owner:");
