@@ -261,6 +261,9 @@ it.each([
   const world = fixture({ jobs: [job], sessions, supplied: recipes("Notes A", next) });
   world.ui.s.scribe = "notes-a:daily";
   const view = await world.render();
+  if (work === WORK) {
+    expect(view.textContent).not.toContain("edited by hand");
+  }
   buttonNamed(view, "Replace with new…").click();
   const confirm = [...world.page.querySelectorAll("dialog")].at(-1)!;
   expect(confirm.textContent).toContain("web_fetch");

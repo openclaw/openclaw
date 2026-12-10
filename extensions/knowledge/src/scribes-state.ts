@@ -525,13 +525,20 @@ export async function loadScribes(
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
         snapshot.runMessage =
-          tools && String(job.payload.toolsAllow) !== String(tools)
-            ? {
-                state: "differs",
-                current: check.state === "differs" ? check.current : job.payload.message,
-                toolsAllow: tools,
-              }
-            : check;
+          !tools || String(job.payload.toolsAllow) === String(tools)
+            ? check
+            : check.state === "current"
+              ? {
+                  state: "differs",
+                  current: job.payload.message,
+                  toolsAllow: tools,
+                  options: check.options,
+                }
+              : {
+                  state: "differs",
+                  current: check.state === "differs" ? check.current : job.payload.message,
+                  toolsAllow: tools,
+                };
       }
       return snapshot;
     }),
