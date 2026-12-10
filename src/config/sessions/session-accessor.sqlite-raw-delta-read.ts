@@ -37,7 +37,7 @@ import {
 } from "./session-transcript-read-fence.js";
 
 /** Read inside the caller's validated projection snapshot on its exact connection. */
-export function readTranscriptRawDeltaFromProjection(
+function readTranscriptRawDeltaFromProjection(
   projection: CurrentTranscriptProjection,
   limits: SessionTranscriptRawDeltaLimits = {},
 ): SessionTranscriptRawDeltaResult {

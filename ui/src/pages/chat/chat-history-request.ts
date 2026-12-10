@@ -32,10 +32,7 @@ import { chatHistoryWindowBoundary } from "./chat-history-window.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
-export {
-  CHAT_HISTORY_REQUEST_LIMIT,
-  chatHistoryRequestParams,
-} from "./chat-history-request-params.ts";
+export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
 
 type ChatHistoryPageRuntime = typeof import("./chat-pane-history-packets.runtime.ts");
 let chatHistoryPageRuntime: ChatHistoryPageRuntime | undefined;

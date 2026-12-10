@@ -18,9 +18,9 @@ import {
   scrollTranscriptToEnd,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
-import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  publishTranscriptScroll,
   type TranscriptNativeScroll,
 } from "./chat-transcript-scroll-events.ts";
 import { clampedMeasurements, offsetOwner } from "./chat-transcript.test-support.ts";
