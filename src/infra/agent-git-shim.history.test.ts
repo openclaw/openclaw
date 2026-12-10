@@ -40,7 +40,7 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  await installAgentGitShim(root, env.PATH ?? "");
+  await installAgentGitShim(root, process.env.PATH ?? "");
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";

@@ -172,7 +172,7 @@ it.skipIf(process.platform === "win32")(
       const tree = git(origin, "rev-parse", "HEAD^{tree}");
       const tool = await createGitExecTool(root, root);
       const shim = path.join(root, "git");
-      await installAgentGitShim(root, env.PATH ?? "");
+      await installAgentGitShim(root, process.env.PATH ?? "");
       const packedObjects = (cwd: string) =>
         Number(git(cwd, "count-objects", "-v").match(/in-pack: (\d+)/)?.[1]);
       const pythonCommands: [string, string, ...string[]][] = [
