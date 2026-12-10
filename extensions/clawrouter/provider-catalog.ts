@@ -474,7 +474,6 @@ function buildRoutedModel(
 
   const providerPrefix = `${provider.id}/`;
   const modelLabel = id.startsWith(providerPrefix) ? id.slice(providerPrefix.length) : id;
-  const qualifiedId = `${provider.id}/${id}`.toLowerCase();
   let thinkingLevelMap: ModelDefinitionConfig["thinkingLevelMap"];
   if (supportedReasoningEfforts) {
     thinkingLevelMap = {};
