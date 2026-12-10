@@ -246,6 +246,7 @@ export function isParticipantPublicationMethod(method: string, params: unknown):
         "edit",
         "ready",
         "request_review",
+        "rebase",
         "inspect_pr",
         "prepare_pr",
         "refresh_base",

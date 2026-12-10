@@ -1,8 +1,3 @@
-/**
- * agents_list built-in tool.
- *
- * Lists configured or allowed agent ids plus model/runtime metadata for subagent spawn decisions.
- */
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
 import { GatewayAgentRuntimeSchema } from "../../../packages/gateway-protocol/src/schema/model-runtime-options.js";
