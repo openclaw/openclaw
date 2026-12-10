@@ -230,6 +230,9 @@ A Gateway that was already stopped stays stopped. Custom launchers are left in p
 With an older CLI that cannot refresh a LaunchAgent offline, the installer keeps its saved runtime.
 It starts and checks that service only if it was running before replacement. On Linux, refreshing a
 stopped service also requires a CLI that supports file-only refresh.
+On Linux, a CLI that supports file-only refresh prepares the installed package through the
+running Gateway's resident updater before its service is pinned to Bun. The installer then restarts
+through the normal release trial and verifies the serving build, even without `--verify`.
 When the installed package has a build ID, the installer checks it against the running managed
 Gateway, even if the saved runtime stays in place. If the builds differ, verification fails and the
 Gateway keeps serving its selected release. The installer prints a recovery command for the saved

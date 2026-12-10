@@ -2,10 +2,11 @@ import { canonicalModelKey } from "@openclaw/model-catalog-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelDataMediaInputConfig as ModelMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
 import type { ModelApi } from "../config/model-config-vocabulary.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import {
   createBundledStaticCatalogModelResolver,
-  listBundledVendorCatalogRows,
+  listBundledCatalogRows,
 } from "./embedded-agent-runner/model.static-catalog.js";
 
 /**
@@ -14,6 +15,7 @@ import {
  */
 export type BundledModelIdentityFacts = {
   reasoning?: boolean;
+  input?: ModelDefinitionConfig["input"];
   compat?: Pick<ModelCompatConfig, "codeMode" | "supportsTemperature">;
   mediaInput?: ModelMediaInputConfig;
   /** Canonical developer lineage the bundled catalog declares for this exact model. */
@@ -55,6 +57,7 @@ export function createBundledModelIdentityFactsResolver(): (
     };
     const facts: BundledModelIdentityFacts = {
       ...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
+      ...(model.input?.length ? { input: model.input } : {}),
       ...(Object.keys(compat).length > 0 ? { compat } : {}),
       ...(model.mediaInput ? { mediaInput: model.mediaInput } : {}),
       ...(model.family ? { family: model.family } : {}),
@@ -64,38 +67,74 @@ export function createBundledModelIdentityFactsResolver(): (
 }
 
 /** Model facts every route inherits from the vendor row when its own row does not say. */
-type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssistantMessages">;
+type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssistantMessages"> & {
+  reasoning?: boolean;
+};
+
+type CanonicalModelRows = {
+  vendor: { provider: string; id: string } | null | undefined;
+  reasoning: boolean | null | undefined;
+};
 
 /**
- * Resolves vendor model facts for a route that serves the vendor's model under its own id
- * (an aggregator's vendor-prefixed or dated id maps to the vendor row by canonical key). Only facts about the model
- * itself cross routes, over the same request API; ladders, defaults and wire maps stay with
- * the serving route. Ambiguous canonical keys inherit nothing.
+ * Resolves model facts for a route that serves a bundled model under its own id (a vendor-prefixed,
+ * dated or tagged id maps to bundled rows by canonical key). Reasoning comes from the vendor row,
+ * else from bundled rows that agree; the replay contract needs the vendor row over the same API.
+ * Ladders, defaults and wire maps stay with the serving route. Ambiguous keys inherit nothing.
  */
 export function createVendorModelFactsResolver(): (route: {
-  provider: string;
+  provider?: string;
   id: string;
-  api: string;
+  api?: string;
 }) => VendorModelFacts | undefined {
   const resolveModel = createBundledStaticCatalogModelResolver({ includeRuntimeDiscovery: true });
-  let vendors: Map<string, { provider: string; id: string } | null> | undefined;
+  let rowsByKey: Map<string, CanonicalModelRows> | undefined;
   return ({ provider, id, api }) => {
-    if (!vendors) {
-      vendors = new Map();
-      for (const row of listBundledVendorCatalogRows()) {
+    if (!rowsByKey) {
+      rowsByKey = new Map();
+      for (const row of listBundledCatalogRows()) {
         const key = canonicalModelKey(row.id);
-        vendors.set(key, vendors.has(key) ? null : row);
+        const entry = rowsByKey.get(key) ?? { vendor: undefined, reasoning: undefined };
+        if (row.vendor) {
+          entry.vendor = entry.vendor === undefined ? row : null;
+        }
+        if (row.reasoning !== undefined) {
+          entry.reasoning =
+            entry.reasoning === undefined || entry.reasoning === row.reasoning
+              ? row.reasoning
+              : null;
+        }
+        rowsByKey.set(key, entry);
       }
     }
-    const vendor = vendors.get(canonicalModelKey(id));
-    if (!vendor || normalizeProviderId(vendor.provider) === normalizeProviderId(provider)) {
+    const rows = rowsByKey.get(canonicalModelKey(id));
+    const vendor = rows?.vendor;
+    if (
+      vendor &&
+      provider !== undefined &&
+      normalizeProviderId(vendor.provider) === normalizeProviderId(provider)
+    ) {
       return undefined;
     }
-    const model = resolveModel({ provider: vendor.provider, modelId: vendor.id });
+    const model = vendor
+      ? resolveModel({ provider: vendor.provider, modelId: vendor.id })
+      : undefined;
+    const reasoning =
+      typeof model?.reasoning === "boolean" ? model.reasoning : (rows?.reasoning ?? undefined);
     const replay =
-      model?.api === api ? model.compat?.requiresReasoningContentOnAssistantMessages : undefined;
-    return replay === undefined
-      ? undefined
-      : { requiresReasoningContentOnAssistantMessages: replay };
+      model?.api === api ? model?.compat?.requiresReasoningContentOnAssistantMessages : undefined;
+    const facts: VendorModelFacts = {
+      ...(reasoning !== undefined ? { reasoning } : {}),
+      ...(replay !== undefined ? { requiresReasoningContentOnAssistantMessages: replay } : {}),
+    };
+    return Object.keys(facts).length > 0 ? facts : undefined;
   };
+}
+
+let resolveSharedVendorModelFacts: ReturnType<typeof createVendorModelFactsResolver> | undefined;
+
+export function resolveVendorModelFacts(
+  route: Parameters<ReturnType<typeof createVendorModelFactsResolver>>[0],
+) {
+  return (resolveSharedVendorModelFacts ??= createVendorModelFactsResolver())(route);
 }
