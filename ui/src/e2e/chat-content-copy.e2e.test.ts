@@ -27,6 +27,8 @@ const tableMarkdown = "| Name | Value |\n| --- | --- |\n| alpha | 1 |\n| café |
 const tableText = "Name\tValue\nalpha\t1\ncafé\t<ready>";
 const selectionParagraph = "Select just these words for the clipboard.";
 const fractionSentence = String.raw`The probability is \(\frac{1}{2}\) for this outcome.`;
+const linkedMath = String.raw`the ratio \(\frac{3}{4}\)`;
+const linkedMathMarkdown = `See [${linkedMath}](https://example.com/ratio) here.`;
 const assistantMarkdown = [
   selectionParagraph,
   fractionSentence.replace("The probability", "[The probability](https://example.com/probability)"),
@@ -160,6 +162,7 @@ suite.define(() => {
           message("assistant", "copy-display", 3, [
             { type: "text", text: "Opening explanation.\n\n$$E=mc^2$$\n\nClosing explanation." },
           ]),
+          message("assistant", "copy-linked-math", 4, [{ type: "text", text: linkedMathMarkdown }]),
         ],
       });
       await page.goto(`${suite.server.baseUrl}chat`);
@@ -175,6 +178,26 @@ suite.define(() => {
         await menu.getByRole("menuitem", { name: label, exact: true }).click();
         await polledClipboard(page).toBe(text);
         await polledCount(menu).toBe(0);
+      };
+      const expectRichPaste = async (text: string, href: string) => {
+        await page.evaluate(() => {
+          const editor = document.createElement("div");
+          editor.id = "rich-paste-target";
+          editor.contentEditable = "true";
+          document.body.append(editor);
+          editor.focus();
+        });
+        await page.keyboard.press("ControlOrMeta+V");
+        const target = page.locator("#rich-paste-target");
+        await expect
+          .poll(() =>
+            target.evaluate((element) => ({
+              text: element.textContent,
+              href: element.querySelector("a")?.href,
+            })),
+          )
+          .toEqual({ text, href });
+        await target.evaluate((element) => element.remove());
       };
 
       await copy(user.locator(".chat-text p").first(), "Copy as markdown", userMarkdown);
@@ -203,24 +226,7 @@ suite.define(() => {
       await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
       await page.keyboard.press("ControlOrMeta+C");
       await polledClipboard(page).toBe(fractionSentence);
-      await page.evaluate(() => {
-        const editor = document.createElement("div");
-        editor.id = "rich-paste-target";
-        editor.contentEditable = "true";
-        document.body.append(editor);
-        editor.focus();
-      });
-      await page.keyboard.press("ControlOrMeta+V");
-      const richPaste = page.locator("#rich-paste-target");
-      await expect
-        .poll(() =>
-          richPaste.evaluate((element) => ({
-            text: element.textContent,
-            href: element.querySelector("a")?.href,
-          })),
-        )
-        .toEqual({ text: fractionSentence, href: "https://example.com/probability" });
-      await richPaste.evaluate((element) => element.remove());
+      await expectRichPaste(fractionSentence, "https://example.com/probability");
       await sentence.evaluate((element) => {
         const label = document
           .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)
@@ -243,6 +249,18 @@ suite.define(() => {
         "Copy",
         "Opening explanation.\n\n$$E=mc^2$$\nClosing explanation.",
       );
+
+      const linked = page.locator('.chat-bubble[data-entry-id="copy-linked-math"] a');
+      await linked.locator(".katex").waitFor();
+      for (const [selected, text] of [
+        [linked, linkedMath],
+        [linked.locator("openclaw-markdown-math"), String.raw`\(\frac{3}{4}\)`],
+      ] as const) {
+        await selected.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+        await page.keyboard.press("ControlOrMeta+C");
+        await polledClipboard(page).toBe(text);
+        await expectRichPaste(text, "https://example.com/ratio");
+      }
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();

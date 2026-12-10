@@ -45,21 +45,24 @@ export function selectedMathParts(range: Range, readText = (part: Range) => part
   return undefined;
 }
 
-/** Copy selected markup, such as link destinations, with each equation as its original literal. */
 export function selectedMathHtml(range: Range) {
   const container = document.createElement("div");
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const link = root?.closest("a[href]");
+  const content = link ? container.appendChild(document.createElement("a")) : container;
+  if (link) {
+    content.setAttribute("href", link.getAttribute("href") ?? "");
+  }
   const enclosingMath = getRenderedMarkdownMathSource(
     root?.closest("openclaw-markdown-math") ?? null,
   );
   if (enclosingMath) {
-    container.textContent = enclosingMath.literal;
+    content.textContent = enclosingMath.literal;
     return container.innerHTML;
   }
-  container.append(range.cloneContents());
-  // Clones keep document order, including leaves the range only partly covers.
-  const clones = [...container.getElementsByTagName("openclaw-markdown-math")];
+  content.append(range.cloneContents());
+  const clones = [...content.getElementsByTagName("openclaw-markdown-math")];
   const leaves = [...(root ?? document).getElementsByTagName("openclaw-markdown-math")].filter(
     (leaf) => range.intersectsNode(leaf),
   );
