@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
 
 async function withHistoryFixture(
   run: (fixture: Awaited<ReturnType<typeof historyFixture>>) => Promise<void>,
@@ -40,11 +40,7 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
-    env,
-    encoding: "utf8",
-  });
-  expect(installed.status, installed.stderr).toBe(0);
+  await installAgentGitShim(root, env.PATH ?? "");
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";

@@ -7,9 +7,8 @@ import { resolveStateDir } from "../config/paths.js";
 import { quoteCmdScriptArg } from "../daemon/cmd-argv.js";
 import { renderCmdSetAssignment } from "../daemon/cmd-set.js";
 import { GATEWAY_SERVICE_RUNTIME_PID_ENV } from "../daemon/constants.js";
-import { runExec } from "../process/exec.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
 import { writeTextAtomic } from "./json-files.js";
 import { resolveCurrentOpenClawCliInvocation } from "./openclaw-cli-invocation.js";
 import { resolveStableNodePath } from "./stable-node-path.js";
@@ -120,9 +119,7 @@ exec ${[command, ...args].map(quoteCliArg).join(" ")} "$@"
   gatewayAgentCliState.binDir = binDir;
   if (platform !== "win32") {
     const gitBinDir = path.join(resolveStateDir(env), AGENT_GIT_BIN_DIR);
-    await runExec("/bin/sh", ["-c", buildAgentGitShimInstallCommand(gitBinDir)], {
-      timeoutMs: 10_000,
-    });
+    await installAgentGitShim(gitBinDir, env.PATH ?? "");
     gatewayAgentCliState.gitBinDir = gitBinDir;
   }
 }

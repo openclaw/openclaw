@@ -8,7 +8,8 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { prepareLocalWorkspaceCheckout } from "../gateway/worker-environments/local-workspace-checkout.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
+import { RESOLVE_AGENT_GIT } from "./agent-git-shim.js";
 import {
   createSourceCliFixture,
   withSourceCliParent,
@@ -21,25 +22,92 @@ import {
 
 afterEach(clearGatewayAgentCliShim);
 
-it.skipIf(process.platform === "win32")("binds native Git without a system realpath", () =>
-  withTempDir("agent-git-install-", async (root) => {
-    await fs.symlink("/usr/bin/git", path.join(root, "git"));
-    const install = buildAgentGitShimInstallCommand(path.join(root, "agent"));
-    // Hide realpath from the shell's default utility path as well as PATH.
-    const script = `command() (
-  [ "$2" != realpath ] || exit 127
-  unset -f command
-  command "$@"
-)
-${install}
-PATH=./agent exec git --version`;
-    const result = spawnSync("/bin/sh", ["-c", script], {
-      cwd: root,
-      env: { PATH: root },
-      encoding: "utf8",
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/^git version /);
+const nativeGitPath = () =>
+  path.join(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "git");
+
+it.skipIf(process.platform === "win32")(
+  "installs the host wrapper without running PATH or system utilities",
+  () =>
+    withTempDir("agent-git-install-", async (root) => {
+      const hostile = path.join(root, "hostile");
+      const native = path.join(root, "native");
+      const marker = path.join(root, "hostile-ran");
+      await fs.mkdir(hostile);
+      await fs.mkdir(native);
+      for (const tool of [
+        "git",
+        "mkdir",
+        "mktemp",
+        "sed",
+        "tail",
+        "cat",
+        "chmod",
+        "mv",
+        "rm",
+        "od",
+      ]) {
+        await fs.writeFile(
+          path.join(hostile, tool),
+          `#!/bin/sh\nprintf x >> ${quoteCliArg(marker)}\nexit 99\n`,
+          { mode: 0o755 },
+        );
+      }
+      await fs.symlink(nativeGitPath(), path.join(native, "git"));
+      const agent = path.join(root, "agent");
+      await installAgentGitShim(agent, `${hostile}:${native}`);
+      await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+      const result = spawnSync(path.join(agent, "git"), ["--version"], {
+        env: { PATH: agent },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toMatch(/^git version /);
+      expect((await fs.stat(agent)).mode & 0o777).toBe(0o755);
+      expect(await fs.readFile(path.join(agent, "container", "git"), "utf8")).toBe(
+        "#!/bin/sh\n. /tmp/openclaw-agent-git/git\n",
+      );
+    }),
+);
+
+it.skipIf(process.platform === "win32")("selects the same native Git as the shell resolver", () =>
+  withTempDir("agent-git-resolve-", async (root) => {
+    const dir = async (name: string) => {
+      const entry = path.join(root, name);
+      await fs.mkdir(entry);
+      return entry;
+    };
+    const wrapperBin = await dir("wrapper bin");
+    const script = await dir("script");
+    const linkedScript = await dir("linked-script");
+    const unexecutable = await dir("unexecutable");
+    const short = await dir("short");
+    const native = await dir("native '$` bin");
+    await fs.copyFile(nativeGitPath(), path.join(wrapperBin, "git"));
+    await fs.writeFile(path.join(script, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await fs.symlink(path.join(script, "git"), path.join(linkedScript, "git"));
+    await fs.copyFile(nativeGitPath(), path.join(unexecutable, "git"));
+    await fs.chmod(path.join(unexecutable, "git"), 0o644);
+    await fs.writeFile(path.join(short, "git"), "\x7fE", { mode: 0o755 });
+    await fs.symlink(nativeGitPath(), path.join(native, "git"));
+    const searchPath = [
+      path.join(root, "missing"),
+      wrapperBin,
+      script,
+      linkedScript,
+      unexecutable,
+      short,
+      native,
+    ].join(":");
+    const shell = spawnSync(
+      "/bin/sh",
+      ["-c", `wrapper_bin=${quoteCliArg(wrapperBin)}\n${RESOLVE_AGENT_GIT}`],
+      { env: { PATH: searchPath }, encoding: "utf8" },
+    );
+    expect(shell.status, shell.stderr).toBe(0);
+    expect(shell.stdout).toBe(`${native}/git\n`);
+    await installAgentGitShim(wrapperBin, searchPath);
+    const wrapper = await fs.readFile(path.join(wrapperBin, "git"), "utf8");
+    expect(wrapper.split("\n")[1]).toBe(`git="${native.replace(/[\\$`"]/g, "\\$&")}/git"`);
   }),
 );
 
@@ -104,11 +172,7 @@ it.skipIf(process.platform === "win32")(
       const tree = git(origin, "rev-parse", "HEAD^{tree}");
       const tool = await createGitExecTool(root, root);
       const shim = path.join(root, "git");
-      const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
-        env,
-        encoding: "utf8",
-      });
-      expect(installed.status, installed.stderr).toBe(0);
+      await installAgentGitShim(root, env.PATH ?? "");
       const packedObjects = (cwd: string) =>
         Number(git(cwd, "count-objects", "-v").match(/in-pack: (\d+)/)?.[1]);
       const pythonCommands: [string, string, ...string[]][] = [
