@@ -213,7 +213,7 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds.includes(id)) {
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
         return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
@@ -227,7 +227,7 @@ export function createAcpAgentHarness(params: {
         modelProvider?.endpointOverrides === "present" ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
-        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds.includes(id))
+        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
       ) {
         return {
           supported: false,

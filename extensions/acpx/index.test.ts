@@ -133,6 +133,21 @@ describe("acpx plugin", () => {
     });
   });
 
+  it.each(["other", "acp-opencode"])("rejects an empty runtime policy for %s", (provider) => {
+    const harness = createHarnessApi().getHarness("opencode");
+    expect(
+      harness.supports({
+        provider,
+        requestedRuntime: harness.id,
+        modelProvider: {
+          endpointOverrides: "none",
+          // @ts-expect-error A provider can omit the required field at runtime.
+          runtimePolicy: {},
+        },
+      }).supported,
+    ).toBe(false);
+  });
+
   it("declares Kilo Code catalog identity before discovery", () => {
     const { getHarness } = createHarnessApi();
     expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
