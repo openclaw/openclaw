@@ -45,7 +45,9 @@ if (isMainThread) {
       const config = { ...inventory.stores[inventory.bindings["agent:main"]], writesEnabled: true };
       registry.close();
       const storage = new KnowledgeStorage(config, undefined, (step) => {
-        if (step === stage) throw new Error("interrupted");
+        if (step === stage) {
+          throw new Error("interrupted");
+        }
       });
       const access = { agentId: "main", scope: { visibility: "private" }, assertCurrent() {} };
       const body = "The register closes at noon.";
@@ -92,8 +94,12 @@ if (isMainThread) {
       try {
         for (const claim of claims) {
           const receipt = await released.call("resume", access, { requestId: claim.requestId });
-          if (stage === "after-settlement") assert.equal(receipt.state, "published");
-          if (receipt.state === "published") await released.call("catalog", access);
+          if (stage === "after-settlement") {
+            assert.equal(receipt.state, "published");
+          }
+          if (receipt.state === "published") {
+            await released.call("catalog", access);
+          }
           assert.equal(
             existsSync(deleted),
             false,
