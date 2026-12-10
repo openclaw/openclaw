@@ -356,7 +356,7 @@ async function verifyAndActivateCandidate(
   runtimeCredential?: SetupRuntimeCredential,
 ): Promise<ActivateSetupInferenceResult> {
   const { params, snapshot, cfg, routeAgentId } = ctx;
-  const selectRequested = staged.selectModel ?? params.selectModel !== false;
+  const selectRequested = params.selectModel !== false && staged.selectModel !== false;
   const source = snapshot.sourceConfig;
   const { readConfigFileSnapshot: readSnapshot } = await import("../config/config.js");
   const catalogPreference = params.automaticSetup

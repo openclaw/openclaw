@@ -66,7 +66,9 @@ environment/config API credentials do not inherit the newly connected account,
 including on later switches. Connecting a different account uses a separate directory.
 
 To restore an expired login used by an older chat, choose its saved account, then
-sign in again. OpenClaw asks before Claude Code updates that native login because
+choose **Sign in again to this account** if Claude Code still reports its identity.
+The renewal action is available even when the saved account appears signed in.
+OpenClaw asks before Claude Code updates that native login because
 existing chats or other Claude Code users on the same OS account may share it.
 The reported account and organization must match the saved reference. Existing
 chats can then retry without changing their model or account selection. Cancelling

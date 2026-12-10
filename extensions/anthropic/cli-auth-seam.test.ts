@@ -249,17 +249,28 @@ it.each([
 );
 
 it.skipIf(process.platform === "win32").each([
-  { defaultDirectory: true, accepted: true, different: false },
-  { defaultDirectory: false, accepted: true, different: false },
-  { defaultDirectory: false, accepted: false, different: false },
-  { defaultDirectory: false, accepted: true, different: true },
+  { defaultDirectory: true, accepted: true, different: false, matching: false },
+  { defaultDirectory: false, accepted: true, different: false, matching: false },
+  { defaultDirectory: false, accepted: false, different: false, matching: false },
+  { defaultDirectory: false, accepted: true, different: true, matching: false },
+  { defaultDirectory: true, accepted: true, different: false, matching: true },
+  { defaultDirectory: false, accepted: true, different: false, matching: true },
+  { defaultDirectory: false, accepted: false, different: false, matching: true },
+  { defaultDirectory: false, accepted: true, different: true, matching: true },
 ])(
   "restores only the consented native login: %j",
-  async ({ defaultDirectory, accepted, different }) => {
+  async ({ defaultDirectory, accepted, different, matching }) => {
     await withTempDir("claude-reauth-", async (home) => {
       const directory = path.join(home, defaultDirectory ? ".claude" : "saved-account");
       await fs.mkdir(directory, { recursive: true });
       await fs.writeFile(path.join(directory, "native-history"), "existing native session");
+      const loginPath = path.join(directory, "fixture-login.json");
+      const previousLogin = matching
+        ? JSON.stringify({ loggedIn: true, renewed: false })
+        : undefined;
+      if (previousLogin) {
+        await fs.writeFile(loginPath, previousLogin);
+      }
       const bin = path.join(home, "bin");
       await fs.mkdir(bin);
       await fs.writeFile(
@@ -273,7 +284,7 @@ if (process.env.ANTHROPIC_API_KEY) throw new Error("API key forwarded to native 
 if (args[0] === "auth" && args[1] === "status") { console.log(JSON.stringify({ authMethod: "claude.ai", email: "chosen@example.test", orgId: "chosen-org", configDirectory: dir, ...login() })); process.exit(0); }
 if (args.includes("--help")) { console.log("auth login --claudeai"); process.exit(0); }
 if (args[0] === "auth" && args[1] === "login") {
-  process.stdin.once("data", code => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify({ loggedIn: true, ...(code.toString().trim() === "different" ? { email: "other@example.test", orgId: "other-org" } : {}) })); process.exit(0); });
+  process.stdin.once("data", code => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, JSON.stringify({ loggedIn: true, renewed: true, ...(code.toString().trim() === "different" ? { email: "other@example.test", orgId: "other-org" } : {}) })); process.exit(0); });
   console.log("https://claude.ai/oauth/authorize?state=fixture&code_challenge=fixture");
 } else {
   readline.createInterface({ input: process.stdin }).on("line", line => { const msg = JSON.parse(line); if (!login().loggedIn) throw new Error("Wrong native login used for models"); console.log(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: [], models: [{ value: "default", resolvedModel: "claude-sonnet-4-5", displayName: "Fixture model" }] } } })); });
@@ -362,7 +373,6 @@ if (args[0] === "auth" && args[1] === "login") {
         if (!accepted && !different) {
           await expect(result).rejects.toThrow("declined");
           expect(openUrl).not.toHaveBeenCalled();
-          await expect(fs.access(path.join(directory, "fixture-login.json"))).rejects.toThrow();
         } else {
           const connected = await result;
           const credential = connected.profiles[0]!.credential;
@@ -372,7 +382,6 @@ if (args[0] === "auth" && args[1] === "login") {
           expect(credential.metadata?.claudeConfigDirectory === directory).toBe(!different);
           if (different) {
             expect(credential.email).toBe("other@example.test");
-            await expect(fs.access(path.join(directory, "fixture-login.json"))).rejects.toThrow();
           } else {
             await expect(
               verifyClaudeNativeAccount(
@@ -387,6 +396,25 @@ if (args[0] === "auth" && args[1] === "login") {
             ).resolves.toBeUndefined();
             expect(connected.connection?.detail).toContain("saved native login was restored");
           }
+        }
+        if (matching) {
+          expect(prompts.select.mock.calls[1]?.[0]).toMatchObject({
+            options: expect.arrayContaining([
+              expect.objectContaining({ value: "sign-in", label: "Sign in again to this account" }),
+            ]),
+          });
+        }
+        if (!accepted || different) {
+          if (previousLogin) {
+            expect(await fs.readFile(loginPath, "utf8")).toBe(previousLogin);
+          } else {
+            await expect(fs.access(loginPath)).rejects.toThrow();
+          }
+        } else {
+          expect(JSON.parse(await fs.readFile(loginPath, "utf8"))).toMatchObject({
+            loggedIn: true,
+            renewed: true,
+          });
         }
         expect(prompts.confirm).toHaveBeenCalledTimes(different ? 0 : 1);
         if (!different) {

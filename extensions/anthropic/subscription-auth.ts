@@ -251,6 +251,7 @@ export async function runClaudeSubscriptionAuth(
       options: candidate
         ? [
             { value: "use", label: "Use this account" },
+            ...(remembered ? [{ value: "sign-in", label: "Sign in again to this account" }] : []),
             {
               value: "different",
               label: "Choose another account",

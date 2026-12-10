@@ -998,14 +998,17 @@ describe("saved provider replacement", () => {
 });
 
 it.each([
-  { selected: false, agentId: "main", modelTarget: undefined },
-  { selected: true, agentId: "main", modelTarget: undefined },
-  { selected: false, agentId: undefined, modelTarget: undefined },
-  { selected: true, agentId: undefined, modelTarget: undefined },
-  { selected: true, agentId: "main", modelTarget: "utility" as const },
+  { selected: false, agentId: "main", modelTarget: undefined, selectModel: undefined },
+  { selected: true, agentId: "main", modelTarget: undefined, selectModel: undefined },
+  { selected: false, agentId: undefined, modelTarget: undefined, selectModel: undefined },
+  { selected: true, agentId: undefined, modelTarget: undefined, selectModel: undefined },
+  { selected: true, agentId: "main", modelTarget: "utility" as const, selectModel: undefined },
+  { selected: true, agentId: "main", modelTarget: undefined, selectModel: false },
+  { selected: true, agentId: "main", modelTarget: "utility" as const, selectModel: false },
 ])(
-  "preserves the current route unless a verified connection is explicitly selected ($selected, $agentId)",
-  async ({ selected, agentId, modelTarget }) => {
+  "preserves the current route unless a verified connection is explicitly selected ($selected, $agentId, selectModel=$selectModel)",
+  async ({ selected, agentId, modelTarget, selectModel }) => {
+    const expectedSelected = selectModel === false ? false : selected;
     const setup = await fixture({ primaryModel: modelRef, modelTarget });
     setup.config.agents!.defaults!.modelPolicy = { allow: [modelRef] };
     const sessionScope = {
@@ -1034,22 +1037,30 @@ it.each([
       },
     }));
     vi.mocked(setup.prompter.select).mockResolvedValue(selected);
-    const result = await setup.activate("provider-auth", undefined, { agentId, modelTarget });
+    const result = await setup.activate("provider-auth", undefined, {
+      agentId,
+      modelTarget,
+      selectModel,
+    });
     expect(result).toMatchObject({
       ok: true,
-      connection: { selected, label: "chosen@example.test" },
+      connection: { selected: expectedSelected, label: "chosen@example.test" },
     });
-    expect(setup.prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringContaining(
-          modelTarget === "utility"
-            ? "Your primary model and connection stay unchanged."
-            : "API utility calls can still be billed separately.",
-        ),
-      }),
-    );
+    if (selectModel === false) {
+      expect(setup.prompter.select).not.toHaveBeenCalled();
+    } else {
+      expect(setup.prompter.select).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            modelTarget === "utility"
+              ? "Your primary model and connection stay unchanged."
+              : "API utility calls can still be billed separately.",
+          ),
+        }),
+      );
+    }
     const after = (await readSnapshot()).sourceConfig;
-    if (selected) {
+    if (expectedSelected) {
       const target = after.agents?.entries?.main;
       if (modelTarget !== "utility") {
         expect(target?.model).toMatchObject({ fallbacks: ["stable/fallback"] });
@@ -1062,7 +1073,7 @@ it.each([
     }
     const preserved = await readSessionEntryReadOnlyInWorker(sessionScope);
     expect(preserved).toMatchObject({ updatedAt: seededSession?.updatedAt });
-    if (selected && modelTarget !== "utility") {
+    if (expectedSelected && modelTarget !== "utility") {
       expect(preserved).toMatchObject({
         providerOverride: "openai",
         modelOverride: "gpt-5.4-mini",

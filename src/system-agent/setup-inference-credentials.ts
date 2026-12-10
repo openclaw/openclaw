@@ -279,7 +279,7 @@ async function stagePreparedCandidate(
     preparedConfig = installed.cfg;
   }
   let selectModel = ctx.params.selectModel;
-  if (params.result.connection && ctx.params.prompter) {
+  if (params.result.connection && ctx.params.prompter && ctx.params.selectModel !== false) {
     const current = resolveAgentEffectiveModelPrimary(ctx.cfg, ctx.routeAgentId);
     const otherRole =
       modelTarget === "utility"
