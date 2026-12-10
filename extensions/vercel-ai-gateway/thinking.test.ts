@@ -26,7 +26,7 @@ describe("vercel ai gateway thinking profile", () => {
 
   it("reads OpenAI upstream efforts from the vendor row", async () => {
     expect(await resolveThinkingProfile("openai/gpt-6.2-sol")).toStrictEqual({
-      levels: ["off", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      levels: ["off", "low", "medium", "high", "xhigh"].map((id) => ({ id })),
       defaultLevel: "medium",
     });
   });

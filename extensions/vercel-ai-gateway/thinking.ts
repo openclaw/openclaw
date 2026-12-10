@@ -50,7 +50,10 @@ export function resolveVercelAiGatewayThinkingProfile(
         ?.supportedReasoningEfforts,
     );
     if (vendorProfile) {
-      return vendorProfile;
+      return {
+        ...vendorProfile,
+        levels: vendorProfile.levels.filter((level) => level.id !== "max"),
+      };
     }
     return matchesExactOrPrefix(openAiModelId, VERCEL_OPENAI_XHIGH_MODEL_IDS)
       ? { levels: [...BASE_OPENAI_THINKING_LEVELS, { id: "xhigh" }] }
