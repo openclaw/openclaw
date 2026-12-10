@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ChatPendingInputsPage } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { createStartupTestState } from "./server-startup.test-support.js";
 import {
   connectGatewayClient,
@@ -61,7 +62,7 @@ it("lets a third-party reader reconcile cancelled queued input without generic G
         [
           'module.exports = { id: "input-receipt-proof", register(api) {',
           'api.registerGatewayMethod("receiptproof.send", async ({ params, respond }) => {',
-          "respond(true, await api.runtime.subagent.run({ sessionKey: params.sessionKey, message: params.message, deliver: false }));",
+          "respond(true, await api.runtime.subagent.run({ sessionKey: params.sessionKey, message: params.message, idempotencyKey: params.idempotencyKey, deliver: false }));",
           '}, { scope: "operator.write" });',
           'api.registerGatewayMethod("receiptproof.read", async ({ params, respond }) => {',
           "const result = await api.lifecycle.runInBackgroundContext(async () => {",
@@ -114,26 +115,29 @@ it("lets a third-party reader reconcile cancelled queued input without generic G
       });
       await started.promise;
       const message = "Retry this exact input after cancellation";
+      const idempotencyKey = "plugin-queued-" + "x".repeat(300);
       const { runId } = await client.request<{ runId: string }>("receiptproof.send", {
         sessionKey,
         message,
+        idempotencyKey,
       });
+      expect(runId).toBe(idempotencyKey);
       const params = { sessionKey, inputRunIds: [runId], limit: 1 };
       const readHistory = () =>
-        reader!.request<{ inputReceipts: ChatInputReceipts }>("chat.history", params);
-      await expect
-        .poll(async () => (await readHistory()).inputReceipts)
-        .toEqual([{ runId, state: "pending", queued: true }]);
-      type ReadResult = {
-        messages: unknown[];
-        inputReceipts?: ChatInputReceipts;
+        reader!.request<{ pendingInputs: ChatPendingInputsPage }>("chat.history", {
+          sessionKey,
+          limit: 1,
+        });
+      const pendingState = async () =>
+        (await readHistory()).pendingInputs.items.find((item) =>
+          JSON.stringify(item.message).includes(message),
+        )?.state;
+      await expect.poll(pendingState).toBe("queued");
+      type ReadResult = Awaited<ReturnType<PluginRuntime["subagent"]["getSessionMessages"]>> & {
         gatewayError: string;
       };
-      const queued = await reader.request<ReadResult>("receiptproof.read", params);
       await client.request("chat.abort", { sessionKey, runId });
-      await expect
-        .poll(async () => (await readHistory()).inputReceipts)
-        .toEqual([{ runId, state: "pending", cancelled: true }]);
+      await expect.poll(pendingState).toBe("cancelled");
       const cancelled = await reader.request<ReadResult>("receiptproof.read", params);
       expect(cancelled.gatewayError).toContain(
         "Gateway requests are only available to bundled or trusted official plugins",
@@ -145,7 +149,6 @@ it("lets a third-party reader reconcile cancelled queued input without generic G
       });
       expect(legacy).not.toHaveProperty("inputReceipts");
       expect(legacy.messages).toEqual(cancelled.messages);
-      expect(queued.inputReceipts).toEqual([{ runId, state: "pending", queued: true }]);
       expect(cancelled.inputReceipts).toEqual([{ runId, state: "pending", cancelled: true }]);
       const consumed = await reader.request<ReadResult>("receiptproof.read", {
         sessionKey,
@@ -165,7 +168,6 @@ it("lets a third-party reader reconcile cancelled queued input without generic G
         [],
         [runId, runId],
         [""],
-        ["x".repeat(257)],
         Array.from({ length: 51 }, (_, index) => String(index)),
       ]) {
         await expect(
@@ -188,7 +190,7 @@ it("lets a third-party reader reconcile cancelled queued input without generic G
               })
             ).inputReceipts,
         )
-        .toEqual([{ runId: retried.runId, state: "pending", queued: true }]);
+        .toEqual([{ runId: retried.runId, state: "pending" }]);
       await client.request("chat.abort", { sessionKey });
     },
     () => {

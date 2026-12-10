@@ -11,19 +11,6 @@ import type { ChatHistoryMethod } from "./chat-history-recovery.js";
 import { captureQueuedChatInputRunIds, readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayClient } from "./types.js";
 
-export async function readChatInputReceipts(
-  scope: Parameters<typeof readSessionPendingInputReceiptsInWorker>[0],
-  inputRunIds: readonly string[],
-  queuedRunIds?: ReadonlySet<string>,
-) {
-  return (await readSessionPendingInputReceiptsInWorker(scope, { runIds: inputRunIds })).map(
-    (receipt) =>
-      receipt.state === "pending" && !receipt.cancelled && queuedRunIds?.has(receipt.runId)
-        ? { runId: receipt.runId, state: receipt.state, queued: true as const }
-        : receipt,
-  );
-}
-
 /** Exact receipts and the display page belong to the current physical session, not archived history. */
 export async function readChatHistoryPendingInputs(
   scope: { agentId: string; sessionKey: string; storePath: string; sessionId?: string },
@@ -68,7 +55,13 @@ export async function readChatHistoryPendingInputs(
     : { items: [], total: 0 };
   const inputReceipts = options.inputRunIds
     ? !options.messageId && current
-      ? await readChatInputReceipts(current, options.inputRunIds, queuedRunIds)
+      ? (
+          await readSessionPendingInputReceiptsInWorker(current, { runIds: options.inputRunIds })
+        ).map((receipt) =>
+          receipt.state === "pending" && !receipt.cancelled && queuedRunIds?.has(receipt.runId)
+            ? { runId: receipt.runId, state: receipt.state, queued: true as const }
+            : receipt,
+        )
       : []
     : undefined;
   const inputConsumptions = inputReceipts?.flatMap((receipt) =>

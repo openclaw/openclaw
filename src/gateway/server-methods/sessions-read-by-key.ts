@@ -1,14 +1,18 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import {
   ErrorCodes,
   errorShape,
-  validateChatHistoryParams,
   validateSessionsDescribeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { CHAT_INPUT_RECEIPT_MAX_RUN_IDS } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { NativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/schema/native-subagents.js";
+import { NonEmptyString } from "../../../packages/gateway-protocol/src/schema/primitives.js";
 import { validateNativeSubagentsSnapshot } from "../../../packages/gateway-protocol/src/session-result-validators.js";
 import { captureAgentHarnessLifecycleHooks } from "../../agents/harness/registry-lifecycle.js";
+import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
@@ -21,13 +25,17 @@ import {
   createSessionListEntryFilter,
 } from "../session-sharing.js";
 import { readRecentSessionMessagesWithStatsAsync } from "../session-transcript-readers.js";
-import { readChatInputReceipts } from "./chat-history-pending-inputs.js";
-import { captureQueuedChatInputRunIds } from "./chat-pending-inputs.js";
 import { createVisibleActiveSessionRunProjector } from "./session-active-runs.js";
 import { prepareSessionPinRead } from "./session-pin-requester.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
+
+const SessionInputRunIdsSchema = Type.Array(NonEmptyString, {
+  minItems: 1,
+  maxItems: CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
+  uniqueItems: true,
+});
 
 export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
   "sessions.describe": async (options) => {
@@ -240,13 +248,17 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       return;
     }
     const limit = resolveIntegerOption(p.limit, 200, { min: 1 });
-    let inputRunIds: string[] | undefined;
-    if (p.inputRunIds !== undefined) {
-      const query = { sessionKey: key, inputRunIds: p.inputRunIds };
-      if (!assertValidParams(query, validateChatHistoryParams, "sessions.get", respond)) {
-        return;
-      }
-      inputRunIds = query.inputRunIds;
+    const inputRunIds = p.inputRunIds;
+    if (inputRunIds !== undefined && !Value.Check(SessionInputRunIdsSchema, inputRunIds)) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `invalid sessions.get params: inputRunIds must contain 1 to ${CHAT_INPUT_RECEIPT_MAX_RUN_IDS} unique nonempty run IDs`,
+        ),
+      );
+      return;
     }
     const empty = { messages: [], ...(inputRunIds ? { inputReceipts: [] } : {}) };
 
@@ -309,15 +321,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             signal,
           );
     const inputReceipts = inputRunIds
-      ? await readChatInputReceipts(
-          target,
-          inputRunIds,
-          captureQueuedChatInputRunIds({
-            ...target,
-            physicalPaths: projection.physicalPaths,
-            resolveGatewayContext: context.resolveGatewayContext,
-          }),
-        )
+      ? await readSessionPendingInputReceiptsInWorker(target, { runIds: inputRunIds })
       : undefined;
     await withReadySessionRows(projection, queries, (read) => {
       sessionMutationAuthorization?.assertCurrent();
