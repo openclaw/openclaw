@@ -1,4 +1,127 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "productPerformance",
+      "jobName": "Kova live OpenAI GPT 5.6 agent turn",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.9-beta.3; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.9-beta.3; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider deep profile",
+      "reason": "Operator (Dallin Romney) waived Kova performance for 2026.12.9-beta.3; Kova thresholds only, not crashes/correctness/install."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Live media suites (Native live media music Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Live media suites (Native live media music Google)",
+      "reason": "Operator (Dallin Romney) waived Google live-provider lanes for 2026.12.9-beta.3."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator (Dallin Romney) Google waiver: only the Google/Gemini sub-run fails (HTTP 403); other providers pass."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "reason": "Operator (Dallin Romney) waived the iOS stable-client pair/chat qualification for 2026.12.9-beta.3 after a same-candidate retry failed on the new macOS runner image; Android qualification passed."
+    },
+    {
+      "targetVersion": "2026.12.9-beta.3",
+      "targetSha": "ebeae8fd6a9f97568799a0052312826ebc418beb",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Operator (Dallin Romney) waived the iOS stable-client pair/chat qualification for 2026.12.9-beta.3 after a same-candidate retry failed on the new macOS runner image; Android qualification passed."
+    }
+  ]
 }
