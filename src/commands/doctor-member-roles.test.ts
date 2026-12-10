@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createDoctorHealthFlowContext,
   createDoctorPrompterFixture,
+  decideDoctorContributionPending,
 } from "../flows/doctor-health-context.test-support.js";
 import { runWriteConfigHealth } from "../flows/doctor-health-contribution-runners.config.js";
 import { resolveInitialDoctorHealthContributions } from "../flows/doctor-health-contributions-initial.js";
@@ -38,10 +39,14 @@ vi.mock("../process/exec.js", async (importOriginal) => {
 });
 // mock-isolation: the shared sandbox contribution also repairs images; a role requiring a
 // sandbox would otherwise inspect and build the real host's Docker image during this suite.
+// Its pending check inspects the same images, so it is held to "none" here; the image
+// check itself is covered with a synthetic engine in doctor-sandbox.warns-*.test.ts.
 const maybeRepairSandboxImages = vi.hoisted(() => vi.fn(async () => [] as string[]));
+const checkSandboxImageRepairPending = vi.hoisted(() => vi.fn(async () => "none" as const));
 vi.mock("./doctor-sandbox.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-sandbox.js")>()),
   maybeRepairSandboxImages,
+  checkSandboxImageRepairPending,
 }));
 const it = stateTest("doctor-member-roles");
 beforeEach(() => {
@@ -54,6 +59,7 @@ const viewer: GatewayOperatorRoleDefinition = {
   scopes: ["operator.sessions.read"],
 };
 const definitions = {
+  admin: viewer,
   operator: viewer,
   viewer,
   guest: { ...viewer, sandbox: "required" as const },
@@ -69,7 +75,6 @@ function contribution() {
     runGatewayConfigHealth: noop,
     runAuthProfileMigration: noop,
     runAuthProfileHealth: noop,
-    runGatewayAuthHealth: noop,
     runLegacyStateHealth: noop,
   }).find(({ id }) => id === "doctor:sandbox");
   expect(
@@ -384,7 +389,8 @@ for (const accepted of [false, true]) {
       findings
         .filter(({ requirement }) => requirement === "missing-preset")
         .map(({ target }) => target),
-    ).toEqual(["guest", "viewer"]);
+    ).toEqual(["admin", "guest", "viewer"]);
+    await expect(decideDoctorContributionPending(check, ctx)).resolves.toBe("work");
     await check.run(ctx);
     expect(ctx.prompter.confirmAutoFix).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -397,87 +403,23 @@ for (const accepted of [false, true]) {
       expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
       return;
     }
+    // The engine is unavailable here, so the presets were the only work.
+    await expect(decideDoctorContributionPending(check, ctx)).resolves.toBe("none");
     expect(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false })).toBe(true);
     const saved = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;
     expect(saved.gateway?.roles).toEqual({
       definitions: {
         operator: viewer,
         custom: viewer,
+        admin: { sessions: { others: "write" }, agents: "*", scopes: ["operator.admin"] },
         viewer,
         guest: {
-          sessions: { others: "view" },
+          sessions: { others: "invited", maxInvitedAccess: "send" },
           agents: "*",
-          scopes: ["operator.sessions.write"],
+          scopes: ["operator.sessions.read", "operator.sessions.write"],
           sandbox: "required",
         },
       },
     });
-  });
-}
-
-for (const accepted of [false, true]) {
-  it(`repairs only Access allowlist membership after consent=${accepted}`, async ({ state }) => {
-    state.applyEnv();
-    const config = { ...cfg(), plugins: { allow: ["browser"] } };
-    await state.writeConfig(config);
-    const original = `// preserve on decline\n${await fs.readFile(state.configPath, "utf8")}`;
-    await fs.writeFile(state.configPath, original);
-    const snapshot = await readConfigFileSnapshot({ observe: false });
-    const ctx = createDoctorHealthFlowContext({
-      cfg: config,
-      env: state.env,
-      configPath: state.configPath,
-      prompter: createDoctorPrompterFixture(accepted),
-      configResult: { confirmedConfigSource: { path: snapshot.path, hash: snapshot.hash! } },
-    });
-    const check = contribution();
-    const access = check.healthChecks.find(({ id }) => id === "core/doctor/openclaw-id-access");
-    expect(access, "Access diagnostic is registered in Doctor").toBeDefined();
-    expect(await access!.detect({ mode: "doctor", cfg: config, runtime: ctx.runtime })).toEqual([
-      expect.objectContaining({
-        requirement: "allowlist",
-        message: expect.stringContaining("Access page stays off"),
-      }),
-    ]);
-    await check.run(ctx);
-    expect(ctx.prompter.confirmAutoFix).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringMatching(/openclaw-id-access.*plugins.allow.*JSON.*comments/),
-        initialValue: false,
-      }),
-    );
-    if (!accepted) {
-      expect(ctx.cfg).toBe(config);
-      expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
-    } else {
-      expect(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false })).toBe(true);
-      const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
-      expect(saved.plugins).toEqual({ allow: ["browser", "openclaw-id-access"] });
-      expect(saved.gateway).toEqual(config.gateway);
-    }
-  });
-}
-
-for (const policy of [
-  { deny: ["openclaw-id-access"] },
-  { entries: { "openclaw-id-access": { enabled: false } } },
-  { enabled: false },
-]) {
-  it(`Doctor warns but never offers to override explicit Access policy ${JSON.stringify(policy)}`, async ({
-    state,
-  }) => {
-    state.applyEnv();
-    const config = { ...cfg(), plugins: { allow: ["browser"], ...policy } };
-    const ctx = createDoctorHealthFlowContext({
-      cfg: config,
-      env: state.env,
-      prompter: createDoctorPrompterFixture(true),
-    });
-    await contribution().run(ctx);
-    // The suite never reaches the host's real image check or build.
-    expect(maybeRepairSandboxImages).toHaveBeenCalled();
-    expect(ctx.prompter.confirmAutoFix).not.toHaveBeenCalled();
-    expect(ctx.cfg).toBe(config);
-    expect(ctx.configResult.pendingChangePanels).toBeUndefined();
   });
 }

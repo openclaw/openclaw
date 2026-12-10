@@ -1,8 +1,9 @@
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -74,6 +75,7 @@ const custodyFault = useSqliteWorkerFault([
     name: "reject_pending_finish",
     match: /^update session_pending_inputs\b/u,
     sql: `CREATE TEMP TRIGGER reject_pending_finish BEFORE UPDATE OF state ON main.session_pending_inputs
+      WHEN OLD.run_id = 'failed-settlement'
       BEGIN SELECT RAISE(ABORT, 'finish failed'); END`,
   },
 ]);
@@ -504,51 +506,65 @@ it("publishes committed relocation before fallible post-commit observers", async
   expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
 });
 
-it("stages repeated relocation through savepoints and restores it on rollback", async () => {
-  const receipt = await stage("relocation-savepoints");
-  await promote(receipt);
-  const options = databaseOptions();
-  await waitForSessionTranscriptIndexReconcile(options);
-  const { copy: appendCopy, move } = createRelocation(receipt);
+it.each([false, true])(
+  "stages repeated relocation through savepoints and restores it on rollback (collected: %s)",
+  async (collected) => {
+    const first = await stage("relocation-savepoints");
+    const receipt = collected
+      ? bind([first, await stage("relocation-second")], "relocation-aggregate")
+      : first;
+    await promote(receipt);
+    const options = databaseOptions();
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { copy: appendCopy, move } = createRelocation(receipt);
 
-  await runExclusiveSqliteSessionWrite(
-    resolveSqliteScope(scope()),
-    async () => {
-      expect(() =>
+    await runExclusiveSqliteSessionWrite(
+      resolveSqliteScope(scope()),
+      async () => {
+        expect(() =>
+          writeTransaction(() => {
+            move(receipt.inputId, "rolled-back-outer");
+            throw new Error("outer rollback");
+          }, options),
+        ).toThrow("outer rollback");
+
         writeTransaction(() => {
-          move(receipt.inputId, "rolled-back-outer");
-          throw new Error("outer rollback");
-        }, options),
-      ).toThrow("outer rollback");
+          receipt.run(() => {
+            expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
+              nativeResult("first-savepoint-copy"),
+            );
+            expect(() =>
+              writeTransaction(() => {
+                appendCopy("first-savepoint-copy", "rolled-back-savepoint");
+                throw new Error("savepoint rollback");
+              }, options),
+            ).toThrow("savepoint rollback");
+            expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
+              nativeResult("final-savepoint-copy"),
+            );
+          });
+        }, options);
+      },
+      "session.pending-input.stage",
+    );
 
-      writeTransaction(() => {
-        receipt.run(() => {
-          expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
-            nativeResult("first-savepoint-copy"),
-          );
-          expect(() =>
-            writeTransaction(() => {
-              appendCopy("first-savepoint-copy", "rolled-back-savepoint");
-              throw new Error("savepoint rollback");
-            }, options),
-          ).toThrow("savepoint rollback");
-          expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
-            nativeResult("final-savepoint-copy"),
-          );
-        });
-      }, options);
-    },
-    "session.pending-input.stage",
-  );
-
-  for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
-    expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
-  }
-  await withWriteAdmission(options, () => {
-    expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow("does not match");
-    expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
-  });
-});
+    if (collected) {
+      expect(storedInputs().map((row) => row.consumed_event_id)).toEqual([
+        "final-savepoint-copy",
+        "final-savepoint-copy",
+      ]);
+    }
+    for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
+      expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
+    }
+    await withWriteAdmission(options, () => {
+      expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow(
+        "does not match",
+      );
+      expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
+    });
+  },
+);
 
 it("rejects a split-cursor replay before and after projection reconciliation", async () => {
   const visible = await append(message("visible", "Visible history"));
@@ -730,6 +746,35 @@ it.each(["cancelled", "interrupted"] as const)(
     expect(await promote(await stage("new-authorized-run"))).toMatchObject({ appended: true });
   },
 );
+
+it("preserves a failed cancellation write after Stop rejects stage publication", async () => {
+  const source = new AbortController();
+  const stop = createAgentRunDirectAbortError("user-stop");
+  let committed: SessionPendingInputReceipt | undefined;
+  await expect(
+    stage("failed-settlement", {
+      assertCurrent: () => source.signal.throwIfAborted(),
+      onCommitted(receipt) {
+        committed = receipt;
+        receipts.push(receipt);
+        source.abort(stop);
+      },
+    }),
+  ).rejects.toBe(stop);
+  assert(committed);
+  await expect(committed.settled?.()).rejects.toBe(stop);
+
+  custodyFault.enable(2);
+  committed.finish("cancelled", "user-stop");
+  const failure = await committed.settled?.().catch((error: unknown) => error);
+  assert(failure instanceof AggregateError);
+  expect(failure.errors).toHaveLength(2);
+  expect(failure.errors[0]).toBe(stop);
+  expect(failure.errors[1]).toMatchObject({ message: expect.stringContaining("finish failed") });
+  expect(storedInputs()).toMatchObject([
+    { input_id: committed.inputId, state: "queued", end_cause: null },
+  ]);
+});
 
 it("does not let a fresh send reattach queued input after terminal settlement failed", async () => {
   const receipt = await stage("failed-settlement");

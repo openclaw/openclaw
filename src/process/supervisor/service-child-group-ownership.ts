@@ -325,6 +325,27 @@ export function isProcessGroupGoneByCensus(pgid: number): boolean {
   }
 }
 
+/**
+ * One census answering `isProcessGroupGoneByCensus` for many groups: the groups that still have
+ * a live member, or undefined when that census cannot be trusted.
+ */
+export function readLiveProcessGroups(): Set<number> | undefined {
+  if (!isOwnProcfs()) {
+    return undefined;
+  }
+  try {
+    const live = new Set<number>();
+    for (const member of readProcessGroupMembers(1_000)) {
+      if (!live.has(member.pgid) && isLiveCensusMember(member)) {
+        live.add(member.pgid);
+      }
+    }
+    return live;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runtime group cleanup needs topology; command inspection retains its synchronous contract. */
 export async function* readLinuxProcessGroupMembersAsync(
   timeoutMs: number,
@@ -525,15 +546,34 @@ export function describeReleasedProcesses(
   return rows
     .filter((row) => row.live && released.has(row.pid) && !helpers.has(row.pid))
     .toSorted((left, right) => left.pid - right.pid)
-    .map(({ pid, command }) =>
-      command === undefined
-        ? { pid }
-        : {
-            pid,
-            command:
-              command.length > MAX_RELEASED_COMMAND_CHARS
-                ? `${command.slice(0, MAX_RELEASED_COMMAND_CHARS - 1)}…`
-                : command,
-          },
-    );
+    .map(describeRow);
+}
+
+function describeRow({ pid, command }: ProcessRow): ReleasedProcess {
+  return command === undefined
+    ? { pid }
+    : {
+        pid,
+        command:
+          command.length > MAX_RELEASED_COMMAND_CHARS
+            ? `${command.slice(0, MAX_RELEASED_COMMAND_CHARS - 1)}…`
+            : command,
+      };
+}
+
+/**
+ * Name the live processes `include` selects, such as a durable command's leftovers.
+ * Undefined when the process table cannot be read.
+ */
+export function describeLiveProcesses(
+  include: (row: { pid: number; pgid: number }) => boolean,
+): ReleasedProcess[] | undefined {
+  try {
+    return readProcessRows()
+      .filter((row) => row.live && include(row))
+      .toSorted((left, right) => left.pid - right.pid)
+      .map(describeRow);
+  } catch {
+    return undefined;
+  }
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { create } from "tar/raw";
+import { createSync } from "tar/raw";
 import type { CommandFixture } from "../helpers/command-fixture.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
@@ -41,7 +41,7 @@ export function createPnpmArchiveFixture(
       write("bin/pnpm.mjs", `console.log(${JSON.stringify(version)});`);
     }
     const dest = path.join(registry, name);
-    create({ cwd: root, file: dest, gzip: true, sync: true }, [path.basename(stage)]);
+    createSync({ cwd: root, file: dest, gzip: true }, [path.basename(stage)]);
     if (options.image) {
       fs.copyFileSync(dest, path.join(image, name));
     }

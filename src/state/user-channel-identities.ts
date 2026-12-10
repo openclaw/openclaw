@@ -32,6 +32,7 @@ import {
   publishUserProfileAuthorityChange,
 } from "./user-profile-events.js";
 import { selectStoredGitHubIdentities } from "./user-profile-github-identity.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { publishUserProfilesChange } from "./user-profile-list.js";
 import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
 import {
@@ -271,6 +272,7 @@ export function linkUserChannelIdentity(
         }
         return { profileId: profile.id, identity };
       }
+      assertProfilesAreNotInvitePlaceholders(db, [profile.id]);
       options.beforeChange?.(db);
       executeSqliteQuerySync(
         db,
@@ -374,6 +376,10 @@ export function resolveUserChannelIdentityInDatabase(
       } else {
         subject = userChannelIdentitySubject(identity);
       }
+      const nativeIdentity = "authorizationId" in identity ? readIdentity(subject) : identity;
+      if (!nativeIdentity) {
+        return undefined;
+      }
       const link = selectLink(db, subject);
       const profile = link ? selectResolvedUserProfileMetadataById(db, link.profile_id) : undefined;
       if (!profile || profile.id === GATEWAY_OWNER_PROFILE_ID) {
@@ -411,6 +417,7 @@ export function resolveUserChannelIdentityInDatabase(
       const githubLogins =
         githubAccounts?.map((account) => `${account.login.toLowerCase()}@github`) ?? [];
       return {
+        identity: nativeIdentity,
         ...(authorization ? { authorization } : {}),
         profileId: profile.id,
         ...(openclawIdAccountIds.length ? { openclawIdAccountIds } : {}),

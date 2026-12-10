@@ -197,6 +197,9 @@ export function createLazyGatewayCronState(
     getJob(id) {
       return loaded?.cron.getJob(id);
     },
+    acceptsScriptPayload(job, script) {
+      return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
+    },
     getLoadedJobs() {
       return loaded?.cron.getLoadedJobs();
     },

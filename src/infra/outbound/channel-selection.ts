@@ -152,6 +152,8 @@ export async function resolveMessageChannelSelection(params: {
   channel?: string | null;
   fallbackChannel?: string | null;
   agentId?: string;
+  /** Discovery callers use their passive registry without starting a channel runtime. */
+  allowBootstrap?: false;
   action?: ChannelMessageActionName;
   // Strict callers select usable runtime accounts. Directory inspection opts in before it knows
   // which account-scoped SecretRefs to redeem.
@@ -173,7 +175,7 @@ export async function resolveMessageChannelSelection(params: {
       channel,
       cfg,
       agentId,
-      allowBootstrap: true,
+      allowBootstrap: params.allowBootstrap ?? true,
       action: params.action,
     });
     if (selectedPlugin) {

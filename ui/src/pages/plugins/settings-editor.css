@@ -74,6 +74,7 @@ openclaw-plugin-settings-groups {
 }
 .plugin-editor__title {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .plugin-editor__copy p {
   color: var(--muted);

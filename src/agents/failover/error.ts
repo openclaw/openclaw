@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
+import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -21,6 +22,19 @@ export const MODEL_CHAT_REJECTED_TEXT =
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
 /** The host refused another warm CLI process because its free memory is low. */
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
+/** The host refused another warm CLI process because every process slot is busy. */
+export const CLI_LIVE_SESSION_LIMIT_ERROR_CODE = "cli_live_session_limit";
+/** Host-authored copy for these refusals; no provider request was sent. */
+export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
+  [
+    CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+    "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.",
+  ],
+  [
+    CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.",
+  ],
+]);
 
 export type CliTimeoutContext = {
   mode: "overall" | "no-output";
@@ -38,9 +52,11 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  authMode?: string;
   error?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
 };
 
 /** Structured error used to carry model fallback/failover metadata across layers. */
@@ -53,6 +69,9 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
+  readonly userMessage?: string;
+  /** A provider-formatted notice can accompany its sanitized response diagnostics. */
+  readonly providerAuthoredUserMessage?: true;
   /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
   readonly rateLimitRetriesExhausted?: number;
   // Preserve the provider fact before the message becomes user-facing copy.
@@ -66,9 +85,13 @@ export class FailoverError extends Error {
   // Actual timeout presence is independent of both its phase and the retry category.
   readonly timeout?: Pick<AgentRunTerminalOutcome, "timeoutPhase" | "providerStarted">;
   readonly attempts?: readonly FallbackAttemptRecord[];
+  /** The route the person asked for; reply copy describes its attempt, not the last fallback. */
+  readonly requested?: { provider: string; model: string };
   readonly soonestCooldownExpiry?: number | null;
   /** Absolute provider reset, preserved when diagnostics become user-facing text. */
   readonly rateLimitResetAt?: number;
+  /** Which account resets first when every account is limited; the reset above stays enforced. */
+  readonly rateLimitAccounts?: RateLimitAccountResets;
 
   constructor(
     message: string,
@@ -84,6 +107,8 @@ export class FailoverError extends Error {
     this.status = params.status;
     this.code = params.code;
     this.rawError = params.rawError;
+    this.userMessage = params.userMessage;
+    this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;
@@ -93,8 +118,10 @@ export class FailoverError extends Error {
     this.cliTimeout = params.cliTimeout;
     this.timeout = params.timeout;
     this.attempts = params.attempts;
+    this.requested = params.requested;
     this.soonestCooldownExpiry = params.soonestCooldownExpiry;
     this.rateLimitResetAt = params.rateLimitResetAt;
+    this.rateLimitAccounts = params.rateLimitAccounts;
   }
 }
 

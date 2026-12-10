@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 // DM sender access request queue shared by the Channels hub and detail panels.
 import type { ChannelsPairingAccount, ChannelsPairingRequest } from "../../api/types.ts";
 import { Picker } from "../../components/select-picker.ts";
@@ -15,12 +15,14 @@ import {
   SettingsSection,
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
-import type { ChannelRead, ChannelsState } from "../../lib/channels/index.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelRefresh } from "./view.shared.tsx";
-import type { ChannelsProps } from "./view.types.ts";
+import type {
+  ChannelPairingLinkTargets,
+  ChannelPairingPrompt,
+  ChannelsProps,
+} from "./view.types.ts";
 
 function accountName(account: Pick<ChannelsPairingAccount, "accountLabel" | "accountId">): string {
   return account.accountLabel || account.accountId;
@@ -84,7 +86,10 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
   const request = () => props.request;
   const metadata = createMemo(() => Object.entries(request().metadata ?? {}));
   return (
-    <div class="settings-row settings-row--stacked channels-pairing-request">
+    <div
+      class="settings-row settings-row--stacked channels-pairing-request"
+      id={`channelsPage.pairingRequests.${request().requestId}`}
+    >
       <div class="channels-pairing-request__main">
         <div class="settings-row__text">
           <span class="settings-row__title">{request().senderId}</span>
@@ -149,50 +154,6 @@ function PairingRequest(props: ChannelsProps & { request: ChannelsPairingRequest
   );
 }
 
-function PairingReadCompletion(props: { receipt: ChannelRead }) {
-  const complete = createMemo(async () => {
-    const error = await props.receipt.completion;
-    if (error !== null) {
-      throw new Error(error);
-    }
-    return null;
-  });
-  return <>{complete()}</>;
-}
-
-function PairingReadFeedback(props: { channels: ChannelsState; prompt?: boolean }) {
-  return (
-    // Only stateless feedback is replaced; filters, request rows and dialogs keep their owners.
-    <Show when={props.channels.pairingRead} keyed>
-      {(receipt) => (
-        <Errored
-          fallback={(error) =>
-            props.prompt ? (
-              <InlineAlert tone="danger" role="alert">
-                {formatUiError(error())}
-              </InlineAlert>
-            ) : (
-              <div class="settings-row channels-pairing-feedback" role="alert">
-                <SettingsStatus kind="danger" label={formatUiError(error())} />
-              </div>
-            )
-          }
-        >
-          <Loading
-            fallback={
-              <Show when={!props.prompt && !props.channels.pairingSnapshot}>
-                <SettingsLoadingSkeleton rows={2} />
-              </Show>
-            }
-          >
-            <PairingReadCompletion receipt={receipt} />
-          </Loading>
-        </Errored>
-      )}
-    </Show>
-  );
-}
-
 export function renderChannelPairingQueue(props: ChannelsProps) {
   const snapshot = createMemo(() =>
     props.canManagePairing ? props.channels.pairingSnapshot : null,
@@ -220,22 +181,21 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
         }
       >
         {!props.canManagePairing ? (
-          <div class="settings-row channels-pairing-feedback">
+          <div class="settings-row channels-pairing-feedback" data-settings-info>
             <SettingsStatus kind={"warn"} label={t("channels.pairing.missingPermission")} />
           </div>
         ) : (
           <>
-            <Show when={props.channels.pairingError}>
-              {(label) => (
-                <div class="settings-row channels-pairing-feedback" role="alert">
-                  <SettingsStatus kind="danger" label={label()} />
-                </div>
-              )}
+            <Show when={props.channels.pairingLoading && !snapshot()}>
+              <SettingsLoadingSkeleton rows={2} />
             </Show>
-            <PairingReadFeedback channels={props.channels} />
             <Show when={props.pairingNotice}>
               {(label) => (
-                <div class="settings-row channels-pairing-feedback" role="status">
+                <div
+                  class="settings-row channels-pairing-feedback"
+                  role="status"
+                  data-settings-info
+                >
                   <SettingsStatus kind="ok" label={label()} />
                 </div>
               )}
@@ -288,7 +248,7 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
   );
   return (
     <Show when={props.canManagePairing && accounts().length > 0}>
-      <SettingsDisclosure title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
+      <SettingsDisclosure info title={t("channels.pairing.detailTitle")} open={waiting() > 0}>
         <p class="channels-pairing-help">{t("channels.pairing.detailSubtitle")}</p>
         <For each={accounts()} keyed={(account) => account.accountId}>
           {(account) => {
@@ -302,6 +262,7 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
             );
             return (
               <SettingsRow
+                info
                 title={accountName(account())}
                 description={
                   accountName(account()) === account().accountId ? undefined : account().accountId
@@ -333,6 +294,45 @@ export function renderChannelPairingDetail(channelId: string, props: ChannelsPro
         </For>
       </SettingsDisclosure>
     </Show>
+  );
+}
+
+function PairingLinkPicker(params: {
+  prompt: ChannelPairingPrompt;
+  targets: ChannelPairingLinkTargets;
+  disabled: boolean;
+  onChange: (profileId: string | null) => void;
+}) {
+  const options = createMemo(() => {
+    const { selfProfileId, people } = params.targets;
+    const self = people.find((person) => person.id === selfProfileId);
+    return [
+      { value: "", label: t("channels.pairing.linkNone") },
+      ...(self
+        ? [{ value: self.id, label: t("channels.pairing.linkSelf", { name: self.label }) }]
+        : []),
+      ...people
+        .filter((person) => person.id !== self?.id)
+        .map((person) => ({ value: person.id, label: person.label })),
+    ];
+  });
+  return (
+    <div class="channels-pairing-dialog__link">
+      <label>
+        <span>{t("channels.pairing.linkPerson")}</span>
+        <Picker
+          params={{
+            label: t("channels.pairing.linkPerson"),
+            value: params.prompt.linkProfileId ?? "",
+            options: options(),
+            disabled: params.disabled,
+            searchable: true,
+            onChange: (value) => params.onChange(value || null),
+          }}
+        />
+      </label>
+      <div class="settings-row__desc">{t("channels.pairing.linkHelp")}</div>
+    </div>
   );
 }
 
@@ -388,12 +388,6 @@ function PairingPromptContent(params: {
           <InlineAlert tone={approving() ? "info" : "warning"} role="none">
             {t(`channels.pairing.${params.prompt.kind}Explanation`)}
           </InlineAlert>
-          {params.props.channels.pairingError ? (
-            <InlineAlert tone="danger" role="alert">
-              {params.props.channels.pairingError}
-            </InlineAlert>
-          ) : undefined}
-          <PairingReadFeedback channels={params.props.channels} prompt />
           {approving() && request().notifySupported
             ? option("notify", t("channels.pairing.notifyRequester"))
             : undefined}
@@ -402,6 +396,14 @@ function PairingPromptContent(params: {
               {option("bootstrapCommandOwner", t("channels.pairing.makeCommandOwner"))}
               <div class="settings-row__desc">{t("channels.pairing.commandOwnerHelp")}</div>
             </>
+          ) : undefined}
+          {approving() && params.props.canAdmin && params.props.pairingLinkTargets ? (
+            <PairingLinkPicker
+              prompt={params.prompt}
+              targets={params.props.pairingLinkTargets}
+              disabled={busy()}
+              onChange={(linkProfileId) => params.props.onPairingPromptChange({ linkProfileId })}
+            />
           ) : undefined}
           {approving() && ownerMissing() && !params.props.canAdmin ? (
             <InlineAlert tone="warning">{t("channels.pairing.commandOwnerNeedsAdmin")}</InlineAlert>

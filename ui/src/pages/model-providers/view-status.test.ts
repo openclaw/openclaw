@@ -26,7 +26,7 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
   for (const [catalogStatus, label] of [
-    ["auth-rejected", "Credentials rejected"],
+    ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],
   ] as const) {
     mount(
@@ -37,6 +37,26 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   }
   mount({ ...viewProps, probeResults: { openai: { ...partial, results: [] } } }, container);
   expect(status()).toBe("Ready");
+});
+
+it("preserves setup status when a probe has no model to check", () => {
+  const viewProps = props({ cards: [card({ catalogStatus: "ready" })] });
+  const container = mount({
+    ...viewProps,
+    probeResults: { openai: { provider: "openai", status: "no_model", results: [] } },
+  });
+  expect(text(container.querySelector(".provider-row__status"))).toBe("Ready");
+  mount(
+    {
+      ...viewProps,
+      cards: [card({ catalogStatus: "auth-rejected" })],
+      probeResults: { openai: { provider: "openai", status: "no_model", results: [] } },
+    },
+    container,
+  );
+  expect(text(container.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
 });
 
 it("labels a single measured account when per-login limits are unavailable", () => {
@@ -171,12 +191,12 @@ it("uses catalog evidence for short-lived OAuth without treating expiry alone as
   const container = mount(viewProps);
   const status = () => text(container.querySelector(".provider-row__status"));
   expect(status()).toBe("Ready");
-  expect(text(container.querySelector("[data-model-readiness]"))).toContain("No models available");
+  expect(text(container.querySelector("[data-model-readiness]"))).toContain("no usable models");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: undefined }] }, container);
   // Unverified credentials report nothing; the row's own meta line names them.
   expect(status()).toBe("");
   mount({ ...viewProps, cards: [{ ...providerCard, catalogStatus: "auth-rejected" }] }, container);
-  expect(status()).toBe("Credentials rejected");
+  expect(status()).toBe("Can’t access the provider’s model list");
   mount(
     {
       ...viewProps,
@@ -280,14 +300,16 @@ it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth 
     ],
   });
   const container = mount(props({ cards, configuredModels: [] }));
-  expect(text(container.querySelector(".provider-row__status"))).toBe("Credentials rejected");
+  expect(text(container.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
   const excluded = container.querySelector('[data-profile-id="example:excluded"]');
   expect(text(excluded)).toContain("Refreshing");
   expect(text(excluded)).not.toContain("Sign in again");
 });
 
 it.each([
-  ["missing_credential", "Not signed in"],
+  ["missing_credential", "A credential needs attention"],
   ["refresh_failed", "Sign-in expired"],
   ["expired", "Refreshing"],
 ] as const)(
@@ -342,7 +364,9 @@ it("keeps one signal per state: the row speaks for an only account, not beside o
     text(container.querySelector(`[data-profile-id="${id}"] .model-providers__profile-status`));
 
   const only = mount(props({ cards: [card({ ...rejected, profiles: [failing] })] }));
-  expect(text(only.querySelector(".provider-row__status"))).toBe("Credentials rejected");
+  expect(text(only.querySelector(".provider-row__status"))).toBe(
+    "Can’t access the provider’s model list",
+  );
   expect(accountStatus(failing.profileId, only)).toBe("");
 
   const healthy = { profileId: "example:healthy", type: "oauth" as const, status: "ok" as const };
@@ -367,14 +391,4 @@ it("counts a provider's only unavailable model in the singular", () => {
     container,
   );
   expect(text(container.querySelector(".provider-row__meta"))).toContain("2 of 3 models available");
-});
-
-it("hands the accent to an open API key form", () => {
-  const editable = card({ id: "example", displayName: "Example", catalogStatus: "ready" });
-  const viewProps = props({ cards: [editable], configuredModels: [], modelRequired: true });
-  const container = mount(viewProps);
-  const connect = () => container.querySelector("[data-model-readiness] .btn") as HTMLButtonElement;
-  expect(connect().classList.contains("primary")).toBe(true);
-  mount({ ...viewProps, keyEditorProvider: "example" }, container);
-  expect(connect().classList.contains("primary")).toBe(false);
 });

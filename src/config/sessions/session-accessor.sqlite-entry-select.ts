@@ -1,6 +1,7 @@
 import { expressionBuilder } from "kysely";
 import { jsonArrayValue, jsonOrderedArray } from "../../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
@@ -145,11 +146,18 @@ export function readSelectedSessionEntryRows(
         .select((eb) =>
           eb
             .or([
+              // A transcript holding only its session header has no row facts to derive;
+              // an unclassified (null) type still counts as history.
               eb.exists(
                 eb
                   .selectFrom("transcript_events")
                   .select("seq")
-                  .whereRef("session_id", "=", "session_nodes.current_session_id"),
+                  .whereRef("session_id", "=", "session_nodes.current_session_id")
+                  .where(
+                    "navigation_type",
+                    isPostgresSqlConnection(database.db) ? "is distinct from" : "is not",
+                    "session",
+                  ),
               ),
               eb.exists(
                 eb
@@ -177,7 +185,23 @@ export function readSelectedSessionEntryRows(
       )
     : transcriptQuery;
   const query = options?.includeMembership
-    ? boardQuery.select((outer) =>
+    ? boardQuery.select((outer) => [
+        tableExists(database.db, "session_members")
+          ? outer
+              .selectFrom("session_members")
+              .select((builder) =>
+                jsonOrderedArray(
+                  database.db,
+                  jsonArrayValue(database.db, [builder.ref("identity_id"), builder.ref("access")]),
+                  [builder.ref("identity_id")],
+                  "not-null",
+                ).as("levels"),
+              )
+              .whereRef("session_members.session_key", "=", "session_nodes.session_key")
+              .where("access", "is not", null)
+              .$asScalar()
+              .as("member_access_json")
+          : outer.val("[]").as("member_access_json"),
         tableExists(database.db, "session_members")
           ? outer
               .selectFrom("session_members")
@@ -193,7 +217,7 @@ export function readSelectedSessionEntryRows(
               .$asScalar()
               .as("member_ids_json")
           : outer.val("[]").as("member_ids_json"),
-      )
+      ])
     : boardQuery;
   const rows = executeSqliteQuerySync(
     database.db,
@@ -202,6 +226,16 @@ export function readSelectedSessionEntryRows(
       : query.where("session_nodes.session_key", "in", sqliteStringSet(selection))
     ).orderBy("session_nodes.session_key", "asc"),
   ).rows;
+  if (options?.includeMembership) {
+    const membershipRows: ReadableSessionEntryRow[] = rows;
+    for (const row of membershipRows) {
+      if (row.member_access_json) {
+        row.member_access_json = JSON.stringify(
+          Object.fromEntries(JSON.parse(row.member_access_json)),
+        );
+      }
+    }
+  }
   return options?.includeWindowFacts
     ? rows.map((row) => {
         const window = takeSessionEntryWindowFacts(row);

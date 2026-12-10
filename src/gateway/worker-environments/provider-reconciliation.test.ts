@@ -45,7 +45,7 @@ function transition(
   return testState.store.transition({ environmentId, from, to, patch });
 }
 
-function tunnels(overrides: Partial<WorkerTunnelManager> = {}) {
+function tunnels(overrides: Partial<WorkerTunnelManager>) {
   return {
     start: vi.fn(),
     stop: vi.fn(async () => {}),

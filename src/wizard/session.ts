@@ -249,7 +249,10 @@ export class WizardSession {
   private configuredAccounts: Array<{ channel: string; accountId: string }> | undefined;
   private preparedModelRef: string | undefined;
   private modelActivation: ProtocolWizardNextResult["modelActivation"];
-  private activationRejection: ProtocolWizardNextResult["activationRejection"];
+  private activationFailure?: Pick<
+    ProtocolWizardNextResult,
+    "activationRejection" | "activationRecovery"
+  >;
 
   constructor(
     private runner: (
@@ -317,9 +320,7 @@ export class WizardSession {
       ...(this.status === "done" && this.modelActivation
         ? { modelActivation: this.modelActivation }
         : {}),
-      ...(this.status === "error" && this.activationRejection
-        ? { activationRejection: this.activationRejection }
-        : {}),
+      ...(this.status === "error" ? this.activationFailure : {}),
     };
   }
 
@@ -339,8 +340,14 @@ export class WizardSession {
   }
 
   /** Only the activation owner can distinguish rejection from possibly committed failure. */
-  setActivationRejection(rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>) {
-    this.activationRejection = rejection;
+  setActivationRejection(
+    rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>,
+    recovery?: ProtocolWizardNextResult["activationRecovery"],
+  ) {
+    this.activationFailure = {
+      activationRejection: rejection,
+      ...(recovery ? { activationRecovery: recovery } : {}),
+    };
   }
 
   async answer(stepId: string, value: unknown): Promise<string | undefined> {
@@ -426,6 +433,13 @@ export class WizardSession {
   lockCancellationForPreparation() {
     this.signal.throwIfAborted();
     this.preparationCancellationLocked = true;
+    // Saving starts only after the browser sign-in returned. Retire its code and tab so the
+    // remaining setup never asks the user to enter a code they already approved.
+    if (this.pendingExternalUrl || this.devicePresentation.deviceCode) {
+      this.consumeExternalUrl();
+      const message = "Signed in. Finishing setup…";
+      this.pushProgress(message, undefined, message);
+    }
   }
 
   /** Resume cancellation after preparation, before more input or verification. */

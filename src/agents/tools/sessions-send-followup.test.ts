@@ -40,9 +40,9 @@ vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
   prepareUserProfileRoleAuthority: mocks.profile,
 }));
+// mock-isolation: a fixed requester caller with no admitted run, so no tool-caller session source applies.
 vi.mock("./gateway-caller-context.js", () => ({
   getGatewayToolCallerIdentity: () => ({ agentId: "main", sessionKey: "agent:main:requester" }),
-  captureGatewayToolCallerAssertion: () => () => {},
   resolveGatewayToolOperatorSelection: () => ({
     operatorAuthority: undefined,
     assertCurrent: () => {},
@@ -159,7 +159,6 @@ describe("followup retained session authorization", () => {
       request,
       {
         cfg: mocks.config(),
-        admissionConfig: mocks.config(),
         callGateway,
         runId,
         sessionKey: input.targetSessionKey,
@@ -209,7 +208,6 @@ describe("followup retained session authorization", () => {
       const inputs = await (async () => {
         const params: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg: mocks.config(),
-          admissionConfig: mocks.config(),
           callGateway: async () => {
             throw new Error("Unexpected transport call");
           },
@@ -237,7 +235,6 @@ describe("followup retained session authorization", () => {
             message: "followup",
             ownChild: true,
             nativeChild: true,
-            watch: false,
             requesterSessionKey: input.requesterSessionKey,
             requesterAgentId: "main",
             requesterTurnRunId: "requester-turn",
@@ -256,35 +253,20 @@ describe("followup retained session authorization", () => {
     }
   });
 
-  it.each(["access", "archive"] as const)(
-    "latches %s revocation after the row recovers",
-    async (change) => {
-      const changedKey = change === "access" ? "legacy-worker-alias" : input.targetSessionKey;
-      const preparedTarget = target().target!;
-      preparedTarget.storeKeys.push(changedKey);
-      const request = await prepare();
-      const assertRevoked = () =>
-        expect(() => request.custody.assertCurrent()).toThrow(
-          change === "access" ? "revoked" : "archived",
-        );
-      expect(() => request.custody.assertCurrent()).not.toThrow();
-      if (change === "access") {
-        target().membership = new Set();
-      } else {
-        preparedTarget.entry.archivedAt = 2;
-      }
-      sessionChanges.emit({ sessionKey: changedKey });
-      expect(request.custody.signal.aborted).toBe(true);
-      assertRevoked();
-      if (change === "access") {
-        target().membership = new Set(["requester"]);
-      } else {
-        delete preparedTarget.entry.archivedAt;
-      }
-      sessionChanges.emit({ sessionKey: changedKey });
-      assertRevoked();
-    },
-  );
+  it("retains admitted access after membership changes", async () => {
+    const request = await prepare();
+    target().membership = new Set();
+    sessionChanges.emit({ sessionKey: input.targetSessionKey });
+    expect(request.custody.signal.aborted).toBe(false);
+    expect(() => request.custody.assertCurrent()).not.toThrow();
+  });
+
+  it("refuses delivery to an archived conversation", async () => {
+    const request = await prepare();
+    target().target!.entry.archivedAt = 2;
+    sessionChanges.emit({ sessionKey: input.targetSessionKey });
+    expect(() => request.custody.assertCurrent()).toThrow("Followup conversation changed.");
+  });
   it("refuses missing captured authority rather than selecting a System caller", async () => {
     mocks.capture.mockReturnValue(undefined);
     await expect(prepareSessionsSendFollowup(input)).rejects.toThrow("in-process caller custody");

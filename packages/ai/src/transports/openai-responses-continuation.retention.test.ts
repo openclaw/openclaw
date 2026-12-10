@@ -8,10 +8,11 @@ import {
   isDeeplyFrozenPlainData,
 } from "../../../../src/shared/immutable-data.js";
 import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
-import { cleanupSessionResources } from "../session-resources.js";
+import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   recordResponsesContinuationState,
+  resolveResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 
 const runDetached = AsyncLocalStorage.snapshot();
@@ -31,13 +32,17 @@ it("keeps reusable responses without retaining completed callers or prior baseli
         const sessionId = `retention-${index}`;
         const first = claimOpenAIResponsesHttpContinuation({
           ...identity,
-          sessionId,
+          scope: claimConversationProviderState(sessionId),
           request: previousRequest,
         });
         assert.ok(first);
         first.commit(previousRequest, { id: `previous-${index}`, output: [] });
         const request = { model: "fixture", input: [] };
-        const next = claimOpenAIResponsesHttpContinuation({ ...identity, sessionId, request });
+        const next = claimOpenAIResponsesHttpContinuation({
+          ...identity,
+          scope: claimConversationProviderState(sessionId),
+          request,
+        });
         assert.ok(next);
         expect(next.request.previous_response_id).toBe(`previous-${index}`);
         next.commit(request, { id: `current-${index}`, output: [] }, `previous-${index}`);
@@ -61,7 +66,7 @@ it("keeps reusable responses without retaining completed callers or prior baseli
       for (let index = 0; index < 20; index += 1) {
         const next = claimOpenAIResponsesHttpContinuation({
           ...identity,
-          sessionId: `retention-${index}`,
+          scope: claimConversationProviderState(`retention-${index}`),
           request: { model: "fixture", input: [] },
         });
         assert.ok(next);
@@ -97,7 +102,7 @@ it("reuses retained history byte counts past mutable items without walking their
       apiKey: "test-key",
       baseUrl: "https://example.test/v1",
       headers: {},
-      sessionId: "byte-work",
+      scope: claimConversationProviderState("byte-work"),
       request,
     });
     assert.ok(claim);
@@ -106,7 +111,7 @@ it("reuses retained history byte counts past mutable items without walking their
       apiKey: "test-key",
       baseUrl: "https://example.test/v1",
       headers: {},
-      sessionId: "byte-work",
+      scope: claimConversationProviderState("byte-work"),
       request: { ...request, previous_response_id: "response" },
     });
     assert.ok(next);
@@ -127,12 +132,62 @@ it("reuses retained history byte counts past mutable items without walking their
   });
 });
 
+it("keeps shared tool history out of deep comparison when a user item is rebuilt", () => {
+  const host = createAiTransportHost({
+    immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },
+  });
+  runWithAiTransportHost(host, () => {
+    const user = { role: "user" as const, content: "prior question" };
+    const tools = Array.from({ length: 8 }, (_, index) =>
+      freezeJsonSnapshot([
+        {
+          type: "function_call" as const,
+          call_id: `call_${index}`,
+          name: "lookup",
+          arguments: "{}",
+        },
+        { type: "function_call_output" as const, call_id: `call_${index}`, output: "result" },
+      ]),
+    ).flat();
+    const original = { model: "fixture", input: [user, ...tools] };
+    const previous = recordResponsesContinuationState(undefined, original, {
+      id: "prior",
+      output: [],
+    });
+    const suffix = { role: "user" as const, content: "next question" };
+    const request = { ...original, input: [{ ...user }, ...tools, suffix] };
+    const hasOwn = Object.hasOwn;
+    let outputComparisons = 0;
+    const spy = vi.spyOn(Object, "hasOwn").mockImplementation((value, key) => {
+      if (key === "call_id" && hasOwn(value, "output")) {
+        outputComparisons++;
+      }
+      return hasOwn(value, key);
+    });
+    let next;
+    try {
+      next = resolveResponsesContinuationRequest(previous, request);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(next.request).toEqual({
+      model: "fixture",
+      previous_response_id: "prior",
+      input: [suffix],
+    });
+    expect(outputComparisons).toBe(0);
+    const changed = { ...request, input: [{ ...user, content: "edited" }, ...tools, suffix] };
+    expect(resolveResponsesContinuationRequest(previous, changed).request).toBe(changed);
+  });
+});
+
 it.each([0, 1])("preserves the exact serialized byte budget (overflow=%s)", (overflow) => {
   const identity = {
     apiKey: "test-key",
     baseUrl: "https://example.test/v1",
     headers: {},
     sessionId: "exact-bytes",
+    scope: claimConversationProviderState("exact-bytes"),
   };
   const host = createAiTransportHost({
     immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData },

@@ -41,6 +41,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
@@ -206,6 +207,8 @@ export async function healthCommand(
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
+  } else if (summary.ts === 0) {
+    runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
     const rich = isRich();
@@ -356,6 +359,7 @@ export async function healthCommand(
       formatEventLoopHealthLine,
       formatContextEngineHealthLine,
       formatDeliveryQueueHealthLine,
+      formatDeliveryQueueHistoryLine,
       formatConfigReloadHealthLine,
     ]) {
       const line = formatLine(summary);

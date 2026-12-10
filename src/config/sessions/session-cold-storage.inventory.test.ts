@@ -1,6 +1,4 @@
-import syncFs from "node:fs";
 import fs from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
@@ -15,6 +13,7 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -153,56 +152,18 @@ it("propagates worker rejection without a synchronous fallback", async () => {
 
 it("reads cold storage status without synchronous filesystem work on the host", async () => {
   await status();
-  const calls = new Map<string, { operation: string; count: number; stack: string }>();
-  const restores: Array<() => void> = [];
-  const wrap = (owner: object, name: string, operation = name) => {
-    const original: unknown = Reflect.get(owner, name);
-    if (typeof original !== "function") {
-      return;
-    }
-    Reflect.set(
-      owner,
-      name,
-      new Proxy(original, {
-        apply(target, receiver, args) {
-          const stack = new Error().stack ?? "";
-          const key = `${operation}\n${stack}`;
-          const row = calls.get(key) ?? { operation, count: 0, stack };
-          row.count += 1;
-          calls.set(key, row);
-          return Reflect.apply(target, receiver, args);
-        },
-      }),
-    );
-    restores.push(() => {
-      Reflect.set(owner, name, original);
-    });
-  };
-  for (const name of Object.keys(syncFs)) {
-    if (name.endsWith("Sync")) {
-      wrap(syncFs, name);
-    }
-  }
-  wrap(syncFs.realpathSync, "native", "realpathSync.native");
-  syncBuiltinESMExports();
-  try {
-    const result = await status();
-    expect(result).toEqual([
-      expect.objectContaining({
-        agentId: "main",
-        storePath: fixture.scope.storePath,
-        hotTranscripts: 1,
-        coldTranscripts: 1,
-        embeddedArchiveBytes: embeddedBytes,
-      }),
-    ]);
-    expect([...calls.values()]).toEqual([]);
-  } finally {
-    for (const restore of restores.toReversed()) {
-      restore();
-    }
-    syncBuiltinESMExports();
-  }
+  using filesystem = observeMainThreadFs();
+  const result = await status();
+  expect(result).toEqual([
+    expect.objectContaining({
+      agentId: "main",
+      storePath: fixture.scope.storePath,
+      hotTranscripts: 1,
+      coldTranscripts: 1,
+      embeddedArchiveBytes: embeddedBytes,
+    }),
+  ]);
+  expect(filesystem.stacks()).toEqual([]);
 });
 
 it("keeps the host's configured refusal selection during worker preparation", async () => {

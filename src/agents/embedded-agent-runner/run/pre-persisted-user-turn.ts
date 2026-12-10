@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import {
   prepareForeignLiveSessionPendingInputEntries,
@@ -73,11 +74,23 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (message.role === "custom") {
     return readOwnNestedToolActivity(message)?.details.runId === runId;
   }
+  // Context-free command exchanges are visible in history without advancing the foreground turn.
+  if (
+    (message.role === "user" || message.role === "assistant") &&
+    Reflect.get(message, "excludeFromContext") === true &&
+    asOptionalRecord(Reflect.get(message, "__openclaw"))?.contextFreeCommand === true
+  ) {
+    return true;
+  }
   const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
     ? asOptionalRecord(Reflect.get(message, "openclawDeliveryMirror"))
     : undefined;
   // Operational notices do not complete the foreground user turn.
-  if (delivery?.kind === PLUGIN_NOTICE_KIND || delivery?.kind === MODEL_FALLBACK_NOTICE_KIND) {
+  if (
+    isPendingBackgroundResultMessage(message) ||
+    delivery?.kind === PLUGIN_NOTICE_KIND ||
+    delivery?.kind === MODEL_FALLBACK_NOTICE_KIND
+  ) {
     return true;
   }
   if (Reflect.get(message, "__openclaw")?.runId !== runId) {

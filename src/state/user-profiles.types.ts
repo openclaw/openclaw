@@ -23,7 +23,10 @@ export type UserProfile = Omit<
 
 export type UserProfileOwnerErrorCode = "merge" | "role" | "repair-required";
 
-export type UserProfileDisplay = Pick<UserProfileListItem, "id" | "displayName" | "hasAvatar"> & {
+export type UserProfileDisplay = Pick<
+  UserProfileListItem,
+  "id" | "displayName" | "hasAvatar" | "invitePending"
+> & {
   avatarRevision: string;
 };
 
@@ -85,6 +88,7 @@ export type UserChannelIdentitySelector =
   | { authorizationId: string; policy: UserChannelAuthorizationPolicy };
 export type UserChannelIdentityLink = { profileId: string; identity: UserChannelIdentity };
 export type UserChannelIdentityAuthorityFacts = {
+  identity: UserChannelIdentity;
   openclawIdAccountIds?: readonly string[];
   authorization?: UserChannelAuthorization;
   profileId: string;
@@ -204,6 +208,8 @@ export type ProfileDisplayRow = Pick<
 > & {
   has_avatar: SqlBool;
   hasOpenClawIdIdentity?: boolean;
+  /** An unlinked profile the Gateway created for a pending invitation. */
+  invitePlaceholder?: boolean;
   openclawIdAccountIds?: readonly string[];
   githubAccountIds?: readonly number[];
   /** The canonical Enterprise reader's proof-validated host/account pairs; aliases alone never set them. */

@@ -40,7 +40,11 @@ struct ChatDictationActivityRow: View {
                                 .frame(minWidth: 44, minHeight: 44)
                         }
                         .buttonStyle(.plain)
+                        #if os(iOS)
+                        .foregroundStyle(.primary)
+                        #else
                         .foregroundStyle(OpenClawChatTheme.accent)
+                        #endif
                         .accessibilityLabel("Finish dictation")
                     }
                 }
@@ -74,24 +78,5 @@ struct ChatDictationActivityRow: View {
         self.dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 8))
-    }
-}
-
-struct ChatAttachmentActivityRow: View {
-    let title: LocalizedStringKey
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-                .accessibilityHidden(true)
-            Text(self.title)
-                .font(OpenClawChatTypography.caption)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("chat-attachment-activity")
     }
 }

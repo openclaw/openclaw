@@ -1,19 +1,27 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
+import { streamSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
+import { defaultRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   captureRuntimeConfigAsyncReader,
   clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
 import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
 import {
@@ -23,6 +31,7 @@ import {
 import { failMemoryEntryOriginWrites } from "./memory-entry-origins-fault.test-support.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
+import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import {
   markSessionBackfillRewindBaseline,
   resetSessionBackfillIngestionState,
@@ -42,6 +51,26 @@ import {
   seedMemoryForgetTombstones,
 } from "./test-helpers.js";
 
+vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions")>();
+  return { ...actual, streamSessionEntry: vi.fn(actual.streamSessionEntry) };
+});
+
+// Connect the CLI to the registered handler without a socket or physical lock.
+vi.mock("openclaw/plugin-sdk/cli-state-owner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/cli-state-owner")>()),
+  runWithLocalStateOwner: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
+  runWithLocalStateMutationOwner: (
+    _id: string,
+    _invocation: GatewayRequestHandlerOptions,
+    run: (assertCurrent: () => void) => Promise<unknown>,
+  ) => run(() => {}),
+}));
+
 const harness = createMemoryCoreTestHarness();
 
 function runBackfill(
@@ -51,12 +80,63 @@ function runBackfill(
   return runSessionBackfill({ agentId: "main", workspaceDir, timezone: "UTC", ...options });
 }
 
+async function runGatewayApplyCli(workspaceDir: string, connectionSignal?: AbortSignal) {
+  const methods = new Map<string, (invocation: GatewayRequestHandlerOptions) => unknown>();
+  const config = { agents: { entries: { main: {} }, defaults: { userTimezone: "UTC" } } };
+  registerSessionBackfillGatewayMethods(
+    createTestPluginApi({
+      runtime: createPluginRuntimeMock({
+        config: { current: () => config },
+        agent: { resolveAgentWorkspaceDir: () => workspaceDir },
+      }),
+      registerGatewayMethod: (method, handler) => methods.set(method, handler),
+    }),
+  );
+  vi.mocked(runWithLocalStateOwner<unknown>).mockImplementation(async ({ method, params }) => {
+    const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
+    const input =
+      typeof params === "function" ? await params(new AbortController().signal) : params;
+    await methods.get(method)!({
+      req: { type: "req", id: "backfill", method },
+      client: { connectionSignal } as GatewayRequestHandlerOptions["client"],
+      get context(): never {
+        throw new Error("Explicit-agent CLI fixture does not provide a Gateway kernel");
+      },
+      isWebchatConnect: () => false,
+      params: { ...input, expectedOwnerId: "fixture" },
+      respond,
+    });
+    const [ok, payload, error] = respond.mock.calls[0]!;
+    if (!ok) {
+      throw new Error(error?.message);
+    }
+    return payload;
+  });
+  using output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  await runMemorySessionBackfillCli({ agent: "main", apply: true, json: true });
+  return output.mock.calls[0]?.[0];
+}
+
 function ownerMessage(content: string, timestamp = "2026-02-01T10:00:00.000Z") {
   return { role: "user" as const, content, timestamp, owner: true };
 }
 
 function seedOwner(sessionId: string, content: string, timestamp?: string) {
   return seedCanonicalTranscript(sessionId, [ownerMessage(content, timestamp)]);
+}
+
+async function seedMultibatchWorkspace() {
+  const workspaceDir = await createIsolatedWorkspace("cursor-");
+  await seedCanonicalTranscript(
+    "cursor",
+    Array.from({ length: 100 }, (_, index) =>
+      ownerMessage(
+        `Durable cursor note ${index}`,
+        new Date(Date.UTC(2026, 0, 1) + (index === 99 ? -1 : index) * 60_000).toISOString(),
+      ),
+    ),
+  );
+  return workspaceDir;
 }
 
 function message(role: "user" | "assistant" | "tool", content: string, timestamp: string) {
@@ -305,26 +385,40 @@ describe("runSessionBackfill", () => {
     expect(february.days.map((day) => day.day)).toEqual(["2026-02-15"]);
   });
 
-  it("advances the source cursor beyond the per-file signal cap", async () => {
-    const workspaceDir = await createIsolatedWorkspace("cursor-");
-    await seedCanonicalTranscript(
-      "cursor",
-      Array.from({ length: 100 }, (_, index) =>
-        ownerMessage(
-          `Durable cursor note ${index}`,
-          new Date(Date.parse("2026-01-01T00:00:00.000Z") + index * 60_000).toISOString(),
-        ),
-      ),
-    );
-
+  it.each(["offline", "Gateway CLI"])("drains two batches in one export via %s", async (route) => {
+    const workspaceDir = await seedMultibatchWorkspace();
     const run = () =>
       runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-01-02T12:00:00.000Z") });
 
-    const drained = await run();
-    expect(drained).toMatchObject({ candidateCount: 100, batchCount: 2 });
+    vi.mocked(streamSessionEntry).mockClear();
+    const drained = route === "offline" ? await run() : await runGatewayApplyCli(workspaceDir);
+    expect(drained).toMatchObject({
+      candidateCount: 100,
+      batchCount: 2,
+      batches: [
+        { days: 2, candidates: 80 },
+        { days: 1, candidates: 20 },
+      ],
+    });
+    expect(streamSessionEntry).toHaveBeenCalledTimes(1);
     expect((await run()).candidateCount).toBe(0);
     const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
-    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(2);
+    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(3);
+  });
+
+  it("finishes only the accepted batch when the Gateway CLI disconnects", async () => {
+    const workspaceDir = await seedMultibatchWorkspace();
+    const connection = new AbortController();
+    const stream = vi.mocked(streamSessionEntry).getMockImplementation()!;
+    vi.mocked(streamSessionEntry).mockImplementationOnce((...args) => {
+      connection.abort(new Error("CLI disconnected"));
+      return stream(...args);
+    });
+
+    await expect(runGatewayApplyCli(workspaceDir, connection.signal)).rejects.toThrow(
+      "CLI disconnected",
+    );
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(20);
   });
 
   it("keeps self-asserted owner metadata in foreign transcripts untrusted", async () => {
@@ -499,12 +593,25 @@ describe("runSessionBackfill", () => {
     }
   });
 
-  it("stages idempotently, converges duplicate facts, and rolls back staged artifacts", async () => {
+  it("imports overlapping live and archived turns once, coalesces facts, and rolls back", async () => {
     const workspaceDir = await createIsolatedWorkspace("apply-");
+    const morning = ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z");
     await seedCanonicalTranscript("repeat", [
-      ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z"),
+      morning,
       ownerMessage("The preferred editor is Nova", "2026-03-01T11:00:00.000Z"),
     ]);
+
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "repeat.jsonl.deleted.2026-04-02T12-00-00.000Z",
+    );
+    const records = await readSessionTranscriptEvents({
+      sessionId: "repeat",
+      sessionKey: "agent:main:session-backfill:repeat",
+    });
+    await writeTranscript(archive, [morning]); // A distinct archive-only turn with the same text and time.
+    const copies = records.slice(1).map((record) => JSON.stringify(record));
+    await fs.appendFile(archive, copies.join("\n") + "\n");
 
     const first = await runBackfill(workspaceDir, {
       apply: true,
@@ -517,6 +624,13 @@ describe("runSessionBackfill", () => {
     expect(first.stagedEntries).toBe(1);
     expect(afterFirst).toHaveLength(1);
     expect(afterFirst[0]?.snippet).toBe("The preferred editor is Nova");
+
+    const corpus = await fs.readFile(path.join(workspaceDir, afterFirst[0]!.path), "utf8");
+    expect(corpus.trimEnd().split("\n").toSorted()).toEqual([
+      "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat#L3] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat.jsonl.deleted.2026-04-02T12-00-00.000Z#L1] User: The preferred editor is Nova",
+    ]);
 
     const second = await runBackfill(workspaceDir, {
       apply: true,
@@ -547,7 +661,7 @@ describe("runSessionBackfill", () => {
       nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
     });
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
-    expect(reapplied.candidateCount).toBe(2);
+    expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
   });
 

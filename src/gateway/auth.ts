@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
+import type { GatewayAuthMethod } from "./auth-policy.types.js";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET, type AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth-resolve.js";
 import { verifyCloudflareAccessJwt } from "./cloudflare-access-jwt.js";
@@ -36,6 +37,7 @@ import {
   resolveOpenClawIdTunnelPrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
+import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -55,15 +57,7 @@ const LEGACY_OPENCLAW_ENV_NOTE =
 
 export type GatewayAuthResult = {
   ok: boolean;
-  method?:
-    | "none"
-    | "token"
-    | "password"
-    | "tailscale"
-    | "device-token"
-    | "bootstrap-token"
-    | "trusted-proxy"
-    | "remote-ingress";
+  method?: GatewayAuthMethod;
   user?: string;
   delegation?: GatewayDelegation;
   /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
@@ -142,7 +136,7 @@ function hasExplicitSharedSecretAuth(connectAuth?: ConnectAuth | null): boolean 
   );
 }
 
-function resolveConnectSecret(
+export function resolveConnectSecret(
   mode: "token" | "password",
   connectAuth?: ConnectAuth | null,
 ): string | undefined {
@@ -262,7 +256,10 @@ function isTrustedProxyUserAllowed(
   users: readonly string[],
 ): boolean {
   const allowUsers = trustedProxy?.allowUsers;
-  return !allowUsers?.length || users.some((user) => allowUsers.includes(user));
+  return (
+    !allowUsers?.length ||
+    users.some((user) => allowUsers.some((identity) => matchesVerifiedIdentity(identity, user)))
+  );
 }
 
 async function authorizeTrustedProxy(params: {

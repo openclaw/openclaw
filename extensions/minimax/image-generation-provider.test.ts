@@ -1,4 +1,8 @@
-import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generation";
+import {
+  resolveInlineImageJsonResponseMaxBytes,
+  type ImageGenerationRequest,
+} from "openclaw/plugin-sdk/image-generation";
+import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
 import * as providerHttp from "openclaw/plugin-sdk/provider-http";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
@@ -115,30 +119,107 @@ describe("minimax image-generation provider", () => {
     );
   });
 
+  it("advertises H3 per-model capabilities without changing image-01 defaults", () => {
+    const provider = buildMinimaxImageGenerationProvider();
+    expect(provider.defaultModel).toBe("image-01");
+    expect(provider.capabilities).toEqual({
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: {
+        aspectRatios: ["1:1", "16:9", "4:3", "3:2", "2:3", "3:4", "9:16", "21:9"],
+        resolutions: [],
+      },
+    });
+    for (const model of ["MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed"]) {
+      expect(provider.capabilitiesByModel?.[model]).toEqual({
+        generate: {
+          maxCount: 10,
+          supportsSize: true,
+          supportsAspectRatio: true,
+          supportsResolution: true,
+        },
+        edit: {
+          enabled: true,
+          maxCount: 10,
+          maxInputImages: 16,
+          supportsSize: true,
+          supportsAspectRatio: true,
+          supportsResolution: true,
+        },
+        geometry: {
+          aspectRatios: [],
+          resolutions: ["1K", "2K", "4K"],
+        },
+        output: {
+          formats: ["png", "jpeg", "webp"],
+        },
+      });
+    }
+  });
+
   it.each([
     [
-      "generate",
+      "generate with ratio + resolution",
       "/v1/images/generations",
+      "MiniMax-H3-Image",
       { aspectRatio: "16:9", resolution: "2K" as const },
-      { aspect_ratio: "16:9", area: "2K" },
+      { n: 1, aspect_ratio: "16:9", area: "2K" },
     ],
     [
-      "edit",
-      "/v1/images/edits",
+      "generate with explicit size + webp",
+      "/v1/images/generations",
+      "MiniMax-H3-Image",
+      { size: "2720x1536", outputFormat: "webp" as const },
+      { n: 1, size: "2720x1536", output_format: "webp" },
+    ],
+    [
+      "generate with n=10 at 2K jpeg and size=auto",
+      "/v1/images/generations",
+      "MiniMax-H3-Image-Highspeed",
       {
+        count: 10,
+        size: "auto",
+        aspectRatio: "16:9",
+        resolution: "2K" as const,
+        outputFormat: "jpeg" as const,
+      },
+      { n: 10, size: "auto", aspect_ratio: "16:9", area: "2K", output_format: "jpeg" },
+    ],
+    [
+      "edit with explicit size + png",
+      "/v1/images/edits",
+      "MiniMax-H3-Image",
+      {
+        size: "2720x1536",
+        outputFormat: "png" as const,
         inputImages: [{ buffer: Buffer.from("ref"), mimeType: "image/png" }],
       },
       {
+        n: 1,
+        size: "2720x1536",
+        output_format: "png",
         images: [{ image_url: `data:image/png;base64,${Buffer.from("ref").toString("base64")}` }],
       },
     ],
   ])(
-    "routes MiniMax-H3-Image %s requests to the Images API",
-    async (_mode, path, overrides, extra) => {
+    "routes H3 %s requests to the Images API",
+    async (_mode, path, model, overrides, expectedFields) => {
       const postJsonResponse = vi.spyOn(providerHttp, "postJsonResponse");
       const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
       const result = await generateImage(
-        { model: "MiniMax-H3-Image", ...overrides },
+        { model, ...overrides },
         { data: [{ b64_json: jpeg.toString("base64") }, { error: { code: "1027" } }] },
       );
       expect(result.images).toEqual([
@@ -148,13 +229,76 @@ describe("minimax image-generation provider", () => {
       expect(postJsonResponse.mock.calls[0]?.[0]).toMatchObject({
         url: `https://api.minimax.io${path}`,
         body: {
-          model: "MiniMax-H3-Image",
+          model,
           prompt: "draw a cat",
           response_format: "b64_json",
-          n: 1,
-          ...extra,
+          ...expectedFields,
+        },
+        readOptions: {
+          maxBytes: resolveInlineImageJsonResponseMaxBytes(
+            10,
+            resolveGeneratedImageDownloadMaxBytes({}),
+          ),
         },
       });
+    },
+  );
+
+  it.each([
+    [
+      "explicit size with resolution",
+      { size: "2048x1024", resolution: "2K" as const },
+      "cannot be combined with aspectRatio or resolution",
+    ],
+    [
+      "explicit size with aspectRatio",
+      { size: "2048x1024", aspectRatio: "2:1" },
+      "cannot be combined with aspectRatio or resolution",
+    ],
+    ["size below pixel minimum", { size: "512x512" }, "must be between 655360 and 20000000 pixels"],
+    [
+      "size above pixel maximum",
+      { size: "5000x5000" },
+      "must be between 655360 and 20000000 pixels",
+    ],
+    ["size exceeding 3:1 ratio", { size: "4000x1000" }, "aspect ratio between 1:3 and 3:1"],
+    ["non-canonical size", { size: "01024x1024" }, "canonical WIDTHxHEIGHT"],
+    ["aspectRatio out of 1:3..3:1", { aspectRatio: "4:1" }, "within 1:3..3:1"],
+    ["aspectRatio term > 300", { aspectRatio: "301:200" }, "integers 1..300"],
+    ["decimal aspectRatio", { aspectRatio: "2.35:1" }, 'must be "auto" or integer X:Y'],
+    ["blank prompt", { prompt: "   " }, "prompt must contain 1–32000 characters"],
+    [
+      "count > 10",
+      { count: 11, resolution: "1K" as const },
+      "count must be an integer from 1 to 10",
+    ],
+    [
+      "aggregate pixels exceeded for default 4K jpeg (n=5)",
+      { count: 5 },
+      "exceeds 80,000,000 aggregate pixels for jpeg",
+    ],
+    [
+      "aggregate pixels exceeded for 4K png (n=2)",
+      { count: 2, resolution: "4K" as const, outputFormat: "png" as const },
+      "exceeds 20,000,000 aggregate pixels for png",
+    ],
+    [
+      "more than 16 reference images",
+      {
+        inputImages: Array.from({ length: 17 }, () => ({
+          buffer: Buffer.from("ref"),
+          mimeType: "image/png",
+        })),
+      },
+      "supports at most 16 reference images",
+    ],
+  ] as const)(
+    "rejects invalid H3 request (%s) before dispatch",
+    async (_label, overrides, error) => {
+      await expect(generateImage({ model: "MiniMax-H3-Image", ...overrides })).rejects.toThrow(
+        error,
+      );
+      expect(fetch).not.toHaveBeenCalled();
     },
   );
 });

@@ -11,7 +11,9 @@ import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/pa
 import {
   isCompletionReportInputProvenance,
   normalizeInputProvenance,
+  stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
+import { isLegacySessionsSendFailureNoticeText } from "../sessions/sessions-send-failure-notice.js";
 import {
   extractAssistantPhaseText,
   isAssistantTextContentBlockType as isAssistantTextContentType,
@@ -20,6 +22,10 @@ import {
   readSubagentCompletions,
   subagentCompletionMessage,
 } from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -139,6 +145,36 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
     return maxChars;
   }
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
+}
+
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  // Retained content dominates activity, which dominates discarded top-level details.
+  // Unknown upstream clipping stays unknown through repeated projection.
+  if (truncatedField === undefined) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
+  }
+  return next;
 }
 
 export function truncateChatHistoryText(
@@ -319,6 +355,25 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
+/** Legacy peer delivery failure notices were persisted without `display: false`. */
+export function isLegacySessionsSendFailureNoticeMessage(
+  message: Record<string, unknown>,
+): boolean {
+  if (message.role !== "user" && message.role !== "assistant") {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  return (
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    isLegacySessionsSendFailureNoticeText(
+      stripInterSessionPromptPrefixForDisplay(
+        extractProjectedText(message.content ?? message.text),
+      ),
+    )
+  );
+}
+
 function hasForwardedMessageProvenance(message: Record<string, unknown>): boolean {
   const provenance = normalizeInputProvenance(message.provenance);
   return (
@@ -335,10 +390,17 @@ export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
 ) {
-  const completions = isCompletionReportInputProvenance(message.provenance)
-    ? readSubagentCompletions(readRecord(message["__openclaw"])?.subagentCompletions)
-    : [];
-  if (!completions.length) {
+  if (!isCompletionReportInputProvenance(message.provenance)) {
+    return message;
+  }
+  const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
+  const completions = readSubagentCompletions(recorded);
+  // A settle can resume the parent without a visible notice. Live consumers
+  // still need its boundary when the next parent message arrives separately.
+  if (
+    !completions.length &&
+    !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
+  ) {
     return message;
   }
   const receipt = subagentCompletionMessage(message, completions);

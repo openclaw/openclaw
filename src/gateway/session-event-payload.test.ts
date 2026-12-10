@@ -112,6 +112,23 @@ it("scopes the global goal to its resolved agent", () => {
   });
 });
 
+it("publishes and explicitly clears the background-process wait independently of run liveness", () => {
+  expectBoth(wire(snapshot({ waitingForBackgroundProcess: true })), {
+    waitingForBackgroundProcess: true,
+  });
+  expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
+});
+
+it.each([false, true])("publishes and clears yielded waits (lifecycle=%s)", (lifecycle) => {
+  expectBoth(
+    wire(snapshot({ yieldWaitReasons: ["children", "background-command"] }, { lifecycle })),
+    {
+      yieldWaitReasons: ["children", "background-command"],
+    },
+  );
+  expectBoth(wire(snapshot({}, { lifecycle })), { yieldWaitReasons: null });
+});
+
 it("preserves active run id ownership across omitted, liveness, and exact states", () => {
   const build = (activeRunState?: { active: boolean; runIds?: string[] }) =>
     wire(snapshot({ kind: "global", updatedAt: 7 }, { activeRunState }));
@@ -198,10 +215,6 @@ it.each([
       {
         key: "agent:main:terminal",
         sessionId: "terminal-session",
-        createdAt: 50,
-        lastReadAt: 150,
-        lastActivityAt: 120,
-        unread: false,
         updatedAt: 100,
         startedAt: 100,
       },
@@ -215,11 +228,10 @@ it.each([
           seq: 1,
           ts: 200,
           stream: "lifecycle",
-          controlUiVisible: true,
           data: { phase: "end", startedAt: 100, endedAt: 200, aborted },
         },
       },
     ),
-    { status, unread: true, lastActivityAt: 200, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
+    { status, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
   );
 });

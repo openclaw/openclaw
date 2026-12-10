@@ -12,6 +12,16 @@ describe("flattenMarkdownToPlainText", () => {
     ],
     ["images", "Status ![green check](https://example.com/check.png)", "Status green check"],
     [
+      "linked code followed by code",
+      "Use [`dict`](https://docs.python.org/3/library/stdtypes.html#dict)`.get()` and [`list`](https://docs.python.org/3/library/stdtypes.html#list)`.append()`.",
+      "Use dict.get() and list.append().",
+    ],
+    [
+      "code beside linked code with literal backticks",
+      "`prefix`[`**/*`](url)[`.ts`](other) and ``a`b``",
+      "prefix**/*.ts and a`b",
+    ],
+    [
       "nested link label brackets",
       "Read the [Report [Q3 [draft]]](https://example.com/r) and then deploy.",
       "Read the Report [Q3 [draft]] and then deploy.",
@@ -126,6 +136,35 @@ describe("flattenMarkdownToPlainText", () => {
     ["multiline whitespace", "a\n\n b\tc\n````\nx", "a b c ` x"],
   ])("flattens %s", (_label, input, expected) => {
     expect(flattenMarkdownToPlainText(input)).toBe(expected);
+  });
+
+  it("keeps the literal text of code spans across quoted lines", () => {
+    let seed = 0x196690;
+    const draw = (limit: number) => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    const atoms = ["__init__", "**/*.ts", "> note", "a`b", "x > y"];
+    for (let sample = 0; sample < 32; sample++) {
+      const lines = Array.from({ length: 1 + draw(4) }, () => {
+        const quote = Array.from({ length: draw(4) }, () => (draw(2) ? "> " : ">")).join("");
+        const spans = Array.from({ length: 1 + draw(3) }, () => {
+          const literal = Array.from({ length: 1 + draw(3) }, () => atoms[draw(atoms.length)]).join(
+            "/",
+          );
+          const ticks = literal.includes("`") || draw(2) ? "``" : "`";
+          return { literal, markdown: `${ticks}${literal}${ticks}` };
+        });
+        return {
+          markdown: quote + spans.map((span) => span.markdown).join(" "),
+          plain: spans.map((span) => span.literal).join(" "),
+        };
+      });
+      const markdown = lines.map((line) => line.markdown).join("\n");
+      expect(flattenMarkdownToPlainText(markdown), markdown).toBe(
+        lines.map((line) => line.plain).join(" "),
+      );
+    }
   });
 
   it.each(["*", "_", "~~"])("preserves repeated unmatched %s openers", (marker) => {

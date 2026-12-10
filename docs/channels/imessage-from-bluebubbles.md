@@ -192,21 +192,21 @@ This admits the configured senders in any group. Add `groups` entries to scope a
 
 ## Action parity at a glance
 
-| Action                                              | legacy BlueBubbles | iMessage plugin                                                               |
-| --------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------- |
-| Send text / SMS fallback                            | ✅                 | ✅                                                                            |
-| Send media (photo, video, file, voice)              | ✅                 | ✅                                                                            |
-| Threaded reply (`reply_to_guid`)                    | ✅                 | ✅ (closes [#51892](https://github.com/openclaw/openclaw/issues/51892))       |
-| Tapback (`react`)                                   | ✅                 | ✅                                                                            |
-| Edit / unsend (macOS 13+ recipients)                | ✅                 | ✅                                                                            |
-| Send with screen effect                             | ✅                 | ✅ (closes part of [#9394](https://github.com/openclaw/openclaw/issues/9394)) |
-| Rich text bold / italic / underline / strikethrough | ✅                 | ✅ (typed-run formatting via attributedBody)                                  |
-| Native Messages polls (create and vote)             | ❌                 | ✅ (`actions.polls`; recipients need iOS/macOS 26+ for native rendering)      |
-| Rename group / set group icon                       | ✅                 | ✅                                                                            |
-| Add / remove participant, leave group               | ✅                 | ✅                                                                            |
-| Read receipts and typing indicator                  | ✅                 | ✅ (gated on private API check)                                               |
-| Apple URL-preview split-send coalescing             | ✅                 | ✅ (handled upstream by `imsg` 0.13.1 and newer; no OpenClaw setting)         |
-| Inbound recovery after a restart                    | ✅                 | ✅ (automatic: `since_rowid` replay + GUID dedupe; wider window on local)     |
+| Action                                              | legacy BlueBubbles | iMessage plugin                                                           |
+| --------------------------------------------------- | ------------------ | ------------------------------------------------------------------------- |
+| Send text / SMS fallback                            | ✅                 | ✅                                                                        |
+| Send media (photo, video, file, voice)              | ✅                 | ✅                                                                        |
+| Threaded reply (`reply_to_guid`)                    | ✅                 | ✅                                                                        |
+| Tapback (`react`)                                   | ✅                 | ✅                                                                        |
+| Edit / unsend (macOS 13+ recipients)                | ✅                 | ✅                                                                        |
+| Send with screen effect                             | ✅                 | ✅                                                                        |
+| Rich text bold / italic / underline / strikethrough | ✅                 | ✅ (typed-run formatting via attributedBody)                              |
+| Native Messages polls (create and vote)             | ❌                 | ✅ (`actions.polls`; recipients need iOS/macOS 26+ for native rendering)  |
+| Rename group / set group icon                       | ✅                 | ✅                                                                        |
+| Add / remove participant, leave group               | ✅                 | ✅                                                                        |
+| Read receipts and typing indicator                  | ✅                 | ✅ (gated on private API check)                                           |
+| Apple URL-preview split-send coalescing             | ✅                 | ✅ (handled upstream by `imsg` 0.13.1 and newer; no OpenClaw setting)     |
+| Inbound recovery after a restart                    | ✅                 | ✅ (automatic: `since_rowid` replay + GUID dedupe; wider window on local) |
 
 iMessage recovers messages missed while the gateway was down: on startup it replays from the last dispatched rowid via `imsg watch.subscribe` `since_rowid`, dedupes by GUID, and a stale-backlog age fence suppresses the Push-flush "backlog bomb". This runs over the `imsg` RPC connection, so it works for remote SSH `cliPath` setups too; local setups get a wider recovery window because they can read `chat.db`. See [Inbound recovery after a bridge or gateway restart](/channels/imessage#inbound-recovery-after-a-bridge-or-gateway-restart).
 

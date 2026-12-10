@@ -67,6 +67,10 @@ export async function startCatalogRecoveryMcpServer(
     }
     void (async () => {
       const message = await readMcpFixtureMessage(request);
+      if (message.method === "server/discover") {
+        response.writeHead(400).end();
+        return;
+      }
       if (message.method === "initialize") {
         sessionGeneration += 1;
         const sessionId = `${label}-${sessionGeneration}`;

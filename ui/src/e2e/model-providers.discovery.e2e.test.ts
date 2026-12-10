@@ -24,12 +24,32 @@ suite.define(() => {
       await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
       const discover = page.locator("[data-models-login-discover]");
-      expect((await discover.textContent())?.trim()).toBe("On this Gateway");
+      expect((await discover.textContent())?.trim()).toBe("Find local models");
       await discover.click();
       await held.request;
       await expect
         .poll(() => page.getByRole("dialog", { name: "Available models", exact: true }).isVisible())
         .toBe(true);
+    });
+  });
+
+  it("reports a discovery load failure once without starting setup", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const module = controlUiE2eBuiltModuleRequest(
+        "ui/src/pages/model-setup/model-setup-page.tsx",
+      );
+      await page.route(module, (route) => route.abort("failed"));
+      const gateway = await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
+      const discover = page.locator("[data-models-login-discover]");
+      await discover.click();
+      const error = /Couldn’t complete the request/u;
+      const toast = page.locator("openclaw-toast-host .app-toast").filter({ hasText: error });
+      await expect.poll(() => toast.count()).toBe(1);
+      expect(await page.locator(".callout.danger").filter({ hasText: error }).count()).toBe(0);
+      expect(await page.getByRole("dialog", { name: "Available models" }).count()).toBe(0);
+      expect(await discover.isEnabled()).toBe(true);
+      expect(await gateway.getRequests(rpc.detect)).toHaveLength(0);
     });
   });
 

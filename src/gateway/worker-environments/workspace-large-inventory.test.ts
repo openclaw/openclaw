@@ -216,7 +216,7 @@ it.each([2, 3] as const)(
         currentRaw: current.raw,
         currentRef: current.ref,
       }),
-    ).resolves.toMatchObject({ changed: true, paths: ["saved.txt"] });
+    ).resolves.toMatchObject({ changed: true, entries: [{ path: "saved.txt" }] });
   },
   30_000,
 );

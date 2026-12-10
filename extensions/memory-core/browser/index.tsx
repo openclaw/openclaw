@@ -5,7 +5,7 @@ import type {
   ControlUiSettingsView,
   DoctorMemoryStatusPayload,
 } from "openclaw/plugin-sdk/control-ui";
-import { createMemo, createSignal, Errored, isPending, latest, Loading } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { createTranslator } from "./i18n/index.ts";
 import { loadMessages } from "./i18n/locales.ts";
 import { memoriesView } from "./memories.tsx";
@@ -20,122 +20,111 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
       let current = context.props;
       let active = true;
       let request: object | undefined;
-      let reset = {};
       const [snapshot, setSnapshot] = createSignal(current, { ownedWrite: true });
-      const [receipt, setReceipt] = createSignal<
+      const [read, setRead] = createSignal<
+        | { kind: "loading" }
+        | { kind: "error"; error: unknown }
         | {
-            result: Promise<DoctorMemoryStatusPayload | null>;
-            probe: boolean;
-            reset: object;
+            kind: "ready";
+            payload: DoctorMemoryStatusPayload;
+            revalidate?: "refresh" | "probe";
           }
-        | undefined
-      >(undefined, { ownedWrite: true });
+      >({ kind: "loading" }, { ownedWrite: true });
       const scope = (value: ControlUiSettingsSnapshot) =>
         JSON.stringify([
           value.agentId,
-          value.engine,
+          value.engine.kind,
+          value.engine.id,
+          value.engine.availability,
           value.connected,
           value.connectionEpoch,
           value.routeIntent,
         ]);
 
-      function load(force = false, probe = false) {
+      function load(revalidate?: "refresh" | "probe") {
         if (!active || context.signal.aborted) {
           return;
         }
         if (current.engine.kind === "off" || !current.connected || !current.agentId) {
           request = undefined;
-          setReceipt(undefined);
-          return;
-        }
-        if (request && !force) {
+          setRead({ kind: "loading" });
           return;
         }
         const pending = {};
         request = pending;
-        if (!probe) {
-          reset = {};
-        }
-        const result = context
+        const isCurrent = () => active && request === pending && !context.signal.aborted;
+        setRead((previous) =>
+          revalidate && previous.kind === "ready"
+            ? { kind: "ready", payload: previous.payload, revalidate }
+            : { kind: "loading" },
+        );
+        context
           .request<DoctorMemoryStatusPayload>("doctor.memory.status", {
             agentId: current.agentId,
-            ...(probe ? { probe: true } : {}),
+            ...(revalidate === "probe" ? { probe: true } : {}),
           })
-          .then((payload) =>
-            active && request === pending && !context.signal.aborted ? payload : null,
-          )
-          .catch((error: unknown) => {
-            if (!active || request !== pending || context.signal.aborted) {
-              return null;
-            }
-            throw error;
-          });
-        setReceipt({ result, probe, reset });
-        void result.catch(() => undefined);
+          .then(
+            (payload) => {
+              if (isCurrent()) {
+                setRead({ kind: "ready", payload });
+              }
+            },
+            (error: unknown) => {
+              if (isCurrent()) {
+                setRead({ kind: "error", error });
+              }
+            },
+          );
       }
 
       function Overview() {
         const t = createTranslator(() => snapshot().locale);
         const MemoryOverview = createMemoryOverview(context, snapshot);
-        // Advance the admitted request and selected scope together before old data settles.
-        const payload = createMemo(() => {
-          const selected = latest(snapshot);
+        const status = createMemo((): MemoryOverviewStatus => {
+          const selected = snapshot();
           if (!selected.agentId && selected.agentsError) {
-            throw new Error(selected.agentsError);
+            return { kind: "error", message: context.formatError(new Error(selected.agentsError)) };
           }
           if (selected.engine.kind === "off" || !selected.agentId) {
-            return null;
+            return { kind: "idle" };
           }
           if (!selected.connected) {
-            throw new Error(t("memoryPage.overview.hero.gatewayOffline"));
+            return {
+              kind: "error",
+              message: context.formatError(new Error(t("memoryPage.overview.hero.gatewayOffline"))),
+            };
           }
-          return latest(receipt)?.result ?? null;
+          const result = read();
+          return result.kind === "ready"
+            ? { kind: "ready", payload: result.payload }
+            : result.kind === "error"
+              ? { kind: "error", message: context.formatError(result.error) }
+              : { kind: "loading" };
         });
-        // A probe keeps the accepted cards; explicit refreshes show the waking state.
-        const loadingReset = createMemo(() => receipt()?.reset);
-        function Presentation(props: { status: MemoryOverviewStatus; probing?: boolean }) {
-          return (
-            <MemoryOverview
-              agentId={snapshot().agentId}
-              engineSelection={snapshot().engine}
-              engineDisabled={snapshot().engine.availability === "disabled"}
-              status={props.status}
-              probingEmbeddings={props.probing === true}
-              onRefresh={() => {
-                if (!active || context.signal.aborted) {
-                  return;
-                }
-                if (current.agentId) {
-                  load(true);
-                } else {
-                  context.refreshAgents();
-                }
-              }}
-              onProbeEmbeddings={() => load(true, true)}
-              onNavigate={context.navigate}
-            />
-          );
-        }
-        const status = (): MemoryOverviewStatus => {
-          const accepted = latest(receipt)?.probe ? latest(payload) : payload();
-          return accepted ? { kind: "ready", payload: accepted } : { kind: "idle" };
+        const pending = () => {
+          const result = read();
+          return result.kind === "ready" ? result.revalidate : undefined;
         };
         return (
-          <Loading
-            on={latest(loadingReset)}
-            fallback={<Presentation status={{ kind: "loading" }} />}
-          >
-            <Errored
-              fallback={(error) => (
-                <Presentation status={{ kind: "error", message: context.formatError(error()) }} />
-              )}
-            >
-              <Presentation
-                status={status()}
-                probing={latest(receipt)?.probe && isPending(payload)}
-              />
-            </Errored>
-          </Loading>
+          <MemoryOverview
+            agentId={snapshot().agentId}
+            engineSelection={snapshot().engine}
+            engineDisabled={snapshot().engine.availability === "disabled"}
+            status={status()}
+            pending={pending()}
+            onRefresh={() => {
+              if (!active || context.signal.aborted) {
+                return;
+              }
+              if (current.agentId) {
+                load(status().kind === "ready" ? "refresh" : undefined);
+              } else {
+                context.refreshAgents();
+              }
+            }}
+            onProbeEmbeddings={() => load("probe")}
+            onNavigate={context.navigate}
+          />
         );
       }
       const stop = render(() => <Overview />, container);
@@ -150,7 +139,6 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           current = next;
           setSnapshot(next);
           if (changedScope) {
-            request = undefined;
             load();
           }
         },

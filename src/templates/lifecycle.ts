@@ -9,11 +9,15 @@ import { parseRequestedClawHubSkillRef } from "../skills/lifecycle/clawhub-store
 import { resolveUserPath } from "../utils.js";
 import { templateAgentCopyNumber, selectNextTemplateAgentId } from "./add-agent-id.js";
 import { templateOwnedAgentConfig } from "./agent-config-ownership.js";
-import { templateAddCapabilityChange, templateAgentCapabilityChange } from "./application-plan.js";
+import {
+  planTemplateCronJobs,
+  templateAddCapabilityChange,
+  templateAgentCapabilityChange,
+} from "./application-plan.js";
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer } from "./mcp.js";
+import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -586,13 +590,14 @@ export async function buildTemplateAddPlan(params: {
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
-      blockers.push(
-        blocker(
+      blockers.push({
+        ...blocker(
           "mcp_server_collision",
           `$.mcpServers.${name}`,
-          `MCP server ${JSON.stringify(name)} already exists with different or unresolved configuration and will not be overwritten.`,
+          templateMcpServerCollisionMessage(name),
         ),
-      );
+        mcpServerName: name,
+      });
     }
     if ("env" in server) {
       for (const value of Object.values(server.env ?? {})) {
@@ -643,33 +648,13 @@ export async function buildTemplateAddPlan(params: {
     agentId: finalId,
   });
 
-  // Keep the declared execution session independent from delivery. Templates can only
-  // announce to the last channel, which the scheduler rejects on multi-channel hosts,
-  // so channel delivery remains an owner choice after Add.
-  for (const { delivery: _ignoredDelivery, ...job } of params.manifest.automations) {
-    actions.push({
-      kind: "cronJob",
-      id: job.id,
-      action: "schedule",
-      target: `cron:${job.id}:agent=${finalId}`,
-      details: {
-        ...job,
-        agentId: finalId,
-        expectedState: "absent",
-      },
-      blocked: false,
-    });
-    capabilityChanges.push(
-      templateAddCapabilityChange({
-        kind: "cronJob",
-        id: job.id,
-        path: `automations.${job.id}`,
-        action: "schedule",
-        reason: "The Template declares recurring scheduled work.",
-        effect: { ...job, agentId: finalId },
-      }),
-    );
-  }
+  planTemplateCronJobs({
+    automations: params.manifest.automations,
+    agentId: finalId,
+    deviceTimeZone: context.deviceTimeZone,
+    actions,
+    capabilityChanges,
+  });
 
   capabilityChanges.sort((left, right) =>
     `${left.kind}:${left.id}:${left.path}`.localeCompare(`${right.kind}:${right.id}:${right.path}`),

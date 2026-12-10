@@ -21,6 +21,36 @@ type CredentialCase = [string, Credential, SecretInput, SecretInput?];
 const model = "openai/gpt-5.5";
 
 describe("projectSetupInferenceConfig", () => {
+  it("retains confirmed embedding selections without adopting unrelated provider setup changes", () => {
+    const base: OpenClawConfig = {
+      gateway: { port: 18789 },
+      agents: { entries: { main: { workspace: "/original" } } },
+    };
+    const search = { provider: "local", local: { modelPath: "hf:example/embeddings.gguf" } };
+    const prepared: OpenClawConfig = {
+      gateway: { port: 19999 },
+      memory: { search },
+      agents: {
+        entries: {
+          main: { workspace: "/unrelated", memory: { search } },
+          unselected: { memory: { search } },
+        },
+      },
+    };
+    const projected = projectSetupInferenceConfig({
+      base,
+      prepared,
+      modelRef: "llama-cpp/chat",
+      agentId: "main",
+    });
+    expect(projected).toEqual({
+      gateway: base.gateway,
+      memory: { search },
+      agents: { entries: { main: { workspace: "/original", memory: { search } } } },
+    });
+    expect(base.memory).toBeUndefined();
+  });
+
   const profileId = "omlx:setup-proof";
   const keyRef = { source: "env", provider: "default", id: "OMLX_API_KEY" } as const;
   const referencedCredential = { type: "api_key", provider: "omlx", keyRef } as const;
@@ -85,6 +115,16 @@ describe("projectSetupInferenceConfig", () => {
 });
 
 describe("applySystemAgentModelSelection", () => {
+  it("keeps the settings of plain and namespaced Ollama tags separate", async () => {
+    const plain = "ollama/team-vision:latest";
+    const models = {
+      [plain]: { alias: "plain", params: { topP: 0.9 } },
+      [`ollama/${plain}`]: { alias: "namespaced", params: { temperature: 0.27 } },
+    };
+    const result = await select(agentConfig({ models }, { main: {} }), { model: plain });
+    expect(result.agents?.defaults?.models).toEqual(models);
+  });
+
   it("keeps provider-added first-run model metadata unrestricted", async () => {
     const previousConfig: OpenClawConfig = { gateway: { mode: "local" } };
     const cfg = await applySystemAgentModelSelection({

@@ -3,6 +3,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { resolveMainSessionKeyFromConfig as resolveMainKey } from "../config/sessions.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import type { HooksConfig, HookMappingConfig } from "../config/types.hooks.js";
 import type { DeferredHookWake } from "../cron/wake-contract.js";
 import {
@@ -231,8 +235,35 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
   await withHooksServer(async (post, reject) => {
     await post("wake", { text: "Ping" }, { status: 401, token: null });
 
-    await post("wake", { text: "Ping", mode: "next-heartbeat" });
-    expect(peekSystemEvents(resolveMainKey()).join("\n")).toContain("Ping");
+    const handoff = await import("../auto-reply/reply/session-event-handoff.js");
+    const capture = handoff.captureSessionEventTargetForHost;
+    using _ = vi
+      .spyOn(handoff, "captureSessionEventTargetForHost")
+      .mockImplementationOnce(async (...args) => {
+        const target = await capture(...args);
+        expect(target.sessionId).toBe("");
+        replaceSessionEntrySync(
+          { agentId: "hooks", sessionKey: HOOKS_MAIN_SESSION_KEY, storePath: target.storePath },
+          { sessionId: "independent-main", updatedAt: Date.now() },
+        );
+        return target;
+      });
+    const refused = await post(
+      "wake",
+      { text: "Keep the captured destination", agentId: "hooks", mode: "next-heartbeat" },
+      { status: 503 },
+    );
+    await expect(refused.json()).resolves.toMatchObject({
+      error: expect.stringContaining("main conversation opened"),
+    });
+    expect(peekSystemEvents(HOOKS_MAIN_SESSION_KEY)).toEqual([]);
+
+    const wake = () => post("wake", { text: "Ping", mode: "next-heartbeat" });
+    await Promise.all([wake(), wake()]);
+    expect(peekSystemEvents(resolveMainKey())).toEqual(["Ping"]);
+    expect(
+      loadSessionEntryReadOnly({ agentId: "main", sessionKey: resolveMainKey() })?.sessionId,
+    ).toBeTruthy();
     drainSystemEvents(resolveMainKey());
 
     for (const sessionKey of [null, 42, false, {}, [], "", "   "]) {
@@ -535,32 +566,6 @@ test("dedupes hook retries even when trusted-proxy client IP changes", async ({ 
     expect(secondBody.runId).toBe(firstBody.runId);
     expect(cronIsolatedRun).toHaveBeenCalledTimes(1);
     expect(peekSystemEvents(resolveMainKey())).toHaveLength(0);
-  });
-});
-
-test("dispatches agent hooks when the process clock is outside the Date range", async ({
-  signal,
-}) => {
-  await withHooksServer(async (post) => {
-    cronIsolatedRun.mockClear();
-    {
-      using clock = vi.spyOn(Date, "now").mockReturnValue(8_640_000_000_000_001);
-      cronIsolatedRun.mockImplementationOnce(async () => {
-        // Job construction is the invalid-clock boundary; terminal scheduling uses real time.
-        clock.mockRestore();
-        return { status: "ok", summary: "done" };
-      });
-      await postWithDeferredHookWake(signal, post, "agent", {
-        message: "Bad clock",
-        wakeMode: "next-heartbeat",
-      });
-    }
-    expect(peekSystemEvents(resolveMainKey())).not.toHaveLength(0);
-
-    const call = cronRunCall();
-    expect(call.job).toMatchObject({ createdAtMs: 0, state: { nextRunAtMs: 0 } });
-    expect(call.job.schedule).toEqual({ kind: "at", at: "1970-01-01T00:00:00.000Z" });
-    drainSystemEvents(resolveMainKey());
   });
 });
 

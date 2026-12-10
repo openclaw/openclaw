@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
+import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -128,7 +129,7 @@ async function createCompletionFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(),
   });
-  const marker = markServiceCronJobActive(service, job, receipt);
+  const marker = markServiceCronJobActive(job, receipt);
   const controller = new AbortController();
   const deliveryAttemptFence = createCronCompletionDeliveryFence({
     state: service,
@@ -197,7 +198,7 @@ async function createCompletionFixture(
       );
     }
   };
-  const assertText = (value: string) => assertMessages(destination, value);
+  const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
     assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
       model: "automation-result",
@@ -220,6 +221,8 @@ async function createCompletionFixture(
     });
   return {
     cfg,
+    cronStorePath,
+    pluginRegistry,
     source,
     destination,
     job,
@@ -341,6 +344,53 @@ async function withCompletionFixture(
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
 
+  it("delivers a script announcement with its producing session", async () => {
+    await withCompletionFixture("script", async (fixture) => {
+      setRuntimeConfigSnapshot(fixture.cfg);
+      const { buildGatewayCronService } = await import("./server-cron.js");
+      const { cron } = buildGatewayCronService({
+        cfg: fixture.cfg,
+        storePath: fixture.cronStorePath,
+        scheduler: createTestGatewayScheduler(),
+        deps: {},
+        broadcast: () => {},
+        resolvePluginRegistry: () => fixture.pluginRegistry,
+      });
+      try {
+        const job = await cron.add({
+          name: "sender-bound script",
+          agentId: "main",
+          enabled: true,
+          schedule: { kind: "at", at: new Date(Date.now() - 1000).toISOString() },
+          deleteAfterRun: false,
+          sessionTarget: "isolated",
+          wakeMode: "next-heartbeat",
+          payload: {
+            kind: "script",
+            toolsAllow: [],
+            script: 'return { notify: "done", sessionKey: "forged" };',
+          },
+          delivery: { mode: "announce", channel: "telegram", to: "123" },
+        });
+        fixture.sendText.mockImplementation(async ({ sessionKey }) => {
+          if (sessionKey !== `agent:main:cron:${job.id}:trigger`) {
+            throw new PlatformMessageNotDispatchedError("wrong producer session", {
+              cause: undefined,
+              retryable: false,
+            });
+          }
+          return { channel: "telegram", messageId: "accepted" };
+        });
+        await cron.run(job.id, "due");
+        const result = cron.getJob(job.id)?.state;
+        expect(result?.lastDeliveryStatus, JSON.stringify(result)).toBe("delivered");
+        expect(fixture.sendText).toHaveBeenCalled();
+      } finally {
+        cron.stop();
+      }
+    });
+  });
+
   it.each(["explicit", "session"])(
     "records a failure alert once for its %s owner, not the creating conversation",
     async (ownership) => {
@@ -366,14 +416,10 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ text: "Scheduled command failed." }),
         );
-        expect(await fixture.messages(fixture.destination)).toEqual([
-          expect.objectContaining({
-            content: [{ type: "text", text: "Scheduled command failed." }],
-            provider: "openclaw",
-            model: "automation-result",
-          }),
-        ]);
-        await fixture.assertText("Scheduled command failed.");
+        await fixture.assertText("Scheduled command failed.", {
+          provider: "openclaw",
+          model: "automation-result",
+        });
         expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
           delivered: true,
           status: "delivered",

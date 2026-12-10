@@ -1,12 +1,13 @@
 import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeRecord } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKTREE_SESSION_OWNER_BATCH_SIZE } from "../../../../packages/gateway-protocol/src/worktree-session-owner-limit.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { formatCompactMs } from "../../lib/format.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
-import { SESSION_FACE_PREFERENCE_PARAM } from "../../lib/sessions/route-navigation.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
@@ -89,9 +90,12 @@ function mutableGateway(request: Request) {
 function contextWithGateway(gateway: ApplicationContext["gateway"]): ApplicationContext {
   return {
     basePath: "",
+    agents: { state: { agentsList: null } },
+    agentSelection: { state: { selectedId: "main" } },
     gateway,
     navigate: vi.fn(),
     preload: vi.fn(async () => undefined),
+    sessions: { state: { result: null } },
   } as unknown as ApplicationContext;
 }
 
@@ -106,12 +110,19 @@ function createWorktreesPage(request?: Request, initial: ModelState = {}) {
   let dispose: (() => void) | undefined;
   const page = {
     model,
+    context,
     element,
     setContext,
     setGateway(gateway: ApplicationContext["gateway"]) {
       setContext(contextWithGateway(gateway));
     },
     query: element.querySelector.bind(element),
+    deleteButton(name = "worktree-1") {
+      return element.querySelector<HTMLButtonElement>(`button[aria-label="Delete: ${name}"]`)!;
+    },
+    repository() {
+      return element.querySelector(".session-row__fact:nth-child(2)");
+    },
     button(label: string) {
       return [...element.querySelectorAll<HTMLButtonElement>("button")].find(
         (button) => button.textContent?.trim() === label,
@@ -205,63 +216,110 @@ afterEach(() => {
 });
 
 describe("WorktreesPage lifecycle", () => {
-  it("chooses a known repository and branch without typing paths and keeps the explicit creation boundary", async () => {
-    const previous = [worktree(), worktree("other", { repoRoot: "/srv/other" })];
-    const created = worktree("new-work", {
-      repoRoot: "/srv/other",
-      name: "Keep name",
-      branch: "openclaw/new-work",
-      baseRef: "release",
-    });
-    let saved = false;
-    const request = vi.fn(async (method: string) => {
-      if (method === "worktrees.list") {
-        return { worktrees: saved ? [...previous, created] : previous };
-      }
-      if (method === "worktrees.branches") {
-        return { branches: [{ name: "main" }, { name: "release" }], headBranch: "main" };
-      }
-      if (method === "worktrees.create") {
-        saved = true;
-        return created;
-      }
-      return {};
-    });
-    const page = await createWorktreesPage(request, {
-      createOpen: true,
-      createRepoRoot: "/tmp/repo",
-      createName: "Keep name",
-    }).ready();
-    const choose = async (triggerId: string, value: string) => {
-      const trigger = page.query<HTMLButtonElement>("#" + triggerId);
-      expect(trigger).not.toBeNull();
-      trigger!.click();
-      let option: HTMLElement | null = null;
-      await waitForSolid(() => {
-        option = document.querySelector<HTMLElement>('[role="option"][data-value="' + value + '"]');
-        expect(option).not.toBeNull();
-      });
-      option!.click();
-    };
-    await choose("worktrees-create-repo", "/srv/other");
-    await waitForRead(request, "worktrees.branches", { repoRoot: "/srv/other" });
-    await waitForSolid(() => expect(page.model.createBranches).toEqual(["main", "release"]));
-    await choose("worktrees-base-ref", "release");
-    expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.create");
-    page.button("Create").click();
-    await waitForCall(request, "worktrees.create", {
-      repoRoot: "/srv/other",
-      name: "Keep name",
-      baseRef: "release",
-    });
-    await waitForSolid(() => expect(page.model.records).toContainEqual(created));
-    expect(page.model.createOpen).toBe(false);
-    page.button("New worktree").click();
-    await waitForSolid(() =>
-      expect(page.query("#worktrees-base-ref")?.textContent).toContain("release"),
+  it("exposes the full branch name as the branch hover title", async () => {
+    const branch = "worktree/release-cleanup-and-compatibility-review";
+    const page = await createWorktreesPage(listRequest([worktree("cleanup", { branch })])).ready();
+
+    expect(page.query(`[title="${branch}"]`)?.textContent).toBe(branch);
+  });
+
+  it("groups active and restorable worktrees under counted headings", async () => {
+    const page = await createWorktreesPage(
+      listRequest([
+        worktree("recent", { lastActiveAt: 3 }),
+        worktree("removed", { removedAt: 4 }),
+        worktree("older", { lastActiveAt: 2 }),
+      ]),
+    ).ready();
+
+    const groups = [...page.element.querySelectorAll(".session-list__group")].map((group) => [
+      group.querySelector(".session-list__heading")?.textContent,
+      [...group.querySelectorAll(".worktree-row__name")].map((name) => name.getAttribute("title")),
+    ]);
+    expect(groups).toEqual([
+      ["Active2", ["recent", "older"]],
+      ["Restorable1", ["removed"]],
+    ]);
+  });
+
+  it("reuses a held row and resolves distinct off-roster owners in bounded batches", async () => {
+    const held = "agent:main:existing-owner";
+    const misses = Array.from(
+      { length: WORKTREE_SESSION_OWNER_BATCH_SIZE + 1 },
+      (_, index) => "agent:main:off-roster-" + index,
     );
-    await choose("worktrees-base-ref", "");
-    expect(page.model.createBaseRef).toBe("");
+    const records = [held, ...misses, misses[0]!].map((ownerId, index) =>
+      worktree("checkout-" + index, { ownerKind: "session", ownerId }),
+    );
+    const request = vi.fn(async (method: string, params: { keys?: string[] }) => {
+      if (method === "worktrees.list") {
+        return { worktrees: records };
+      }
+      return {
+        sessions: (params.keys ?? []).map((key) => ({
+          requestedKey: key,
+          key,
+          agentId: "main",
+          displayName: "Owner " + key,
+        })),
+      };
+    });
+    const page = createWorktreesPage(request);
+    const readUnrelatedKey = vi.fn((index: number) => "agent:main:unrelated-" + index);
+    const roster = [
+      ...Array.from({ length: 200 }, (_, index) => ({
+        get key() {
+          return readUnrelatedKey(index);
+        },
+      })),
+      { key: held, displayName: "Held owner", boardFace: "dashboard" },
+    ];
+    Object.defineProperty(page.context().sessions.state, "result", { value: { sessions: roster } });
+    await page.ready();
+    await waitForSolid(() => expect(page.model.ownerSessions.size).toBe(misses.length + 1));
+    expect(request.mock.calls).toEqual([
+      ["worktrees.list", {}, expect.anything()],
+      ["worktrees.sessionOwners", { keys: misses.slice(0, -1) }, expect.anything()],
+      ["worktrees.sessionOwners", { keys: misses.slice(-1) }, expect.anything()],
+    ]);
+    expect(readUnrelatedKey).toHaveBeenCalledTimes(200);
+    expect(page.query('a[title="Held owner"]')?.getAttribute("href")).toContain("/dashboard/");
+  });
+
+  it("keeps the owner link stable until the refreshed lookup settles", async () => {
+    const ownerId = "agent:main:dashboard:off-roster-owner";
+    const owned = worktree("checkout", { ownerKind: "session", ownerId });
+    const lookup = deferred<{ sessions: [] }>();
+    const owner = {
+      requestedKey: ownerId,
+      key: ownerId,
+      agentId: "main",
+      displayName: "Existing owner",
+      boardFace: "dashboard",
+    };
+    let ownerReads = 0;
+    const request = vi.fn(async (method: string) =>
+      method === "worktrees.list"
+        ? { worktrees: [owned] }
+        : ++ownerReads === 1
+          ? { sessions: [owner] }
+          : lookup.promise,
+    );
+    const page = createWorktreesPage(request);
+    await page.ready();
+    const namedLink = await waitForSolid(() => {
+      const link = page.query('a[title="Existing owner"]');
+      expect(link?.getAttribute("href")).toContain("/dashboard/");
+      return link;
+    });
+    await page.model.load();
+    expect(ownerReads).toBe(2);
+    expect(page.query('a[title="Existing owner"]')).toBe(namedLink);
+    lookup.resolve({ sessions: [] });
+    await waitForSolid(() => {
+      expect(page.query('a[title="Existing owner"]')).toBeNull();
+      expect(page.query(".worktree-row__owner")?.textContent).toBe("Session");
+    });
   });
 
   it("shows pending list readiness and retries a failed first read", async () => {
@@ -269,7 +327,7 @@ describe("WorktreesPage lifecycle", () => {
     const request = listRequest([worktree()]).mockReturnValueOnce(first.promise);
     const page = createWorktreesPage(request).mount();
     await waitForRead(request);
-    await waitForSolid(() => expect(page.element.textContent).toContain("Loading"));
+    await waitForSolid(() => expect(page.query(".session-list--skeleton")).not.toBeNull());
     expect(page.element.textContent).not.toContain("No managed worktrees");
     const cleanup = page.button("Clean up now");
     expect(cleanup).toMatchObject({ disabled: true });
@@ -289,12 +347,21 @@ describe("WorktreesPage lifecycle", () => {
 
   it("retains a rejected creation draft and releases its pending presentation", async () => {
     const created = deferred<unknown>();
-    const request = pendingRequest("worktrees.create", created.promise);
+    const request = vi.fn((method: string) =>
+      method === "worktrees.create"
+        ? created.promise
+        : Promise.resolve({ worktrees: [worktree()] }),
+    );
     const page = await createWorktreesPage(request, {
       createOpen: true,
       createRepoRoot: "/tmp/repo",
-      createName: "retained draft",
     }).ready();
+    const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
+    const access = vi.spyOn(page.model, "operatorAccess", "get");
+    name.value = "retained draft";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(access).not.toHaveBeenCalled();
     page.button("Create").click();
     await waitForCall(request, "worktrees.create", {
       repoRoot: "/tmp/repo",
@@ -315,31 +382,16 @@ describe("WorktreesPage lifecycle", () => {
     source.setScopes(["operator.admin"]);
     page.mount();
     await waitForSolid(() => expect(page.model.records).toHaveLength(2));
-    expect(page.query('button[aria-label="Delete: worktree-1"]')).toBe(page.button("Delete"));
+    expect(page.deleteButton()).not.toBeNull();
     expect(page.query('button[aria-label="Restore: removed"]')).toBe(page.button("Restore"));
     page.model.update({ createOpen: true, createRepoRoot: "/tmp/repo", createName: "local draft" });
     source.emit(false);
     await settle();
     expect(page.button("New worktree").disabled).toBe(false);
-    expectDisabled(page, ["Clean up now", "Create", "Delete", "Restore"]);
+    expectDisabled(page, ["Clean up now", "Create", "Restore"]);
+    expect(page.deleteButton().disabled).toBe(true);
     const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
     expect(name).toMatchObject({ disabled: false, value: "local draft" });
-  });
-
-  it("wires the selected worktrees tab to sessions navigation", async () => {
-    const page = createWorktreesPage().mount();
-    await settle();
-    expect(page.query("h1.page-title")?.textContent).toBe("Worktrees");
-    expect(page.query(".hub-page-header--stacked")).not.toBeNull();
-    expect(page.query(".page-subtitle")?.textContent).toContain(
-      "Isolated agent task checkouts and recovery snapshots.",
-    );
-    const selected = page.query<HTMLButtonElement>("#sessions-tab-worktrees")!;
-    selected.click();
-    expect(page.model.context.navigate).not.toHaveBeenCalled();
-    page.query<HTMLButtonElement>("#sessions-tab-sessions")!.click();
-    expect(page.model.context.navigate).toHaveBeenCalledExactlyOnceWith("sessions");
-    expect(selected.getAttribute("aria-selected")).toBe("true");
   });
 
   it("keeps read-only viewers in browsing mode without branch or mutation RPCs", async () => {
@@ -355,9 +407,10 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(page.model.records).toEqual([record]));
     await settle();
     expect(page.query(".callout.info")?.textContent).toContain(
-      "You can view managed worktrees, but only admins can change them.",
+      "You need write access to view worktrees and admin access to change them on this page.",
     );
-    expectDisabled(page, ["New worktree", "Clean up now", "Delete"]);
+    expectDisabled(page, ["New worktree", "Clean up now"]);
+    expect(page.deleteButton().disabled).toBe(true);
 
     await page.model.loadCreateBranches();
     await page.model.removeWorktree(record);
@@ -367,7 +420,7 @@ describe("WorktreesPage lifecycle", () => {
   });
 
   it("closes an open create draft when admin access is lost", async () => {
-    const request = listRequest();
+    const request = listRequest([worktree()]);
     const { source, page } = mutablePage(request, { createRepoRoot: "/tmp/repo" });
     await page.ready();
     const newWorktreeButton = page.button("New worktree");
@@ -377,8 +430,11 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.draftControls()).toHaveLength(3);
     expect(newWorktreeButton?.getAttribute("aria-expanded")).toBe("true");
 
+    const remove = page.deleteButton();
+    expect(remove.disabled).toBe(false);
     source.setScopes(["operator.read"]);
     await settle();
+    expect(remove.disabled).toBe(true);
     expect(page.model.createOpen).toBe(false);
     expect(page.draftControls()).toHaveLength(0);
     expect(newWorktreeButton?.disabled).toBe(true);
@@ -387,39 +443,21 @@ describe("WorktreesPage lifecycle", () => {
     expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.create");
   });
 
-  it("navigates a session-owned worktree with the face-preference marker", async () => {
-    // Without a cached session, only the in-app click carries the guessed-face marker.
-    const record = worktree("worktree-1", {
-      ownerKind: "session",
-      ownerId: "agent:main:thread:12345678-90ab-cdef-1234-567890abcdef",
-    });
-    const request = listRequest([record]);
-    const context = {
-      ...contextWithGateway(requestGateway(request)),
-      sessions: { state: { result: undefined } },
-      agents: { state: { agentsList: { mainKey: "main" } } },
-      agentSelection: { state: { selectedId: "main" } },
-    } as unknown as ApplicationContext;
-    const page = createWorktreesPage();
-    page.setContext(context);
-    page.mount();
-    await waitForSolid(() => expect(page.model.records.length).toBe(1));
-    await settle();
-
-    const docsLink = page.query<HTMLAnchorElement>(".page-subtitle a");
-    expect(docsLink?.textContent?.trim()).toBe("Learn more");
-    expect(docsLink?.href).toBe("https://docs.openclaw.ai/concepts/managed-worktrees");
-
-    const link = [...page.element.querySelectorAll("a")].find((anchor) =>
-      anchor.getAttribute("href")?.includes("12345678"),
-    );
-    expect(link?.getAttribute("href")).toBe("/chat/main/1234567890abcdef1234567890abcdef");
-    link?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-
-    expect(context.navigate).toHaveBeenCalledWith("chat", {
-      pathname: "/chat/main/1234567890abcdef1234567890abcdef",
-      search: `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
-    });
+  it("distinguishes scheduled cleanup from a stopped cleanup that can be retried safely", async () => {
+    const receipt = { reason: "Save the inner repository first.", attempts: 1 };
+    const retryAt = Date.UTC(2032, 0, 2, 12);
+    const request = listRequest([
+      worktree("kept", { cleanup: { ...receipt, state: "preserved", nextAttemptAt: null } }),
+      worktree("scheduled", { cleanup: { ...receipt, state: "retrying", nextAttemptAt: retryAt } }),
+    ]);
+    const page = await createWorktreesPage(request).ready();
+    expect(page.element.textContent).toContain("Cleanup stopped");
+    expect(page.element.textContent).toContain(receipt.reason);
+    expect(page.element.textContent).toContain(`Will retry after ${formatCompactMs(retryAt)}`);
+    vi.mocked(showConfirmDialog).mockResolvedValue(true);
+    page.button("Retry cleanup").click();
+    await waitForCall(request, "worktrees.remove", { id: "kept", retryPreserved: true });
+    expect(showConfirmDialog).toHaveBeenCalledOnce();
   });
 
   it("serializes list refreshes and row mutations", async () => {
@@ -441,7 +479,7 @@ describe("WorktreesPage lifecycle", () => {
     await waitForSolid(() => expect(list).toHaveBeenCalledTimes(2));
     await settle();
 
-    const deleteButton = page.query<HTMLButtonElement>("button.danger");
+    const deleteButton = page.deleteButton();
     expect(deleteButton?.disabled).toBe(true);
     vi.mocked(showConfirmDialog).mockResolvedValue(true);
     await page.model.removeWorktree(record);
@@ -450,6 +488,7 @@ describe("WorktreesPage lifecycle", () => {
 
     pendingList.resolve({ worktrees: [record] });
     await refreshing;
+    await waitForSolid(() => expect(deleteButton?.disabled).toBe(false));
 
     await page.model.removeWorktree(record);
     expect(showConfirmDialog).toHaveBeenCalledOnce();
@@ -678,6 +717,61 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.model.error).toBe("restore failed");
   });
 
+  it("does not offer list Retry after a delete confirmation replaces the refresh error", async () => {
+    const request = listRequest([worktree()]);
+    const page = await createWorktreesPage(request).ready();
+    request.mockRejectedValueOnce(new Error("Refresh unavailable"));
+    await page.model.load();
+    await waitForSolid(() => expect(page.button("Retry")).toBeDefined());
+
+    vi.mocked(showConfirmDialog).mockRejectedValueOnce(new Error("Confirmation unavailable"));
+    page.deleteButton().click();
+
+    await waitForSolid(() =>
+      expect(page.query('[role="alert"]')?.textContent).toContain("Confirmation unavailable"),
+    );
+    expect(page.button("Retry")).toBeUndefined();
+    expect(page.query('button[aria-label="Delete: worktree-1"]')).not.toBeNull();
+    expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.remove");
+  });
+
+  it("reads repository paths again only when the displayed inventory changes", async () => {
+    const readRoot = vi.fn(() => "/repos/first");
+    const request = listRequest([
+      {
+        ...worktree(),
+        get repoRoot() {
+          return readRoot();
+        },
+      },
+    ]);
+    const { source, page } = mutablePage(request, { createOpen: true });
+    await page.ready();
+    await waitForSolid(() =>
+      expect(page.query('.session-row__fact[title="/repos/first"]')).not.toBeNull(),
+    );
+    readRoot.mockClear();
+    source.emit(true);
+    await settle();
+    expect(readRoot).not.toHaveBeenCalled();
+
+    request.mockResolvedValueOnce({
+      worktrees: [worktree("replacement", { repoRoot: "/repos/next" })],
+    });
+    await page.model.load();
+    await waitForSolid(() =>
+      expect(page.query('.session-row__fact[title="/repos/next"]')).not.toBeNull(),
+    );
+    page.query<HTMLButtonElement>("#worktrees-create-repo")!.click();
+    await waitForSolid(() => {
+      const choices = [...document.querySelectorAll('[role="option"]')].map(
+        (node) => node.textContent,
+      );
+      expect(choices.some((choice) => choice?.includes("/repos/next"))).toBe(true);
+      expect(choices.some((choice) => choice?.includes("/repos/first"))).toBe(false);
+    });
+  });
+
   it("keeps an in-progress repository draft when the list refresh completes", async () => {
     const pendingList = deferred<unknown>();
     const request = vi.fn((method: string) =>
@@ -742,24 +836,67 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.draftControls().map((input) => input.disabled)).toEqual([false, false, false]);
   });
 
-  it.each([undefined, "main"])(
-    "leaves base resolution to the Gateway (remote default: %s)",
-    async (defaultBranch) => {
-      const request = pendingRequest(
-        "worktrees.branches",
-        Promise.resolve({
-          branches: [{ name: "main" }],
-          headBranch: "main",
-          defaultBranch,
-        }),
+  it.each([
+    [8, undefined],
+    [200, "main"],
+  ] as const)(
+    "opens creation from %i held worktrees and leaves base resolution to the Gateway (%s)",
+    async (count, defaultBranch) => {
+      const repoRoot = "/fixture/checkout";
+      const root = vi.fn(() => repoRoot);
+      const records = Array.from({ length: count }, (_, index) => ({
+        ...worktree(String(index)),
+        get repoRoot() {
+          return root();
+        },
+      }));
+      let inventory: WorktreeRecord[] = records;
+      const branches = deferred<unknown>();
+      const request = vi.fn(async (method: string) =>
+        method === "worktrees.branches" ? branches.promise : { worktrees: inventory },
       );
-      const page = createWorktreesPage(request, { createRepoRoot: "/tmp/repo" }).mount();
-      await waitForRead(request);
-      await page.model.loadCreateBranches();
+      const page = createWorktreesPage(request);
+      Object.assign(page.model.context, {
+        agents: {
+          state: {
+            agentsList: { defaultId: "agent", agents: [{ id: "agent", workspace: repoRoot }] },
+          },
+        },
+      });
+      await page.ready();
+      const row = page.repository();
+      expect(row?.textContent).toBe("checkout");
+      root.mockClear();
+      const access = vi.spyOn(page.model, "operatorAccess", "get");
+      const pending = vi.spyOn(page.model, "operationPending", "get");
+      const open = page.button("New worktree");
+      open.focus();
+      open.click();
+      await waitForRead(request, "worktrees.branches", { repoRoot });
+      expect(page.query("#worktrees-create-repo")?.textContent).toContain("checkout");
+      branches.resolve({ branches: [{ name: "main" }], headBranch: "main", defaultBranch });
       await waitForSolid(() => expect(page.model.createBranches).toEqual(["main"]));
-      expect(page.model.createBaseRef).toBe("");
-      await page.model.createWorktree();
-      expect(request).toHaveBeenCalledWith("worktrees.create", { repoRoot: "/tmp/repo" });
+      await waitForSolid(() => expect(page.model.createBranchesRefreshing).toBe(false));
+      // Opening and settling the branch read may update page readiness, never once per row.
+      expect(access.mock.calls.length).toBeLessThan(8);
+      expect(pending.mock.calls.length).toBeLessThan(8);
+      expect(document.activeElement).toBe(open);
+      expect(page.repository()).toBe(row);
+      expect(root).not.toHaveBeenCalled();
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "worktrees.list",
+        "worktrees.branches",
+      ]);
+      inventory = [worktree("0", { repoRoot: "/fixture/replacement" })];
+      page.button("Create").click();
+      await waitForCall(request, "worktrees.create", { repoRoot });
+      await waitForSolid(() => expect(page.repository()?.textContent).toBe("replacement"));
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "worktrees.list",
+        "worktrees.branches",
+        "worktrees.create",
+        "worktrees.list",
+      ]);
     },
   );
 

@@ -67,7 +67,9 @@ export async function resolveRequestedMessageActionChannel(
   const plugin = resolveOutboundChannelPlugin({ channel, cfg, action });
   const canonicalAction =
     ((params.action === "send" &&
-      Boolean(plugin?.message?.send?.text || plugin?.outbound?.sendText)) ||
+      Boolean(
+        plugin?.message?.send?.text || plugin?.outbound?.sendText || plugin?.outbound?.sendPayload,
+      )) ||
       (params.action === "poll" && Boolean(plugin?.outbound?.sendPoll))) &&
     (!plugin?.actions?.handleAction ||
       plugin.actions.supportsAction?.({ action: params.action }) === false);

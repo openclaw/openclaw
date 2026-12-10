@@ -55,6 +55,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   pairedClientId?: string;
   usesSharedGatewayAuth: boolean;
   sharedGatewaySessionGeneration?: string;
+  /** Opaque operator recovery identity issued in this connection's hello; never read from RPC params. */
+  recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
   /** Last projected roster handed to this transport; absent after a drop or reset request. */
@@ -75,6 +77,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   authenticatedRepositoryCredentialSource?: import("../../plugins/repository-integration.types.js").RepositoryConnectionIdentity["credentialSource"];
   /** Verified Tailscale provider identity; generic proxy identities must not infer this. */
   authenticatedUserIsTailscaleProvider?: boolean;
+  /** Presentation of the admitted operator policy; never an authorization grant. */
+  authenticatedUserIsGuest?: boolean;
   authenticatedGitHubIdentitySync?: AuthenticatedGitHubIdentitySync;
   /** Lifecycle-prepared canonical recipient; never a scope or authorization grant. */
   preparedRecipientProfileId?: string;
@@ -92,6 +96,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
     publicationTransport?: import("../publication-reader.js").PublicationTransportAdmission;
     /** Exact accepted/issued operator token; null attests a tokenless ingress. */
     operatorDeviceTokenIdentity?: Readonly<PairedDeviceTokenIdentity> | null;
+    /** Attested device ceiling before identity grants; never accepted from wire params. */
+    operatorDeviceScopeCeiling?: readonly string[];
     /** Handshake-attested direct-local transport; never accepted from wire params. */
     isLocalClient?: true;
     /** Handshake-attested non-remote gateway-client backend; never accepted from wire params. */
@@ -100,7 +106,8 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
     openclawIdPeerKey?: string;
     /** Original peer admission; every later grant checks the live membership owner. */
     openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
-    /** Definition used for this member's hello; reload reconnects when it changes. */
+    /** Scopes this connection held before its role capped them; reload reconnects it when a role would grant more. */
+    roleCappedScopes?: readonly string[];
     /** Authenticated Control UI operator ingress; never accepted from wire params. */
     authenticatedControlUi?: true;
     /** Authenticated Control UI admin admission; never accepted from wire params. */

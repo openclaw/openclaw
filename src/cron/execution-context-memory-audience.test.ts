@@ -135,7 +135,7 @@ async function runOccurrence(
     sessionKey: RUN_KEY,
     jobId: job.id,
     deliveryAttemptFence: null,
-    scheduledExecution: occurrence.mint({
+    scheduledExecution: await occurrence.mint({
       ...owner,
       runId: "run-1",
       runSessionKey: RUN_KEY,
@@ -301,14 +301,104 @@ it("drops owner-private memory when a published config removes the channel reque
   run.settle();
 });
 
-it.each([
-  ["a job that stores only a parent session key", { sourceConversation: undefined }],
-  ["a job with no recorded requester", { createdActor: undefined }],
-])("keeps %s off the parent's private memory", async (_label, overrides) => {
+it("keeps a bound job with no recorded requester off the parent's private memory", async () => {
   setParent("direct");
-  const run = await runOccurrence(storedJob(overrides));
+  const run = await runOccurrence(storedJob({ createdActor: undefined }));
   for (const audience of run.audiences) {
     expect(audience).not.toEqual({ kind: "owner-private", agentId: "main" });
   }
+  run.settle();
+});
+
+// Older jobs name their conversation only by key and record no requester.
+const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
+
+it("gives a key-only job created in the owner's direct chat owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(keyOnly());
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it("gives a key-only job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(keyOnly());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it("checks a key-only job's recorded requester before owner-private memory", async () => {
+  setParent("direct");
+  profiles.revoked.add(OWNER_PROFILE);
+  const run = await runOccurrence(
+    keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
+  );
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it("runs a key-only job without memory when its conversation is gone", async () => {
+  const run = await runOccurrence(keyOnly());
+  expect(run.audiences).toEqual([undefined, undefined]);
+  run.settle();
+});
+
+// Jobs created before `owner` existed record their conversation only as top-level `sessionKey`.
+const legacyKey = (overrides: Partial<CronStoredJob> = {}) =>
+  storedJob({
+    owner: undefined,
+    sourceConversation: undefined,
+    createdActor: undefined,
+    sessionKey: PARENT_KEY,
+    sessionTarget: "isolated",
+    toolsAllowProvenance: {
+      version: 1,
+      source: "final-executable-surface",
+      callerOrigin: { kind: "unknown" },
+    },
+    ...overrides,
+  });
+
+it("gives a legacy session-key job created in the owner's direct chat owner-private memory", async () => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey());
+  expect(run.audiences).toEqual([
+    { kind: "owner-private", agentId: "main" },
+    { kind: "owner-private", agentId: "main" },
+  ]);
+  run.settle();
+});
+
+it("gives a legacy session-key job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(legacyKey());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
+
+it.each<[string, Partial<CronStoredJob>]>([
+  ["has a trusted policy", { scheduledToolPolicy: { version: 1, mode: "trusted" } }],
+  ["runs in the main session", { sessionTarget: "main" }],
+  ["runs inside its session", { sessionTarget: `session:${PARENT_KEY}` }],
+])("keeps a legacy session-key job's memory unchanged when it %s", async (_label, overrides) => {
+  setParent("direct");
+  const run = await runOccurrence(legacyKey(overrides));
+  expect(run.audiences).toEqual([undefined, undefined]);
   run.settle();
 });

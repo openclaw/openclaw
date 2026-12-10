@@ -1,14 +1,4 @@
-import {
-  createMemo,
-  createSignal,
-  createStore,
-  Errored,
-  For,
-  Loading,
-  onSettled,
-  Repeat,
-  Show,
-} from "solid-js";
+import { createMemo, createSignal, Errored, For, Loading, onSettled, Repeat, Show } from "solid-js";
 import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
@@ -70,6 +60,9 @@ function firstScreenArtwork(catalog: TemplateCatalog): string[] {
   return [...urls].slice(0, FIRST_SCREEN_SIZE);
 }
 
+/** The search and category a visitor is browsing; the page retains it across a Template detail. */
+export type TemplatesExploreSelection = { query: string; category: string };
+
 type TemplateAddProps = {
   onAdd: (entry: TemplateCatalogEntry) => void;
   addingPackageName: string | null;
@@ -106,8 +99,10 @@ function TemplateCard(
           </span>
           <div class="plugin-catalog-row__text">
             <div class="plugin-card-title-row agents-home__template-identity">
-              <h3>{props.entry.displayName}</h3>
-              {props.entry.official ? renderPluginOfficialBadge() : undefined}
+              <div class="agents-home__template-name">
+                <h3>{props.entry.displayName}</h3>
+                {props.entry.official ? renderPluginOfficialBadge() : undefined}
+              </div>
               <span class="plugin-card-author">{`@${props.entry.ownerHandle}`}</span>
             </div>
             {/* Reserve the line even when a Template has no summary. */}
@@ -205,10 +200,11 @@ function TemplateCatalogSkeleton(props: { overview: boolean }) {
 export function TemplatesExplore(
   props: TemplateAddProps & {
     onSelect?: (entry: TemplateCatalogEntry) => void;
+    selection: Readonly<TemplatesExploreSelection>;
+    onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
   },
 ) {
   const context = useApplication();
-  const [view, setView] = createStore({ query: "", category: "" });
   const [request, setRequest] = createSignal<{
     scope: GatewayConnectionScope;
     query: string;
@@ -223,11 +219,6 @@ export function TemplatesExplore(
     canCallGatewayMethod(gateway.snapshot, "templates.catalog.search", "operator.read");
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    onIdentityChange: () =>
-      setView((draft) => {
-        draft.query = "";
-        draft.category = "";
-      }),
     invalidateRequests: () => {
       cancelSearch();
       loadedForConnection = false;
@@ -235,15 +226,18 @@ export function TemplatesExplore(
     },
     onSnapshot: ({ identityChanged }) => {
       if (gateway.connected && canSearch() && !loadedForConnection) {
-        loadCatalog(identityChanged ? "" : view.category, identityChanged ? "" : view.query);
+        loadCatalog(
+          identityChanged ? "" : props.selection.category,
+          identityChanged ? "" : props.selection.query,
+        );
       }
     },
   });
   onSettled(() => () => cancelSearch());
 
   function loadCatalog(
-    category = view.category,
-    query = view.query,
+    category = props.selection.category,
+    query = props.selection.query,
     options: { delay?: number; expandedEntries?: TemplateCatalogEntry[] } = {},
   ) {
     cancelSearch();
@@ -268,20 +262,16 @@ export function TemplatesExplore(
   }
 
   function search(query: string) {
-    setView((draft) => {
-      draft.query = query;
-    });
-    loadCatalog(view.category, query, { delay: 150 });
+    props.onSelectionChange({ query });
+    loadCatalog(props.selection.category, query, { delay: 150 });
   }
 
   function selectCategory(category: string, expandedEntries?: TemplateCatalogEntry[]) {
-    if (category === view.category) {
+    if (category === props.selection.category) {
       return;
     }
-    setView((draft) => {
-      draft.category = category;
-    });
-    loadCatalog(category, view.query, { expandedEntries });
+    props.onSelectionChange({ category });
+    loadCatalog(category, props.selection.query, { expandedEntries });
   }
 
   const unavailable = () => gateway.connected && !canSearch();
@@ -313,7 +303,7 @@ export function TemplatesExplore(
                 data-templates-search
                 aria-label={t("templatesCatalog.search")}
                 placeholder={t("templatesCatalog.searchPlaceholder")}
-                value={view.query}
+                value={props.selection.query}
                 disabled={!gateway.connected || unavailable()}
                 onInput={(event) => search(event.currentTarget.value)}
               />
@@ -322,7 +312,7 @@ export function TemplatesExplore(
               <For each={templateCategories}>
                 {([slug, label, icon]) => (
                   <CatalogDiscoveryChip
-                    active={view.category === slug}
+                    active={props.selection.category === slug}
                     onClick={() => selectCategory(slug)}
                     icon={<TemplateCategoryIcon icon={icon} />}
                   >
@@ -349,58 +339,46 @@ export function TemplatesExplore(
                     if (!current.isCurrent()) {
                       return { entries: [], featured: [], sections: [] };
                     }
-                    if (overview) {
-                      const catalog = await readTemplatesOverview(
+                    if (!overview) {
+                      const entries = await searchTemplates(
                         current.scope.client,
-                        SECTION_SIZE,
+                        current.query,
+                        undefined,
+                        {
+                          category: current.category || undefined,
+                        },
                       );
-                      if (!current.isCurrent()) {
-                        return { entries: [], featured: [], sections: [] };
-                      }
-                      if (catalog) {
-                        return {
-                          entries: [],
-                          featured: catalog.featured,
-                          sections: templateCategories.slice(1).flatMap((category) => {
-                            const section = catalog.sections.find(
-                              (candidate) => candidate.category === category[0],
-                            );
-                            return section?.entries.length ? [{ ...section, category }] : [];
-                          }),
-                        };
-                      }
+                      return { entries, featured: [], sections: [] };
                     }
-                    const [entries, featured, sections] = await Promise.all([
-                      overview
-                        ? Promise.resolve([])
-                        : searchTemplates(current.scope.client, current.query, undefined, {
-                            category: current.category || undefined,
+                    const catalog = await readTemplatesOverview(current.scope.client, SECTION_SIZE);
+                    if (!current.isCurrent()) {
+                      return { entries: [], featured: [], sections: [] };
+                    }
+                    if (catalog) {
+                      return {
+                        entries: [],
+                        featured: catalog.featured,
+                        sections: templateCategories.slice(1).flatMap((category) => {
+                          const section = catalog.sections.find(
+                            (candidate) => candidate.category === category[0],
+                          );
+                          return section?.entries.length ? [{ ...section, category }] : [];
+                        }),
+                      };
+                    }
+                    const [featured, sections] = await Promise.all([
+                      searchTemplates(current.scope.client, "", SECTION_SIZE, { featured: true }),
+                      Promise.all(
+                        templateCategories.slice(1).map(async (category) => ({
+                          category,
+                          entries: await searchTemplates(current.scope.client, "", SECTION_SIZE, {
+                            category: category[0],
                           }),
-                      overview
-                        ? searchTemplates(current.scope.client, "", SECTION_SIZE, {
-                            featured: true,
-                          })
-                        : Promise.resolve([]),
-                      overview
-                        ? Promise.all(
-                            templateCategories
-                              .slice(1)
-                              .map(async (category): Promise<TemplateSection> => ({
-                                category,
-                                entries: await searchTemplates(
-                                  current.scope.client,
-                                  "",
-                                  SECTION_SIZE,
-                                  {
-                                    category: category[0],
-                                  },
-                                ),
-                              })),
-                          )
-                        : Promise.resolve([]),
+                        })),
+                      ),
                     ]);
                     return {
-                      entries,
+                      entries: [],
                       featured,
                       sections: sections.filter((section) => section.entries.length > 0),
                     };
@@ -442,7 +420,7 @@ export function TemplatesExplore(
                         >
                           <p class="muted agents-home__template-empty">
                             {t(
-                              view.query.trim() || view.category
+                              props.selection.query.trim() || props.selection.category
                                 ? "templatesCatalog.empty"
                                 : "templatesCatalog.emptyUnfiltered",
                             )}

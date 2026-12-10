@@ -9,7 +9,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Compaction history continuity" });
 
 suite.define(() => {
-  it.each(["overlapping tail", "unheld tool result"])(
+  it.each(["overlapping tail", "unheld tool result", "settled tool before a later run"])(
     "keeps loaded discussion, goal and queued input across %s recovery",
     async (scenario) => {
       await suite.withPage(
@@ -18,10 +18,13 @@ suite.define(() => {
           const now = Date.now();
           const sessionKey = "agent:main:dashboard:compaction-history";
           const runId = "goal-run";
+          // A settled actionless frame owns real sender/time metadata; a streaming one
+          // deliberately reserves an empty footer. Exercise both without opening a tool.
+          const toolRunId = scenario === "settled tool before a later run" ? "earlier-read" : runId;
           const row = {
             key: sessionKey,
             sessionId: "compaction-history-session",
-            kind: "direct",
+            kind: scenario === "overlapping tail" ? "direct" : "group",
             label: "Deployment verification",
             updatedAt: now,
             status: "running",
@@ -61,15 +64,16 @@ suite.define(() => {
               ],
               stopReason: "toolUse",
               timestamp: now - 2000,
-              __openclaw: { id: "call", seq: 102, runId },
+              __openclaw: { id: "call", seq: 102, runId: toolRunId },
             },
             {
               role: "toolResult",
               toolCallId: "inspect",
               toolName: "read",
+              isError: false,
               content: [{ type: "text", text: "Deployment checks ready." }],
               timestamp: now - 1000,
-              __openclaw: { id: "result", seq: 103, runId },
+              __openclaw: { id: "result", seq: 103, runId: toolRunId },
             },
           ];
           for (const message of messages) {
@@ -93,6 +97,7 @@ suite.define(() => {
           };
           const gateway = await installMockGateway(page, {
             sessionKey,
+            assistantName: "Harbor",
             sessions: [row],
             historyMessages: held,
             methodResponses: { "chat.startup": initial, "chat.history": initial },
@@ -111,7 +116,7 @@ suite.define(() => {
             stream: "compaction",
             data: { phase: "start" },
           });
-          await page.locator(".chat-compaction--active").waitFor();
+          await page.locator(".chat-thread").getByText("Compacting", { exact: true }).waitFor();
           await gateway.deferNext("chat.send");
           const composer = page.locator(".agent-chat__composer-combobox textarea");
           await composer.fill("Run the final verification next.");
@@ -188,7 +193,84 @@ suite.define(() => {
               ),
             )
             .toBe(true);
-          // Wait for the authoritative tail, not merely the request that fetched it.
+          // Wait for the authoritative tail, then inspect savings through the activity row.
+          await thread.getByText("Compacted context", { exact: true }).waitFor();
+          expect(
+            await thread.evaluate((element) => element.classList.contains("chat-thread--direct")),
+          ).toBe(scenario === "overlapping tail");
+          const read = thread
+            .locator(".chat-tool-row")
+            .filter({ hasText: /README.md/ })
+            .first();
+          const compactRow = thread.locator(".chat-compaction-activity > summary");
+          const toolFrame = read
+            .locator("xpath=ancestor::*[@data-virtual-row-key]")
+            .locator(":scope > .chat-group");
+          const footer = toolFrame.locator(":scope > .chat-group-footer");
+          expect(await footer.count()).toBe(1);
+          // History recovery can scroll between browser calls. Compare one layout snapshot.
+          const { readBox, compactBox, footerBox, toolGap } = await read.evaluate((element) => {
+            const measure = (target: Element | null | undefined) => {
+              if (!target?.getClientRects().length) {
+                return null;
+              }
+              const { x, y, width, height } = target.getBoundingClientRect();
+              return { x, y, width, height };
+            };
+            return {
+              readBox: measure(element),
+              compactBox: measure(
+                element
+                  .closest(".chat-thread")
+                  ?.querySelector(".chat-compaction-activity > summary"),
+              ),
+              footerBox: measure(
+                element
+                  .closest("[data-virtual-row-key]")
+                  ?.querySelector(":scope > .chat-group > .chat-group-footer"),
+              ),
+              toolGap: Number.parseFloat(
+                getComputedStyle(element.closest(".chat-activity-group__body")!).rowGap,
+              ),
+            };
+          });
+          expect(readBox).not.toBeNull();
+          expect(compactBox).not.toBeNull();
+          const gap = compactBox!.y - readBox!.y - readBox!.height;
+          console.log("COMPACTION_ACTIVITY_GAP", { gap, toolGap });
+          expect(gap).toBeCloseTo(toolGap, 0);
+          expect(footerBox).not.toBeNull();
+          expect(footerBox!.x).toBeGreaterThanOrEqual(readBox!.x + readBox!.width);
+          expect(footerBox!.y + footerBox!.height).toBeLessThanOrEqual(compactBox!.y);
+          if (scenario === "settled tool before a later run") {
+            const meta = footer.locator(":scope > .chat-group-footer__meta");
+            await meta.getByText("Harbor", { exact: true }).waitFor({ state: "attached" });
+            expect(await meta.locator("time[datetime]").count()).toBe(1);
+            expect(footerBox!.height).toBeLessThanOrEqual(readBox!.height);
+          }
+          if (scenario !== "overlapping tail") {
+            expect(
+              await toolFrame.locator(":scope > .chat-avatar, :scope > .chat-avatar-slot").count(),
+            ).toBe(1);
+          }
+          expect(
+            await read
+              .locator("xpath=ancestor::*[@data-virtual-row-key]")
+              .getAttribute("data-virtual-row-key"),
+          ).not.toBe(
+            await compactRow
+              .locator("xpath=ancestor::*[@data-virtual-row-key]")
+              .getAttribute("data-virtual-row-key"),
+          );
+          expect(await thread.locator(".chat-divider").count()).toBe(0);
+          const collapsedFrame = await takeControlUiScreenshotFrame(page, thread, [goal, queue], {
+            animations: "disabled",
+          });
+          await writeFile(
+            join(suite.artifactDir, "compaction-history-collapsed.png"),
+            collapsedFrame.png,
+          );
+          await thread.locator(".chat-compaction-activity summary").click();
           await thread.getByText("saved 60k tokens (75%)", { exact: true }).waitFor();
           const frame = await takeControlUiScreenshotFrame(page, thread, [goal, queue], {
             animations: "disabled",
