@@ -238,7 +238,9 @@ export class TranscriptReadingPosition {
         return;
       }
     }
-    this.anchor = null;
+    if (rows.length) {
+      this.anchor = null;
+    }
   }
 
   pin(target: Element): void {
@@ -275,7 +277,8 @@ export class TranscriptReadingPosition {
   }
 
   remap(rows: ReadonlyMap<string, string>): void {
-    const rowKey = this.anchor?.messageKey ? rows.get(this.anchor.messageKey) : undefined;
+    const key = this.anchor?.messageKey ?? this.anchor?.nextKey;
+    const rowKey = key ? rows.get(key) : undefined;
     if (this.anchor && rowKey) {
       this.anchor.rowKey = rowKey;
     }

@@ -344,6 +344,74 @@ suite.define(() => {
     });
   });
 
+  it("keeps the tool row being read when older history merges its activity", async () => {
+    const engine = "chromium";
+    await withEngine(engine, async (page) => {
+      const tool = (index: number, names: readonly string[]) =>
+        names.flatMap((name, call) => [
+          {
+            role: "assistant",
+            content: [{ type: "toolCall", id: `${name}-${index}`, name }],
+            timestamp: 1_800_000_000_000 + index * 1000 + call * 10,
+            __openclaw: {
+              id: `call-${index}-${call}`,
+              seq: index + call / 100,
+              runId: `survey-${index}`,
+            },
+          },
+          {
+            role: "toolResult",
+            toolCallId: `${name}-${index}`,
+            toolName: name,
+            content: "Ready.",
+            timestamp: 1_800_000_000_000 + index * 1000 + call * 10 + 5,
+            __openclaw: {
+              id: `result-${index}-${call}`,
+              seq: index + call / 100 + 0.005,
+              runId: `survey-${index}`,
+            },
+          },
+        ]);
+      const gateway = await installMockGateway(
+        page,
+        pagedHistory(
+          [
+            ...tool(41, [
+              "read",
+              "write",
+              "exec",
+              "web_search",
+              "web_fetch",
+              "browser",
+              "edit",
+              "process",
+            ]),
+            ...notes(42, 80),
+          ],
+          [...notes(1, 39), ...tool(40, ["read"])],
+        ),
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = threadOf(page);
+      await thread.getByText("Field note 80.", { exact: false }).waitFor();
+      await waitForTranscriptScrollIdle(thread);
+      await requestOlder(page, thread, engine, gateway);
+      const target = thread.locator('.chat-virtual-row[data-virtual-row-key^="activity:"]');
+      await target.locator("button[aria-expanded], summary").first().click();
+      await waitForTranscriptScrollIdle(thread);
+      await thread.evaluate((element) => {
+        element.scrollTop += 20;
+      });
+      await waitForTranscriptScrollIdle(thread);
+      const reader = thread.getByText("Field note 42.", { exact: false });
+      const before = await topIn(thread, reader);
+      await gateway.resolveDeferred("chat.history");
+      await expect.poll(() => historyMessageCount(paneOf(page))).toBe(96);
+      await waitForTranscriptScrollIdle(thread);
+      expect(Math.abs((await topIn(thread, reader)) - before)).toBeLessThanOrEqual(1);
+    });
+  });
+
   it.each(engines)(
     "shows an older page that lands in a chat that still fits (%s)",
     async (engine) => {
