@@ -90,6 +90,11 @@ export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseS
   }
 }
 
+export function isNpmPackageReleaseRootSync(root: string): boolean {
+  const slot = readPackageReleaseSlotSync(root)?.slot ?? resolvePackageReleaseSlotForRootSync(root);
+  return slot !== null && prefixOfGlobalRoot(path.dirname(slot)) !== null;
+}
+
 /** The stable package path of a root running from a release, while the link still names it. */
 export function resolvePackageReleaseSlotForRootSync(root: string): string | null {
   const resolved = path.resolve(root);

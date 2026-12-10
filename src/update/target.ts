@@ -257,7 +257,10 @@ export async function resolveTarget(params: {
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
       : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
   if (!ref) {
-    throw new Error("No Git release is available for this channel.");
+    throw new UpdatePreMutationError(
+      "no-release-tag",
+      `Git detection found no release tag or ref for the ${params.channel} channel in ${checkout}. The npm candidate is the other installation path: run \`openclaw update --channel stable\` to update through npm. Nothing changed.`,
+    );
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {

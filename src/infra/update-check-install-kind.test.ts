@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createPackageReleasePrefixFixture } from "./package-release-slot.test-support.js";
 import {
   checkUpdateStatus as checkStatus,
   resolveUpdateInstallIdentity as resolveIdentity,
@@ -115,6 +116,26 @@ it("honors GIT_DIR and GIT_WORK_TREE without a marker", async () => {
   await withEnvAsync({ GIT_DIR: gitDir, GIT_WORK_TREE: root }, async () => {
     await expect(resolveKind(root)).resolves.toBe("git");
   });
+});
+
+it("prefers sealed npm release metadata over Git ownership", async () => {
+  const base = makeRoot();
+  const state = path.join(base, "state");
+  await fs.mkdir(state, { recursive: true });
+  await git("init", state);
+  const fixture = createPackageReleasePrefixFixture(path.join(state, "git-install"));
+  const release = fixture.addRelease("r1", "2026.12.2");
+  fixture.linkTo("r1");
+
+  await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
+    await expect(resolveKind(release)).resolves.toBe("package");
+    await expect(resolveKind(fixture.slot)).resolves.toBe("package");
+  });
+
+  const marked = fixture.addRelease("r2", "2026.12.3");
+  await fs.writeFile(path.join(marked, ".git"), "gitdir: /elsewhere\n");
+  fixture.linkTo("r2");
+  await expect(resolveKind(marked)).resolves.toBe("package");
 });
 
 it("leaves unavailable and undiscovered roots unclassified", async () => {
