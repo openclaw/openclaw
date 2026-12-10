@@ -63,7 +63,10 @@ export type ReadinessResult = {
   stateDatabase?: { reason: string };
 };
 
-export type ReadinessChecker = (childRuntime?: ChildRuntimeViability) => ReadinessResult;
+export type ReadinessChecker = (
+  childRuntime?: ChildRuntimeViability,
+  options?: { coreOnly?: boolean },
+) => ReadinessResult;
 
 export type PreparedReadinessChecker = ReadinessChecker & {
   prepare: () => Promise<{ publish: () => ReadinessResult }>;
