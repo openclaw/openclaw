@@ -41,7 +41,10 @@ defineDiscordVoiceTests((harness) => {
   it.each(["fresh", "replacement"] as const)(
     "rejects disabled batch recording before changing %s ownership",
     async (phase) => {
-      const config = { channels: { discord: { token: "test-token", voice: { enabled: true } } } };
+      const config = {
+        plugins: { enabled: false },
+        channels: { discord: { token: "test-token", voice: { enabled: true } } },
+      };
       const disabledAudio = { ...config, tools: { media: { audio: { enabled: false } } } };
       const f = await fixture("stt-tts", false, phase === "replacement" ? {} : disabledAudio);
       const source = {
@@ -601,6 +604,7 @@ defineDiscordVoiceTests((harness) => {
 
   it("transcribes with media config hot-reloaded after the voice session started", async () => {
     const audioModel = (model: string): OpenClawConfig => ({
+      plugins: { enabled: false },
       tools: { media: { models: [{ provider: "openai", model, capabilities: ["audio"] }] } },
     });
     const owner: OpenClawConfig = { commands: { ownerAllowFrom: ["discord:100000000000000001"] } };
