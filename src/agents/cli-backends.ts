@@ -35,6 +35,7 @@ export type ResolvedCliBackend = Pick<
   | "parseJsonlLifecycleEvent"
   | "toolAvailabilityEnforcement"
   | "projectNativeToolAuthority"
+  | "nativeToolApprovalActionClasses"
   | "resolveManagedNativeTools"
   | "nativeToolSearch"
   | "nativeToolMode"
@@ -311,6 +312,7 @@ export function resolveCliBackendConfig(
     parseJsonlLifecycleEvent: backend.parseJsonlLifecycleEvent,
     toolAvailabilityEnforcement: backend.toolAvailabilityEnforcement,
     projectNativeToolAuthority: backend.projectNativeToolAuthority,
+    nativeToolApprovalActionClasses: backend.nativeToolApprovalActionClasses,
     resolveManagedNativeTools: backend.resolveManagedNativeTools,
     nativeToolSearch: backend.nativeToolSearch,
     nativeToolMode: backend.nativeToolMode,

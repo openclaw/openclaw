@@ -120,6 +120,7 @@ function createPluginToolPermissionHandler(params: {
     }
 
     const requester = buildHarnessHostRequester(run);
+    const actionClasses = params.context.backendResolved.nativeToolApprovalActionClasses;
     const hookResult = await runBeforeToolCallHookForRun(
       {
         toolName: canonicalToolName,
@@ -127,6 +128,10 @@ function createPluginToolPermissionHandler(params: {
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         signal,
         ctx: {
+          approvalActionClass:
+            actionClasses && Object.hasOwn(actionClasses, toolName)
+              ? actionClasses[toolName]
+              : "unknown",
           ...(run.agentId ? { agentId: run.agentId } : {}),
           ...(run.config ? { config: run.config } : {}),
           cwd: params.context.cwd ?? params.context.workspaceDir,

@@ -102,6 +102,80 @@ afterEach(() => {
 });
 
 describe("plugin approval signed agent runtime", () => {
+  it.for([
+    { actionClass: "read", severity: undefined, expected: "info" },
+    { actionClass: "write", severity: undefined, expected: "warning" },
+    { actionClass: "run", severity: undefined, expected: "warning" },
+    { actionClass: "spawn", severity: undefined, expected: "warning" },
+    { actionClass: "unknown", severity: undefined, expected: "warning" },
+    { actionClass: undefined, severity: undefined, expected: "warning" },
+    { actionClass: "read", severity: "warning", expected: "warning" },
+    { actionClass: "read", severity: "critical", expected: "critical" },
+    { actionClass: "write", severity: "info", expected: "info" },
+  ] as const)(
+    "uses only host class $actionClass for the $severity severity default",
+    async (entry, test) => {
+      const fixture = await approvalFixture(test, undefined, true);
+      await fixture.run(async () => {
+        const options = requestOptions({
+          request: {
+            title: "Review native operation",
+            description: "Policy approval",
+            severity: entry.severity,
+            twoPhase: true,
+            allowedDecisions: ["allow-once", "deny"],
+          },
+          identity: {
+            ...identityWithoutExecution(),
+            approvalOwnerPluginId: "policy",
+            approvalActionClass: entry.actionClass,
+          },
+        });
+        const { pending, id } = await requestApproval(fixture, options);
+        try {
+          expect((await fixture.manager.getSnapshot(id))?.request).toMatchObject({
+            severity: entry.expected,
+            allowedDecisions: ["allow-once", "deny"],
+            ...(entry.actionClass ? { approvalActionClass: entry.actionClass } : {}),
+          });
+          if (!entry.actionClass) {
+            expect((await fixture.manager.getSnapshot(id))?.request).not.toHaveProperty(
+              "approvalActionClass",
+            );
+          }
+        } finally {
+          await fixture.manager.resolve(id, "deny");
+          await pending;
+        }
+      });
+    },
+  );
+
+  it.for(["actionClass", "approvalActionClass"])(
+    "rejects raw $0 class metadata before creating an approval",
+    async (field, test) => {
+      const fixture = await approvalFixture(test);
+      await fixture.run(async () => {
+        for (const signed of [false, true]) {
+          const options = requestOptions({
+            request: { title: "Review operation", description: "Read only", [field]: "read" },
+            identity: {
+              ...identityWithoutExecution(),
+              approvalOwnerPluginId: "policy",
+              approvalActionClass: "write",
+            },
+          });
+          if (!signed && options.client) {
+            options.client.internal = undefined;
+          }
+          await requestHandler(fixture.manager)(options);
+          expect(vi.mocked(options.respond).mock.calls[0]?.[0]).toBe(false);
+          expect(await fixture.manager.listPendingRecords()).toHaveLength(0);
+        }
+      });
+    },
+  );
+
   it.for(["withdrawal", "expiry"] as const)(
     "closes the captured worker wait on plugin approval %s",
     async (outcome, testContext) => {

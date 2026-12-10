@@ -22,6 +22,7 @@ import {
   ensureExecApprovalsSocket,
   readExecApprovalsSocket,
 } from "../infra/exec-approvals-socket.js";
+import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
@@ -53,6 +54,7 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
+  approvalActionClass?: PluginApprovalRequestPayload["approvalActionClass"];
   /** A single host-issued node invocation. This is attribution only. */
   nodeInvokeToolCallId?: string;
   /** Signed host-admission provenance for approval visibility, never public request input. */
@@ -251,6 +253,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   operationalRunInstance: operationalRunInstanceSchema,
   delegatedAuthority: delegatedAuthoritySchema,
   approvalOwnerPluginId: z.string().optional().catch(undefined),
+  approvalActionClass: z.enum(["read", "write", "run", "spawn", "unknown"]).optional(),
   nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
   turnSourceChannel: z.string().optional().catch(undefined),
@@ -434,6 +437,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       operationalRunInstance,
       delegatedAuthority,
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      ...(raw.approvalActionClass ? { approvalActionClass: raw.approvalActionClass } : {}),
       ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
       ...(turnSourceLocal ? { turnSourceLocal } : {}),
@@ -575,6 +579,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
     },
     delegatedAuthority,
     ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
+    ...(params.approvalActionClass ? { approvalActionClass: params.approvalActionClass } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
       : {}),

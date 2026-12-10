@@ -581,6 +581,9 @@ type CliBackendPluginBase = {
    * Core rejects other names before grant/capture and excludes node/tool-disabled runs.
    */
   projectNativeToolAuthority?: (nativeTools: readonly string[]) => readonly string[];
+  nativeToolApprovalActionClasses?: Readonly<
+    Record<string, "read" | "write" | "run" | "spawn" | "unknown">
+  >;
   /** Native tool that only discovers schemas from the authorized MCP catalog. */
   nativeToolSearch?: string;
   /**

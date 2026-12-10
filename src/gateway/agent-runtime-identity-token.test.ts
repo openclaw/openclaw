@@ -143,6 +143,30 @@ async function createIdentity(params: AgentRuntimeIdentityTokenParams) {
   return api.verify(await api.mint(params));
 }
 
+it("round-trips host approval classes and rejects tampered or invalid classes", async () => {
+  const run = operationalRun("approval-class");
+  for (const approvalActionClass of ["read", "write", "run", "spawn", "unknown"] as const) {
+    const params = runtimeParams({ approvalOwnerPluginId: "policy", approvalActionClass }, run);
+    const token = await api.mint(params);
+    expect(await api.verify(token)).toMatchObject({ approvalActionClass });
+    expect(await api.direct(params)).toMatchObject({ approvalActionClass });
+    expect(
+      await api.verify(rewriteSignedPayload(token, { approvalActionClass: "other" })),
+    ).toBeUndefined();
+    expect(
+      await api.verify(rewriteSignedPayload(token, { approvalActionClass: "invalid" }, false)),
+    ).toBeUndefined();
+    if (approvalActionClass !== "read") {
+      expect(
+        await api.verify(rewriteSignedPayload(token, { approvalActionClass: "read" }, false)),
+      ).toBeUndefined();
+    }
+  }
+  expect(
+    await createIdentity(runtimeParams({ approvalOwnerPluginId: "policy" }, run)),
+  ).not.toHaveProperty("approvalActionClass");
+});
+
 it("retains a worker approval scope through delayed first signed use", async () => {
   const run = operationalRun("worker-scope-signed");
   const lifetime = new AbortController();

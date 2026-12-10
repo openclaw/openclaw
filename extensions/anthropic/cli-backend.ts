@@ -222,6 +222,17 @@ export function buildAnthropicCliBackend(
     transformSystemPrompt: ({ systemPrompt, openClawMcpToolNames }) =>
       appendClaudeCliToolNamingGuidance(systemPrompt, openClawMcpToolNames),
     projectNativeToolAuthority: projectClaudeNativeToolAuthority,
+    nativeToolApprovalActionClasses: {
+      Read: "read",
+      Grep: "read",
+      WebFetch: "read",
+      WebSearch: "read",
+      Write: "write",
+      Edit: "write",
+      Bash: "run",
+      Agent: "spawn",
+      Workflow: "spawn",
+    },
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     nativeToolSearch: "ToolSearch",
     sideQuestionToolMode: "disabled",
