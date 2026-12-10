@@ -1,5 +1,6 @@
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createMattermostClient } from "./client.js";
 import {
   createMattermostMonitorResources,
   formatMattermostInboundMediaText,
@@ -46,14 +47,21 @@ function createResources(options: Partial<ResourceOptions> = {}) {
   });
 }
 
-it("omits an unusable unavailable attachment name", () => {
+it.each([
+  [
+    "unusable filename",
+    { kind: "document", fileName: "\u0000\u0001" },
+    "[mattermost attachment unavailable]",
+  ],
+  ["materialized media", { path: "/tmp/q1.pdf", contentType: "application/pdf" }, ""],
+] as const)("formats media-only text for %s", (_name, media, expected) => {
   expect(
     formatMattermostInboundMediaText({
       body: "",
       nativeMedia: [{}],
-      materializedMedia: [{ kind: "document", fileName: "\u0000\u0001" }],
+      materializedMedia: [media],
     }),
-  ).toBe("[mattermost attachment unavailable]");
+  ).toBe(expected);
 });
 
 it("bounds multiple unavailable attachment names without losing their count", () => {
@@ -70,16 +78,6 @@ it("bounds multiple unavailable attachment names without losing their count", ()
   expect(result).toContain("[mattermost 4 attachments unavailable]");
   expect(result).toContain('"first.pdf, ');
   expect(result.length).toBeLessThanOrEqual(560);
-});
-
-it("keeps successfully materialized media-only text empty", () => {
-  expect(
-    formatMattermostInboundMediaText({
-      body: "",
-      nativeMedia: [{}],
-      materializedMedia: [{ path: "/tmp/q1.pdf", contentType: "application/pdf" }],
-    }),
-  ).toBe("");
 });
 
 it("renders type-only attachment facts only in pending room text", () => {
@@ -104,12 +102,12 @@ afterEach(() => {
 });
 
 it("downloads media, preserves auth headers, and infers media kind", async () => {
-  const saveRemoteMedia = vi.fn(async () => ({
+  const saved = {
     path: "/tmp/file.png",
     contentType: "image/png",
     fileName: "original screenshot.png",
-  }));
-
+  };
+  const saveRemoteMedia = vi.fn(async () => saved);
   const resources = createResources({
     client: mediaClient,
     saveRemoteMedia,
@@ -117,12 +115,7 @@ it("downloads media, preserves auth headers, and infers media kind", async () =>
   });
 
   await expect(resources.resolveMattermostMedia([" file-1 "])).resolves.toEqual([
-    {
-      path: "/tmp/file.png",
-      contentType: "image/png",
-      fileName: "original screenshot.png",
-      kind: "image",
-    },
+    { ...saved, kind: "image" },
   ]);
 
   expect(saveRemoteMedia).toHaveBeenCalledWith({
@@ -236,15 +229,59 @@ it("caches channel and user lookups and falls back to empty picker props", async
   });
 });
 
-it("retries a failed user lookup on the next event instead of caching the failure", async () => {
-  fetchMattermostUser
-    .mockRejectedValueOnce(new Error("mattermost api unavailable"))
-    .mockResolvedValueOnce({ id: "user-1" });
-  const resources = createResources();
-  await expect(resources.resolveUserInfo("user-1")).resolves.toBeNull();
-  await expect(resources.resolveUserInfo("user-1")).resolves.toEqual({ id: "user-1" });
-  expect(fetchMattermostUser).toHaveBeenCalledTimes(2);
-});
+it.each(
+  (["channel", "user", "post"] as const).flatMap((kind) =>
+    [0, 1, 2, 3].flatMap((failuresA) =>
+      [0, 1, 2, 3].map((failuresB) => ({ kind, failuresA, failuresB })),
+    ),
+  ),
+)(
+  "recovers $kind lookups independently after $failuresA/$failuresB failures",
+  async ({ kind, failuresA, failuresB }) => {
+    // Keep every lookup inside the TTL: recovery must come from a retry, not expiration.
+    vi.spyOn(Date, "now").mockReturnValue(10_000);
+    const client = createMattermostClient({
+      baseUrl: "https://chat.example.com",
+      botToken: "test-token",
+    });
+    const request = vi.spyOn(client, "request").mockRejectedValue(new Error("unexpected lookup"));
+    const fetchResource =
+      kind === "channel" ? fetchMattermostChannel : kind === "user" ? fetchMattermostUser : request;
+    const records = [{ id: "resource-a" }, { id: "resource-b" }];
+    const failures = [failuresA, failuresB];
+    const expectedRequests: string[] = [];
+    for (let round = 0; round < 4; round++) {
+      for (const [index, record] of records.entries()) {
+        if (round > failures[index]!) {
+          continue;
+        }
+        expectedRequests.push(kind === "post" ? `/posts/${record.id}` : record.id);
+        if (round < failures[index]!) {
+          fetchResource.mockRejectedValueOnce(new Error("mattermost api unavailable"));
+        } else {
+          fetchResource.mockResolvedValueOnce(record);
+        }
+      }
+    }
+    const resources = createResources({ client });
+    const lookup = {
+      channel: resources.resolveChannelInfo,
+      user: resources.resolveUserInfo,
+      post: resources.resolvePostInfo,
+    }[kind];
+    for (let round = 0; round < 4; round++) {
+      for (const [index, record] of records.entries()) {
+        await expect(lookup(record.id)).resolves.toEqual(round < failures[index]! ? null : record);
+      }
+    }
+    for (const record of records.toReversed()) {
+      await expect(lookup(record.id)).resolves.toEqual(record);
+    }
+    expect(fetchResource.mock.calls.map((call) => call[kind === "post" ? 0 : 1])).toEqual(
+      expectedRequests,
+    );
+  },
+);
 
 it("bounds the channel cache without refreshing insertion order on reads", async () => {
   fetchMattermostChannel.mockImplementation(async (_client, id: string) => ({ id }));

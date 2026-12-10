@@ -5,24 +5,26 @@ import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import {
   buildPersistedUserTurnMediaInputsFromFields,
   createUserTurnTranscriptRecorder,
-  type PersistedUserTurnMessage,
 } from "../../../sessions/user-turn-transcript.js";
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
-import { hasPreparedCurrentTurnImages } from "./delivery-context.js";
+import { getFollowupOriginRouting, hasPreparedCurrentTurnImages } from "./delivery-context.js";
 import type { FollowupRun, InternalFollowupRun } from "./types.js";
 type OriginRoutingMetadata = Pick<
-  FollowupRun,
+  InternalFollowupRun,
   | "originatingChannel"
   | "originatingTo"
+  | "originatingDeliveryTo"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"
   | "originatingReplyToId"
   | "originatingReplyToMode"
+  | "originatingReplyThreading"
   | "originatingChatType"
 >;
 
@@ -38,21 +40,13 @@ export function resolveOriginRoutingMetadata(items: FollowupRun[]): OriginRoutin
         item.originatingChatId ||
         item.originatingReplyToId ||
         item.originatingReplyToMode ||
+        item.originatingReplyThreading ||
         item.originatingChatType,
     );
   if (!source) {
     return {};
   }
-  return {
-    originatingChannel: source.originatingChannel,
-    originatingTo: source.originatingTo,
-    originatingAccountId: source.originatingAccountId,
-    originatingThreadId: source.originatingThreadId,
-    originatingChatId: source.originatingChatId,
-    originatingReplyToId: source.originatingReplyToId,
-    originatingReplyToMode: source.originatingReplyToMode,
-    originatingChatType: source.originatingChatType,
-  };
+  return getFollowupOriginRouting(source);
 }
 
 export function renderCollectItem(item: FollowupRun, idx: number): string {
@@ -175,7 +169,7 @@ export function buildCollectTranscriptInput(
   return { text, mentions };
 }
 
-export async function resolveFollowupTranscriptTarget(source: FollowupRun) {
+async function resolveFollowupTranscriptTarget(source: FollowupRun) {
   const sessionKey = normalizeOptionalString(source.run.sessionKey) ?? source.run.sessionId;
   const storePath = resolveSessionStorePathCore(source.run.config.session?.store, {
     agentId: source.run.agentId,
@@ -271,6 +265,7 @@ export function requiresIndividualCollectDrain(item: FollowupRun): boolean {
     // Keep its original recorder/event; only unconsumed sources may regroup.
     item.userTurnTranscriptRecorder?.hasPersisted() === true ||
     item.disableCollectBatching === true ||
+    item.operatorAuthority?.participationCeiling !== undefined ||
     item.run.skillLibraryAuthoring !== undefined ||
     item.currentInboundEventKind === "room_event" ||
     item.currentInboundAudio === true

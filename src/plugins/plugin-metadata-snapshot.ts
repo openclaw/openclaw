@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { findSnapshotModelDisplayName } from "../agents/model-catalog-manifest.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -6,6 +7,7 @@ import {
   measureDiagnosticsTimelineSpanSync,
 } from "../infra/diagnostics-timeline.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { prepareBundledDiscoveryMode } from "./bundled-discovery-state.js";
 import {
   getCurrentPluginMetadataSnapshot,
@@ -60,27 +62,32 @@ import { buildDeclaredProviderOwnerIndex } from "./provider-owner-index.js";
 import { registerProviderPolicyOwnerIndexes } from "./provider-policy-owners.js";
 
 const MAX_PLUGIN_METADATA_PROJECTIONS = 64;
+export const MAX_CACHED_PLUGIN_METADATA_SNAPSHOTS = 64;
+
+/** Keep recently used discovery views; active scopes retain their own snapshot references. */
+export function readPluginMetadataSnapshotCache(key: string): PluginMetadataSnapshot | undefined {
+  const snapshots = getPluginCache().metadata.snapshots;
+  const snapshot = snapshots.get(key);
+  if (snapshot) {
+    snapshots.delete(key);
+    snapshots.set(key, snapshot);
+  }
+  return snapshot;
+}
+
+export function cachePluginMetadataSnapshot(key: string, snapshot: PluginMetadataSnapshot): void {
+  const snapshots = getPluginCache().metadata.snapshots;
+  snapshots.delete(key);
+  snapshots.set(key, snapshot);
+  pruneMapToMaxSize(snapshots, MAX_CACHED_PLUGIN_METADATA_SNAPSHOTS);
+}
+
 export type {
   PluginMetadataSnapshot,
   PluginMetadataSnapshotOwnerMaps,
 } from "./plugin-metadata-snapshot.types.js";
 
 export { resolvePluginMetadataEnvFingerprint } from "./plugin-metadata-env.js";
-
-function freezeSnapshotValue<T>(value: T, seen = new WeakSet<object>()): T {
-  // Freeze plain facts once; internal Map/Set consumers honor their readonly types.
-  if (!value || typeof value !== "object" || Object.isFrozen(value)) {
-    return value;
-  }
-  if (seen.has(value)) {
-    return value;
-  }
-  seen.add(value);
-  for (const entry of Object.values(value)) {
-    freezeSnapshotValue(entry, seen);
-  }
-  return Object.freeze(value);
-}
 
 function indexesMatch(
   left: InstalledPluginIndex | undefined,
@@ -95,11 +102,13 @@ function indexesMatch(
   );
 }
 
-/** Freezes prepared process-local facts; worker transfers must use restorePluginMetadataSnapshot. */
+/** Finalizes process-local facts; worker transfers must use restorePluginMetadataSnapshot. */
 export function finalizePluginMetadataSnapshot(
   snapshot: PluginMetadataSnapshot,
 ): PluginMetadataSnapshot {
-  freezeSnapshotValue(snapshot);
+  // Index freezing admits reusable facts; descriptive views rely on their readonly contract.
+  freezeTrustedJsonSnapshot(snapshot.index);
+  freezeTrustedJsonSnapshot(snapshot.registryIndex);
   bindPluginMetadataSnapshotCache(snapshot);
   const cache = getPluginMetadataSnapshotCache(snapshot);
   preparePluginNativeAdmissions(snapshot.index, cache);
@@ -107,10 +116,16 @@ export function finalizePluginMetadataSnapshot(
   return snapshot;
 }
 
-/** Restores process-local behavior and immutability after a snapshot crosses a worker boundary. */
+/** Restores process-local behavior and index ownership after a worker transfer. */
 export function restorePluginMetadataSnapshot(
   snapshot: Omit<PluginMetadataSnapshot, "normalizePluginId">,
 ): PluginMetadataSnapshot {
+  // Worker cloning thaws data; restore the new scalar payload's isolation before hooks see it.
+  for (const plugin of snapshot.manifestRegistry.plugins) {
+    if (plugin.manifestModelDefaults) {
+      freezeTrustedJsonSnapshot(plugin.manifestModelDefaults);
+    }
+  }
   return finalizePluginMetadataSnapshot({
     ...snapshot,
     normalizePluginId: createPluginRegistryIdNormalizer(snapshot.index, {
@@ -126,36 +141,25 @@ export function isPluginMetadataSnapshotCompatible(params: {
   >;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  allowScopedSnapshot?: boolean;
-  pluginIds?: readonly string[];
   workspaceDir?: string;
-  index?: InstalledPluginIndex;
 }): boolean {
   const env = params.env ?? process.env;
   if (isCurrentPluginMetadataSnapshotRuntimeGeneration(params.snapshot)) {
     return true;
   }
-  const requestedPluginIds = normalizePluginIdScope(params.pluginIds);
-  const snapshotPluginIds = normalizePluginIdScope(params.snapshot.pluginIds);
-  const scopeMatches =
-    snapshotPluginIds === undefined ||
-    params.allowScopedSnapshot === true ||
-    (requestedPluginIds !== undefined &&
-      serializePluginIdScope(snapshotPluginIds) === serializePluginIdScope(requestedPluginIds));
   return (
-    scopeMatches &&
+    normalizePluginIdScope(params.snapshot.pluginIds) === undefined &&
     params.snapshot.policyHash === resolveInstalledPluginIndexPolicyHash(params.config, env) &&
     (!params.snapshot.configFingerprint ||
       params.snapshot.configFingerprint ===
         resolvePluginControlPlaneFingerprint({
           config: params.config,
           env,
-          index: params.index ?? params.snapshot.index,
+          index: params.snapshot.index,
           policyHash: params.snapshot.policyHash,
           workspaceDir: params.workspaceDir,
         })) &&
-    (params.snapshot.workspaceDir ?? "") === (params.workspaceDir ?? "") &&
-    indexesMatch(params.snapshot.index, params.index)
+    (params.snapshot.workspaceDir ?? "") === (params.workspaceDir ?? "")
   );
 }
 
@@ -210,10 +214,6 @@ function buildPluginMetadataOwnerMaps(
     }
   }
 
-  // These maps and arrays are private until this transfer to the snapshot.
-  for (const map of Object.values(owners)) {
-    map.forEach((pluginIds) => Object.freeze(pluginIds));
-  }
   const channelAccountKeyPolicies = new Map<
     string,
     NonNullable<PluginManifestRecord["channelAccountKeyPolicies"]>[string]
@@ -252,8 +252,15 @@ function buildPluginMetadataManifestFacts(
   manifestRegistry: PluginManifestRegistry,
   index: InstalledPluginIndex,
 ) {
+  const cache = getPluginCache().metadata.snapshotManifestFacts;
+  const key = resolveInstalledManifestRegistryIndexFingerprint(index);
+  let entries = cache.get(manifestRegistry);
+  const cached = entries?.get(key);
+  if (cached) {
+    return cached;
+  }
   const plugins = manifestRegistry.plugins;
-  return {
+  const facts = {
     manifestRegistry,
     plugins,
     diagnostics: manifestRegistry.diagnostics,
@@ -261,6 +268,12 @@ function buildPluginMetadataManifestFacts(
     owners: buildPluginMetadataOwnerMaps(manifestRegistry, index),
     declaredProviderOwners: buildDeclaredProviderOwnerIndex(plugins),
   };
+  if (!entries) {
+    cache.set(manifestRegistry, (entries = new Map()));
+  }
+  entries.set(key, facts);
+  pruneMapToMaxSize(entries, MAX_CACHED_PLUGIN_METADATA_SNAPSHOTS);
+  return facts;
 }
 
 export function listPluginOriginsFromMetadataSnapshot(
@@ -316,13 +329,13 @@ export function projectPluginMetadataSnapshot(
     return cached;
   }
   const selected = new Set(selectedIds);
-  const projected = freezeSnapshotValue({
+  const projected = {
     ...rebasePluginMetadataSnapshotManifestRegistry(snapshot, {
       plugins: snapshot.plugins.filter((plugin) => selected.has(plugin.id)),
       diagnostics: snapshot.manifestRegistry.diagnostics,
     }),
     pluginIds: selectedIds,
-  });
+  };
   bindPluginMetadataSnapshotCache(projected, cache);
   registerProviderPolicyOwnerIndexes(projected, cache);
   cache.metadata.projectionSources.set(projected, snapshot);
@@ -404,9 +417,8 @@ export function loadPluginMetadataSnapshotForRegistry(
 function loadCachedPluginMetadataSnapshot(
   params: LoadPluginMetadataSnapshotParams,
 ): PluginMetadataSnapshot {
-  const cache = getPluginCache();
   const key = resolvePluginMetadataSnapshotCacheKey(params);
-  const cached = cache.metadata.snapshots.get(key);
+  const cached = readPluginMetadataSnapshotCache(key);
   if (cached) {
     return projectPluginMetadataSnapshot(
       cached,
@@ -440,7 +452,7 @@ function loadCachedPluginMetadataSnapshot(
       },
     },
   );
-  cache.metadata.snapshots.set(key, frozen);
+  cachePluginMetadataSnapshot(key, frozen);
   return projectPluginMetadataSnapshot(
     frozen,
     params.pluginIds ?? params.pluginIdScope?.resolve({ index: frozen.index }),
@@ -625,7 +637,7 @@ export function resolvePluginMetadataSnapshotInput(
     return selection.snapshot;
   }
   return (
-    getPluginCache().metadata.snapshots.get(resolvePluginMetadataSnapshotCacheKey(params)) ??
+    readPluginMetadataSnapshotCache(resolvePluginMetadataSnapshotCacheKey(params)) ??
     loadPluginMetadataSnapshotInput(params, () => registryReader(params.workspaceDir))
   );
 }
@@ -635,9 +647,11 @@ export function buildPluginMetadataSnapshot(
   params: Pick<LoadPluginMetadataSnapshotParams, "config" | "env">,
 ): Omit<PluginMetadataSnapshot, "normalizePluginId"> {
   const startedAt = performance.now();
-  const index = structuredClone(input.index);
+  const cloneIndex = (index: InstalledPluginIndex) =>
+    isDeeplyFrozenPlainData(index) ? index : structuredClone(index);
+  const index = cloneIndex(input.index);
   const registryIndex =
-    input.registryIndex === input.index ? index : structuredClone(input.registryIndex);
+    input.registryIndex === input.index ? index : cloneIndex(input.registryIndex);
   const manifestFacts = buildPluginMetadataManifestFacts(input.manifestRegistry, index);
   const ownerMapsMs = performance.now() - startedAt;
   return {
@@ -664,6 +678,7 @@ export function buildPluginMetadataSnapshot(
 // instance whenever the metadata system is loaded; the require fallback only
 // covers cold processes.
 registerPluginMetadataSnapshotReaders({
+  findSnapshotModelDisplayName,
   resolvePluginMetadataSnapshot,
   loadPluginMetadataSnapshot,
 });

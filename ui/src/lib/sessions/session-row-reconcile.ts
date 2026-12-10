@@ -7,9 +7,9 @@ import type { GatewaySessionRow, SessionRunStatus } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import { sessionMatchesArchivedFilter, type SessionArchivedFilter } from "./navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import { isShallowEqualSessionRow } from "./session-row-equality.ts";
@@ -37,12 +37,6 @@ export type SessionChangedRowProjection = (
 export type SessionChangedRowResult = {
   applied: boolean;
   key?: string;
-  agentId?: string | null;
-  runId?: string | null;
-  clientRunId?: string | null;
-  hasActiveRun?: boolean | null;
-  status?: SessionRunStatus | null;
-  isChatTurn?: boolean;
   row?: GatewaySessionRow;
   /** Accepted event facts remain available when a list filter removes the row. */
   admittedRow?: GatewaySessionRow;
@@ -70,17 +64,13 @@ export type SessionChangedEventInfo = {
   activeRunIds?: string[] | null;
   status: SessionRunStatus | null;
   archived: boolean | null;
-  isChatTurn: boolean;
   isAncestorReference: boolean;
 };
 
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
   let next = row;
   for (const [key, value] of Object.entries(row)) {
-    if (
-      value === undefined ||
-      (key === "totalTokensFresh" && value === false && row.totalTokens === undefined)
-    ) {
+    if (value === undefined) {
       if (next === row) {
         next = { ...row };
       }
@@ -125,17 +115,6 @@ export function preserveRosterPresentationMetadata(
   return row;
 }
 
-function isOlderSessionSnapshot(
-  incoming: GatewaySessionRow,
-  existing: GatewaySessionRow | undefined,
-): boolean {
-  return (
-    incoming.updatedAt != null &&
-    existing?.updatedAt != null &&
-    incoming.updatedAt < existing.updatedAt
-  );
-}
-
 function isStaleForActiveSession(
   incoming: GatewaySessionRow,
   existing: GatewaySessionRow | undefined,
@@ -159,31 +138,52 @@ function isStaleForActiveSession(
   );
 }
 
+const rowComparisonKeys = new WeakMap<GatewaySessionRow, { key: string; comparison: string }>();
+
+function rowComparisonKey(row: GatewaySessionRow): string {
+  const previous = rowComparisonKeys.get(row);
+  if (previous && previous.key === row.key) {
+    return previous.comparison;
+  }
+  const comparison = normalizeDefaultMainSessionAliasForUi(row.key);
+  rowComparisonKeys.set(row, { key: row.key, comparison });
+  return comparison;
+}
+
+export function createExistingSessionMatcher(
+  incomingKey: string,
+  selectedGlobalAgentId: string | null,
+): (existing: GatewaySessionRow) => boolean {
+  const comparisonKey = normalizeDefaultMainSessionAliasForUi(incomingKey);
+  const global = isUiGlobalSessionKey(incomingKey);
+  const incomingAgentId = parseAgentSessionKey(incomingKey)?.agentId ?? selectedGlobalAgentId;
+  const incomingAgent = incomingAgentId?.trim() ? normalizeAgentId(incomingAgentId) : null;
+  return (existing) => {
+    const equivalent = Boolean(comparisonKey) && rowComparisonKey(existing) === comparisonKey;
+    if (!equivalent && (!global || existing.kind !== "global")) {
+      return false;
+    }
+    const existingAgentId = sessionAgentId(existing, null);
+    if (existingAgentId && incomingAgent && existingAgentId !== incomingAgent) {
+      return false;
+    }
+    if (equivalent) {
+      return true;
+    }
+    const parsed = parseAgentSessionKey(existing.key);
+    return (
+      parsed?.agentId !== undefined &&
+      normalizeAgentId(parsed.agentId) === normalizeAgentId(selectedGlobalAgentId ?? "")
+    );
+  };
+}
+
 export function matchesExistingSession(
   existing: GatewaySessionRow,
   incomingKey: string,
   selectedGlobalAgentId: string | null,
 ): boolean {
-  const existingAgentId = sessionAgentId(existing, null);
-  const incomingAgentId = parseAgentSessionKey(incomingKey)?.agentId ?? selectedGlobalAgentId;
-  if (
-    existingAgentId &&
-    incomingAgentId?.trim() &&
-    existingAgentId !== normalizeAgentId(incomingAgentId)
-  ) {
-    return false;
-  }
-  if (areUiSessionKeysEquivalent(existing.key, incomingKey)) {
-    return true;
-  }
-  if (!isUiGlobalSessionKey(incomingKey) || existing.kind !== "global") {
-    return false;
-  }
-  const parsed = parseAgentSessionKey(existing.key);
-  return (
-    parsed?.agentId !== undefined &&
-    normalizeAgentId(parsed.agentId) === normalizeAgentId(selectedGlobalAgentId ?? "")
-  );
+  return createExistingSessionMatcher(incomingKey, selectedGlobalAgentId)(existing);
 }
 
 function sessionAgentId(
@@ -239,35 +239,6 @@ function rememberAncestor(row: GatewaySessionRow, offered: GatewaySessionRow, re
   }
 }
 
-function reconcileAncestorReference(
-  existing: GatewaySessionRow | undefined,
-  info: SessionChangedEventInfo,
-  source: Record<string, unknown>,
-  options: SessionReconcileOptions,
-  project?: SessionChangedRowProjection,
-): SessionChangedRowResult {
-  const { key } = info;
-  if (
-    !existing ||
-    !info.sessionId ||
-    existing.sessionId !== info.sessionId ||
-    typeof source.revision !== "string" ||
-    ancestorRevisions.get(existing) !== source.revision ||
-    info.snapshotAt === undefined ||
-    !matchesExistingSession(existing, key, info.agentId) ||
-    isSessionRowOutsideResultScope(existing, options)
-  ) {
-    return { applied: false, key, row: existing };
-  }
-  const retained = {
-    ...existing,
-    snapshotAt: Math.max(existing.snapshotAt ?? 0, info.snapshotAt),
-  };
-  const row = project?.(retained, existing, Object.keys(existing), info) ?? retained;
-  rememberAncestor(row, retained, source.revision);
-  return { applied: true, key, row, admittedRow: row, reconciled: true };
-}
-
 export function parseSessionChangedEvent(payload: unknown): ParsedSessionChangedEvent | null {
   const event = recordOrNull(payload);
   if (!event) {
@@ -288,7 +259,6 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
     return null;
   }
   const reason = recordString(event, "reason") ?? recordString(source, "reason") ?? null;
-  const phase = recordString(event, "phase") ?? recordString(source, "phase");
   const sourceHasActiveRun = recordValue(source, "hasActiveRun");
   const hasActiveRun =
     typeof sourceHasActiveRun === "boolean"
@@ -327,13 +297,6 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
         sessionRunStatus(recordValue(source, "status")) ??
         sessionRunStatus(recordValue(event, "status")),
       archived: typeof archived === "boolean" ? archived : null,
-      isChatTurn:
-        phase === "start" ||
-        phase === "message" ||
-        phase === "end" ||
-        phase === "error" ||
-        reason === "send" ||
-        reason === "steer",
       isAncestorReference: event.ancestorSessionRef === true,
     },
     event,
@@ -380,13 +343,15 @@ export function hasSessionChangedAncestorCoverage(
   parentKeys: readonly (string | null | undefined)[],
   snapshots?: readonly unknown[],
 ): boolean {
+  const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
+  const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
-      (parentKeys.some(
-        (parentKey) =>
-          typeof parentKey === "string" && areUiSessionKeysEquivalent(parentKey, parent.key),
-      ) ||
-        parent.childSessions?.some((childKey) => areUiSessionKeysEquivalent(childKey, key))) &&
+      ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
+        (comparisonKey &&
+          parent.childSessions?.some(
+            (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
+          ))) &&
       !snapshots?.some((snapshot) => {
         const info = parseSessionChangedEvent(snapshot)?.[0];
         return info && matchesExistingSession(parent, info.key, info.agentId);
@@ -398,11 +363,12 @@ export function readSessionChangedEvent(payload: unknown): SessionChangedEventIn
   return parseSessionChangedEvent(payload)?.[0] ?? null;
 }
 
-// Null source confirms inheritance; omission on a lifecycle event preserves selection.
+// Null is a fact here: inherited pin source, allowed workspace read; omission preserves selection.
 const NULLABLE_SESSION_ROW_FIELDS = new Set<string>([
   "updatedAt",
   "activeLeafEntryId",
   "modelOverrideSource",
+  "workspaceReadDisabledReason",
 ]);
 
 export type SessionRowObservation = {
@@ -470,7 +436,11 @@ export function reconcileSessionRow(
   if (options.preserveExisting && previous) {
     return reject("preserved");
   }
-  if (isOlderSessionSnapshot(session, previous)) {
+  if (
+    session.updatedAt != null &&
+    previous?.updatedAt != null &&
+    session.updatedAt < previous.updatedAt
+  ) {
     return reject("older");
   }
   if (!existing && !isPersistedSessionRow(session)) {
@@ -534,7 +504,26 @@ export function reconcileParsedSessionChangedRow(
   const [info, event, source] = parsed;
   const { key, reason } = info;
   if (info.isAncestorReference) {
-    return reconcileAncestorReference(existing, info, source, options, project);
+    const { key: ancestorReferenceKey } = info;
+    if (
+      !existing ||
+      !info.sessionId ||
+      existing.sessionId !== info.sessionId ||
+      typeof source.revision !== "string" ||
+      ancestorRevisions.get(existing) !== source.revision ||
+      info.snapshotAt === undefined ||
+      !matchesExistingSession(existing, ancestorReferenceKey, info.agentId) ||
+      isSessionRowOutsideResultScope(existing, options)
+    ) {
+      return { applied: false, key: ancestorReferenceKey, row: existing };
+    }
+    const retained = {
+      ...existing,
+      snapshotAt: Math.max(existing.snapshotAt ?? 0, info.snapshotAt),
+    };
+    const row = project?.(retained, existing, Object.keys(existing), info) ?? retained;
+    rememberAncestor(row, retained, source.revision);
+    return { applied: true, key: ancestorReferenceKey, row, admittedRow: row, reconciled: true };
   }
   const {
     agentId: _agentId,
@@ -557,13 +546,13 @@ export function reconcileParsedSessionChangedRow(
     !info.agentId &&
     (isUiGlobalSessionKey(key) || (!parseAgentSessionKey(key) && !Object.keys(rowFields).length))
   ) {
-    return { applied: false, key, agentId: null, row: existing };
+    return { applied: false, key, row: existing };
   }
   if (reason === "delete") {
     if (!info.sessionId || (existing && existing.sessionId !== info.sessionId)) {
-      return { applied: false, key, agentId: info.agentId, row: existing };
+      return { applied: false, key, row: existing };
     }
-    return { applied: true, key, agentId: info.agentId, deletedKey: existing?.key ?? key };
+    return { applied: true, key, deletedKey: existing?.key ?? key };
   }
   // The Gateway folds cron/spawn-child into direct before projection.
   const kind =
@@ -582,12 +571,6 @@ export function reconcileParsedSessionChangedRow(
   const eventResult = {
     applied: true as const,
     key,
-    agentId: info.agentId,
-    runId: info.runId,
-    clientRunId: info.clientRunId,
-    hasActiveRun: info.hasActiveRun,
-    status: info.status,
-    isChatTurn: info.isChatTurn,
   };
   const fullSnapshot = Array.isArray(event.ancestorSessions);
   if (!existing && (!options.admitSnapshot || !fullSnapshot || !recordOrNull(event.session))) {

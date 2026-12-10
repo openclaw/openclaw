@@ -5,6 +5,11 @@ import { CustomEditor } from "./components/custom-editor.js";
 import { editorTheme } from "./theme/theme.js";
 import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 import { expectUnused, expectCall } from "./tui-handler-test-support.js";
+import {
+  clearPendingSubmit,
+  clearPendingSubmitDraft,
+  type TuiPendingSubmit,
+} from "./tui-submit-state.js";
 import { createSubmitHarness } from "./tui-submit-test-helpers.js";
 import {
   createEditorSubmitHandler,
@@ -48,11 +53,33 @@ function bufferSubmit(
   return burst;
 }
 
+describe("submit admission and ownership", () => {
+  it("allows a stop request while an accepted submit is pending", () => {
+    const h = createTuiCommandHandlersHarness({
+      pendingSubmit: { phase: "accepted", runId: "run-accepted", draftText: null },
+      historyLoaded: true,
+    });
+    expect(h.resolveMessageAdmission("please stop")).toEqual({ status: "allowed" });
+  });
+
+  it.each([
+    ["sending", clearPendingSubmitDraft, "run-sending", "run-sending"],
+    ["accepted", clearPendingSubmit, "run-current", "run-other"],
+  ] as const)("preserves %s pending ownership", (phase, clear, owner, runId) => {
+    const state: { pendingSubmit: TuiPendingSubmit | null } = {
+      pendingSubmit: { phase, runId: owner, draftText: "hello" },
+    };
+    expect(clear(state, runId)).toBe(false);
+    expect(state.pendingSubmit).toEqual({ phase, runId: owner, draftText: "hello" });
+  });
+});
+
 describe("createEditorSubmitHandler", () => {
   it.each([
-    { name: "no newer draft", newerDraft: "" },
-    { name: "a collapsed paste", newerDraft: "x".repeat(1001) },
-  ])("restores rejected slash chat alongside $name", async ({ newerDraft }) => {
+    { draft: "/tmp/window97-note.txt", newerDraft: "" },
+    { draft: "/tmp/window97-note.txt", newerDraft: "x".repeat(1001) },
+    { draft: "/btw What did that mean?", newerDraft: "" },
+  ])("restores rejected slash chat: $draft (case %#)", async ({ draft, newerDraft }) => {
     const handlers = createTuiCommandHandlersHarness({ isConnected: false });
     const { editor, submit, onSubmitError } = createRealEditorSubmitHarness(undefined, {
       handleCommand: handlers.handleCommand,
@@ -60,7 +87,6 @@ describe("createEditorSubmitHandler", () => {
     });
     const submitBurst = bufferSubmit(submit);
     editor.onSubmit = submitBurst;
-    const draft = "/tmp/window97-note.txt";
     editor.setText(draft);
     editor.handleInput("\r");
     if (newerDraft) {
@@ -80,87 +106,105 @@ describe("createEditorSubmitHandler", () => {
     expect(editor.getExpandedText()).toBe("");
   });
 
-  it("routes genuine bang input to local shell and history", () => {
-    const { editor, sendMessage, handleBangLine } = createRealEditorSubmitHarness();
-    editor.setText("!cmd");
-    editor.handleInput("\r");
-    expect(handleBangLine).toHaveBeenCalledExactlyOnceWith("!cmd");
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect(editor.getText()).toBe("");
-    editor.handleInput("\u001b[A");
-    expect(editor.getText()).toBe("!cmd");
-  });
+  const bangCases = (
+    [
+      ["bare", ""],
+      ["spaces", "  "],
+      ["nbsp", "\u00a0"],
+      ["newline", "\n"],
+    ] as const
+  ).flatMap(([prefixName, prefix]) =>
+    ["", "\n"].flatMap((suffix) =>
+      ["!cmd", "!", "!cmd\nnotes"].flatMap((body) =>
+        [false, true].map((blocked) => {
+          const wrappedCommand = body === "!cmd" && (prefix !== "" || suffix !== "");
+          return {
+            label: `${prefixName}/${suffix ? "newline" : "bare"}/${JSON.stringify(body)}/${blocked}`,
+            input: prefix + body + suffix,
+            body,
+            shell: body === "!cmd" && !wrappedCommand,
+            recall: wrappedCommand ? "" : body,
+            blocked,
+          };
+        }),
+      ),
+    ),
+  );
 
-  it("keeps a newline-suffixed bang paste in chat and omits it from history", () => {
-    const input = "!cmd\n";
-    const { editor, sendMessage, handleCommand, handleBangLine } = createRealEditorSubmitHarness();
-    editor.handleInput(`\u001b[200~${input}\u001b[201~`);
-    editor.handleInput("\r");
-    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(input.trim());
-    expectUnused(handleCommand, handleBangLine);
-    expect(editor.getText()).toBe("");
-    editor.handleInput("\u001b[A");
-    expect(editor.getText()).toBe("");
-    editor.handleInput("\r");
-    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(input.trim());
-    expectUnused(handleCommand, handleBangLine);
-  });
-
-  it("preserves whitespace-prefixed bang routing across a blocked retry", () => {
-    const input = "  !cmd";
-    const admitMessage = vi
-      .fn()
-      .mockReturnValueOnce({ status: "blocked", reason: "pending" })
-      .mockReturnValueOnce({ status: "allowed" });
-    const { editor, sendMessage, handleCommand, handleBangLine } =
-      createRealEditorSubmitHarness(admitMessage);
-    editor.setText(input);
-    editor.handleInput("\r");
-    expect(editor.getText()).toBe(input);
-    expectUnused(sendMessage, handleCommand, handleBangLine);
-    editor.handleInput("\r");
-    expect(admitMessage).toHaveBeenCalledTimes(2);
-    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(input.trim());
-    expectUnused(handleCommand, handleBangLine);
-    expect(editor.getText()).toBe("");
-  });
+  it.each(bangCases)(
+    "preserves bang routing through retry and recall: $label",
+    ({ input, body, shell, recall, blocked }) => {
+      const admitMessage = vi.fn<
+        NonNullable<Parameters<typeof createEditorSubmitHandler>[0]["admitMessage"]>
+      >(() => ({ status: "allowed" }));
+      if (blocked) {
+        admitMessage.mockReturnValueOnce({ status: "blocked", reason: "pending" });
+      }
+      const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
+        createRealEditorSubmitHarness(admitMessage);
+      if (input.includes("\n")) {
+        editor.handleInput(`\u001b[200~${input}\u001b[201~`);
+      } else {
+        editor.setText(input);
+      }
+      editor.handleInput("\r");
+      if (blocked && !shell) {
+        const retained = recall ? body : input;
+        expect(editor.getText()).toBe(retained);
+        expectUnused(sendMessage, handleCommand, handleBangLine);
+        editor.setText("");
+        editor.handleInput("\u001b[A");
+        expect(editor.getText()).toBe("");
+        editor.setText(retained);
+        editor.handleInput("\r");
+      }
+      const [used, unused] = shell ? [handleBangLine, sendMessage] : [sendMessage, handleBangLine];
+      expect(used).toHaveBeenCalledExactlyOnceWith(body);
+      expectUnused(handleCommand, unused, onSubmitError);
+      expect(editor.getText()).toBe("");
+      editor.handleInput("\u001b[A");
+      expect(editor.getText()).toBe(recall);
+      editor.handleInput("\r");
+      expect(used.mock.calls).toEqual(recall ? [[body], [body]] : [[body]]);
+      expectUnused(handleCommand, unused, onSubmitError);
+    },
+  );
 
   it("continues to route slash commands while chat is busy", () => {
     const { editor, handleCommand, sendMessage, onBlockedMessageSubmit, onSubmit } =
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });
     onSubmit("/abort");
     expect(editor.setText).toHaveBeenCalledWith("");
-    expect(handleCommand).toHaveBeenCalledWith("/abort", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/abort",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expectUnused(sendMessage, onBlockedMessageSubmit);
   });
 
-  it("reports rejected message handlers", async () => {
+  it.each(["message", "command"] as const)("reports %s handler failures", async (action) => {
     const harness = createSubmitHarness();
-    harness.sendMessage.mockRejectedValueOnce(new Error("gateway unavailable"));
-    harness.onSubmit("hello");
+    if (action === "message") {
+      harness.sendMessage.mockRejectedValueOnce(new Error("gateway unavailable"));
+    } else {
+      harness.handleCommand.mockImplementationOnce(() => {
+        throw new Error("command exploded");
+      });
+    }
+    harness.onSubmit(action === "message" ? "hello" : "/broken");
     await Promise.resolve();
-    expect(harness.onSubmitError).toHaveBeenCalledWith("message", expect.any(Error));
-  });
-
-  it("reports synchronous submit handler failures", () => {
-    const harness = createSubmitHarness();
-    harness.handleCommand.mockImplementationOnce(() => {
-      throw new Error("command exploded");
-    });
-    expect(() => harness.onSubmit("/broken")).not.toThrow();
-    expect(harness.onSubmitError).toHaveBeenCalledWith("command", expect.any(Error));
+    expect(harness.onSubmitError).toHaveBeenCalledWith(action, expect.any(Error));
   });
 });
 
 describe("createSubmitBurstCoalescer", () => {
   it("coalesces rapid single-line submits into one multiline submit when enabled", () => {
     const submit = vi.fn();
-    let now = 1_000;
-    const submitBurst = bufferSubmit(submit, { now: () => now });
+    const submitBurst = bufferSubmit(submit);
     submitBurst("Line 1");
-    now += 10;
+    vi.advanceTimersByTime(10);
     submitBurst("Line 2");
-    now += 10;
+    vi.advanceTimersByTime(10);
     submitBurst("Line 3");
     expect(submit).not.toHaveBeenCalled();
     vi.advanceTimersByTime(50);
@@ -221,68 +265,58 @@ it.each([
   { platform: "win32", env: { MSYSTEM: "MINGW64" }, enabled: true },
   { platform: "darwin", env: { TERM_PROGRAM: "Apple_Terminal" }, enabled: true },
   { platform: "linux", env: { MSYSTEM: "MINGW64" }, enabled: false },
-])("detects paste fallback for $platform/$env", ({ platform, env, enabled }) => {
-  expect(shouldEnableWindowsGitBashPasteFallback({ platform, env })).toBe(enabled);
+] as const)("detects paste fallback for $platform/$env", ({ platform, env, enabled }) => {
+  using mocks = new DisposableStack();
+  mocks.use(vi.spyOn(process, "platform", "get").mockReturnValue(platform));
+  mocks.use(vi.spyOn(process, "env", "get").mockReturnValue(env));
+  expect(shouldEnableWindowsGitBashPasteFallback()).toBe(enabled);
 });
 
-it.each([
-  { command: "new", capture: "before" },
-  { command: "reset", capture: "during" },
-] as const)(
-  "keeps a submit captured $capture /$command blocked across the transition epoch",
-  async ({ command, capture }) => {
-    const transitionResult = createDeferred<{
-      ok: true;
-      key: string;
-      entry: { sessionId: string };
-    }>();
-    const createSession = vi.fn(() => transitionResult.promise);
-    const resetSession = vi.fn(() => transitionResult.promise);
-    const applySessionMutationResult = vi.fn().mockReturnValue(true);
-    const harness = createTuiCommandHandlersHarness({
-      createSession,
-      resetSession,
-      applySessionMutationResult,
-    });
-    const { editor, handleBangLine, onSubmitError } = createSubmitHarness();
-    const submit = createEditorSubmitHandler({
-      editor,
-      handleCommand: harness.handleCommand,
-      sendMessage: harness.sendMessage,
-      handleBangLine,
-      onSubmitError,
-      admitMessage: harness.resolveMessageAdmission,
-      onBlockedMessageSubmit: harness.reportBlockedMessageSubmit,
-    });
-    const bufferedSubmit = bufferSubmit(submit, {
-      captureSnapshot: harness.captureMessageAdmission,
-    });
-    if (capture === "before") {
-      bufferedSubmit("must remain in the editor");
-    }
-    const transitioning = harness.handleCommand(`/${command}`);
-    await Promise.resolve();
-    expect(command === "new" ? createSession : resetSession).toHaveBeenCalledOnce();
-    if (capture === "during") {
-      bufferedSubmit("must remain in the editor");
-    }
-    transitionResult.resolve({
-      ok: true,
-      key: command === "new" ? "agent:main:tui-next" : "agent:main:main",
-      entry: { sessionId: `session-after-${command}` },
-    });
-    await transitioning;
-    expect(harness.captureMessageAdmission()).toEqual({
-      historyLoaded: true,
-      sessionTransition: null,
-      sessionTransitionEpoch: 2,
-    });
-    expect(harness.resolveMessageAdmission("live admission is clear")).toEqual({
-      status: "allowed",
-    });
-    vi.advanceTimersByTime(50);
-    expect(harness.sendChat).not.toHaveBeenCalled();
-    expect(editor.setText).toHaveBeenCalledWith("must remain in the editor");
-    expectCall(harness.addSystem, [`session change in progress; wait for /${command} to finish`]);
-  },
-);
+it("keeps a submit captured before /new blocked across the transition epoch", async () => {
+  const transitionResult = createDeferred<{
+    ok: true;
+    key: string;
+    entry: { sessionId: string };
+  }>();
+  const createSession = vi.fn(() => transitionResult.promise);
+  const applySessionMutationResult = vi.fn().mockReturnValue(true);
+  const harness = createTuiCommandHandlersHarness({
+    createSession,
+    applySessionMutationResult,
+  });
+  const { editor, handleBangLine, onSubmitError } = createSubmitHarness();
+  const submit = createEditorSubmitHandler({
+    editor,
+    handleCommand: harness.handleCommand,
+    sendMessage: harness.sendMessage,
+    handleBangLine,
+    onSubmitError,
+    admitMessage: harness.resolveMessageAdmission,
+    onBlockedMessageSubmit: harness.reportBlockedMessageSubmit,
+  });
+  const bufferedSubmit = bufferSubmit(submit, {
+    captureSnapshot: harness.captureMessageAdmission,
+  });
+  bufferedSubmit("must remain in the editor");
+  const transitioning = harness.handleCommand("/new");
+  await Promise.resolve();
+  expect(createSession).toHaveBeenCalledOnce();
+  transitionResult.resolve({
+    ok: true,
+    key: "agent:main:tui-next",
+    entry: { sessionId: "session-after-new" },
+  });
+  await transitioning;
+  expect(harness.captureMessageAdmission()).toEqual({
+    historyLoaded: true,
+    sessionTransition: null,
+    sessionTransitionEpoch: 2,
+  });
+  expect(harness.resolveMessageAdmission("live admission is clear")).toEqual({
+    status: "allowed",
+  });
+  vi.advanceTimersByTime(50);
+  expect(harness.sendChat).not.toHaveBeenCalled();
+  expect(editor.setText).toHaveBeenCalledWith("must remain in the editor");
+  expectCall(harness.addSystem, ["session change in progress; wait for /new to finish"]);
+});

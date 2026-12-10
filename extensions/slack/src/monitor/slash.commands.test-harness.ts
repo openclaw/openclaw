@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChatCommandDefinition } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { NativeCommandSpec } from "openclaw/plugin-sdk/native-command-registry";
@@ -16,13 +17,13 @@ import {
   resetSlackSlashMocks,
 } from "./slash.test-harness.js";
 
-vi.mock("openclaw/plugin-sdk/agent-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/agent-runtime")>(
-    "openclaw/plugin-sdk/agent-runtime",
-  );
+vi.mock("openclaw/plugin-sdk/native-command-registry", async () => {
+  const actual = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/native-command-registry")
+  >("openclaw/plugin-sdk/native-command-registry");
   return {
     ...actual,
-    loadPreparedModelCatalog: vi.fn(async () => []),
+    loadCommandArgMenuModelCatalog: vi.fn(async () => []),
   };
 });
 
@@ -284,6 +285,7 @@ export function createArgMenusHarness(
 
   const ctx = {
     cfg,
+    buildContext: buildChannelInboundEventContext,
     runtime: {},
     botToken: "bot-token",
     botUserId: "bot",

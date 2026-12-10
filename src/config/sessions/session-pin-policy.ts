@@ -1,6 +1,9 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { buildAgentMainSessionKey } from "@openclaw/session-url-contract";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { SessionEntry } from "./types.js";
 
 // Pins are sidebar-root facts; promotion does not change execution lineage.
@@ -9,8 +12,9 @@ import type { SessionEntry } from "./types.js";
 export function isPinnableSessionEntry(
   storeKey: string,
   entry: Pick<SessionEntry, "spawnedBy" | "parentSessionKey" | "sidebarRoot"> | undefined,
+  parsed = parseAgentSessionKey(storeKey),
 ): boolean {
-  if (isSubagentSessionKey(storeKey)) {
+  if (normalizeLowercaseStringOrEmpty(parsed?.rest ?? storeKey).startsWith("subagent:")) {
     return false;
   }
   if (entry?.sidebarRoot === true) {
@@ -23,8 +27,23 @@ export function isPinnableSessionEntry(
   if (!parentSessionKey) {
     return true;
   }
-  const parsed = parseAgentSessionKey(storeKey);
   return (
     parsed !== null && parentSessionKey === buildAgentMainSessionKey({ agentId: parsed.agentId })
   );
+}
+
+/** The sidebar hides saved references while archived or snoozed, without removing them. */
+export function personalSessionPinRank(
+  ranks: ReadonlyMap<string, number>,
+  key: string,
+  entry: SessionEntry,
+  now: number,
+): number {
+  const rank = ranks.get(key);
+  return rank !== undefined &&
+    entry.archivedAt === undefined &&
+    (entry.snoozedUntil ?? 0) <= now &&
+    isPinnableSessionEntry(key, entry)
+    ? rank
+    : 0;
 }

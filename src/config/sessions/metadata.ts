@@ -6,11 +6,14 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveConversationLabel } from "../../channels/conversation-label.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
+import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
+import { sanitizeChatDisplayText } from "../../shared/text/chat-display.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
+import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "./client-capabilities.js";
 import { resolveGroupSessionKey } from "./group.js";
 import {
   mergeSessionOrigin,
@@ -45,6 +48,23 @@ export function deriveSessionOrigin(
   });
 }
 
+function xOpeningTitle(ctx: MsgContext): string | undefined {
+  if (ctx.InboundEventKind !== "user_request" || !ctx.RawBody) {
+    return undefined;
+  }
+  const body = ctx.RawBody.trim();
+  const prefix = /^(?:@[A-Za-z0-9_]{1,15}(?:[,:]\s*|\s+|$))+/u.exec(body)?.[0];
+  if (prefix === body) {
+    return undefined; // A recipient list on its own is not a task.
+  }
+  const recipient = normalizeOptionalLowercaseString(ctx.ChannelContext?.chat?.botUsername);
+  const handles = prefix?.toLowerCase().match(/@[a-z0-9_]+/gu);
+  // Keep a leading third-party reference when the bot is addressed later in the sentence.
+  return deriveGoalSessionTitle(
+    prefix && recipient && handles?.includes(`@${recipient}`) ? body.slice(prefix.length) : body,
+  );
+}
+
 function prepareGroupSessionPatch(params: {
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
@@ -74,8 +94,16 @@ function prepareGroupSessionPatch(params: {
       ? subject
       : undefined);
   const nextSubject = nextGroupChannel ? undefined : subject;
+  const title = channel === "x" ? xOpeningTitle(params.ctx) : undefined;
 
-  return { resolution, nextSubject, nextGroupChannel, topicName, space };
+  return {
+    resolution,
+    nextSubject,
+    nextGroupChannel,
+    topicName,
+    space,
+    ...(title && { openingTitle: sanitizeChatDisplayText(title) }),
+  };
 }
 
 export function deriveSessionMetaPatch(params: {
@@ -83,7 +111,6 @@ export function deriveSessionMetaPatch(params: {
   sessionKey: string;
   existing?: SessionEntry;
   groupResolution?: GroupKeyResolution | null;
-  preserveExistingDeliveryRoute?: boolean;
   skipSystemEventOrigin?: boolean;
 }): Partial<SessionEntry> | null {
   return projectSessionMetaPatch({
@@ -101,8 +128,37 @@ export function prepareSessionMetaPatch(params: {
   const sourceChannel = normalizeMessageChannel(
     params.ctx.Provider ?? params.ctx.Surface ?? params.ctx.OriginatingChannel,
   );
+  // WebChat is also the internal routing sentinel; provenance distinguishes wakes.
+  const clientChannel = normalizeMessageChannel(
+    params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
+  );
+  // Only a client declaration records capabilities. A channel turn or outbound route bookkeeping
+  // has none, so it keeps the recorded catalog and the session's tool definitions stay cached.
+  const caps = params.ctx.GatewayClientCaps;
   return {
+    clientCapabilities:
+      caps !== undefined &&
+      params.ctx.InternalTurnSource === undefined &&
+      (params.ctx.InputProvenance === undefined ||
+        params.ctx.InputProvenance.kind === "external_user") &&
+      clientChannel !== undefined &&
+      !isInternalNonDeliveryChannel(clientChannel)
+        ? [
+            ...new Set([
+              ...caps.filter((cap) => cap !== WEBCHAT_PROMPT_REACTIONS_CAPABILITY),
+              ...(sourceChannel === INTERNAL_MESSAGE_CHANNEL
+                ? [WEBCHAT_PROMPT_REACTIONS_CAPABILITY]
+                : []),
+            ]),
+          ].toSorted()
+        : undefined,
     group: prepareGroupSessionPatch(params),
+    privateTelegramTopicName:
+      params.ctx.ChatType === "direct" &&
+      params.ctx.MessageThreadId != null &&
+      sourceChannel === "telegram"
+        ? normalizeOptionalString(params.ctx.ThreadLabel)
+        : undefined,
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: deriveSessionOrigin(params.ctx, {
       skipSystemEventOrigin: params.skipSystemEventOrigin,

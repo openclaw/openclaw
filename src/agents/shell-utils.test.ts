@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -8,10 +8,10 @@ import { captureEnv } from "../test-utils/env.js";
 import {
   buildShellCommandInvocation,
   createStreamingBinaryOutputSanitizer,
-  detectRuntimeShell,
   getBashShellConfig,
   getBashShellEnv,
   getShellConfig,
+  resolveRuntimeShell,
   sanitizeBinaryOutput,
 } from "./shell-utils.js";
 
@@ -24,16 +24,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 const isWin = process.platform === "win32";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let envSnapshot: ReturnType<typeof captureEnv>;
-const runtimeHints = [
-  "OPENCLAW_SHELL",
-  "POWERSHELL_DISTRIBUTION_CHANNEL",
-  "BASH_VERSION",
-  "ZSH_VERSION",
-  "FISH_VERSION",
-  "KSH_VERSION",
-  "NU_VERSION",
-  "NUSHELL_VERSION",
-];
 beforeEach(() => {
   vi.mocked(spawnSync).mockClear();
   envSnapshot = captureEnv([
@@ -46,7 +36,6 @@ beforeEach(() => {
     "ProgramW6432",
     "SystemRoot",
     "WINDIR",
-    ...runtimeHints,
   ]);
 });
 afterEach(() => {
@@ -76,6 +65,7 @@ describe("sanitizeBinaryOutput", () => {
     [["\u009b31\u0018done"], "done"],
     [["\u001b[31\u001adone"], "done"],
     [["a\u0000\u0007\u007f\u0080b\t\n"], "a\\x00\\x07\\x7f\\x80b\t\n"],
+    [["\t\n\r\x08\x0b\x0c\x0e\x1f\x7f\x9f"], "\t\n\r\\x08\\x0b\\x0c\\x0e\\x1f\\x7f\\x9f"],
   ] as const)("sanitizes controls independently across chunks %j", (chunks, expected) => {
     expect(chunks.map((text) => sanitizeBinaryOutput(text)).join("")).toBe(expected);
   });
@@ -102,18 +92,12 @@ describe("sanitizeBinaryOutput", () => {
   });
 });
 
-function createTempCommandDir(name: string): string {
-  const dir = tempDirs.make("openclaw-shell-");
-  writeCommand(dir, name, true);
-  return dir;
-}
-
 type ShellConfig = ReturnType<typeof getBashShellConfig>;
 
 describe("getShellConfig", () => {
   if (isWin) {
-    it("uses PowerShell on Windows", () => {
-      expect(getShellConfig()).toMatchObject({
+    it("uses PowerShell on Windows", async () => {
+      expect(await getShellConfig()).toMatchObject({
         shell: expect.stringMatching(/powershell|pwsh/i),
         args: ["-NoProfile", "-NonInteractive", "-Command"],
       });
@@ -121,51 +105,42 @@ describe("getShellConfig", () => {
     return;
   }
 
+  const bashArgs = ["--noprofile", "--norc", "-c"];
   it.each([
-    { envShell: "/usr/bin/fish", binary: "bash", args: ["--noprofile", "--norc", "-c"] },
-    { envShell: "/usr/bin/fish", binary: "sh", args: ["-c"] },
-    { envShell: "/usr/bin/fish", binary: "", args: ["--no-config", "-c"] },
-    { envShell: "/bin/zsh", binary: "", args: ["-f", "-c"] },
-    { envShell: "/bin/bash", binary: "", args: ["--noprofile", "--norc", "-c"] },
-    { envShell: undefined, binary: "", args: ["-c"] },
-    { envShell: "/usr/bin/false", binary: "sh", args: ["-c"] },
-    { envShell: "/usr/bin/false", binary: "bash", args: ["--noprofile", "--norc", "-c"] },
-    { envShell: "/usr/bin/false", binary: "", args: ["-c"] },
-  ])("resolves SHELL=$envShell with PATH binary '$binary'", ({ envShell, binary, args }) => {
-    if (envShell === undefined) {
-      delete process.env.SHELL;
-    } else {
-      process.env.SHELL = envShell;
-    }
-    const binDir = binary ? createTempCommandDir(binary) : "";
-    process.env.PATH = binDir;
-    expect(getShellConfig()).toEqual({
-      shell: binary
-        ? path.join(binDir, binary)
-        : envShell && envShell !== "/usr/bin/false"
-          ? envShell
-          : "sh",
-      args,
-      commandTransport: "argv",
-    });
-  });
-
-  it("uses an explicit custom shell path through the same resolver", () => {
-    const binDir = createTempCommandDir("zsh");
-    const shellPath = path.join(binDir, "zsh");
-
-    expect(getShellConfig(shellPath)).toEqual({
-      shell: shellPath,
-      args: ["-f", "-c"],
-      commandTransport: "argv",
-    });
-  });
-
-  it("rejects a missing explicit custom shell path", () => {
-    expect(() => getShellConfig(path.join(os.tmpdir(), "missing-openclaw-shell"))).toThrow(
-      "Custom shell path not found",
-    );
-  });
+    { envShell: "/usr/bin/fish", binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
+    { envShell: "/usr/bin/fish", binaries: ["sh"], expected: "sh", args: ["-c"] },
+    {
+      envShell: "/usr/bin/fish",
+      binaries: [],
+      expected: "/usr/bin/fish",
+      args: ["--no-config", "-c"],
+    },
+    { envShell: "/bin/zsh", binaries: ["sh", "bash"], expected: "/bin/zsh", args: ["-f", "-c"] },
+    { envShell: "/bin/bash", binaries: ["sh"], expected: "/bin/bash", args: bashArgs },
+    { envShell: undefined, binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
+    { envShell: "/usr/sbin/nologin", binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
+    { envShell: "/usr/bin/false", binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
+    { envShell: "/usr/bin/false", binaries: ["sh"], expected: "sh", args: ["-c"] },
+    { envShell: "/usr/bin/false", binaries: [], expected: "sh", args: ["-c"] },
+  ])(
+    "resolves SHELL=$envShell with PATH binaries $binaries",
+    async ({ envShell, binaries, expected, args }) => {
+      if (envShell === undefined) {
+        delete process.env.SHELL;
+      } else {
+        process.env.SHELL = envShell;
+      }
+      const binDir = tempDirs.make("openclaw-shell-");
+      for (const binary of binaries) {
+        writeCommand(binDir, binary, true);
+      }
+      process.env.PATH = binDir;
+      const shell = binaries.includes(expected) ? path.join(binDir, expected) : expected;
+      expect(await getShellConfig()).toEqual({ shell, args, commandTransport: "argv" });
+      // The runtime prompt line names exactly the shell exec runs.
+      expect(await resolveRuntimeShell()).toBe(path.basename(shell));
+    },
+  );
 });
 
 describe.skipIf(isWin)("getBashShellConfig POSIX discovery", () => {
@@ -252,10 +227,16 @@ describe("getBashShellConfig", () => {
   it.each(["System32", "Sysnative"])(
     "uses stdin transport for the legacy %s WSL launcher",
     (systemDirectory) => {
-      const shellPath = `C:\\Windows\\${systemDirectory}\\bash.exe`;
-      vi.spyOn(fs, "existsSync").mockImplementation((candidate) => String(candidate) === shellPath);
+      const shellPath = writeCommand(
+        tempDirs.make("openclaw-wsl-bash-"),
+        `Windows/${systemDirectory}/bash.exe`,
+        true,
+      );
+      vi.stubEnv("ProgramFiles", "");
+      vi.stubEnv("ProgramFiles(x86)", "");
+      vi.stubEnv("PATH", path.dirname(shellPath));
 
-      expect(getBashShellConfig(shellPath)).toEqual({
+      expect(getBashShellConfig()).toEqual({
         shell: shellPath,
         args: ["-s"],
         commandTransport: "stdin",
@@ -315,72 +296,75 @@ describe("getBashShellEnv", () => {
   });
 });
 
-it.runIf(!isWin)(
-  "detectRuntimeShell ignores non-interactive SHELL and falls through to runtime hints",
-  () => {
-    for (const key of runtimeHints) {
-      delete process.env[key];
-    }
-    process.env.SHELL = "/usr/bin/false";
-    process.env.BASH_VERSION = "5.2.0";
+it.runIf(!isWin)("names no shell for sandboxed or paired-node exec", async () => {
+  process.env.SHELL = "/bin/bash";
+  expect(await resolveRuntimeShell({ sandboxed: true })).toBeUndefined();
+  expect(await resolveRuntimeShell({ execHost: "node" })).toBeUndefined();
+  expect(await resolveRuntimeShell({ execHost: "sandbox" })).toBeUndefined();
+});
 
-    expect(detectRuntimeShell()).toBe("bash");
+const ps51 = "System32/WindowsPowerShell/v1.0/powershell.exe";
+it.each([
+  {
+    name: "ProgramFiles",
+    files: ["pfiles/PowerShell/7/pwsh.exe"],
+    expected: "pfiles/PowerShell/7/pwsh.exe",
   },
-);
-
-describe("getShellConfig on Windows", () => {
-  let programFiles: string;
-  beforeEach(() => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    delete process.env.ProgramW6432;
-    delete process.env.SystemRoot;
-    delete process.env.WINDIR;
-    programFiles = tempDirs.make("openclaw-pfiles-");
-    process.env.ProgramFiles = programFiles;
-    process.env.PATH = "";
-  });
-
-  it.each(["ProgramFiles", "ProgramW6432"] as const)("finds PowerShell 7 in %s", (installEnv) => {
-    const programW6432 = tempDirs.make("openclaw-pw6432-");
-    const pwsh7Path = writeCommand(
-      installEnv === "ProgramFiles" ? programFiles : programW6432,
-      "PowerShell/7/pwsh.exe",
-    );
-
-    process.env.ProgramW6432 = programW6432;
-
-    expect(getShellConfig().shell).toBe(pwsh7Path);
-  });
-
-  it("finds pwsh on PATH when not in standard install locations", () => {
-    const binDir = createTempCommandDir("pwsh");
-    const pwshPath = path.join(binDir, "pwsh");
-
-    process.env.PATH = binDir;
-
-    expect(getShellConfig().shell).toBe(pwshPath);
-  });
-
-  it("prefers a native pwsh.exe over earlier bare shims, batch wrappers, and PowerShell 5.1", () => {
-    const shimDir = createTempCommandDir("pwsh");
-    const binDir = createTempCommandDir("pwsh.exe");
-    const systemRoot = tempDirs.make("openclaw-sysroot-");
-    const pwshPath = path.join(binDir, "pwsh.exe");
-    writeCommand(binDir, "pwsh.cmd", true);
-    writeCommand(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
-
-    process.env.SystemRoot = systemRoot;
-    process.env.PATH = [shimDir, binDir].join(path.delimiter);
-
-    expect(getShellConfig().shell).toBe(pwshPath);
-  });
-
-  it("falls back to Windows PowerShell 5.1 path when pwsh is unavailable", () => {
-    const sysRoot = tempDirs.make("openclaw-sysroot-");
-    const ps51Path = writeCommand(sysRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
-
-    process.env.SystemRoot = sysRoot;
-
-    expect(getShellConfig().shell).toBe(ps51Path);
-  });
+  {
+    name: "ProgramW6432",
+    files: ["pw6432/PowerShell/7/pwsh.exe"],
+    expected: "pw6432/PowerShell/7/pwsh.exe",
+  },
+  { name: "PATH", files: ["bin/pwsh"], expected: "bin/pwsh" },
+  {
+    name: "native executable before shims, batch wrappers, and PowerShell 5.1",
+    files: ["shims/pwsh", "bin/pwsh.exe", "bin/pwsh.cmd", ps51],
+    expected: "bin/pwsh.exe",
+  },
+  { name: "PowerShell 5.1 fallback", files: [ps51], expected: ps51 },
+  {
+    name: "native PATH executable after an inaccessible app-execution alias",
+    files: ["aliases/pwsh.exe", "bin/pwsh.exe", ps51],
+    expected: "bin/pwsh.exe",
+    inaccessibleAlias: true,
+  },
+  {
+    name: "PowerShell 5.1 instead of an inaccessible app-execution alias",
+    files: ["aliases/pwsh.exe", ps51],
+    expected: ps51,
+    inaccessibleAlias: true,
+  },
+])("getShellConfig on Windows selects $name", async ({ files, expected, inaccessibleAlias }) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  const root = tempDirs.make("openclaw-powershell-");
+  for (const file of files) {
+    writeCommand(root, file, /^(?:aliases|shims|bin)\//.test(file));
+  }
+  if (inaccessibleAlias) {
+    const alias = path.join(root, "aliases/pwsh.exe");
+    // Windows AppExecLinks pass access(X_OK), but stat fails with EACCES and
+    // activating the alias from S4U can fail while its app runs in another session.
+    fs.accessSync(alias, fs.constants.X_OK);
+    const stat = fsp.stat;
+    vi.spyOn(fsp, "stat").mockImplementation(async (candidate, options) => {
+      if (String(candidate) === alias) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return await stat(candidate, options);
+    });
+  }
+  process.env.ProgramFiles = path.join(root, "pfiles");
+  process.env.ProgramW6432 = path.join(root, "pw6432");
+  process.env.SystemRoot = root;
+  delete process.env.WINDIR;
+  process.env.PATH = ["aliases", "shims", "bin"]
+    .map((dir) => path.join(root, dir))
+    .join(path.delimiter);
+  const statSync = vi.spyOn(fs, "statSync");
+  const accessSync = vi.spyOn(fs, "accessSync");
+  const existsSync = vi.spyOn(fs, "existsSync");
+  expect((await getShellConfig()).shell).toBe(path.join(root, expected));
+  expect(statSync).not.toHaveBeenCalled();
+  expect(accessSync).not.toHaveBeenCalled();
+  expect(existsSync).not.toHaveBeenCalled();
 });

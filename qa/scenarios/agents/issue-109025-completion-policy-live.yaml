@@ -106,7 +106,7 @@ flow:
             expr: "`node ${JSON.stringify(helperFile)} ${JSON.stringify(childCompletionToken)}`"
         - set: childTerminalReply
           value:
-            expr: "`${childCompletionToken} REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
+            expr: "`${childCompletionToken} If using Code Mode, return the whole shell exec result; its aggregated field contains the command output. REQUESTER_ACTION: Call exec exactly once with this command: ${execCommand} Then reply with exactly the command's trimmed stdout.`"
         - call: fs.writeFile
           args:
             - ref: helperPath
@@ -145,6 +145,7 @@ flow:
         - set: outboundStartIndex
           value:
             expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound').length"
+        # Keep child evidence available for the post-completion assertions below.
         - sendInbound:
             conversation:
               id: issue-109025-completion
@@ -154,15 +155,16 @@ flow:
             text:
               expr: |-
                 `Issue 109025 dormant completion probe. Follow these steps exactly.
-                1. Call sessions_spawn exactly once with runtime subagent, label ${childLabel}, and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process."
+                1. Call sessions_spawn exactly once with runtime subagent, cleanup keep, label ${childLabel}, and this task: "Use only the filesystem read tool. Start by reading ${chainFiles[0]}. Its trimmed contents name the next workspace file to read. Continue following one filename at a time until a file's trimmed contents start with CHILD_DONE:. You must perform each read serially because later filenames are not in this task. Reply with the exact terminal file contents and nothing else. Do not use exec or process."
                 2. Immediately after sessions_spawn succeeds, call sessions_yield. Do not wait for the child and do not send a normal final reply.
                 3. When the child's CHILD_DONE: completion event later resumes you, follow the REQUESTER_ACTION in that delivered child reply exactly. Do not use read or write during the resumed step.`
+        # Gateway logs omit reply content. Match the helper output to the requester reply and channel delivery below.
         - call: waitForCondition
           saveAs: expectedFinalMarker
           args:
             - lambda:
                 async: true
-                expr: "fs.readFile(proofPath, 'utf8').then((text) => { const marker = text.split('\\n')[0]?.trim() ?? ''; return marker.startsWith(`${config.completionPrefix}:`) && readGatewayLogs().includes(marker) ? marker : undefined; }).catch(() => undefined)"
+                expr: "fs.readFile(proofPath, 'utf8').then((text) => { const marker = text.split('\\n')[0]?.trim() ?? ''; return marker.startsWith(`${config.completionPrefix}:`) ? marker : undefined; }).catch(() => undefined)"
             - expr: liveTurnTimeoutMs(env, 60000)
             - 250
         - call: waitForCondition
@@ -191,8 +193,27 @@ flow:
         - assert:
             expr: "(parentTranscript.successfulToolCallCounts.exec ?? 0) === 1"
             message: parent did not call exec exactly once
+        # Describing a required tool reads its schema. A dispatcher can stand for
+        # that operation only when its own authenticated nested result names it.
+        - set: directoryControls
+          value:
+            expr: |-
+              (async () => {
+                const counts = parentTranscript.successfulToolCallCounts;
+                if (!counts.tool_describe && !counts.dispatch_action) return [];
+                const activity = await readSessionToolActivity(env, parentSessionKey, { afterEventCursor: parentTranscriptBefore.eventCursor });
+                return activity.filter((call) => {
+                  if (!call.successful || !call.toolCallId || !['tool_describe', 'dispatch_action'].includes(call.toolName)) return false;
+                  const result = call.result?.details?.persistedDetailsTruncated
+                    ? extractQaToolPayload({ content: call.result.content }) : extractQaToolPayload(call.result);
+                  const tool = call.toolName === 'dispatch_action' ? result?.tool : result;
+                  if (!['sessions_spawn', 'sessions_yield', 'exec'].includes(tool?.name) || tool.id !== `openclaw:core:${tool.name}`) return false;
+                  return call.toolName === 'tool_describe' ||
+                    activity.some((nested) => nested.successful && nested.parentToolCallId === call.toolCallId && nested.toolName === tool.name);
+                });
+              })()
         - assert:
-            expr: "Object.entries(parentTranscript.successfulToolCallCounts ?? {}).every(([name, count]) => count === 0 || ['sessions_spawn', 'sessions_yield', 'exec'].includes(name))"
+            expr: "Object.entries(parentTranscript.successfulToolCallCounts ?? {}).every(([name, count]) => count === 0 || ['sessions_spawn', 'sessions_yield', 'exec'].includes(name) || directoryControls.filter((call) => call.toolName === name).length === count)"
             message:
               expr: "`parent used an unexpected successful tool; successfulTools=${JSON.stringify(parentTranscript.successfulToolCallCounts ?? {})}`"
         # Transport reset preserves native runs; match this attempt's requester and child.
@@ -208,7 +229,7 @@ flow:
         # public chat.history intentionally omits from its visible projection.
         - set: parentSuccessfulToolEvents
           value:
-            expr: parentTranscript.successfulToolCallEvents ?? []
+            expr: "(parentTranscript.successfulToolCallEvents ?? []).filter((event) => !directoryControls.some((call) => call.toolName === event.name && call.toolCallId === event.toolCallId))"
         - assert:
             expr: "parentSuccessfulToolEvents.length === 3 && ['sessions_spawn', 'sessions_yield', 'exec'].every((name, index) => parentSuccessfulToolEvents[index]?.name === name && typeof parentSuccessfulToolEvents[index]?.toolCallId === 'string' && parentSuccessfulToolEvents[index].toolCallId.length > 0 && typeof parentSuccessfulToolEvents[index]?.timestamp === 'number' && Number.isFinite(parentSuccessfulToolEvents[index].timestamp)) && new Set(parentSuccessfulToolEvents.map((event) => event.toolCallId)).size === 3"
             message: parent successful tool timeline was incomplete
@@ -279,11 +300,4 @@ flow:
             - expr: liveTurnTimeoutMs(env, 60000)
             - sinceIndex:
                 ref: outboundStartIndex
-        - set: gatewayLogs
-          value:
-            expr: readGatewayLogs()
-        - assert:
-            expr: gatewayLogs.includes(expectedFinalMarker)
-            message:
-              expr: "`completion continuation did not produce the exec-created marker; marker=${String(expectedFinalMarker ?? '')}`"
       detailsExpr: "`parentSession=${parentSessionKey} childSession=${completedChild.childSessionKey} successfulParentTools=${JSON.stringify(parentTranscript.successfulToolCallCounts ?? {})} successfulChildTools=${JSON.stringify(childTranscript.successfulToolCallCounts ?? {})} execMarker=${String(expectedFinalMarker ?? '')}`"

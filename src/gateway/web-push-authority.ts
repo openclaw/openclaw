@@ -13,15 +13,23 @@ import { withBoundWebPushSubscriptions, type BoundWebPushSubscription } from "..
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getUserPreferenceValues } from "../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import {
+  withNotificationSessionFacts,
+  type NotificationAuthoritySnapshot,
+} from "./notification-authority.js";
+import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
+import {
+  openclawIdSubjectRolePolicy,
+  prepareOpenClawIdTunnelPrincipalLookup,
+  type OpenClawIdTunnelPrincipal,
+} from "./openclaw-id/tunnel-principal.js";
+import {
+  isNamedOperatorRoleEnforcementEnabled,
+  isOperatorRoleEnforcedFor,
+  operatorRoleSubject,
+} from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import type { PreparedSessionMutationFacts } from "./session-sharing-policy.js";
-import {
-  prepareSessionMutationFacts,
-  type SessionFactsRead,
-} from "./session-sharing-preparation.js";
-import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
-import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 const OPERATOR_ROLE = "operator";
 
@@ -30,93 +38,18 @@ export type CurrentWebPushTarget = {
   scopes: string[];
   userProfileId: string | null;
   profile: GatewayClient["preparedSessionProfile"];
+  principal: OpenClawIdTunnelPrincipal | undefined;
   preferences: ReturnType<typeof resolveEffectiveWebPushPreferences>;
 };
 
-export type WebPushAuthority = {
-  cfg: OpenClawConfig;
+export type WebPushAuthority = NotificationAuthoritySnapshot & {
   subscriptions: readonly BoundWebPushSubscription[];
   pairedDevices: readonly PairedDevice[];
   profile: Awaited<ReturnType<typeof prepareUserProfileCatalog>> | undefined;
   preferences: Map<string, unknown>;
-  sessions: Map<string, PreparedSessionMutationFacts>;
+  devicePeer: Awaited<ReturnType<typeof prepareDeviceTokenBindingLookup>>;
+  principal: Awaited<ReturnType<typeof prepareOpenClawIdTunnelPrincipalLookup>>;
 };
-
-function resolveCurrentWebPushTarget(params: {
-  subscription: BoundWebPushSubscription;
-  device: PairedDevice | undefined;
-  cfg: OpenClawConfig;
-  requiredScopes: readonly string[];
-  visibilityScopes?: readonly string[];
-  profile: GatewayClient["preparedSessionProfile"];
-  preferences: Map<string, unknown>;
-}): CurrentWebPushTarget | null {
-  const { device, subscription, cfg } = params;
-  if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
-    return null;
-  }
-  const operatorToken = device.tokens?.[OPERATOR_ROLE];
-  const approvedScopes = device.approvedScopes ?? device.scopes;
-  if (
-    !operatorToken ||
-    operatorToken.revokedAtMs ||
-    !approvedScopes ||
-    !roleScopesAllow({
-      role: OPERATOR_ROLE,
-      requestedScopes: operatorToken.scopes,
-      allowedScopes: approvedScopes,
-    })
-  ) {
-    return null;
-  }
-
-  const storedProfileId = subscription.userProfileId;
-  const userProfileId = params.profile?.profileId ?? null;
-  if ((storedProfileId && !userProfileId) || (cfg.gateway?.roles && !userProfileId)) {
-    return null;
-  }
-  const rolePolicy = userProfileId
-    ? resolveOperatorRolePolicyForAssignment(
-        userProfileId,
-        params.profile?.role ?? null,
-        cfg,
-        params.profile?.githubLogin ?? null,
-      )
-    : undefined;
-  if (cfg.gateway?.roles && !rolePolicy) {
-    return null;
-  }
-  const scopesAllowed = (requestedScopes: readonly string[]) =>
-    roleScopesAllow({
-      role: OPERATOR_ROLE,
-      requestedScopes,
-      allowedScopes: operatorToken.scopes,
-    }) &&
-    (!rolePolicy ||
-      roleScopesAllow({
-        role: OPERATOR_ROLE,
-        requestedScopes,
-        allowedScopes: rolePolicy.scopes,
-      }));
-  if (!scopesAllowed(params.requiredScopes)) {
-    return null;
-  }
-  // Only targeted callers request extra visibility. Both current authorities must
-  // grant it; generic pushes retain their deliberately narrow required scopes.
-  const visibilityScopes = rolePolicy
-    ? (params.visibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
-    : [];
-  return {
-    subscription,
-    scopes: [...new Set([...params.requiredScopes, ...visibilityScopes])],
-    userProfileId,
-    profile: params.profile,
-    preferences: resolveEffectiveWebPushPreferences({
-      user: userProfileId ? params.preferences.get(userProfileId) : undefined,
-      device: subscription.devicePreferences,
-    }),
-  };
-}
 
 /** Resolve current recipients from the pairing owner's prepared authority facts. */
 export function listCurrentWebPushTargets(
@@ -127,18 +60,88 @@ export function listCurrentWebPushTargets(
 ): CurrentWebPushTarget[] {
   const pairedByDeviceId = new Map(params.pairedDevices.map((device) => [device.deviceId, device]));
   return params.subscriptions.flatMap((subscription) => {
-    const target = resolveCurrentWebPushTarget({
-      subscription,
-      device: pairedByDeviceId.get(subscription.deviceId),
-      cfg: params.cfg,
-      requiredScopes: params.requiredScopes,
-      visibilityScopes: params.visibilityScopes,
-      profile: subscription.userProfileId
-        ? params.profile?.readCurrentIdentity(subscription.userProfileId)
-        : undefined,
-      preferences: params.preferences,
-    });
-    return target ? [target] : [];
+    const device = pairedByDeviceId.get(subscription.deviceId);
+    const { cfg, requiredScopes, visibilityScopes: requestedVisibilityScopes } = params;
+    const profile = subscription.userProfileId
+      ? params.profile?.readCurrentIdentity(subscription.userProfileId)
+      : undefined;
+    const preferences = params.preferences;
+    if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
+      return [];
+    }
+    const peerKey = params.devicePeer(subscription.deviceId, OPERATOR_ROLE);
+    const principal = peerKey ? params.principal(peerKey) : undefined;
+    if (peerKey && !principal) {
+      // An ID-managed browser never falls back to its linked local profile's grants.
+      return [];
+    }
+    const operatorToken = device.tokens?.[OPERATOR_ROLE];
+    const approvedScopes = device.approvedScopes ?? device.scopes;
+    if (
+      !operatorToken ||
+      operatorToken.revokedAtMs ||
+      !approvedScopes ||
+      !roleScopesAllow({
+        role: OPERATOR_ROLE,
+        requestedScopes: operatorToken.scopes,
+        allowedScopes: approvedScopes,
+      })
+    ) {
+      return [];
+    }
+
+    const storedProfileId = subscription.userProfileId;
+    const userProfileId = profile?.profileId ?? null;
+    if (
+      (storedProfileId && !userProfileId) ||
+      (isNamedOperatorRoleEnforcementEnabled(cfg) && !userProfileId)
+    ) {
+      return [];
+    }
+    const rolePolicy = openclawIdSubjectRolePolicy(principal, () =>
+      userProfileId && profile ? notificationRecipientRolePolicy(cfg, profile) : undefined,
+    );
+    if (
+      isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile)) &&
+      !rolePolicy &&
+      principal?.kind !== "owner"
+    ) {
+      return [];
+    }
+    const scopesAllowed = (requestedScopes: readonly string[]) =>
+      roleScopesAllow({
+        role: OPERATOR_ROLE,
+        requestedScopes,
+        allowedScopes: operatorToken.scopes,
+      }) &&
+      (!rolePolicy ||
+        roleScopesAllow({
+          role: OPERATOR_ROLE,
+          requestedScopes,
+          allowedScopes: rolePolicy.scopes,
+        }));
+    if (!scopesAllowed(requiredScopes)) {
+      return [];
+    }
+    // Only targeted callers request extra visibility. Both current authorities must
+    // grant it; generic pushes retain their deliberately narrow required scopes.
+    const visibilityScopes =
+      rolePolicy || principal?.kind === "owner"
+        ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
+        : [];
+    return [
+      {
+        subscription,
+        scopes: [...new Set([...requiredScopes, ...visibilityScopes])],
+        userProfileId,
+        profile,
+        principal,
+        preferences: resolveEffectiveWebPushPreferences({
+          user: userProfileId ? preferences.get(userProfileId) : undefined,
+          device: subscription.devicePreferences,
+        }),
+      },
+    ];
   });
 }
 
@@ -153,129 +156,157 @@ export async function withCurrentWebPushAuthority<T>(
   },
   prepare: (authority: WebPushAuthority) => { start: () => T | Promise<T> } | undefined,
 ): Promise<T | undefined> {
-  const sessions = new Map<string, SessionFactsRead<PreparedSessionMutationFacts>>();
-  try {
-    // Session discovery can wait on another store; keep browser registration outside that wait.
-    for (const sessionKey of new Set(params.sessionKeys)) {
-      const cfg = params.getRuntimeConfig();
-      const { agentId } = resolveSessionStoreIdentity({
-        cfg,
-        sessionKey,
-        agentId: params.agentId,
-      });
-      sessions.set(
-        sessionKey,
-        await prepareSessionMutationFacts({ cfg, sessionKey, agentId, allowMissing: true }),
-      );
-    }
-    const delivery = await withBoundWebPushSubscriptions(
-      params.stateDir,
-      async (subscriptions, assertCurrent) => {
-        const options = params.stateDir
-          ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } }
-          : {};
-        const profile = subscriptions.some((subscription) => subscription.userProfileId)
-          ? await prepareUserProfileCatalog(options)
-          : undefined;
-        try {
-          // Pairing preparation can yield after a profile merge or preference mutation.
-          for (;;) {
-            const profileIds = new Set(
-              subscriptions.flatMap((subscription) => {
-                const id =
-                  subscription.userProfileId &&
-                  profile?.readCurrentIdentity(subscription.userProfileId)?.profileId;
-                return id ? [id] : [];
-              }),
-            );
-            const preferences = await getUserPreferenceValues(
-              [...profileIds],
-              WEB_PUSH_USER_PREFERENCES_KEY,
-              options,
-            );
-            let changed = false;
-            const begun = await withCurrentDevicePairingSnapshot(
-              params.stateDir,
-              (pairedDevices) => {
-                assertCurrent();
-                changed =
-                  !preferences.isCurrent() ||
-                  subscriptions.some((subscription) => {
-                    const id =
-                      subscription.userProfileId &&
-                      profile?.readCurrentIdentity(subscription.userProfileId)?.profileId;
-                    return id && !profileIds.has(id);
-                  });
-                if (changed) {
-                  return undefined;
-                }
-                const cfg = params.getRuntimeConfig();
-                const action = prepare({
-                  cfg,
-                  subscriptions,
-                  pairedDevices,
-                  profile,
-                  preferences: preferences.values,
-                  sessions: new Map(
-                    [...sessions].map(([key, facts]) => [key, facts.readCurrent(cfg)]),
-                  ),
+  const [devicePeer, principal] = await Promise.all([
+    prepareDeviceTokenBindingLookup(),
+    prepareOpenClawIdTunnelPrincipalLookup(),
+  ]);
+  // Session discovery can wait on another store; keep browser registration outside that wait.
+  const delivery = await withNotificationSessionFacts(params, (sessions) =>
+    withBoundWebPushSubscriptions(params.stateDir, async (subscriptions, assertCurrent) => {
+      const options = params.stateDir
+        ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } }
+        : {};
+      const profile = subscriptions.some((subscription) => subscription.userProfileId)
+        ? await prepareUserProfileCatalog(options)
+        : undefined;
+      try {
+        // Pairing preparation can yield after a profile merge or preference mutation.
+        for (;;) {
+          const profileIds = new Set(
+            subscriptions.flatMap((subscription) => {
+              const id =
+                subscription.userProfileId &&
+                profile?.readCurrentIdentity(subscription.userProfileId)?.profileId;
+              return id ? [id] : [];
+            }),
+          );
+          const preferences = await getUserPreferenceValues(
+            [...profileIds],
+            WEB_PUSH_USER_PREFERENCES_KEY,
+            options,
+          );
+          let changed = false;
+          const begun = await withCurrentDevicePairingSnapshot(
+            params.stateDir,
+            (pairedDevices) => {
+              assertCurrent();
+              changed =
+                !preferences.isCurrent() ||
+                subscriptions.some((subscription) => {
+                  const id =
+                    subscription.userProfileId &&
+                    profile?.readCurrentIdentity(subscription.userProfileId)?.profileId;
+                  return id && !profileIds.has(id);
                 });
-                return {
-                  start: () => {
-                    assertCurrent();
-                    // Boxing releases storage and profile leases without retaining provider I/O.
-                    return { value: action?.start() };
-                  },
-                };
-              },
-              sessions.size > 0
-                ? async () => {
-                    if (params.preparePublication) {
-                      await params.preparePublication();
-                    }
-                    // Session writes can begin while pairing loads; join their publication before
-                    // the final synchronous access check, without retaining facts through provider I/O.
-                    await Promise.all(
-                      [...sessions.values()].flatMap((facts) => facts.prepareRead() ?? []),
-                    );
-                  }
-                : params.preparePublication,
-            );
-            if (!changed) {
-              return begun ? { start: () => begun } : undefined;
-            }
+              if (changed) {
+                return undefined;
+              }
+              const cfg = params.getRuntimeConfig();
+              const action = prepare({
+                cfg,
+                devicePeer,
+                principal,
+                subscriptions,
+                pairedDevices,
+                profile,
+                preferences: preferences.values,
+                sessions: sessions.read(cfg),
+              });
+              return {
+                start: () => {
+                  assertCurrent();
+                  // Boxing releases storage and profile leases without retaining provider I/O.
+                  return { value: action?.start() };
+                },
+              };
+            },
+            sessions.publication(params.preparePublication),
+          );
+          if (!changed) {
+            return begun ? { start: () => begun } : undefined;
           }
-        } finally {
-          profile?.release();
         }
-      },
-    );
-    // Release session facts before awaiting provider completion.
-    return delivery?.value;
-  } finally {
-    for (const facts of sessions.values()) {
-      facts.release();
-    }
-  }
+      } finally {
+        profile?.release();
+      }
+    }),
+  );
+  // Session facts are released; provider completion is awaited by the caller.
+  return delivery?.value;
 }
 
-export function webPushSessionAccess(authority: WebPushAuthority, client: GatewayClient) {
+type NotificationRecipientProfile = NonNullable<GatewayClient["preparedSessionProfile"]> & {
+  role?: string | null;
+  githubLogin?: string | null;
+};
+
+/** A notification recipient's current named role; delivery is the work start that reads it. */
+function notificationRecipientRolePolicy(
+  cfg: OpenClawConfig,
+  profile: NotificationRecipientProfile,
+) {
+  return resolveOperatorRolePolicyForAssignment(
+    profile.profileId,
+    profile.role ?? null,
+    cfg,
+    profile.githubLogin ?? null,
+    operatorRoleSubject(profile),
+  );
+}
+
+/**
+ * A person reached without a paired device (a linked chat account) as a Gateway client, or
+ * undefined when their current named role does not grant `requiredScopes`. Without a role,
+ * only intents that require no scope pass. Visibility scopes are added when the role grants them.
+ */
+export function notificationPersonClient(params: {
+  cfg: OpenClawConfig;
+  profile: NotificationRecipientProfile;
+  requiredScopes: readonly string[];
+  visibilityScopes?: readonly string[];
+}): GatewayClient | undefined {
+  const { profile } = params;
+  const rolePolicy = notificationRecipientRolePolicy(params.cfg, profile);
+  const allowed = (requestedScopes: readonly string[]) =>
+    requestedScopes.length === 0 ||
+    (rolePolicy !== undefined &&
+      roleScopesAllow({ role: OPERATOR_ROLE, requestedScopes, allowedScopes: rolePolicy.scopes }));
+  if (!allowed(params.requiredScopes)) {
+    return undefined;
+  }
+  const scopes = [
+    ...new Set([
+      ...params.requiredScopes,
+      ...(params.visibilityScopes ?? []).filter((scope) => allowed([scope])),
+    ]),
+  ];
   return {
-    sharing: prepareProjectedSessionSharing({
-      cfg: authority.cfg,
-      client,
-      isMember: (target, identity) =>
-        [...authority.sessions.values()].some(
-          (facts) => facts.target === target && facts.membership.has(identity),
-        ),
-    }),
-    target: (sessionKey: string) => authority.sessions.get(sessionKey)?.target ?? null,
+    preparedSessionProfile: profile,
+    connect: {
+      minProtocol: 1,
+      maxProtocol: 1,
+      client: {
+        id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+        version: "channel-notification",
+        platform: "server",
+        mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      },
+      role: OPERATOR_ROLE,
+      scopes,
+    },
+    authenticatedUserProfile: {
+      profileId: profile.profileId,
+      displayName: null,
+      hasAvatar: false,
+      updatedAt: 0,
+    },
   };
 }
 
 export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient {
   return {
     preparedSessionProfile: target.profile,
+    ...(target.principal ? { internal: { openclawIdPrincipal: target.principal } } : {}),
     connect: {
       minProtocol: 1,
       maxProtocol: 1,

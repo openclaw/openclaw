@@ -1,14 +1,15 @@
-import { insert } from "@solidjs/web";
-import { createMemo, For, Repeat, onCleanup, onSettled } from "solid-js";
+import { createMemo, For, Repeat, onSettled } from "solid-js";
 import { projectCallbackOwner } from "../lib/reactive/callback-owner.ts";
+import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { createScrollStateRef } from "../lib/reactive/scroll-state.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
-import { nativeListener } from "../lib/solid-native-listener.ts";
 import { createTabFocus } from "../lib/tabs.ts";
 import { DockResizer } from "./dock-layout-solid.tsx";
 import { LinkReaderContent } from "./link-reader-content.tsx";
-import type { LinkReaderPanelProps } from "./link-reader-panel-lifecycle.ts";
+import { LinkReaderExternalAction } from "./link-reader-external-action.tsx";
+import type { LinkReaderPanelProps as LinkReaderOwnerProps } from "./link-reader-panel-lifecycle.ts";
 import {
   LINK_READER_TAB_LIMIT,
   createLinkReaderPanel,
@@ -18,54 +19,48 @@ import {
   linkReaderViewStyles,
   tabTarget,
   tabLabel,
+  readerIcon,
   type ReaderTab,
   type ReaderSection,
 } from "./link-reader-panel-view.ts";
-import { EMPTY_LINK_READERS } from "./link-reader-target.ts";
+import { LINK_READER_METADATA_REQUEST_EVENT } from "./link-reader-response.ts";
+import { EMPTY_LINK_READERS, type LinkReaderTarget } from "./link-reader-target.ts";
 import type { PanelHostedTabsElement } from "./panel-hosted-tabs.ts";
 import { PanelTabStrip } from "./panel-tab-strip-solid.tsx";
 import { LINK_READER_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import { Icon } from "./solid/icon.tsx";
+import { PanelEmptyState } from "./solid/panel-empty-state.tsx";
 import { PanelIconButton } from "./solid/panel-icon-button.tsx";
 
-const panelStyles = `@scope (openclaw-link-reader-panel) { ${linkReaderViewStyles.map((style) => style.replace(/:host\(([^)]+)\)/gu, ":scope$1").replaceAll(":host", ":scope")).join("\n")} }`;
-
-function HostedAction(props: { view: () => LinkReaderPanelOwner }) {
-  const label = () => t("linkReader.newTab");
+/** First load: the document's own geometry, so the header and section bar do not jump in. */
+function ReaderLoading(props: { target: LinkReaderTarget }) {
   return (
-    <button
-      ref={nativeListener("click", () => props.view().createTab())}
-      class="rail-header__action bp-icon"
-      type="button"
-      aria-label={label()}
-      title={label()}
-      disabled={
-        props.view().state.tabs.length >= LINK_READER_TAB_LIMIT ||
-        !props.view().props.available ||
-        !props.view().props.readers.length
-      }
-    >
-      <Icon name="plus" />
-    </button>
-  );
-}
-
-function ReaderLoading(props: { url: string }) {
-  return (
-    <div class="lr-loading" role="status">
-      <div class="lr-eyebrow">{new URL(props.url).hostname + new URL(props.url).pathname}</div>
-      <p class="lr-loading-label">{t("linkReader.loadingPreview")}</p>
+    <div class="lr-loading">
+      <span class="sr-only" role="status">
+        {t("linkReader.loadingPreview")}
+      </span>
+      <span class="lr-actions lr-loading-actions">
+        <LinkReaderExternalAction target={props.target} />
+      </span>
       <div class="lr-skeleton" aria-hidden="true">
+        <div class="lr-skeleton-identity">
+          <span />
+          <span />
+        </div>
         <div class="lr-skeleton-title" />
-        <div class="lr-skeleton-title lr-skeleton-short" />
-        <div class="lr-skeleton-meta" />
-        <div class="lr-skeleton-nav" />
+        <div class="lr-skeleton-byline">
+          <span />
+          <span />
+        </div>
+        <div class="lr-skeleton-nav">
+          <Repeat count={3}>{() => <span />}</Repeat>
+        </div>
         <Repeat count={2}>
           {() => (
             <div class="lr-skeleton-paragraph">
               <div />
               <div />
-              <div class="lr-skeleton-short" />
+              <div />
             </div>
           )}
         </Repeat>
@@ -77,10 +72,13 @@ function ReaderLoading(props: { url: string }) {
 function PanelContent(props: {
   tab: ReaderTab;
   available: boolean;
-  refresh: () => void;
+  refresh: (retryTrigger?: HTMLButtonElement) => void;
   loadSection: (section: ReaderSection) => void;
+  onScrollPortRef?: (element: HTMLElement) => void | (() => void);
+  scrollPort: () => HTMLElement | undefined;
 }) {
   const target = () => tabTarget(props.tab);
+  const retrying = () => props.tab.view.status === "error" && props.tab.view.retrying === true;
   return (
     <>
       {!target() ? (
@@ -100,7 +98,9 @@ function PanelContent(props: {
             class="lr-retry"
             type="button"
             disabled={!props.available}
-            onClick={() => props.refresh()}
+            aria-disabled={retrying() ? "true" : undefined}
+            aria-busy={retrying() ? "true" : undefined}
+            onClick={(event) => props.refresh(event.currentTarget)}
           >
             {t("linkReader.retry")}
           </button>
@@ -114,31 +114,21 @@ function PanelContent(props: {
           </a>
         </div>
       ) : props.tab.view.status !== "ready" ? (
-        <ReaderLoading url={target()!.href} />
+        <ReaderLoading target={target()!} />
       ) : (
-        <>
-          {(props.tab.view.refreshing || props.tab.view.message) && (
-            <div class="lr-refresh-note" role="status">
-              <span>
-                {props.tab.view.refreshing
-                  ? t("linkReader.refreshingSaved")
-                  : props.tab.view.message}
-                {!props.tab.view.refreshing && (
-                  <button type="button" onClick={() => props.refresh()}>
-                    {t("linkReader.refresh")}
-                  </button>
-                )}
-              </span>
-            </div>
-          )}
-          <LinkReaderContent
-            detail={props.tab.view.detail}
-            target={target()!}
-            loadImage={props.tab.view.images?.load}
-            sections={props.tab.view.sections}
-            onLoadSection={(section) => props.loadSection(section)}
-          />
-        </>
+        <LinkReaderContent
+          detail={props.tab.view.detail}
+          target={target()!}
+          onRefresh={props.refresh}
+          refreshing={props.tab.view.refreshing === true}
+          refreshDisabled={!props.available}
+          notice={props.tab.view.message}
+          loadImage={props.tab.view.images?.load}
+          sections={props.tab.view.sections}
+          onLoadSection={(section) => props.loadSection(section)}
+          onScrollPortRef={props.onScrollPortRef}
+          scrollPort={props.scrollPort}
+        />
       )}
     </>
   );
@@ -152,12 +142,17 @@ type Methods = {
 type PanelElement = SolidBridgeElement<LinkReaderPanelProps, Methods> & PanelHostedTabsElement;
 const owners = new WeakMap<HTMLElement, LinkReaderPanelOwner>();
 
+export type LinkReaderPanelProps = LinkReaderOwnerProps & {
+  onScrollPortRef?: (element: HTMLElement) => void | (() => void);
+};
+
 function PanelView(
   props: LinkReaderPanelProps,
   host: SolidBridgeElement<LinkReaderPanelProps, Methods>,
 ) {
   const tabFocus = createTabFocus();
   let address: HTMLInputElement | undefined;
+  let panel: HTMLElement | undefined;
   const content = new Map<string, HTMLElement>();
   const { owner, view: projection } = projectCallbackOwner(
     (notify) =>
@@ -174,25 +169,9 @@ function PanelView(
   );
   const view = projection.read;
   owners.set(host, owner);
-  // The panel owns this action while the sidebar hosts its DOM.
-  const hostedActions = document.createElement("span");
-  hostedActions.style.display = "contents";
-  insert(hostedActions, <HostedAction view={view} />);
   Object.defineProperties(host, {
     hostedTabs: { configurable: true, get: () => owner.hostedTabs() },
     activeHostedTabId: { configurable: true, get: () => owner.state.activeId },
-    hostedActions: {
-      configurable: true,
-      get: () => hostedActions,
-    },
-  });
-  const bridgePrototype = Object.getPrototypeOf(host);
-  Object.defineProperty(host, "updateComplete", {
-    configurable: true,
-    get: () =>
-      Promise.resolve(Reflect.get(bridgePrototype, "updateComplete", host)).then(() =>
-        host.isConnected ? owner.updateComplete : false,
-      ),
   });
   onSettled(() => {
     let disposed = false;
@@ -207,9 +186,25 @@ function PanelView(
     } else {
       queueMicrotask(connect);
     }
+    // The shared overlay registry consumes Escape at the document before the reader closes.
+    const stopEscape = listen(window, "keydown", (event) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        panel &&
+        event.composedPath().includes(panel)
+      ) {
+        event.preventDefault();
+        owner.closePanel();
+      }
+    });
     return () => {
       disposed = true;
+      stopEscape();
       owner.dispose();
+      if (owners.get(host) === owner) {
+        owners.delete(host);
+      }
     };
   });
   // One window listener follows this mounted owner; embedded panels never claim it.
@@ -220,20 +215,11 @@ function PanelView(
       }
     }),
   );
-  onCleanup(() => {
-    hostedActions.remove();
-    if (owners.get(host) === owner) {
-      owners.delete(host);
-    }
-  });
+  onSettled(() =>
+    listen(window, LINK_READER_METADATA_REQUEST_EVENT, () => owner.publishMetadata()),
+  );
   const tab = () => view().activeTab();
   const target = () => view().target();
-  const loading = () => {
-    const current = tab()?.view;
-    return (
-      current?.status === "loading" || (current?.status === "ready" && current.refreshing === true)
-    );
-  };
   const tabStripTabs = createMemo(() =>
     view()
       .hostedTabs()
@@ -241,41 +227,68 @@ function PanelView(
         id: item.id,
         label: item.label,
         url: item.url,
-        title: item.title,
+        title: item.label,
         icon: item.icon,
         className: item.className,
         domId: item.id + "-label",
         closeLabel: t("linkReader.closeTab", { title: item.label }),
       })),
   );
-  const action = (
-    name: "chevronLeft" | "chevronRight" | "refresh" | "x",
-    label: string,
-    click: () => void,
-    disabled = false,
-  ) => (
-    <PanelIconButton
-      class="rail-header__action bp-icon"
-      label={label}
-      icon={<Icon name={name} />}
-      onClick={click}
-      disabled={disabled}
-    />
-  );
+  const initial = () => !target();
+  const initialIcon = createMemo(() => {
+    const icons = new Set(props.readers.map((reader) => reader.icon));
+    return icons.size === 1 ? (props.readers[0]?.icon ?? "globe") : "globe";
+  });
+  function AddressInput() {
+    const scrollState = createScrollStateRef(
+      (element, state) => {
+        element.dataset.overflow = String(state.scrollable);
+      },
+      {
+        horizontal: true,
+        content: () => [tab()?.id, view().state.urlDraft, props.mobile],
+      },
+    );
+    return (
+      <input
+        ref={[
+          (element) => {
+            address = element;
+          },
+          scrollState,
+        ]}
+        class="lr-url"
+        type="text"
+        inputmode={props.mobile ? "url" : undefined}
+        autocapitalize={props.mobile ? "off" : undefined}
+        spellcheck="false"
+        autocomplete="off"
+        value={view().state.urlDraft}
+        placeholder={t("linkReader.urlPlaceholder")}
+        aria-label={t("linkReader.urlPlaceholder")}
+        aria-invalid={view().state.invalidUrl ? "true" : "false"}
+        onInput={(event) => {
+          owner.editUrl(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            owner.editUrl("");
+          }
+        }}
+      />
+    );
+  }
   return (
     <>
-      <style>{panelStyles}</style>
+      <style>{linkReaderViewStyles}</style>
       {tab() && !props.suppressed && (props.embedded || view().dockLayout.open) ? (
         <section
           class={["bp", props.embedded ? "bp--embedded" : "bp--right", "link-reader-panel"]}
           style={props.embedded ? undefined : { width: `${view().dockLayout.width}px` }}
           aria-label={t("linkReader.title")}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !event.defaultPrevented) {
-              event.preventDefault();
-              event.stopPropagation();
-              owner.closePanel();
-            }
+          ref={(element) => {
+            panel = element;
           }}
         >
           {!props.embedded && (
@@ -297,79 +310,23 @@ function PanelView(
                   onClose={(id) => owner.closeTab(id)}
                   onNew={() => owner.createTab()}
                   newLabel={t("linkReader.newTab")}
-                  newDisabled={view().state.tabs.length >= 10}
+                  newDisabled={
+                    view().state.tabs.length >= LINK_READER_TAB_LIMIT ||
+                    !props.available ||
+                    !props.readers.length
+                  }
                 />
               </openclaw-panel-tab-strip>
-              {!props.embedded && action("x", t("linkReader.close"), () => owner.closePanel())}
+              {!props.embedded && (
+                <PanelIconButton
+                  class="rail-header__action bp-icon"
+                  label={t("linkReader.close")}
+                  title={false}
+                  icon={<Icon name="x" />}
+                  onClick={() => owner.closePanel()}
+                />
+              )}
             </header>
-          )}
-          <form class="lr-toolbar" onSubmit={(event) => owner.commitUrl(event)}>
-            {action(
-              "chevronLeft",
-              t("linkReader.back"),
-              () => owner.goHistory(-1),
-              tab()!.index <= 0,
-            )}
-            {action(
-              "chevronRight",
-              t("linkReader.forward"),
-              () => owner.goHistory(1),
-              tab()!.index >= tab()!.history.length - 1,
-            )}
-            {action(
-              "refresh",
-              t("linkReader.refresh"),
-              () => owner.refresh(),
-              !target() || !props.available || !props.client || loading(),
-            )}
-            <input
-              ref={(element) => {
-                address = element;
-              }}
-              class="lr-url"
-              type="text"
-              spellcheck="false"
-              autocomplete="off"
-              value={view().state.urlDraft}
-              placeholder={t("linkReader.urlPlaceholder")}
-              aria-label={t("linkReader.urlPlaceholder")}
-              aria-invalid={view().state.invalidUrl ? "true" : "false"}
-              onInput={(event) => {
-                owner.editUrl(event.currentTarget.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  owner.editUrl(target()?.href ?? "");
-                }
-              }}
-            />
-            <button
-              class="rail-header__action bp-icon lr-go"
-              type="submit"
-              disabled={!props.available || !props.client}
-              title={t("linkReader.openUrl")}
-              aria-label={t("linkReader.openUrl")}
-            >
-              <Icon name="chevronRight" />
-            </button>
-            {target() && (
-              <a
-                class="lr-external"
-                href={target()!.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-link-reader-external
-              >
-                <Icon name="externalLink" />
-                <span>{t("linkReader.openExternal", { provider: target()!.reader.label })}</span>
-              </a>
-            )}
-          </form>
-          {view().state.invalidUrl && (
-            <p class="lr-note" role="alert">
-              {t("linkReader.invalidUrl")}
-            </p>
           )}
           {view().state.tabLimitUrl && (
             <p class="lr-note" role="alert">
@@ -393,26 +350,64 @@ function PanelView(
             }
             aria-label={props.embedded && props.tabsInHeader ? tabLabel(tab()!) : undefined}
           >
+            {initial() && (
+              <div class={["lr-initial", { "lr-initial--mobile": props.mobile }]}>
+                <PanelEmptyState
+                  presentation={props.mobile ? "mobile" : "desktop"}
+                  icon={<Icon name="link" />}
+                  heading={t("linkReader.title")}
+                  description={t("linkReader.invalidUrl")}
+                  action={
+                    <>
+                      <form class="lr-initial-form" onSubmit={(event) => owner.commitUrl(event)}>
+                        {!props.mobile && (
+                          <span class="lr-provider" aria-hidden="true">
+                            {readerIcon(initialIcon(), host.ownerDocument)}
+                          </span>
+                        )}
+                        <AddressInput />
+                        <button
+                          type="submit"
+                          disabled={!props.available || !props.client}
+                          aria-label={t("linkReader.openUrl")}
+                        >
+                          {t("linkReader.openUrl")}
+                        </button>
+                      </form>
+                      {view().state.invalidUrl && (
+                        <p class="lr-note" role="alert">
+                          {t("linkReader.invalidUrl")}
+                        </p>
+                      )}
+                    </>
+                  }
+                />
+              </div>
+            )}
             <For each={[...view().state.tabs]} keyed={(item) => item.id}>
               {(item) => {
-                let id = "";
-                onCleanup(() => content.delete(id));
+                const registerContent = elementRef<HTMLElement>((element) => {
+                  const initialTabId = item().id;
+                  content.set(initialTabId, element);
+                  return () => content.delete(initialTabId);
+                });
                 return (
                   <div
-                    ref={(element) => {
-                      id = item().id;
-                      content.set(id, element);
-                    }}
+                    ref={[registerContent, elementRef(props.onScrollPortRef)]}
                     class="lr-content"
                     tabindex={-1}
-                    hidden={item().id !== view().state.activeId}
+                    role="group"
+                    aria-label={tabLabel(item())}
+                    hidden={item().id !== view().state.activeId || initial()}
                     aria-busy={item().view.status === "loading" ? "true" : "false"}
                   >
                     <PanelContent
                       tab={(projection.revision(), item())}
                       available={props.available && Boolean(props.client)}
-                      refresh={() => owner.refresh()}
+                      refresh={owner.refresh}
                       loadSection={(section) => owner.requestSection(section)}
+                      onScrollPortRef={props.onScrollPortRef}
+                      scrollPort={() => content.get(item().id)}
                     />
                   </div>
                 );
@@ -430,6 +425,7 @@ export const LinkReaderPanel = defineSolidBridge<LinkReaderPanelProps, Methods>(
   PanelView,
   {
     propertyChanged: (host) => owners.get(host)?.inputsChanged(),
+    updateComplete: (host) => (host.isConnected ? owners.get(host)?.updateComplete : false),
     properties: {
       client: { default: null, attribute: false },
       available: { default: false },
@@ -439,8 +435,10 @@ export const LinkReaderPanel = defineSolidBridge<LinkReaderPanelProps, Methods>(
       embedded: { default: false, reflect: true },
       presented: { default: false },
       tabsInHeader: { default: false },
+      mobile: { default: false },
       sessionKey: { default: "", attribute: false },
       onClose: { default: undefined, attribute: false },
+      onScrollPortRef: { default: undefined, attribute: false },
     },
     methods: {
       handleToggleRequest: (host, event) => owners.get(host)?.handleToggleRequest(event),

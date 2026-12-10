@@ -1,5 +1,6 @@
 import type { ChannelDoctorAdapter } from "openclaw/plugin-sdk/channel-contract";
 import {
+  buildMutableAllowEntryDetector,
   collectStandardAllowlistLists,
   createDangerousNameMatchingMutableAllowlistWarningCollector,
 } from "openclaw/plugin-sdk/channel-policy";
@@ -12,13 +13,29 @@ import {
   normalizeCompatibilityConfig as normalizeSlackCompatibilityConfig,
 } from "./doctor-contract.js";
 import { probeSlack } from "./probe.js";
-import { isSlackMutableAllowEntry } from "./security-doctor.js";
 import { parseSlackTarget } from "./target-parsing.js";
+
+const isSlackMutableUnqualifiedAllowEntry = buildMutableAllowEntryDetector({
+  stableIdPattern:
+    /^(?:(?:(?:[sS][lL][aA][cC][kK]|[uU][sS][eE][rR]):)?(?:[UWBCGDT][A-Z0-9]{2,}|[A-Za-z0-9]{8,})|<@[A-Za-z0-9]{8,}>)$/,
+});
 
 const collectSlackMutableAllowlistWarnings =
   createDangerousNameMatchingMutableAllowlistWarningCollector({
     channel: "slack",
-    detector: isSlackMutableAllowEntry,
+    detector: (entry) => {
+      if (/^team:/i.test(entry)) {
+        try {
+          const target = parseSlackTarget(entry);
+          if (target?.kind === "user" && target.teamId) {
+            return false;
+          }
+        } catch {
+          // Invalid qualified entries remain mutable so Doctor reports them.
+        }
+      }
+      return isSlackMutableUnqualifiedAllowEntry(entry);
+    },
     collectLists: (scope) =>
       collectStandardAllowlistLists(scope, {
         includeGroupAllowFrom: false,
@@ -81,8 +98,8 @@ function looksLikeSlackChannelNameKey(channelKey: string): boolean {
   );
 }
 
-// Startup resolution updates ctx.channelsConfig, but inbound authorization captures the authored
-// channels map and key list when createSlackMonitorContext runs. Diagnose those authored keys.
+// A name key applies only after the monitor resolves it to a channel ID through Slack. Doctor
+// cannot see that lookup, so it diagnoses the authored keys.
 function collectSlackNameKeyedChannelWarnings({ cfg }: { cfg: OpenClawConfig }): string[] {
   const warnings = new Set<string>();
   const slackCfg = asObjectRecord(asObjectRecord(cfg.channels)?.slack);
@@ -155,14 +172,14 @@ function collectSlackNameKeyedChannelWarnings({ cfg }: { cfg: OpenClawConfig }):
       if (SLACK_AMBIGUOUS_LOWERCASE_CHANNEL_ID_RE.test(channelKey)) {
         warnings.add(
           `${channelsPrefix}.channels."${channelKey}" is ambiguous: it may be a lowercase Slack channel ID or a channel name. ` +
-            `If it is a channel name, inbound routing will not match it and ${fallbackDescription}. ` +
+            `If it is a channel name, it applies only when the Slack lookup at startup resolves it to a channel ID; otherwise ${fallbackDescription}. ` +
             `Re-key it with the channel's stable ID (e.g. C0123ABCD, from the channel's About details or conversations.info).`,
         );
         continue;
       }
       warnings.add(
-        `${channelsPrefix}.channels."${channelKey}" is keyed by a channel name or unsupported ID form, not a routable Slack channel ID; ` +
-          `under groupPolicy: "${effectiveGroupPolicy}" inbound routing does not match this entry, so ${fallbackDescription}. ` +
+        `${channelsPrefix}.channels."${channelKey}" is keyed by a channel name or unsupported ID form, not a Slack channel ID. ` +
+          `Under groupPolicy: "${effectiveGroupPolicy}", a channel name applies only when the Slack lookup at startup resolves it to a channel ID; otherwise ${fallbackDescription}. ` +
           `Re-key it with the channel's ID (e.g. C0123ABCD, from the channel's About details or conversations.info).`,
       );
     }

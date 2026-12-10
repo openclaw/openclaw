@@ -1,5 +1,6 @@
 import {
   asNullableRecord,
+  filterStringRecord,
   readNonBlankString,
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -20,6 +21,14 @@ function parseStorageKind(raw: string): StorageKind {
     return raw;
   }
   throw new Error("kind must be local|session");
+}
+
+function readRequiredStateString(raw: unknown, field: string): string {
+  const value = toStringOrEmpty(raw);
+  if (!value) {
+    throw new Error(`${field} is required`);
+  }
+  return value;
 }
 
 function assertRange(
@@ -100,14 +109,13 @@ export function registerBrowserAgentStorageRoutes(
 ) {
   const register = createPlaywrightRouteRegistrar(app, ctx, "state");
 
-  register(
-    "get",
-    "/cookies",
-    "cookies",
-    () =>
-      (pw, { cdpUrl, targetId }) =>
-        pw.cookiesGetViaPlaywright({ cdpUrl, targetId }),
-  );
+  register("get", "/cookies", "cookies", (input) => {
+    if (input.partition !== undefined && input.partition !== "unpartitioned") {
+      throw new Error("partition must be unpartitioned when specified");
+    }
+    const partition = input.partition;
+    return (pw, target, signal) => pw.cookiesGetViaPlaywright({ ...target, partition, signal });
+  });
 
   register("post", "/cookies/set", "cookies set", (body) => {
     const cookie = asNullableRecord(body.cookie);
@@ -148,8 +156,7 @@ export function registerBrowserAgentStorageRoutes(
   register("get", "/storage/:kind", "storage get", (input, params) => {
     const kind = parseStorageKind(toStringOrEmpty(params.kind));
     const key = readNonBlankString(readStringValue(input.key) ?? toStringOrEmpty(input.key));
-    return (pw, { cdpUrl, targetId }) =>
-      pw.storageGetViaPlaywright({ cdpUrl, targetId, kind, key });
+    return (pw, target) => pw.storageGetViaPlaywright({ ...target, kind, key });
   });
 
   register("post", "/storage/:kind/set", "storage set", (body, params) => {
@@ -180,12 +187,8 @@ export function registerBrowserAgentStorageRoutes(
     if (!headers) {
       throw new Error("headers is required");
     }
-    const parsed: Record<string, string> = {};
-    for (const [k, v] of Object.entries(headers)) {
-      if (typeof v === "string") {
-        parsed[k] = v;
-      }
-    }
+    const parsed = filterStringRecord(headers) ?? {};
+    Reflect.deleteProperty(parsed, "__proto__");
     return (pw, target) => pw.setExtraHTTPHeadersViaPlaywright({ ...target, headers: parsed });
   });
 
@@ -227,10 +230,7 @@ export function registerBrowserAgentStorageRoutes(
     "/set/timezone",
     "timezone",
     (body) => {
-      const timezoneId = toStringOrEmpty(body.timezoneId);
-      if (!timezoneId) {
-        throw new Error("timezoneId is required");
-      }
+      const timezoneId = readRequiredStateString(body.timezoneId, "timezoneId");
       return (pw, target) => pw.setTimezoneViaPlaywright({ ...target, timezoneId });
     },
     EXISTING_SESSION_LIMITS.emulation,
@@ -241,10 +241,7 @@ export function registerBrowserAgentStorageRoutes(
     "/set/locale",
     "locale",
     (body) => {
-      const locale = toStringOrEmpty(body.locale);
-      if (!locale) {
-        throw new Error("locale is required");
-      }
+      const locale = readRequiredStateString(body.locale, "locale");
       return (pw, target) => pw.setLocaleViaPlaywright({ ...target, locale });
     },
     EXISTING_SESSION_LIMITS.emulation,
@@ -255,10 +252,7 @@ export function registerBrowserAgentStorageRoutes(
     "/set/device",
     "device emulation",
     (body) => {
-      const name = toStringOrEmpty(body.name);
-      if (!name) {
-        throw new Error("name is required");
-      }
+      const name = readRequiredStateString(body.name, "name");
       return (pw, target, signal) => pw.setDeviceViaPlaywright({ ...target, name, signal });
     },
     EXISTING_SESSION_LIMITS.emulation,

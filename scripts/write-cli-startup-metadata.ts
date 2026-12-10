@@ -246,7 +246,7 @@ function resolveNodesHelpSourceSignature(sourceRootDir: string = rootDir): strin
       path.join(sourceRootDir, "src/cli/program/help.ts"),
       path.join(sourceRootDir, "src/cli/program/context.ts"),
       path.join(sourceRootDir, "src/cli/banner.ts"),
-      path.join(sourceRootDir, "src/plugins/register-plugin-cli-command-groups.ts"),
+      path.join(sourceRootDir, "src/plugins/cli.ts"),
     ],
     sourceRootDir,
   );
@@ -489,6 +489,7 @@ async function spawnText(
     let forceKillInFlight = false;
     let childClosedResult: { code: number | null; signal: NodeJS.Signals | null } | null = null;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const processGroupWait = new AbortController();
     const signalChild = (signal: NodeJS.Signals) => {
       terminateManagedChild(child, signal, {
         onProcessGroupSignalError: (error) => {
@@ -517,6 +518,7 @@ async function spawnText(
         useProcessGroup,
         clampPollToDeadline: true,
         pollIntervalMs: 25,
+        signal: processGroupWait.signal,
       });
     const recordTerminalFailure = (error: Error) => {
       if (terminalFailure) {
@@ -556,6 +558,7 @@ async function spawnText(
         return;
       }
       settled = true;
+      processGroupWait.abort();
       clearTimeout(timeout);
       if (killTimer) {
         clearTimeout(killTimer);
@@ -596,6 +599,9 @@ async function spawnText(
             ? waitForProcessGroupExit(Date.now() + killGraceMs)
             : Promise.resolve(true);
           void forceDrain.then((drained) => {
+            if (settled) {
+              return;
+            }
             forceKillInFlight = false;
             if (!drained) {
               processTreeCleanupFailure = Object.assign(
@@ -770,7 +776,6 @@ async function renderSourceRootHelpText(
   }
   const moduleUrl = pathToFileURL(path.join(rootDir, "src/cli/program/root-help.ts")).href;
   const renderOptions = {
-    pluginSdkResolution: "src",
     config: renderContext.config,
     env: renderContext.env,
   } satisfies RootHelpRenderOptions;

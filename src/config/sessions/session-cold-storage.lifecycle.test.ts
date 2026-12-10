@@ -1,13 +1,15 @@
-import { realpathSync, symlinkSync, unlinkSync } from "node:fs";
+import nativeFs, { realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   createTempDirTracker,
   useAutoCleanupTempDirTracker,
 } from "../../../test/helpers/temp-dir.js";
+import * as directoryDurability from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -24,8 +26,10 @@ import {
 import { buildConversationIdentity } from "./conversation-identity.js";
 import { resolveCurrentConversationSession } from "./conversation-registry.js";
 import {
+  appendTranscriptMessageSync as appendMessage,
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
+  deleteSessionEntryLifecycle,
   forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
@@ -35,11 +39,13 @@ import {
   loadTranscriptEventsSync,
   replaceSessionEntry,
   replaceSessionEntrySync,
+  replaceTranscriptSuffixEventsSync as replaceSuffix,
   resetSessionEntryLifecycle,
   resolveSessionParentForkDecision,
   rewindSessionToMessage,
   switchSessionBranch,
 } from "./session-accessor.js";
+import { prunePublishedSessionArchivesByRetention } from "./session-accessor.sqlite-archive-store.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import {
   linkSessionConversation,
@@ -48,7 +54,16 @@ import {
 } from "./session-accessor.sqlite-conversation.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
 import { forkSessionEntryFromParentTargetWithPatch } from "./session-accessor.sqlite-parent-session.js";
-import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { previewSessionStoreReset, resetSessionStore } from "./session-accessor.sqlite-reset.js";
+import {
+  appendTranscriptEventSnapshotSync,
+  appendTranscriptMessageSnapshotSync,
+} from "./session-accessor.sqlite-transcript-write.kernel.js";
+import {
+  appendTranscriptEventSync,
+  replaceTranscriptEvents,
+  replaceTranscriptEventsSync,
+} from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { trimSessionTranscriptForManualCompact } from "./session-accessor.transcript.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
@@ -58,7 +73,7 @@ import { maintenanceConfig } from "./session-cold-storage.test-support.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
-import { createManualCompactRecords } from "./transcript-message.test-support.js";
+import { createManualCompactRecords, messageEvent } from "./transcript-message.test-support.js";
 import type { SessionEntry } from "./types.js";
 
 // mock-isolation: Explicit cold archival owns this suite; automatic age retention is tested separately.
@@ -153,24 +168,9 @@ async function createColdCurrentSession(
     await replaceSessionEntry(scope, entry);
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
-      {
-        type: "message",
-        id: "question",
-        parentId: null,
-        message: { role: "user", content: "Question" },
-      },
-      {
-        type: "message",
-        id: "answer",
-        parentId: "question",
-        message: { role: "assistant", content: "Original answer" },
-      },
-      {
-        type: "message",
-        id: "alternate",
-        parentId: "question",
-        message: { role: "assistant", content: "Alternate answer" },
-      },
+      messageEvent("question", null, { role: "user", content: "Question" }),
+      messageEvent("answer", "question", { role: "assistant", content: "Original answer" }),
+      messageEvent("alternate", "question", { role: "assistant", content: "Alternate answer" }),
       { type: "leaf", id: "selection", parentId: "alternate", targetId: "answer" },
     ]);
     await waitForSessionTranscriptIndexReconcile(options);
@@ -461,6 +461,123 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  it("archives verified cold history on delete and removes its file on scoped reset after expiry", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, original, scope, target } = fixture;
+    const remove = () => deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
+    const bytes = await fs.readFile(archivePath);
+    const liveBackup = path.join(tempDirs.make("cold-reset-backup-"), "live.sqlite");
+    await createVerifiedSqliteSnapshot({ sourcePath: scope.storePath, targetPath: liveBackup });
+    const before = fixture.snapshot();
+    await fs.writeFile(archivePath, "corrupt");
+    await expect(remove()).rejects.toThrow(/cold transcript archive .* failed verification/i);
+    expect(fixture.snapshot()).toEqual(before);
+
+    await fs.writeFile(archivePath, bytes);
+    const result = await remove();
+    expect(result.deleted).toBe(true);
+    expect(result.archivedTranscripts).toHaveLength(1);
+    expect(
+      readSessionArchiveText(result.archivedTranscripts[0]!.archivedPath)
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual(original);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+
+    await prunePublishedSessionArchivesByRetention({
+      scope: { agentId: scope.agentId, path: scope.storePath },
+      rules: [{ reason: "deleted", olderThanMs: 0 }],
+      nowMs: Date.now() + 1_000,
+    });
+    await expect(fs.stat(result.archivedTranscripts[0]!.archivedPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    const restored = {
+      ...scope,
+      storePath: path.join(path.dirname(scope.storePath), "restored.sqlite"),
+    };
+    await createVerifiedSqliteSnapshot({
+      sourcePath: scope.storePath,
+      targetPath: restored.storePath,
+    });
+    await resetSessionStore(restored);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([archivePath]);
+    const peer = {
+      ...scope,
+      storePath: path.join(path.dirname(scope.storePath), "live-peer.sqlite"),
+    };
+    await fs.copyFile(liveBackup, peer.storePath);
+    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
+    expect(
+      previewSessionStoreReset(peer, { previouslyReset: [scope.storePath] }).artifactPaths,
+    ).toEqual([archivePath]);
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    const damaged = path.join(path.dirname(peer.storePath), "truncated.sqlite");
+    await fs.writeFile(damaged, "SQLite format 3\0");
+    await expect(resetSessionStore(peer)).rejects.toThrow("Cold files were kept for retry");
+    expect(loadSessionEntry(peer)).toBeUndefined();
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    await fs.unlink(damaged);
+    const unlink = nativeFs.unlinkSync;
+    const failure = vi.spyOn(nativeFs, "unlinkSync").mockImplementation((file) => {
+      if (file === archivePath) {
+        throw new Error("synthetic unlink failure");
+      }
+      unlink(file);
+    });
+    await expect(resetSessionStore(peer)).rejects.toThrow("archive cleanup is incomplete");
+    failure.mockRestore();
+    expect(previewSessionStoreReset(peer).artifactPaths).toEqual([archivePath]);
+    const sync = vi.spyOn(directoryDurability, "syncDirectoryIfSupported");
+    sync.mockRejectedValueOnce(new Error("directory sync failed"));
+    await expect(resetSessionStore(peer)).rejects.toThrow("directory sync failed");
+    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+    // A power loss can restore an unflushed directory entry.
+    await fs.writeFile(archivePath, bytes);
+    await resetSessionStore(peer);
+    sync.mockRestore();
+    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses synchronous writes to cold current history without mutating or restoring it", async () => {
+    const fixture = await createColdCurrentSession();
+    const { scope, original, archivePath } = fixture;
+    const snapshot = () => ({
+      rows: fixture.snapshot(),
+      search: fixture
+        .database()
+        .prepare("SELECT * FROM session_transcript_fts ORDER BY message_id")
+        .all(),
+    });
+    const archiveBytes = await fs.readFile(archivePath);
+    const before = snapshot();
+    expect(
+      fixture.database().prepare("SELECT current_session_id FROM session_nodes").all(),
+    ).toEqual([{ current_session_id: scope.sessionId }]);
+    const event = { type: "custom", id: "sync-custom", customType: "sync-write", data: {} };
+    const message = { role: "user", content: "A new synchronous message", timestamp: 20 };
+    const mutations = {
+      "append event": () => appendTranscriptEventSync(scope, event),
+      "append event snapshot": () => appendTranscriptEventSnapshotSync(scope, event),
+      "append message": () => appendMessage(scope, { message, eventId: "sync-message" }),
+      "append message snapshot": () =>
+        appendTranscriptMessageSnapshotSync(scope, { message, eventId: "sync-message-snapshot" }),
+      "replace transcript": () => replaceTranscriptEventsSync(scope, [event]),
+      "replace full suffix": () => replaceSuffix(scope, original, original.slice(0, 1)),
+      "replace incremental suffix": () =>
+        replaceSuffix(scope, original.slice(1), [], 1, undefined, undefined, true),
+    };
+    for (const [name, run] of Object.entries(mutations)) {
+      expect(run, name).toThrow(expect.objectContaining({ code: "TRANSCRIPT_COLD" }));
+      expect(snapshot(), name).toEqual(before);
+      expect(await fs.readFile(archivePath), name).toEqual(archiveBytes);
+    }
+  });
+
   it("restores and compacts with ID-selected authority without search preparation", async () => {
     const fixture = await createColdCurrentSession();
     const current = await captureSessionEntryCurrentCheckAsyncInternal(fixture.scope);
@@ -577,7 +694,7 @@ describe("cold current transcript lifecycle", () => {
         errorMessage: "Compaction conversation authority revoked",
       });
       const source: SessionSourceAssertion = current.source;
-      const before = fixture.snapshot();
+      let before = fixture.snapshot();
       const archiveBefore = await fs.readFile(fixture.archivePath);
       let changed = false;
       let inCommitGrant = false;
@@ -609,14 +726,19 @@ describe("cold current transcript lifecycle", () => {
       }
       interceptRestoration((params) => ({
         ...params,
-        withWriteAdmission: (run, diagnostics) =>
-          params.withWriteAdmission((refusal) => {
-            if (!refusal && !foreign && !changed) {
-              revokeBinding();
-            }
-            return run(refusal);
-          }, diagnostics),
+        withWriteAdmission: (run, diagnostics, operation) =>
+          params.withWriteAdmission(
+            (refusal) => {
+              if (!refusal && !foreign && !changed) {
+                revokeBinding();
+              }
+              return run(refusal);
+            },
+            diagnostics,
+            operation,
+          ),
         onCommitRequest: (...args) => {
+          before = fixture.snapshot();
           inCommitGrant = true;
           try {
             params.onCommitRequest(...args);
@@ -676,20 +798,24 @@ describe("cold current transcript lifecycle", () => {
       let changed = false;
       interceptRestoration((params) => ({
         ...params,
-        withWriteAdmission: (run, diagnostics) =>
-          params.withWriteAdmission((refusal) => {
-            if (!refusal) {
-              replaceSessionEntrySync(fixture.scope, {
-                ...fixture.entry,
-                ...(change === "source"
-                  ? { label: "revoked grant" }
-                  : { lifecycleRevision: "successor" }),
-              });
-              changed = true;
-              before = fixture.snapshot();
-            }
-            return run(refusal);
-          }, diagnostics),
+        withWriteAdmission: (run, diagnostics, operation) =>
+          params.withWriteAdmission(
+            (refusal) => {
+              if (!refusal) {
+                replaceSessionEntrySync(fixture.scope, {
+                  ...fixture.entry,
+                  ...(change === "source"
+                    ? { label: "revoked grant" }
+                    : { lifecycleRevision: "successor" }),
+                });
+                changed = true;
+                before = fixture.snapshot();
+              }
+              return run(refusal);
+            },
+            diagnostics,
+            operation,
+          ),
       }));
       await expect(authority.trim()).rejects.toThrow(
         change === "source"
@@ -701,21 +827,24 @@ describe("cold current transcript lifecycle", () => {
     },
   );
 
-  it("rolls back restoration when prepared authority is revoked at commit", async () => {
+  it("rolls back hot publication when prepared authority is revoked at commit", async () => {
     const fixture = await createColdCurrentSession();
-    const before = fixture.snapshot();
+    let before = fixture.snapshot();
     const authority = createCompactAuthority(fixture);
-    const commit = observeCommit(authority.revoke);
+    const commit = observeCommit(() => {
+      before = fixture.snapshot();
+      authority.revoke();
+    });
     await expect(authority.trim()).rejects.toThrow("Compaction source authority revoked");
     expect(commit.requested).toBe(true);
     expect(fixture.snapshot()).toEqual(before);
   });
 
   it.each(["foreign row", "alias path"])(
-    "rolls back restoration when a %s changes at the commit grant",
+    "rolls back hot publication when a %s changes at the commit grant",
     async (change) => {
       const fixture = await createColdCurrentSession();
-      const before = fixture.snapshot();
+      let before = fixture.snapshot();
       const archiveBefore = await fs.readFile(fixture.archivePath);
       const sourceScope = {
         ...fixture.scope,
@@ -733,6 +862,7 @@ describe("cold current transcript lifecycle", () => {
       interceptRestoration((params) => ({
         ...params,
         onCommitRequest: () => {
+          before = fixture.snapshot();
           if (change === "alias path") {
             unlinkSync(sourceScope.storePath);
             symlinkSync(seed!.snapshotPath, sourceScope.storePath);
@@ -775,9 +905,15 @@ describe("cold current transcript lifecycle", () => {
     ]);
   });
 
-  it.each(actions)("restores exact history before %s", async (action) => {
+  it.each(actions)("preserves exact history through %s", async (action) => {
     const fixture = await createColdCurrentSession();
     const result = await runAction(action, fixture);
+    if (action === "parent decision") {
+      expect(result).toMatchObject({ status: "fork" });
+      expect(coldDescriptor(fixture)).toEqual(fixture.descriptor);
+      expect(await loadTranscriptEvents(fixture.scope)).toEqual(fixture.original);
+      return;
+    }
     if (action === "reset" || action === "batched reset") {
       expect(result).toMatchObject({ sessionId: "reset-next" });
     } else if (action === "fork" || action === "rewind") {
@@ -792,12 +928,7 @@ describe("cold current transcript lifecycle", () => {
       });
     } else {
       expect(result).toMatchObject({
-        status:
-          action === "parent entry fork"
-            ? "forked"
-            : action === "parent decision"
-              ? "fork"
-              : "created",
+        status: action === "parent entry fork" ? "forked" : "created",
       });
     }
     expect(coldDescriptor(fixture)).toBeUndefined();

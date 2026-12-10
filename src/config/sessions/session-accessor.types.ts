@@ -13,10 +13,15 @@ import type {
 } from "./goals-operations.types.js";
 import type { SessionLifecycleStoreTarget } from "./session-accessor.lifecycle-types.js";
 import type { SessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
+import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionEntryCommitContext } from "./session-entry-commit-context.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
+import type {
+  PreparedSessionMentionInvitation,
+  SessionMentionInvitation,
+} from "./session-sharing-authority.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type {
@@ -165,10 +170,8 @@ export type ResolvedSessionEntryUpdateResult<T> =
     }
   | {
       canonicalKey: string;
-      entry: SessionEntry;
       found: true;
       result: T;
-      storeKey: string;
     };
 
 export type SessionTranscriptAccessScope = Omit<SessionAccessScope, "sessionKey"> & {
@@ -218,13 +221,6 @@ export type SessionEntrySummary = {
   sessionKey: string;
   /** Entry value cloned from the backing store unless the caller requested borrowed reads. */
   entry: SessionEntry;
-};
-
-export type SessionEntryReadView = {
-  /** Row stored under the exact persisted key; no alias or canonical-key resolution. */
-  get(sessionKey: string): SessionEntry | undefined;
-  /** Every persisted row; call only when exact-key probes cannot settle the lookup. */
-  entries(): SessionEntrySummary[];
 };
 
 /** Session entry read by the exact persisted session key, without alias resolution. */
@@ -397,6 +393,8 @@ export type SessionTranscriptWriteLockAccessorContext = {
   /** Reads bounded indexed facts for supplied transcript mirror identities. */
   readMessageFacts: (params: {
     idempotencyKeys: readonly string[];
+    /** Limit identities to the current active branch; default includes abandoned branches. */
+    activeBranchOnly?: boolean;
     sourceRunId?: string;
   }) => Promise<{
     anchorsByIdempotencyKey: Map<string, TranscriptEntryAnchor>;
@@ -421,11 +419,14 @@ export type LockedTranscriptMessageAppendOptions<TMessage> = Omit<
 export type SessionTranscriptTurnUpdateMode = "inline" | "file-only" | "none";
 
 export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<unknown> & {
+  /** Internal worker effect; public transcript append options never carry invitation authority. */
+  mentionInvitation?: SessionMentionInvitation;
   /** Audited preparation runs once on the host against worker-read idempotency facts. */
   workerPreparation?: Pick<
     TranscriptMessageAppendOptions<unknown>,
     "prepareMessageAfterIdempotencyCheck" | "beforeFreshMessageCommit"
   > & {
+    prepareMentionInvitation?: (message: unknown) => PreparedSessionMentionInvitation | undefined;
     /** Requires expectedSessionId and one message without transaction predicates; awaited after duplicate detection. */
     prepareMessageAfterIdempotencyCheckAsync?: (message: unknown) => Promise<unknown>;
   };
@@ -505,7 +506,6 @@ export type SessionTranscriptTurnPersistOptions = {
 export interface SessionTranscriptTurnPersistResult {
   predicateSkipped?: boolean;
   sessionTurnMutationResult?: SessionTranscriptTurnMutationResult;
-  appendedCount: number;
   messages: TranscriptMessageAppendResult<unknown>[];
   rejectedReason?: "session-rebound";
   sessionEntry: SessionEntry | undefined;
@@ -566,6 +566,8 @@ export type SessionAbortTargetContext = {
 
 export type SessionAbortTargetIdentity = SessionAbortTargetContext & {
   sessionId?: string;
+  /** Physical store selected by the session reader, when an entry was found. */
+  storePath?: string;
 };
 
 export type SessionAbortTargetResult = SessionAbortTargetIdentity & {
@@ -634,7 +636,10 @@ export type SessionEntryTargetPatchScope = {
 };
 
 /** Detached candidate row; changes persist only when returned as a replacement. */
-export type SessionEntryReplacementSnapshot = SessionEntrySummary;
+export type SessionEntryReplacementSnapshot = SessionEntrySummary & {
+  /** Only explicitly requested by the internal Archive patch planner, outside entry metadata. */
+  archiveUndoMarker?: string;
+};
 
 /** Full row to replace in the transaction; missing keys are ignored. */
 export type SessionEntryReplacement = SessionEntrySummary;
@@ -733,8 +738,8 @@ export type SessionMessageCutMutationResult =
       key: string;
       entry: SessionEntry;
       editorText?: string;
-      editorAttachments?: Array<{ mimeType: string; data: string }>;
-      editorMediaRefs?: Array<{ path: string; contentType: string }>;
+      editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
+      editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }
@@ -778,7 +783,7 @@ export type SessionBranchListResult =
 export type SessionBranchListParams = Pick<
   SessionMessageCutMutationParams,
   "agentId" | "env" | "sessionKey" | "sessionStoreKey" | "storePath"
->;
+> & { signal?: AbortSignal };
 
 export type SessionBranchSwitchMutationResult =
   | {
@@ -829,6 +834,9 @@ export type SessionEntryCreationPhase =
   | "publication";
 
 export type SessionEntryCreateWithTranscriptOptions = {
+  /** Opt in to storage-certified rejection outcomes for an external creation claim. */
+  certifyNotCommitted?: true;
+  creationOperation?: SessionCreationOperation;
   /** Explicit label claim, checked again inside the final write transaction. */
   label?: string;
   onPhase?: (phase: SessionEntryCreationPhase) => void;
@@ -883,7 +891,6 @@ export type {
   SessionLifecycleArtifactCleanupResult,
   SessionLifecycleStoreTarget,
   DeletedAgentSessionEntryPurgeParams,
-  SessionArchivedTranscriptCleanupRule,
   SessionEntryLifecycleMutationResult,
   SessionEntryLifecycleRemoval,
   SessionEntryLifecycleUpsert,

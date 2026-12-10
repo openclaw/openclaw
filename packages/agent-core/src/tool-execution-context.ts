@@ -2,15 +2,23 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { AssistantMessage } from "@openclaw/llm-core";
 import type { AgentToolCall } from "./types.js";
 
+/** Observation only: the exact runtime queue retains input and delivery custody. */
+export type AgentToolPendingInput = {
+  hasPending: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+};
+
 /** Internal assistant-turn context for one concrete tool invocation. */
 export interface AgentToolExecutionContext {
   assistantMessage: AssistantMessage;
   toolCall: AgentToolCall;
+  pendingInput?: AgentToolPendingInput;
   /** Earlier async calls in this response have not reached a subsequent model request. */
   hasUnobservedAsyncToolResults?: boolean;
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();
+
 const inputScopeByInvocation = new WeakMap<AssistantMessage, WeakMap<AgentToolCall, object>>();
 
 /** Bind before awaited admission; later input must not relabel an in-flight call. */
@@ -43,7 +51,9 @@ export function getAgentToolExecutionContext(): AgentToolExecutionContext | unde
   return activeToolExecution.getStore();
 }
 
-export function resolveAgentAssistantTurnId(message: AssistantMessage): string | undefined {
+export function resolveAgentAssistantTurnId(
+  message: Pick<AssistantMessage, "responseId" | "turnId">,
+): string | undefined {
   return message.responseId?.trim() || message.turnId?.trim() || undefined;
 }
 

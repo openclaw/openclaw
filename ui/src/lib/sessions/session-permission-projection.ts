@@ -1,8 +1,8 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { mapSessionResultRows, type readSessionChangedEvent } from "./reconcile.ts";
-import type { SessionGateway } from "./session-capability.ts";
 import { resolveUiConversationIdentity } from "./session-key.ts";
 import type { createSessionRosterObservations } from "./session-roster-observations.ts";
+import type { SessionGateway } from "./session-types.ts";
 
 type PermissionFields = Pick<GatewaySessionRow, "sessionId" | "permissionMode" | "updatedAt">;
 export type SessionPermissionClaim = {
@@ -124,6 +124,12 @@ export function createSessionPermissionProjection(
     agentId: string | null | undefined,
     observe: boolean,
   ): GatewaySessionRow => {
+    const omitted =
+      (row.rowMode === "sidebar" || row.rowMode === "dashboard") &&
+      !Object.hasOwn(row, "permissionMode");
+    if (omitted && !observe) {
+      return row;
+    }
     const identity = permissionIdentity(row.key, row.agentId ?? agentId);
     const projection = permissionProjections.get(identity);
     if (!projection) {
@@ -136,10 +142,7 @@ export function createSessionPermissionProjection(
       return row;
     }
     // These list projections omit permissions; absence cannot supersede a known choice.
-    if (
-      (row.rowMode === "sidebar" || row.rowMode === "dashboard") &&
-      !Object.hasOwn(row, "permissionMode")
-    ) {
+    if (omitted) {
       return row;
     }
     const revision = readRevision(row);

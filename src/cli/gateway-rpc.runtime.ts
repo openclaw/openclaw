@@ -22,17 +22,6 @@ export type GatewayRpcExtraOptions = {
   sharedStateMode?: Parameters<typeof callGateway>[0]["sharedStateMode"];
 };
 
-type CallGatewayFromCliRuntimeExtra = GatewayRpcExtraOptions & {
-  defaultTimeoutMs?: number;
-  timeoutMs?: number | null;
-  label?: string;
-  useStoredDeviceAuth?: boolean;
-  requiredStoredDeviceAuthScopes?: Parameters<
-    typeof callGateway
-  >[0]["requiredStoredDeviceAuthScopes"];
-  requireLocalBackendSharedAuth?: boolean;
-};
-
 type GatewayCliTransportRpcOpts = Omit<GatewayRpcOpts, "timeout"> & {
   config?: OpenClawConfig;
   timeout?: string | null;
@@ -69,9 +58,19 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
   method: string,
   opts: GatewayCliTransportRpcOpts,
   params?: unknown,
-  extra?: CallGatewayFromCliRuntimeExtra,
+  extra?: GatewayRpcExtraOptions & {
+    defaultTimeoutMs?: number;
+    timeoutMs?: number | null;
+    label?: string;
+    useStoredDeviceAuth?: boolean;
+    requiredStoredDeviceAuthScopes?: Parameters<
+      typeof callGateway
+    >[0]["requiredStoredDeviceAuthScopes"];
+    requireLocalBackendSharedAuth?: boolean;
+    onResponse?: Parameters<typeof callGateway>[0]["onResponse"];
+  },
 ) {
-  assertGatewayCliMessageContext(method, params);
+  assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
   // Progress is disabled for JSON output so stdout stays parseable.
   const showProgress = extra?.progress ?? opts.json !== true;
@@ -99,6 +98,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         token: opts.token,
         password: opts.password,
         method,
+        onResponse: extra?.onResponse,
         params,
         deviceIdentity: extra?.deviceIdentity,
         beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,

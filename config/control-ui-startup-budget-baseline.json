@@ -1,5 +1,5 @@
 {
-  "startupJsGzipBytes": 338803,
-  "reason": "Integrated main after schema and syntax-highlighting deferrals measures 338803 B at startup; cap at 338900 B with the existing 64 B build-variance allowance.",
-  "updatedAt": "2026-10-17"
+  "startupJsGzipBytes": 92574,
+  "reason": "PR #215071: approved 1,013 B capability-first HTTP auth cost; matched base 91,727 B and candidate 92,740 B; existing growth allowance unchanged",
+  "updatedAt": "2026-12-07"
 }

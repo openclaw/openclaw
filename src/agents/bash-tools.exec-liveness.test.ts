@@ -21,7 +21,6 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
-import { createProcessTool } from "./bash-tools.process.js";
 
 const mocks = vi.hoisted(() => ({
   getSupervisor: vi.fn(),
@@ -197,59 +196,6 @@ it("keeps a no-deadline exec recoverable and honors explicit cancellation", asyn
   expect(child.kill).toHaveBeenCalled();
 });
 
-it.each([false, true])(
-  "reports the collection route with notifyOnExit=%s",
-  async (notifyOnExit) => {
-    const scopeKey = "background-followup";
-    const tool = execTool({ allowBackground: true, notifyOnExit, scopeKey });
-    const result = await tool.execute("background", { command: "build", background: true });
-    const { sessionId, followUp = "" } = runningSession(result.details);
-    expect(followUp).toContain("Use process");
-    if (!notifyOnExit) {
-      expect(followUp).toContain("Automatic completion wake is disabled");
-      expect(followUp).toContain("poll with a timeout");
-      expect(followUp).toContain("before ending the turn");
-    } else {
-      expect(followUp).not.toContain("Automatic completion wake is disabled");
-    }
-    expect(result.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining(followUp),
-    });
-    const processTool = createProcessTool({ scopeKey });
-    for (const action of ["poll", "log", "list"] as const) {
-      const running = await processTool.execute(`still-running-${action}`, {
-        action,
-        sessionId,
-      });
-      const expectedSession = {
-        status: "running",
-        sessionId,
-        ...(notifyOnExit ? {} : { followUp: expect.stringContaining("before ending the turn") }),
-      };
-      expect(running.details).toMatchObject(
-        action === "list" ? { sessions: [expectedSession] } : expectedSession,
-      );
-      if (!notifyOnExit) {
-        expect(running.content).toContainEqual({
-          type: "text",
-          text: expect.stringContaining("Automatic completion wake is disabled"),
-        });
-      } else {
-        expect(JSON.stringify(running)).not.toContain("Automatic completion wake is disabled");
-      }
-    }
-    child.completed.resolve({ code: 0, signal: null });
-    await waitForExecScope(scopeKey);
-    const completed = await processTool.execute("collect", {
-      action: "poll",
-      sessionId,
-    });
-    expect(completed.details).toMatchObject({ status: "completed", exitCode: 0 });
-    expect(completed.details).not.toHaveProperty("followUp");
-  },
-);
-
 it("releases foreground liveness when exec backgrounds without removing its process timeout", async () => {
   const { tool, ref } = createWrappedExec("background-deadline", true);
   const controller = new AbortController();
@@ -296,4 +242,45 @@ it.each([
     child.completed.resolve({ code: 0, signal: null });
     await waitForExecScope(scopeKey);
   }
+});
+
+it("returns a handle at a model timeout below the default and keeps the command running", async () => {
+  const scopeKey = "model-timeout-handle";
+  const tool = execTool({ allowBackground: true, timeoutSec: 1800, scopeKey });
+  const execution = tool.execute("short", {
+    command: "sleep 60",
+    yieldMs: 120_000,
+    timeoutSeconds: 30,
+  });
+  await child.ready();
+  expect(child.spawn.mock.calls[0]?.[0].timeoutMs).toBe(1_800_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const result = await execution;
+  const { sessionId } = runningSession(result.details);
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("process kill") });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(child.kill).not.toHaveBeenCalled();
+  expect(getSession(sessionId)?.exited).toBe(false);
+  child.completed.resolve({ code: 0, signal: null });
+  await waitForExecScope(scopeKey);
+  expect(getFinishedSession(sessionId)).toMatchObject({ terminalStatus: "completed" });
+});
+
+it.each([
+  ["a larger model timeout extends the kill deadline", { timeoutSeconds: 3600 }, true, 3_600_000],
+  [
+    "awaitResults keeps the model timeout as the kill deadline",
+    { awaitResults: true },
+    true,
+    30_000,
+  ],
+  ["no process tool keeps the model timeout as the kill deadline", {}, false, 30_000],
+] as const)("%s", async (scopeKey, args, allowBackground, timeoutMs) => {
+  const tool = execTool({ allowBackground, timeoutSec: 1800, scopeKey });
+  const execution = tool.execute("bounded", { command: "sleep 60", timeoutSeconds: 30, ...args });
+  await child.ready();
+  expect(child.spawn.mock.calls[0]?.[0].timeoutMs).toBe(timeoutMs);
+  child.completed.resolve({ code: 0, signal: null });
+  await execution;
+  await waitForExecScope(scopeKey);
 });

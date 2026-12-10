@@ -3,6 +3,7 @@ import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { hasManifestToolAvailability } from "../plugins/manifest-tool-availability.js";
+import { manifestToolPolicyNames } from "../plugins/manifest-tool-operations.js";
 import { isPluginMetadataSnapshotCompatible } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { sanitizeServerName } from "./agent-bundle-mcp-names.js";
@@ -15,7 +16,6 @@ export function buildDeclaredToolAllowlistContext(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   toolDenylist?: string[];
-  env?: NodeJS.ProcessEnv;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): DeclaredToolAllowlistContext | undefined {
   const servers = params.config?.mcp?.servers ?? {};
@@ -35,7 +35,7 @@ export function buildDeclaredToolAllowlistContext(params: {
   const pluginIds = new Set<string>();
   const pluginToolNames = new Set<string>();
   if (params.config?.plugins?.enabled !== false) {
-    const env = params.env ?? process.env;
+    const env = process.env;
     const preparedSnapshot =
       params.metadataSnapshot &&
       params.metadataSnapshot.pluginIds === undefined &&
@@ -78,7 +78,6 @@ export function buildDeclaredToolAllowlistContext(params: {
           continue;
         }
         const availableToolNames = (plugin.contracts?.tools ?? [])
-          .filter((toolName) => !denylistBlocksName(toolName))
           .filter((toolName) =>
             hasManifestToolAvailability({
               plugin,
@@ -87,6 +86,8 @@ export function buildDeclaredToolAllowlistContext(params: {
               env,
             }),
           )
+          .flatMap((name) => manifestToolPolicyNames(plugin, name))
+          .filter((name) => !denylistBlocksName(name))
           .map(normalizeToolPolicyName)
           .filter(Boolean);
         if (availableToolNames.length > 0) {

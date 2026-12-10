@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { overlayRuntimeExternalOAuthProfiles } from "../agents/auth-profiles/oauth-shared.js";
+import * as authPathResolveAsync from "../agents/auth-profiles/path-resolve.async.js";
 import * as authPathResolve from "../agents/auth-profiles/path-resolve.js";
 import { markAuthProfileSuccess } from "../agents/auth-profiles/profiles.js";
 import {
@@ -95,14 +96,16 @@ function pauseRows(
 ) {
   const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
   let captured = false;
-  return vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockImplementation((options) => {
-    const reader = prepare(options);
-    if (options.databasePath !== databasePath || (once && captured)) {
-      return reader;
-    }
-    captured = true;
-    return { ...reader, read: () => pause(reader.read()) };
-  });
+  return vi
+    .spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead")
+    .mockImplementation(async (options) => {
+      const reader = await prepare(options);
+      if (options.databasePath !== databasePath || (once && captured)) {
+        return reader;
+      }
+      captured = true;
+      return { ...reader, read: () => pause(reader.read()) };
+    });
 }
 
 function personalAccountFixture() {
@@ -224,34 +227,35 @@ it(
       return prepare(sql);
     });
     try {
-      await inContext(() => backend[SQLITE_WORKER_PREPARE_COMMAND]?.("authProfiles.read"));
+      await inContext(() => backend[SQLITE_WORKER_PREPARE_COMMAND]?.("authProfiles.readSources"));
       let rows: unknown;
       // Corruption/eviction is under test; consume the real paired field transport in-process.
-      const handoff = vi
+      using _ = vi
         .spyOn(sqliteAdmission, "requestSqliteWorkerOperationAdmission")
         .mockImplementation(({ stage: admissionStage, facts }) => {
           if (
             admissionStage !== "prepare" ||
             !isRecord(facts) ||
-            facts.kind !== "auth-store-read" ||
+            facts.kind !== "auth-sources-read" ||
             !(facts.port instanceof MessagePort)
           ) {
             throw new Error("Expected the auth read field transport");
           }
           rows = receiveAuthProfileUpdateValue(facts.port);
         });
-      try {
-        inContext(() =>
-          backend.execute({ type: "authProfiles.read", input: { artifactPreserving: false } }),
-        );
-      } finally {
-        handoff.mockRestore();
-      }
+      inContext(() =>
+        backend.execute({
+          type: "authProfiles.readSources",
+          input: { artifactPreserving: false, sources: [{ kind: "shared-state", databasePath }] },
+        }),
+      );
       expect(injected).toBe(true);
-      expect(rows).toMatchObject({ store: { status: "unreadable" }, cacheable: false });
-      expect(
-        openClawStateDatabaseCache.getCachedOpenClawStateDatabase(database.path) === database,
-      ).toBe(false);
+      expect(rows).toMatchObject({
+        [databasePath]: { store: { status: "unreadable" }, cacheable: false },
+      });
+      expect(openClawStateDatabaseCache.getCachedOpenClawStateDatabase(database.path)).not.toBe(
+        database,
+      );
     } finally {
       fault.mockRestore();
       await backend.close();
@@ -348,11 +352,11 @@ it.each([
         expect((await resolve()).model?.name).toBe(`${PROFILE_ID}:api_key`);
       }
       const { entered, resume, pause } = createReadBarrier();
-      const sharedOwnership = authPathResolve.resolveSharedAuthStoreOwnershipAsync;
+      const sharedOwnership = authPathResolveAsync.resolveSharedAuthStoreOwnershipAsync;
       const databasePath = resolveAuthProfileDatabasePath(state.agentDir());
       const read = cached
         ? vi
-            .spyOn(authPathResolve, "resolveSharedAuthStoreOwnershipAsync")
+            .spyOn(authPathResolveAsync, "resolveSharedAuthStoreOwnershipAsync")
             .mockImplementation((context) => pause(sharedOwnership(context)))
         : pauseRows(databasePath, pause);
       const loading = resolve();

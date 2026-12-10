@@ -1,47 +1,70 @@
-import { createMemo, For } from "solid-js";
-import { hasMenuSurface } from "../../components/menu-surface.ts";
-import { hasModalSurface, registryFor } from "../../components/overlay-registry.ts";
+import { createMemo, For, Show } from "solid-js";
+import type { GatewayAgentRow } from "../../api/types.ts";
+import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
+import {
+  createAgentScopeChoice,
+  selectAgentScope,
+  type AgentScopeParams,
+} from "../../components/agent-scope-control.tsx";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
+import { IconButton, iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { PhoneSheet } from "../../components/solid/phone-sheet.tsx";
 import { Popover, type PopoverHandle } from "../../components/solid/popover.tsx";
-import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
+import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
+import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
+import type { SessionOwnerOption } from "../../lib/session-owner.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
+import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
+import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
 import {
   normalizeSessionsGroupBy,
   SESSION_GROUP_MODES,
   type SessionsGroupBy,
-} from "../../lib/sessions/grouping.ts";
-import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
-import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+} from "../../lib/sessions/table-grouping.ts";
 import type { JSX } from "../../types/solid-elements.js";
 
+registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();
+registerEnglishCatalog(registerCronEnglish);
 
-export type SessionsAdvancedFiltersProps = {
+export type SessionFilterValues = {
   activeMinutes: string;
   limit: string;
   includeGlobal: boolean;
   includeUnknown: boolean;
-  searchQuery: string;
-  sessionMenu: { key: string } | null;
+  groupFilter: string | null;
+  ownerFilter: string | null;
+};
+
+export type SessionsAdvancedFiltersProps = SessionFilterValues & {
+  phoneLayout?: boolean;
+  agents?: readonly GatewayAgentRow[];
+  agentSelection?: AgentSelectionCapability;
+  agentScopeId?: string | null;
+  sortColumn: "key" | "updated";
+  sortDir: "asc" | "desc";
+  onSortChange: (column: "key" | "updated", direction: "asc" | "desc") => void;
   statusFilter: SessionArchivedFilter;
   groupBy: SessionsGroupBy;
   loading: boolean;
+  refreshing: boolean;
+  refreshDisabled: boolean;
   archivedCount: number;
+  categoryCatalog: readonly string[];
+  ownerOptions: readonly SessionOwnerOption[];
   deleteArchivedDisabledReason?: string;
   /** Multi-identity gateways only; hides the Person mode elsewhere. */
   personGroupingAvailable: boolean;
   groupWriteDisabledReason?: string;
-  onFiltersChange: (next: {
-    activeMinutes: string;
-    limit: string;
-    includeGlobal: boolean;
-    includeUnknown: boolean;
-  }) => void;
-  onSearchChange: (query: string) => void;
-  onStatusFilterChange: (statusFilter: SessionArchivedFilter) => void;
+  groupCreateDisabledReason?: string;
+  onFiltersChange: (next: SessionFilterValues) => void;
+  onRefresh: () => void;
   onDeleteAllArchived: () => void;
   onGroupByChange: (mode: SessionsGroupBy) => void;
   onRequestNewCategory: (sessionKey?: string) => void;
@@ -57,10 +80,59 @@ const SESSION_GROUP_MODE_LABELS = {
   date: "sessionsView.groupByDate",
 } as const satisfies Record<SessionsGroupBy, string>;
 
+export function countActiveSessionFilters(values: SessionFilterValues): number {
+  return [
+    values.activeMinutes.trim() !== "",
+    values.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT),
+    !values.includeGlobal,
+    values.includeUnknown,
+    values.groupFilter !== null,
+    values.ownerFilter !== null,
+  ].filter(Boolean).length;
+}
+
+function SessionsAgentFilter(props: {
+  agents: readonly GatewayAgentRow[];
+  selection: AgentSelectionCapability;
+  selectedId?: string | null;
+}) {
+  const params: AgentScopeParams = {
+    get agents() {
+      return props.agents;
+    },
+    get selection() {
+      return props.selection;
+    },
+    get selectedId() {
+      return props.selectedId;
+    },
+  };
+  const choice = createAgentScopeChoice(params);
+  return (
+    <Show when={choice()}>
+      {(control) => (
+        <>
+          <label class="sessions-filter-popover__label" for="sessions-filter-agent">
+            {t("agentScope.label")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-agent"
+            class="sessions-filter-popover__select"
+            value={control().selected}
+            options={control().options}
+            onChange={(event) =>
+              selectAgentScope(params, control().allowAll, event.currentTarget.value)
+            }
+          />
+        </>
+      )}
+    </Show>
+  );
+}
+
 export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JSX.Element {
-  let trigger!: HTMLButtonElement;
-  let searchInput!: HTMLInputElement;
   let popover: PopoverHandle | undefined;
+  const phone = () => Boolean(props.phoneLayout);
   // Archived timestamps are intentionally stale, so recency only applies to the active view.
   const filterInputs = [
     ["activeMinutes", "minutes", "sessionsView.active"],
@@ -69,260 +141,283 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
   const sourceFilters = createMemo(
     () =>
       [
-        ["includeGlobal", t("sessionsView.global"), t("sessionsView.globalTooltip")],
-        ["includeUnknown", t("sessionsView.unknown"), t("sessionsView.unknownTooltip")],
+        ["includeGlobal", t("sessionsView.globalSession")],
+        ["includeUnknown", t("sessionsView.unknownSender")],
       ] as const,
   );
-  const updateFilter = (
-    key: keyof Parameters<SessionsAdvancedFiltersProps["onFiltersChange"]>[0],
-    value: string | boolean,
+  const advancedActive = () =>
+    props.activeMinutes.trim() !== "" || props.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT);
+  const updateFilter = <Key extends keyof SessionFilterValues>(
+    key: Key,
+    value: SessionFilterValues[Key],
   ) =>
     props.onFiltersChange({
       activeMinutes: props.activeMinutes,
       limit: props.limit,
       includeGlobal: props.includeGlobal,
       includeUnknown: props.includeUnknown,
+      groupFilter: props.groupFilter,
+      ownerFilter: props.ownerFilter,
       [key]: value,
     });
-  const active = createMemo(
-    () =>
-      props.activeMinutes.trim() !== "" ||
-      props.limit.trim() !== String(SESSIONS_PAGE_DEFAULT_LIMIT) ||
-      !props.includeGlobal ||
-      props.includeUnknown ||
-      props.searchQuery.trim() !== "" ||
-      props.statusFilter !== "active" ||
-      props.groupBy !== "none",
-  );
-  return (
+  const activeCount = createMemo(() => countActiveSessionFilters(props));
+  const groupOptions = createMemo(() => {
+    const groups = [...props.categoryCatalog];
+    if (props.groupFilter && !groups.includes(props.groupFilter)) {
+      groups.push(props.groupFilter);
+    }
+    return [
+      { value: "", label: t("sessionsView.allGroups") },
+      ...groups.map((group) => ({ value: group, label: group })),
+    ];
+  });
+  const personOptions = createMemo(() => [
+    { value: "", label: t("sessionsView.allPeople") },
+    ...props.ownerOptions.map((owner) => ({ value: owner.id, label: owner.label || owner.id })),
+  ]);
+  const triggerLabel = () =>
+    activeCount() > 0
+      ? t("sessionsView.filtersActive", { count: String(activeCount()) })
+      : t("sessionsView.filters");
+  const trigger = () => (
     <>
-      <button
-        ref={(node) => {
-          trigger = node;
-        }}
-        id="sessions-filter-popover-trigger"
-        type="button"
-        class={[
-          "btn btn--xs btn--icon sessions-toolbar__icon sessions-filter-popover__trigger",
-          { active: active() },
-        ]}
-        aria-label={t("sessionsView.filters")}
-        aria-haspopup="dialog"
-        aria-controls="sessions-filter-popover"
-        aria-expanded="false"
-        onClick={() => popover?.overlay.request(!popover.overlay.open)}
-      >
-        <Icon name="listFilter" />
-      </button>
-      <Popover
-        id="sessions-filter-popover"
-        ref={(handle) => {
-          popover = handle;
-        }}
-        anchor={trigger}
-        label={t("sessionsView.filters")}
-        class="sessions-filter-popover"
-        placement="bottom-end"
-        onOpenChange={(open) => {
-          if (open) {
-            popover?.overlay.surface.focus({ preventScroll: true });
-          }
-        }}
-      >
-        <div class="sessions-filter-popover__panel">
-          <div class="data-table-search sessions-filter-popover__search">
-            <Icon name="search" />
-            <input
-              ref={(element) => (searchInput = element)}
-              type="text"
-              aria-label={t("sessionsView.searchPlaceholder")}
-              placeholder={t("sessionsView.searchPlaceholder")}
-              value={props.searchQuery}
-              onInput={(event) => props.onSearchChange(event.currentTarget.value)}
-              onKeyDown={(event: KeyboardEvent) => handleSessionsSearchKeydown(event, props)}
-            />
-            <button
-              type="button"
-              class="sessions-filter-popover__clear"
-              aria-label={t("sessionsView.clearSearch")}
-              hidden={!props.searchQuery}
-              disabled={!props.searchQuery}
-              onClick={() => {
-                searchInput.focus({ preventScroll: true });
-                props.onSearchChange("");
-              }}
-            >
-              <Icon name="x" />
-            </button>
-          </div>
-          <SettingsSegmented<SessionArchivedFilter>
-            value={props.statusFilter}
-            ariaLabel={t("sessionsView.sessionState")}
-            class="sessions-view-segment"
-            options={[
-              { value: "active", label: t("common.active") },
-              {
-                value: "archived",
-                label: t("sessionsView.archived"),
-                title: t("sessionsView.archivedOnlyTooltip"),
-              },
-              { value: "all", label: t("sessionsView.all") },
-            ]}
-            onChange={(value) => props.onStatusFilterChange(value)}
-          />
-          <div class="sessions-filter-popover__fields">
-            <For each={filterInputs}>
-              {([key, suffix, labelKey]) => {
-                let input: HTMLInputElement | undefined;
-                const value = createMemo(() => props[key]);
-                return (
-                  <openclaw-tooltip
-                    prop:descriptionTarget={() => input ?? null}
-                    prop:content={
-                      key === "activeMinutes"
-                        ? t("sessionsView.activeTooltip", { count: props.activeMinutes.trim() })
-                        : t("sessionsView.limitTooltip")
-                    }
-                  >
-                    <label class="session-filter-field">
-                      <span class="session-filter-label">{t(labelKey)}</span>
-                      <input
-                        ref={(element) => (input = element)}
-                        class={["session-filter-input", `session-filter-input--${suffix}`]}
-                        placeholder={
-                          key === "activeMinutes" ? t("sessionsView.minutesPlaceholder") : undefined
-                        }
-                        value={value()}
-                        disabled={key === "activeMinutes" && props.statusFilter !== "active"}
-                        onInput={(event) => updateFilter(key, event.currentTarget.value)}
-                      />
-                    </label>
-                  </openclaw-tooltip>
-                );
-              }}
-            </For>
-          </div>
-          <div
-            class="session-filter-toggle-group"
-            role="group"
-            aria-label={t("sessionsView.sourceFilters")}
-          >
-            <For each={sourceFilters()}>
-              {([key, label, tooltip]) => {
-                let input: HTMLInputElement | undefined;
-                return (
-                  <openclaw-tooltip
-                    prop:content={tooltip}
-                    prop:descriptionTarget={() => input ?? null}
-                  >
-                    <label
-                      class={[
-                        "session-filter-check session-filter-toggle",
-                        { "session-filter-check--active": props[key] },
-                      ]}
-                    >
-                      <input
-                        ref={(element) => (input = element)}
-                        name={key}
-                        class="session-filter-check__input"
-                        type="checkbox"
-                        checked={props[key]}
-                        onChange={(event) => updateFilter(key, event.currentTarget.checked)}
-                      />
-                      <span class="session-filter-check__mark" aria-hidden="true">
-                        <Icon name="check" />
-                      </span>
-                      <span class="session-filter-check__label">{label}</span>
-                    </label>
-                  </openclaw-tooltip>
-                );
-              }}
-            </For>
-          </div>
-          <label class="session-groupby">
-            <span class="session-groupby__label">{t("sessionsView.groupBy")}</span>
-            <select
-              class="session-groupby__select"
-              onChange={(event) =>
-                props.onGroupByChange(normalizeSessionsGroupBy(event.currentTarget.value))
-              }
-            >
-              <For
-                each={SESSION_GROUP_MODES.filter(
-                  (mode) => mode !== "person" || props.personGroupingAvailable,
-                )}
-              >
-                {(mode) => (
-                  <option value={mode} selected={props.groupBy === mode}>
-                    {t(SESSION_GROUP_MODE_LABELS[mode])}
-                  </option>
-                )}
-              </For>
-            </select>
-          </label>
-          {props.groupBy === "category" ? (
-            <button
-              class="btn btn--sm"
-              disabled={Boolean(props.groupWriteDisabledReason)}
-              title={props.groupWriteDisabledReason ?? undefined}
-              onClick={() => props.onRequestNewCategory()}
-            >
-              <Icon name="plus" /> {t("sessionsView.newGroup")}
-            </button>
-          ) : undefined}
-          {props.statusFilter === "archived" ? (
-            <button
-              class="btn btn--sm danger"
-              disabled={
-                props.loading ||
-                props.archivedCount === 0 ||
-                Boolean(props.deleteArchivedDisabledReason)
-              }
-              title={props.deleteArchivedDisabledReason}
-              onClick={props.onDeleteAllArchived}
-            >
-              <Icon name="trash" /> {t("sessionsView.deleteAllArchived")}
-            </button>
-          ) : undefined}
-        </div>
-      </Popover>
+      <Icon name="listFilter" />
+      <Show when={!phone()}>
+        <span>{t("sessionsView.filters")}</span>
+      </Show>
+      <Show when={activeCount() > 0}>
+        <span class="sessions-filter-popover__count" aria-hidden="true">
+          {activeCount()}
+        </span>
+      </Show>
     </>
   );
-}
-
-function handleSessionsSearchKeydown(
-  event: KeyboardEvent,
-  props: {
-    sessionMenu: { key: string } | null;
-    onSearchChange: (query: string) => void;
-  },
-) {
-  // SAFETY: This listener is bound directly to the search input.
-  const input = event.currentTarget as HTMLInputElement;
-  const document = input.ownerDocument;
-  if (
-    event.key !== "Escape" ||
-    event.defaultPrevented ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey ||
-    document.activeElement !== input ||
-    !input.value ||
-    props.sessionMenu ||
-    hasModalSurface(document) ||
-    registryFor(document).stack.some(
-      (overlay) => overlay.open && overlay.id !== "sessions-filter-popover",
-    ) ||
-    hasMenuSurface(document)
-  ) {
-    return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  props.onSearchChange("");
+  const triggerClass = () => [
+    phone() ? iconButtonClass() : "btn btn--ghost",
+    "sessions-filter-popover__trigger",
+    { active: activeCount() > 0 },
+  ];
+  const fields = () => (
+    <>
+      <div class="sessions-filter-popover__grid">
+        <Show when={phone() && props.agentSelection}>
+          {(selection) => (
+            <SessionsAgentFilter
+              agents={props.agents ?? []}
+              selection={selection()}
+              selectedId={props.agentScopeId}
+            />
+          )}
+        </Show>
+        <Show when={groupOptions().length > 1}>
+          <label class="sessions-filter-popover__label" for="sessions-filter-group">
+            {t("sessionsView.group")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-group"
+            class="sessions-filter-popover__select"
+            value={props.groupFilter ?? ""}
+            options={groupOptions()}
+            onChange={(event) => updateFilter("groupFilter", event.currentTarget.value || null)}
+          />
+        </Show>
+        <Show when={personOptions().length > 1}>
+          <label class="sessions-filter-popover__label" for="sessions-filter-person">
+            {t("sessionsView.person")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-person"
+            class="sessions-filter-popover__select"
+            value={props.ownerFilter ?? ""}
+            options={personOptions()}
+            onChange={(event) => updateFilter("ownerFilter", event.currentTarget.value || null)}
+          />
+        </Show>
+        <span
+          class="sessions-filter-popover__label sessions-filter-popover__label--top"
+          id="sessions-filter-include"
+        >
+          {t("sessionsView.alsoShow")}
+        </span>
+        <div
+          class="sessions-filter-popover__options"
+          role="group"
+          aria-labelledby="sessions-filter-include"
+          aria-describedby="sessions-filter-include-hint"
+        >
+          <For each={sourceFilters()}>
+            {([key, label]) => (
+              <label class="sessions-filter-popover__option">
+                <Checkbox
+                  name={key}
+                  checked={props[key]}
+                  onChange={(event) => updateFilter(key, event.currentTarget.checked)}
+                />
+                <span>{label}</span>
+              </label>
+            )}
+          </For>
+          <span class="sessions-filter-popover__hint" id="sessions-filter-include-hint">
+            {t("sessionsView.alsoShowHint")}
+          </span>
+        </div>
+      </div>
+      <div class="sessions-filter-popover__section">
+        <div class="sessions-filter-popover__heading">{t("sessionsView.view")}</div>
+        <div class="sessions-filter-popover__grid">
+          <label class="sessions-filter-popover__label" for="sessions-filter-group-by">
+            {t("sessionsView.groupBy")}
+          </label>
+          <SettingsSelect
+            id="sessions-filter-group-by"
+            class="sessions-filter-popover__select"
+            value={props.groupBy}
+            options={SESSION_GROUP_MODES.filter(
+              (mode) => mode !== "person" || props.personGroupingAvailable,
+            ).map((mode) => ({ value: mode, label: t(SESSION_GROUP_MODE_LABELS[mode]) }))}
+            onChange={(event) =>
+              props.onGroupByChange(normalizeSessionsGroupBy(event.currentTarget.value))
+            }
+          />
+          <label class="sessions-filter-popover__label" for="sessions-filter-sort">
+            {t("sessionsView.sort")}
+          </label>
+          <div class="sessions-filter-popover__sort">
+            <SettingsSelect
+              id="sessions-filter-sort"
+              class="sessions-filter-popover__select"
+              value={props.sortColumn}
+              options={[
+                { value: "updated", label: t("sessionsView.updated") },
+                { value: "key", label: t("sessionsView.session") },
+              ]}
+              onChange={(event) =>
+                props.onSortChange(
+                  event.currentTarget.value === "key" ? "key" : "updated",
+                  props.sortDir,
+                )
+              }
+            />
+            <IconButton
+              class="sessions-filter-popover__direction"
+              icon={props.sortDir === "asc" ? "arrowUp" : "arrowDown"}
+              label={props.sortDir === "asc" ? t("cron.jobs.ascending") : t("cron.jobs.descending")}
+              pressed={props.sortDir === "asc"}
+              onClick={() =>
+                props.onSortChange(props.sortColumn, props.sortDir === "asc" ? "desc" : "asc")
+              }
+            />
+          </div>
+        </div>
+        {props.groupBy === "category" ? (
+          <button
+            class="btn btn--sm btn--ghost sessions-filter-popover__new-group"
+            disabled={Boolean(props.groupCreateDisabledReason)}
+            title={props.groupCreateDisabledReason ?? undefined}
+            onClick={() => props.onRequestNewCategory()}
+          >
+            <Icon name="plus" /> {t("sessionsView.newGroup")}
+          </button>
+        ) : undefined}
+      </div>
+      <SettingsDisclosure
+        quiet
+        class="sessions-filter-popover__more"
+        open={advancedActive()}
+        title={t("sessionsView.moreFilters")}
+      >
+        <div class="sessions-filter-popover__grid">
+          <For each={filterInputs}>
+            {([key, suffix, labelKey]) => {
+              const value = createMemo(() => props[key]);
+              return (
+                <>
+                  <label class="sessions-filter-popover__label" for={"sessions-filter-" + suffix}>
+                    {t(labelKey)}
+                  </label>
+                  <input
+                    id={"sessions-filter-" + suffix}
+                    class="settings-input sessions-filter-popover__input"
+                    inputmode="numeric"
+                    placeholder={
+                      key === "activeMinutes" ? t("sessionsView.minutesPlaceholder") : undefined
+                    }
+                    value={value()}
+                    disabled={key === "activeMinutes" && props.statusFilter !== "active"}
+                    onInput={(event) => updateFilter(key, event.currentTarget.value)}
+                  />
+                </>
+              );
+            }}
+          </For>
+        </div>
+      </SettingsDisclosure>
+      <div class="sessions-filter-popover__footer">
+        <button
+          type="button"
+          class="btn btn--sm btn--ghost sessions-toolbar__refresh"
+          aria-busy={props.refreshing ? "true" : undefined}
+          disabled={props.refreshDisabled || props.refreshing}
+          onClick={() => props.onRefresh()}
+        >
+          <Icon name="refresh" /> {t("common.refresh")}
+        </button>
+        {props.statusFilter === "archived" ? (
+          <button
+            class="btn btn--sm btn--ghost danger"
+            disabled={
+              props.loading ||
+              props.archivedCount === 0 ||
+              Boolean(props.deleteArchivedDisabledReason)
+            }
+            title={props.deleteArchivedDisabledReason}
+            onClick={() => props.onDeleteAllArchived()}
+          >
+            <Icon name="trash" /> {t("sessionsView.deleteAllArchived")}
+          </button>
+        ) : undefined}
+      </div>
+    </>
+  );
+  return (
+    <Show
+      when={phone()}
+      fallback={
+        <Popover
+          id="sessions-filter-popover"
+          triggerId="sessions-filter-popover-trigger"
+          triggerClass={triggerClass()}
+          triggerAriaLabel={triggerLabel()}
+          trigger={trigger()}
+          ref={(handle) => {
+            popover = handle;
+          }}
+          label={t("sessionsView.filters")}
+          class="sessions-filter-popover"
+          placement="bottom-end"
+          onOpenChange={(open) => {
+            if (open) {
+              popover?.overlay.surface.focus({ preventScroll: true });
+            }
+          }}
+        >
+          <div class="sessions-filter-popover__panel">{fields()}</div>
+        </Popover>
+      }
+    >
+      <PhoneSheet
+        id="sessions-filter-popover"
+        triggerId="sessions-filter-popover-trigger"
+        triggerClass={triggerClass()}
+        triggerTitle={triggerLabel()}
+        trigger={trigger()}
+        label={t("sessionsView.filters")}
+        class="sessions-filter-popover"
+      >
+        <div class="sessions-filter-popover__panel">{fields()}</div>
+      </PhoneSheet>
+    </Show>
+  );
 }
 
 // Drag-over highlighting toggles a class directly on the target row instead of

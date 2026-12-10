@@ -1,4 +1,5 @@
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { captureOAuthRefreshConfigured } from "../agents/auth-health.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
 import type {
@@ -6,6 +7,7 @@ import type {
   ResolvedPublishedModelCatalogOwner,
 } from "../agents/prepared-model-catalog.types.js";
 import {
+  copyPreparedModelFullCatalogAuth,
   getPreparedModelRuntimeAuthMaterializations,
   loadPreparedModelRuntimeAuth,
   type PreparedModelRuntimeAuthScope,
@@ -13,6 +15,7 @@ import {
 import { isPreparedModelCatalogFull } from "../agents/prepared-model-runtime.full-catalog.js";
 // Gateway catalog reads use the atomic prepared runtime generation.
 import { getRuntimeConfig } from "../config/io.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "./server-model-catalog-auth.js";
 import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.js";
 import type {
@@ -21,7 +24,7 @@ import type {
   PreparedGatewayModelCatalogReadResult,
 } from "./server-model-catalog.types.js";
 
-export type GatewayModelChoice = import("../agents/model-catalog.js").ModelCatalogEntry;
+export type GatewayModelChoice = import("../agents/model-catalog.types.js").ModelCatalogEntry;
 export type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
 
 type GatewayModelCatalogConfig = ReturnType<typeof getRuntimeConfig>;
@@ -47,6 +50,9 @@ type LoadGatewayModelCatalogParams = {
 type LoadPreparedGatewayModelCatalogParams = LoadGatewayModelCatalogParams & {
   authScope?: PreparedModelRuntimeAuthScope;
   refreshAuth?: boolean;
+};
+type ReadPreparedGatewayModelCatalogParams = LoadGatewayModelCatalogParams & {
+  includeSessionRowPolicy?: boolean;
 };
 
 async function loadGatewayModelCatalogOwnerSnapshot(
@@ -89,7 +95,9 @@ function projectPreparedGatewayModelCatalogSnapshot(
   authMaterializations: PreparedGatewayModelCatalogSnapshot["authMaterializations"],
   refreshedAuth?: Awaited<ReturnType<typeof loadPreparedModelRuntimeAuth>>,
 ): PreparedGatewayModelCatalogSnapshot {
-  return {
+  const authStore = refreshedAuth?.authStore ?? owner.authStore;
+  const registry = owner.pluginRegistry;
+  const snapshot: PreparedGatewayModelCatalogSnapshot = {
     ...owner.modelCatalog,
     agentId: owner.agentId,
     agentDir: owner.agentDir,
@@ -97,7 +105,19 @@ function projectPreparedGatewayModelCatalogSnapshot(
     workspaceDir: owner.workspaceDir,
     config: owner.config,
     authModes: refreshedAuth?.authModes ?? owner.authModes,
-    authStore: refreshedAuth?.authStore ?? owner.authStore,
+    authStore,
+    oauthRefreshConfigured: registry
+      ? captureOAuthRefreshConfigured(
+          Object.entries(authStore.profiles),
+          owner.config,
+          (provider) =>
+            findProviderRuntimeRegistrationInRegistry({
+              registry,
+              provider,
+              ownerRefs: [],
+            })?.provider.isOAuthRefreshConfigured,
+        )
+      : undefined,
     metadataSnapshot: owner.metadataSnapshot,
     authMaterializations,
     pluginRegistry: owner.pluginRegistry,
@@ -105,6 +125,8 @@ function projectPreparedGatewayModelCatalogSnapshot(
     observationConfig: owner.observationConfig,
     accountCatalog: owner.accountCatalog,
   };
+  copyPreparedModelFullCatalogAuth(owner.modelCatalog, snapshot);
+  return snapshot;
 }
 
 export async function loadPreparedGatewayModelCatalogSnapshot(
@@ -132,6 +154,7 @@ export async function loadGatewayModelCatalogSnapshot(
   const {
     authModes: _authModes,
     authStore: _authStore,
+    oauthRefreshConfigured: _oauthRefreshConfigured,
     metadataSnapshot: _metadataSnapshot,
     authMaterializations: _authMaterializations,
     pluginRegistry: _pluginRegistry,
@@ -152,7 +175,7 @@ export async function loadGatewayModelCatalog(
 function readPreparedGatewayModelCatalogSync(
   getPreparedModelCatalogOwnerSnapshot: typeof import("../agents/prepared-model-catalog.js").getPreparedModelCatalogOwnerSnapshot,
   config: GatewayModelCatalogConfig,
-  params?: LoadGatewayModelCatalogParams,
+  params?: ReadPreparedGatewayModelCatalogParams,
 ): PreparedGatewayModelCatalog | undefined {
   const owner = getPreparedModelCatalogOwnerSnapshot({
     ...(params?.agentId ? { agentId: params.agentId } : {}),
@@ -171,12 +194,13 @@ function readPreparedGatewayModelCatalogSync(
     routeVariants: catalog.routeVariants,
     pluginRegistry: owner.pluginRegistry,
     metadataSnapshot: owner.metadataSnapshot,
+    includeSessionRowPolicy: params?.includeSessionRowPolicy,
   });
 }
 
 /** Reads the newest completed published catalog without starting provider discovery. */
 export async function readPreparedGatewayModelCatalog(
-  params?: LoadGatewayModelCatalogParams,
+  params?: ReadPreparedGatewayModelCatalogParams,
 ): Promise<PreparedGatewayModelCatalog | undefined> {
   const { getPreparedModelCatalogOwnerSnapshot } =
     await import("../agents/prepared-model-catalog.js");
@@ -189,7 +213,7 @@ export async function readPreparedGatewayModelCatalog(
 
 export async function readPreparedGatewayModelCatalogBatch(
   agentIds: readonly string[],
-  params?: Pick<LoadGatewayModelCatalogParams, "getConfig">,
+  params?: Pick<ReadPreparedGatewayModelCatalogParams, "getConfig" | "includeSessionRowPolicy">,
 ): Promise<PreparedGatewayModelCatalogReadResult[]> {
   if (agentIds.length === 0) {
     return [];
@@ -209,6 +233,7 @@ export async function readPreparedGatewayModelCatalogBatch(
               config,
               {
                 agentId,
+                includeSessionRowPolicy: params?.includeSessionRowPolicy,
               },
             ),
           };

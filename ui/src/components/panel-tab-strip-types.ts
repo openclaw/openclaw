@@ -2,7 +2,6 @@ export type PanelTabStripTab<Content = unknown> = {
   id: string;
   domId: string;
   label: string;
-  labelTooltip?: string | null;
   title?: string | null;
   icon?: Content | null;
   statusLabel?: string | null;
@@ -11,6 +10,8 @@ export type PanelTabStripTab<Content = unknown> = {
   className?: string;
   closeLabel: string;
   closeDisabled?: boolean;
+  /** Fixed tabs keep native selection and keyboard navigation, without a close action. */
+  closable?: boolean;
   group?: string;
   draggable?: boolean;
   reorderId?: string;

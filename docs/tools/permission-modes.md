@@ -47,6 +47,8 @@ openclaw exec-policy show
 | `auto`      | `allowlist` / `on-miss` | Run allowlist matches; review eligible misses with `allow`, `deny`, or `ask`. | Coding sessions need practical guarded access.         |
 | `full`      | `full` / `off`          | Run host exec without ordinary policy prompts.                                | This trusted host should skip ordinary policy prompts. |
 
+To cap exec for one provider or model only, set `tools.byProvider["provider/model"].exec.mode`; see [per-model exec ceiling](/gateway/config-tools/tool-policy#per-model-exec-ceiling).
+
 `ask` and `auto` share the same allowlist/ask settings; `auto` additionally enables the native auto-reviewer. An `allow` verdict permits one low- or medium-risk execution. A `deny` verdict returns a reason to the agent so it can choose a materially safer alternative or ask the user. An `ask` verdict requests human approval, as do review failures. On the gateway, three consecutive reviewer denials escalate to a human. Existing binding checks and explicit human-approval requirements still apply; see [Exec modes](/tools/exec#modes).
 
 Gateway approval-backed commands bind every resolved command-segment executable before review and re-check it before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. Node identity checks cover local policy evaluation through dispatch, with a [remote shell-wrapper approval limitation](/tools/exec-approvals-advanced#interpreter%2Fruntime-commands). In `auto` mode, POSIX login or interactive shell wrappers skip the reviewer and require human approval when binding succeeds; existing binding rejections remain denied. Their implicit startup files are outside operand binding.
@@ -95,6 +97,12 @@ openclaw config set plugins.entries.acpx.config.nonInteractivePermissions fail
 
 With the default hybrid reload mode, these changes automatically reload the ACPX
 plugin. See [Config hot reload](/gateway/configuration/hot-reload) for other modes.
+
+Native `acp-…` chat runtimes follow the chat's access instead: in a **Full access**
+chat their tool permission requests run without an OpenClaw approval prompt.
+Without Full access, or with a turn-level exec tightening, each request still
+asks for approval. See
+[Permissions for native chat runtimes](/tools/acp-agents-setup#permissions-for-native-chat-runtimes).
 
 Use `approve-all` as the ACPX break-glass equivalent of a no-prompt harness session. For setup details and failure modes, see [ACP agents setup](/tools/acp-agents-setup#permission-configuration).
 

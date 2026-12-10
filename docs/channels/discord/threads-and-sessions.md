@@ -35,6 +35,9 @@ Forum parents do not accept Discord components. If you need components, send to 
 
 When `thread-create` successfully sends all initial content, its result reports confirmed message
 IDs and chunk counts in `initialMessageDelivery` with `status: "delivered"`.
+The first confirmed initial-message ID is also returned as `messageId`, with a standard
+`receipt` identifying every initial message in the created thread. Empty and partially
+delivered thread creation do not report these complete-delivery fields.
 `threadSnapshot: "creation"` means the returned `thread` fields describe creation
 time; do not retry content based on `message_count` or `last_message_id`.
 Empty standalone threads have no initial-delivery receipt. Partial failures
@@ -59,6 +62,10 @@ failed chunk may have been delivered, so inspect the thread before retrying.
     messages than the configured limit. Other bots' messages remain available as
     context even when `allowBots: false` disables their ability to trigger turns.
     The receiving bot's own output is excluded from automatic history.
+
+    When the bounded session transcript confirms a completed answer, unchanged
+    requests with matching message IDs are not quoted again. Edits, unseen discussion,
+    unfinished requests, and attachments remain eligible; reply targets stay separate.
 
     Human replies carry the selected parent message independently of `allowBots`.
     Missing or empty nested reply payloads are fetched from Discord. If the parent
@@ -127,6 +134,7 @@ failed chunk may have been delivered, so inspect the thread before retrying.
     - `defaultSpawnContext` controls native subagent context for thread-bound spawns. Default: `"fork"`.
     - Deprecated `spawnSubagentSessions`/`spawnAcpSessions` keys are migrated by `openclaw doctor --fix`.
     - If thread bindings are disabled, thread-bound spawns are unavailable.
+    - Bindings to ordinary OpenClaw sessions remain ordinary after reload or restart; ACP startup cleanup does not remove them for missing ACP metadata. Idle and maximum-age expiry still apply.
 
     See [Sub-agents](/tools/subagents), [ACP Agents](/tools/acp-agents), and [Configuration Reference](/gateway/configuration-reference).
 

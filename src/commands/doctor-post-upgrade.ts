@@ -5,10 +5,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
-import { formatConsoleDiagnosticLine } from "../logging/json-console-line.js";
-import { resolveInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
+import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { isOptionalPluginManifestFile } from "../plugins/installed-plugin-index-manifest.js";
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";
+import { createInstalledPluginOwnershipResolver } from "../plugins/installed-plugin-package-ownership.js";
 import { resolvePackageExtensionEntries, type PackageManifest } from "../plugins/manifest.js";
 import { validatePackageExtensionEntriesForInstall } from "../plugins/package-entry-resolution.js";
 import {
@@ -27,11 +27,6 @@ type PostUpgradeFinding = {
   entry?: string;
 };
 
-type PostUpgradeReport = {
-  probesRun: string[];
-  findings: PostUpgradeFinding[];
-};
-
 const POST_UPGRADE_PROBE_CODES = [
   "plugin.index_unavailable",
   "plugin.entry_unresolved",
@@ -40,7 +35,7 @@ const POST_UPGRADE_PROBE_CODES = [
   "plugin.version_drift",
 ] as const;
 
-function buildReport(findings: PostUpgradeFinding[]): PostUpgradeReport {
+function buildReport(findings: PostUpgradeFinding[]) {
   return { probesRun: [...POST_UPGRADE_PROBE_CODES], findings };
 }
 
@@ -61,12 +56,9 @@ function isBundledSourceCheckoutPluginRoot(pluginRootDir: string): boolean {
   }
 }
 
-export async function runPostUpgradeProbes(params: {
-  stateDir?: string;
-  updateChannel?: UpdateChannel;
-}): Promise<PostUpgradeReport> {
+export async function runPostUpgradeProbes(updateChannel?: UpdateChannel) {
   const findings: PostUpgradeFinding[] = [];
-  const installs = await readPersistedInstalledPluginIndex(params);
+  const installs = await readPersistedInstalledPluginIndex();
   if (!installs) {
     findings.push({
       level: "error",
@@ -78,13 +70,17 @@ export async function runPostUpgradeProbes(params: {
   }
 
   const enabledPlugins = installs.plugins.filter((record) => record.enabled);
+  const ownership = createInstalledPluginOwnershipResolver(installs);
   const installRecords = Object.fromEntries(
-    Object.entries(installs.installRecords).filter(([id]) =>
-      enabledPlugins.some(
-        (record) =>
-          record.pluginId === id || resolveInstalledPluginIndexInstallOwner(record) === id,
-      ),
-    ),
+    enabledPlugins.flatMap((plugin) => {
+      if (plugin.origin === "bundled") {
+        return [];
+      }
+      const update = ownership.resolveUpdate(plugin.pluginId);
+      return update.ok && update.value.kind === "package"
+        ? [[update.value.installOwner, update.value.installRecord] as const]
+        : [];
+    }),
   );
   // Post-upgrade validates the newly installed CLI even while the old Gateway
   // is still running; the persisted index owns the selected plugins' enablement.
@@ -93,7 +89,7 @@ export async function runPostUpgradeProbes(params: {
     detectPluginVersionDrift({
       gatewayVersion: VERSION,
       installRecords,
-      config: { update: { channel: params.updateChannel } },
+      config: { update: { channel: updateChannel } },
     }),
   );
   for (const entry of drift.drifts) {
@@ -140,7 +136,7 @@ export async function runPostUpgradeProbes(params: {
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         const message = `[doctor-post-upgrade] could not read package.json for ${record.pluginId} at ${record.rootDir}: ${reason}`;
-        process.stderr.write(`${formatConsoleDiagnosticLine({ level: "warn", message })}\n`);
+        writeConsoleDiagnosticWarning(message);
         // A declared package is required to validate its runtime entry; logging
         // alone otherwise makes a broken enabled plugin exit as healthy.
         addError(

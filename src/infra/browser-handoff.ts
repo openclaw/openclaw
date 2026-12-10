@@ -19,7 +19,10 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { openLocalFile } from "./browser-open.js";
+import { escapeHtml } from "../shared/html-escape.js";
+import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
+import { openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
+import { openLocalFile, type BrowserOpenOptions } from "./browser-open.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import {
   createPrivateWindowsDirectory,
@@ -29,44 +32,32 @@ import {
 const HANDOFF_DIR_PREFIX = "openclaw-browser-handoff-";
 const HANDOFF_FILE_NAME = "handoff.html";
 
+// The Gateway availability page's light tokens and status anatomy, without its app shell.
+// Local handoff files cannot depend on Gateway assets or the application's theme setting.
+const HANDOFF_STYLES = `:root{color-scheme:light;--bg:#f8f8f8;--text:#353535;--text-strong:#202020;--muted:#5e5e5e;--accent:#bd4531;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.55;letter-spacing:-.01em;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}body{margin:0;background:var(--bg)}
+.shell{display:flex;min-height:100svh}
+.content{position:relative;display:flex;flex-direction:column;flex:1;min-width:0}
+.topbar{display:flex;align-items:flex-start;justify-content:center;padding:14.5px 12px 0}
+.wordmark{display:block;width:105px;height:32px;color:var(--text-strong)}
+main{position:relative;flex:1;min-height:calc(100svh - 64px)}
+.body{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
+h1{position:relative;margin:0;color:var(--text-strong);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
+p{margin:6px 0 0;color:var(--muted);font-size:14px;line-height:21px;text-wrap:pretty}
+a{color:var(--muted);text-underline-offset:3px}a:hover{color:var(--text-strong)}a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape){.content{padding:0 4px}.body{top:36%;left:24px;right:24px;width:auto;transform:none}h1{font-size:20px;line-height:26px}}
+${openClawMascotStyles({
+  busy: ".mascot",
+  error: ".mascot[data-pose=error]",
+  phone:
+    "@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape)",
+})}`;
+
 // Clean up the handoff document once the short-lived credentials it carries
 // have expired. The timer is unref'd so CLI commands still exit promptly, and
 // the 0700/0600 document stays unreadable to other OS users even if cleanup
 // is skipped because the process already exited.
 const HANDOFF_CLEANUP_DELAY_MS = 10 * 60 * 1000;
-
-function escapeHtmlAttribute(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function escapeScriptString(value: string): string {
-  return JSON.stringify(value).replaceAll("<", "\\u003c");
-}
-
-function renderBrowserHandoffDocument(targetUrl: string): string {
-  const href = escapeHtmlAttribute(targetUrl);
-  return [
-    "<!doctype html>",
-    '<html lang="en">',
-    "<head>",
-    '<meta charset="utf-8">',
-    `<meta http-equiv="refresh" content="0; url=${href}">`,
-    "<title>OpenClaw</title>",
-    "</head>",
-    "<body>",
-    "<p>Opening the OpenClaw Control UI…</p>",
-    `<p>If nothing happens, <a href="${href}">continue to OpenClaw</a>.</p>`,
-    `<script>location.replace(${escapeScriptString(targetUrl)});</script>`,
-    "</body>",
-    "</html>",
-    "",
-  ].join("\n");
-}
 
 /** Create the private handoff directory with platform-appropriate owner-only access. */
 async function createHandoffDirectory(): Promise<string> {
@@ -107,7 +98,10 @@ async function removeHandoffDirectory(directory: string): Promise<void> {
  * handoff document; only that document's file path reaches the browser opener.
  * Returns true when the handoff document was handed off successfully.
  */
-export async function openUrlPrivately(targetUrl: string): Promise<boolean> {
+export async function openUrlPrivately(
+  targetUrl: string,
+  options?: BrowserOpenOptions,
+): Promise<boolean> {
   const parsed = URL.parse(targetUrl);
   if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
     return false;
@@ -127,13 +121,40 @@ export async function openUrlPrivately(targetUrl: string): Promise<boolean> {
 
   const filePath = path.join(directory, HANDOFF_FILE_NAME);
   try {
-    await writeHandoffDocument(filePath, renderBrowserHandoffDocument(normalizedTargetUrl));
+    const href = escapeHtml(normalizedTargetUrl);
+    await writeHandoffDocument(
+      filePath,
+      [
+        "<!doctype html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
+        '<meta name="color-scheme" content="light">',
+        `<meta http-equiv="refresh" content="0; url=${href}">`,
+        "<title>OpenClaw</title>",
+        `<style>${HANDOFF_STYLES}</style>`,
+        "</head>",
+        "<body>",
+        `<div class="shell"><div class="content"><header class="topbar">${openClawWordmarkTextSvg}</header>`,
+        '<main><div class="body">',
+        `<h1>${renderOpenClawMascot("openclaw-handoff-mascot-shell")}Opening OpenClaw</h1>`,
+        `<p>If nothing happens, <a href="${href}">continue to OpenClaw</a>.</p>`,
+        "</div></main></div></div>",
+        `<script>location.replace(${JSON.stringify(normalizedTargetUrl).replaceAll("<", "\\u003c")});</script>`,
+        "</body>",
+        "</html>",
+        "",
+      ].join("\n"),
+    );
   } catch {
     await removeHandoffDirectory(directory);
     return false;
   }
 
-  const opened = await openLocalFile(filePath).catch(() => false);
+  const opened = await (options ? openLocalFile(filePath, options) : openLocalFile(filePath)).catch(
+    () => false,
+  );
   if (!opened) {
     await removeHandoffDirectory(directory);
     return false;

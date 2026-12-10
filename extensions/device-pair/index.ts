@@ -186,6 +186,7 @@ async function resolveMobilePairingGatewayUrl(api: OpenClawPluginApi) {
   const result = await resolvePairingGatewayUrl(api.config, {
     env: process.env,
     publicUrl: pluginCfg.publicUrl,
+    publicOriginPreference: "mobile",
     urlPathMode: "origin-only",
     networkInterfaces: os.networkInterfaces,
     runCommandWithTimeout: (argv, opts) =>
@@ -359,41 +360,6 @@ async function issueSetupPayload(params: {
   };
 }
 
-async function sendQrPngToSupportedChannel(params: {
-  api: OpenClawPluginApi;
-  ctx: QrCommandContext;
-  target: string;
-  caption: string;
-  qrFilePath: string;
-}): Promise<boolean> {
-  const mediaLocalRoots = [path.dirname(params.qrFilePath)];
-  const accountId = normalizeOptionalString(params.ctx.accountId) || undefined;
-  const adapter = await params.api.runtime.channel.outbound.loadAdapter(params.ctx.channel);
-  const send = adapter?.sendMedia;
-  if (!send) {
-    return false;
-  }
-  await send({
-    cfg: params.api.config,
-    to: params.target,
-    text: params.caption,
-    ...(params.ctx.channel === "whatsapp" ? { verbose: false } : {}),
-    mediaUrl: params.qrFilePath,
-    mediaLocalRoots,
-    ...(params.ctx.messageThreadId != null &&
-    (params.ctx.channel === "telegram" || params.ctx.channel === "slack")
-      ? {
-          threadId:
-            params.ctx.channel === "slack"
-              ? String(params.ctx.messageThreadId)
-              : params.ctx.messageThreadId,
-        }
-      : {}),
-    ...(accountId ? { accountId } : {}),
-  });
-  return true;
-}
-
 export default definePluginEntry({
   id: "device-pair",
   name: "Device Pair",
@@ -447,11 +413,12 @@ export default definePluginEntry({
         assertOwnerCurrent?.();
 
         if (action === "status" || action === "pending") {
-          const [{ listDevicePairing }, { formatPendingRequests }] = await Promise.all([
-            loadDevicePairApiModule(),
-            loadNotifyModule(),
-          ]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { formatPendingRequests } = await loadNotifyModule();
+          const list = await pairing.list();
           assertOwnerCurrent?.();
           return { text: formatPendingRequests(list.pending) };
         }
@@ -467,11 +434,13 @@ export default definePluginEntry({
         }
 
         if (action === "approve") {
-          const [
-            { listDevicePairing },
-            { approvePendingPairingRequest, selectPendingApprovalRequest },
-          ] = await Promise.all([loadDevicePairApiModule(), loadPairCommandApproveModule()]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { approvePendingPairingRequest, selectPendingApprovalRequest } =
+            await loadPairCommandApproveModule();
+          const list = await pairing.list();
           const selected = selectPendingApprovalRequest({
             pending: list.pending,
             requested: normalizeOptionalString(tokens[1]),
@@ -485,8 +454,7 @@ export default definePluginEntry({
           }
           return await approvePendingPairingRequest({
             requestId: pending.requestId,
-            callerScopes: authState.approvalCallerScopes,
-            assertCurrent: assertOwnerCurrent,
+            pairing,
           });
         }
 
@@ -503,7 +471,7 @@ export default definePluginEntry({
 
         if (authState.isMissingSetupHandoffPrivilege) {
           return {
-            text: "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.",
+            text: "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.",
           };
         }
 
@@ -562,16 +530,31 @@ export default definePluginEntry({
                   fileName: "pair-qr.png",
                 })
               ).filePath;
-              const sent = await sendQrPngToSupportedChannel({
-                api,
-                ctx,
-                target,
-                caption: ["Scan this QR code with the OpenClaw iOS app:", "", ...infoLines].join(
-                  "\n",
-                ),
-                qrFilePath,
-              });
-              if (sent) {
+              const mediaLocalRoots = [path.dirname(qrFilePath)];
+              const accountId = normalizeOptionalString(ctx.accountId) || undefined;
+              const adapter = await api.runtime.channel.outbound.loadAdapter(ctx.channel);
+              const send = adapter?.sendMedia;
+              if (send) {
+                await send({
+                  cfg: api.config,
+                  to: target,
+                  text: ["Scan this QR code with the OpenClaw iOS app:", "", ...infoLines].join(
+                    "\n",
+                  ),
+                  ...(ctx.channel === "whatsapp" ? { verbose: false } : {}),
+                  mediaUrl: qrFilePath,
+                  mediaLocalRoots,
+                  ...(ctx.messageThreadId != null &&
+                  (ctx.channel === "telegram" || ctx.channel === "slack")
+                    ? {
+                        threadId:
+                          ctx.channel === "slack"
+                            ? String(ctx.messageThreadId)
+                            : ctx.messageThreadId,
+                      }
+                    : {}),
+                  ...(accountId ? { accountId } : {}),
+                });
                 return {
                   text:
                     `QR code sent above.\n` +
@@ -598,22 +581,6 @@ export default definePluginEntry({
 
           api.logger.info?.(`device-pair: QR fallback channel=${channel} target=${target}`);
           if (channel === "webchat") {
-            try {
-              const { renderQrPngDataUrl } = await loadDevicePairApiModule();
-              await renderQrPngDataUrl(setupCode);
-            } catch (err) {
-              const { revokeDeviceBootstrapToken } = await loadDevicePairApiModule();
-              api.logger.warn?.(
-                `device-pair: webchat QR render failed, falling back (${(err as Error)?.message ?? err})`,
-              );
-              await revokeDeviceBootstrapToken({ token: payload.bootstrapToken }).catch(() => {});
-              payload = await issueSetupPayload(setupRequest);
-              return {
-                text:
-                  "QR image delivery is not available on this channel right now, so I generated a pasteable setup code instead.\n\n" +
-                  formatSetupReply(payload, authLabel),
-              };
-            }
             return {
               text: [
                 "Scan this QR code with the OpenClaw iOS app:",

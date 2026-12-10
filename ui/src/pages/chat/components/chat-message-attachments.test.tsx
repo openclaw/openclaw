@@ -1,16 +1,18 @@
-/* @vitest-environment jsdom */
-
 import { expectDefined } from "@openclaw/normalization-core";
+/* @vitest-environment jsdom */
+import { getAllByRole, getByRole } from "@solidjs/testing-library";
 import { createMemo, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { makeStallingStream } from "../../../../../src/infra/http-body.test-support.js";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
+import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-fixtures.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { stubObjectUrls, ticketResponse } from "./chat-message-media.test-helpers.ts";
 import {
-  projectMessageMedia,
   releaseChatMediaResourceOwner,
   type AttachmentItem,
   type AssistantAttachmentItem,
@@ -95,7 +97,7 @@ function unmountAttachments(target: HTMLElement) {
 
 function drawReactive(
   content: () => AssistantAttachmentItem[],
-  options: AttachmentTestProps["options"] = {},
+  options: AttachmentTestProps["options"],
   onOpenSidebar?: AttachmentTestProps["onOpenSidebar"],
 ) {
   const update = () => draw(content(), { ...options, mediaOwner: update }, onOpenSidebar);
@@ -127,23 +129,35 @@ const svgResponse = (body = '<svg xmlns="http://www.w3.org/2000/svg"></svg>') =>
 const subscribers = new Set<() => void>();
 
 function stubAttachmentIntersection(): () => Promise<void> {
-  const callbacks: IntersectionObserverCallback[] = [];
+  const callbacks: Array<() => void> = [];
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor(callback: IntersectionObserverCallback) {
-        callbacks.push(callback);
+      private readonly targets = new Set<Element>();
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        this.targets.add(target);
+        callbacks.push(() => {
+          if (this.targets.has(target)) {
+            // SAFETY: The viewport owner reads only target and isIntersecting.
+            this.callback(
+              [{ target, isIntersecting: true } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver,
+            );
+          }
+        });
       }
-      observe() {}
-      disconnect() {}
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
     },
   );
   return async () => {
     await vi.waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
-    callbacks.shift()?.(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
-      {} as IntersectionObserver,
-    );
+    callbacks.shift()?.();
   };
 }
 
@@ -285,6 +299,31 @@ describe("attachment sidebar source ownership", () => {
     expect(imageNode()).toBeNull();
   });
 
+  it("names Retry for each unavailable SVG without naming other attachment retries", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ available: false, retryable: true })),
+    );
+    draw([
+      svgAttachment("/workspace/chart.svg", "chart.svg"),
+      svgAttachment("/workspace/map.svg", "map.svg"),
+      makeAttachment("/workspace/notes.txt", "notes.txt", "text/plain"),
+    ]);
+
+    const retryButtons = () => getAllByRole(container, "button", { name: /^Retry(?: |$)/u });
+    await waitForSolid(() => expect(retryButtons()).toHaveLength(3));
+    expect(
+      ["Retry chart.svg", "Retry map.svg", "Retry"].map((name) =>
+        getByRole(container, "button", { name }),
+      ),
+    ).toEqual(retryButtons());
+    expect(retryButtons().map((button) => button.textContent?.trim())).toEqual([
+      "Retry",
+      "Retry",
+      "Retry",
+    ]);
+  });
+
   it("does not let an SVG-shaped label override a document MIME type", () => {
     draw(
       [makeAttachment("https://files.example/document.pdf", "vector.svg", "application/pdf")],
@@ -345,11 +384,20 @@ describe("attachment sidebar source ownership", () => {
     );
     const lightboxItem = onOpenImage.mock.calls[0]?.[0] as { release?: () => void } | undefined;
     expect(lightboxItem?.release).toBeTypeOf("function");
+    container.querySelector<HTMLButtonElement>(".chat-message-image-button")?.click();
+    const secondLightboxItem = onOpenImage.mock.calls[1]?.[0] as
+      | { release?: () => void }
+      | undefined;
+    expect(secondLightboxItem?.release).toBeTypeOf("function");
     container.remove();
     await Promise.resolve();
     expect(revokeObjectURL).not.toHaveBeenCalledWith(objectUrl);
     lightboxItem?.release?.();
-    expect(revokeObjectURL).toHaveBeenCalledWith(objectUrl);
+    lightboxItem?.release?.();
+    expect(revokeObjectURL).not.toHaveBeenCalledWith(objectUrl);
+    secondLightboxItem?.release?.();
+    secondLightboxItem?.release?.();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(objectUrl);
   });
 
   it("keeps a cross-origin SVG with an extensionless label compact under the image CSP", async () => {
@@ -406,15 +454,9 @@ describe("attachment sidebar source ownership", () => {
       if (failure === "chunk") {
         intersect = stubAttachmentIntersection();
         fetchMock.mockResolvedValue(
-          new Response(
-            new ReadableStream<Uint8Array>({
-              start(controller) {
-                controller.enqueue(new Uint8Array(256 * 1024 + 1));
-              },
-              cancel,
-            }),
-            { headers: { "Content-Type": "image/svg+xml" } },
-          ),
+          new Response(makeStallingStream([new Uint8Array(256 * 1024 + 1)], cancel), {
+            headers: { "Content-Type": "image/svg+xml" },
+          }),
         );
       } else if (failure === "timeout") {
         vi.useFakeTimers();
@@ -529,9 +571,8 @@ describe("attachment sidebar source ownership", () => {
     ["video", "demo.webm", "video/webm", "openclaw-chat-video-player", "transcode"],
   ] as const)(
     "renders %s attachment %s with inline playback",
-    (kind, label, mimeType, player, requestedPlayback) => {
+    (kind, label, mimeType, player, playback) => {
       const source = `https://example.com/${label}`;
-      const playback = requestedPlayback ?? "native";
       const onOpenSidebar = vi.fn();
       draw([makeAttachment(source, label, mimeType, { kind, playback })], {}, onOpenSidebar);
 
@@ -559,7 +600,13 @@ describe("attachment sidebar source ownership", () => {
     {
       code: "unsupported-format",
       label: "settings.toml",
-      reason: "Rejected by the local attachment allowlist. Send a supported file type.",
+      reason:
+        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+    },
+    {
+      code: "file-too-large",
+      label: "orders-large.zip",
+      reason: "Too large to attach. Look for this file in Files.",
     },
     {
       code: "invalid-reference",
@@ -591,6 +638,34 @@ describe("attachment sidebar source ownership", () => {
         ".chat-assistant-attachment-card__download, .chat-assistant-attachment-card__expand, .chat-assistant-attachment-card__retry",
       ),
     ).toBeNull();
+  });
+
+  it("offers filename search only for size failures with a current Files owner", () => {
+    const failure: AssistantAttachmentItem = {
+      type: "attachment_error",
+      attachment: { code: "file-too-large", kind: "document", label: "orders-large.zip" },
+    };
+    const onFindWorkspaceFile = vi.fn();
+    const onOpenSidebar = vi.fn();
+    const options = { sessionKey: "agent:main:orders", agentId: "main", onFindWorkspaceFile };
+    draw([failure], options, onOpenSidebar);
+    const find = expectDefined(
+      container.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__action"),
+      "Find in Files action",
+    );
+    expect(find.textContent?.trim()).toBe("Find in Files");
+    expect(find.getAttribute("aria-label")).toBe("Find orders-large.zip in Files");
+    find.click();
+    expect(onFindWorkspaceFile).toHaveBeenCalledExactlyOnceWith({
+      name: "orders-large.zip",
+      sessionKey: "agent:main:orders",
+      agentId: "main",
+    });
+    expect(onOpenSidebar).not.toHaveBeenCalled();
+    draw([failure], { sessionKey: options.sessionKey });
+    expect(card("__action")).toBeNull();
+    draw([{ ...failure, attachment: { ...failure.attachment, code: "delivery-failed" } }], options);
+    expect(card("__action")).toBeNull();
   });
 
   it("renders normalized base64 audio with inline playback and Files actions", () => {
@@ -627,11 +702,7 @@ describe("attachment sidebar source ownership", () => {
     const source = "/tmp/openclaw/clip.mp3";
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       const token = new Headers(init?.headers).get("Authorization")?.replace("Bearer ", "") ?? "";
-      return Response.json({
-        available: true,
-        mediaTicket: `ticket-${token}`,
-        mediaTicketExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-      });
+      return Response.json(mediaTicketPayload(`ticket-${token}`, 5 * 60_000));
     });
     vi.stubGlobal("fetch", fetchMock);
     let sidebarContent: AttachmentSidebarContent | undefined;

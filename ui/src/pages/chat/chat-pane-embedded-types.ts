@@ -7,40 +7,66 @@ import type {
   BrowserTabSelection,
   BrowserTabTarget,
 } from "../../components/browser/browser-target.ts";
+import type { DesktopTarget } from "../../components/desktop/desktop-source.ts";
+import type { HostDesktopRuntimeConfig } from "../../components/desktop/host-desktop-setup.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import type { ControlUiRegistration } from "../../plugins/control-ui-capability.ts";
+import type { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
+import type { ChatBoardPanelSource, ChatDiscussionPanelSource } from "./chat-pane-panel-source.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
-import type { ChatBoardPanel } from "./chat-pane-surfaces.tsx";
 import type {
+  ChatSessionCompanionModelSelection,
   ChatSessionCompanionThread,
   ChatSessionCompanionTurn,
 } from "./chat-session-companion.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view-frame.ts";
+import type { ChatContextPanelProps } from "./components/chat-context-panel.tsx";
+import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
+import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
+import type { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import type {
-  SessionWorkspaceProps,
-  SessionWorkspaceState,
-} from "./components/chat-session-workspace-types.ts";
-import type { SidebarSelection } from "./components/chat-sidebar-content-types.ts";
-import type { SessionDiscussionPanelConfig } from "./components/session-discussion-panel.tsx";
+  SessionDiffProps,
+  SidebarSelection,
+} from "./components/chat-sidebar-content-types.ts";
+import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
+import type { ChatDetailPanelProps } from "./components/chat-sidebar-view-types.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
 
 export type ChatDetailSlotProps = {
+  registerPanelHost?: SidebarPanelHostRegistration;
+  active?: boolean;
+  presentation?: "desktop" | "mobile";
+  fileBack?: ChatDetailPanelProps["fileBack"];
+  fileWorkspace?: ChatDetailPanelProps["fileWorkspace"];
+  onBrowseFiles?: ChatDetailPanelProps["onBrowseFiles"];
+  onOpenMobilePage?: SessionDiffProps["onOpenMobilePage"];
+  filePresentation?: ChatDetailPanelProps["filePresentation"];
+  onFileInteraction?: ChatDetailPanelProps["onFileInteraction"];
+  onFileDraftChange?: ChatDetailPanelProps["onFileDraftChange"];
   chat: ChatProps;
   content: SidebarSelection;
   host: ChatPageHost;
+  onWorkspaceIntent?: () => void;
 };
 
 export type SidebarPanelDefinitionParams = {
+  onScrollPortRef?: ChatProps["onScrollPortRef"];
+  presentation?: "desktop" | "mobile";
   panePresentation?: PresentationValue;
+  detailPresented?: PresentationValue;
   state: ChatPageHost;
   paneId: string;
   panePresentationId: string;
   subagentsInputRegion: "page" | "dock";
   subagentsPresented: PresentationValue;
   processesPresented?: PresentationValue;
+  contextPresented?: PresentationValue;
+  contextDetails?: ChatContextPanelProps["details"];
   subagentsAvailable: boolean;
+  processesShowRequest?: () => ChatProcessShowRequest | undefined;
+  onBackToProcessDetails?: (instanceId: string, source: HTMLButtonElement) => void;
   subagentsShowRequest?: () => string | null | undefined;
   onSubagentSessionSelect: (
     sessionKey: string,
@@ -60,29 +86,35 @@ export type SidebarPanelDefinitionParams = {
   preferredBrowserTab?: BrowserTabSelection;
   sessionBrowserTabs?: BrowserTabTarget[];
   desktopPresented: PresentationValue;
+  desktopExpanded?: boolean;
+  onToggleDesktopExpanded?: () => void;
   desktopRefreshOnPresentation: boolean;
   desktopAvailable: boolean;
-  desktopSource: string | null;
+  desktopSource: DesktopTarget;
+  desktopRuntimeConfig: HostDesktopRuntimeConfig | null;
   desktopFocusHref: string;
   portalPresented?: PresentationValue;
   onDesktopFocusTargetChange: (
     target: Extract<ControlUiFocusBuildTarget, { kind: "desktop" }>,
   ) => void;
-  dashboard: Parameters<typeof ChatBoardPanel>[0] | null;
-  workspace: SessionWorkspaceProps | undefined;
+  dashboard: ChatBoardPanelSource | null;
+  workspace: ReturnType<typeof prepareSessionWorkspace> | undefined;
+  workspaceAttachmentSource?: () => Parameters<PaneAttachmentCatalog["read"]>[0];
+  workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
   digest: SessionObserverDigest | null;
   activeRunId: string | null;
   pullRequests: ControlUiSessionPullRequest[];
   companion: ChatSessionCompanionThread;
+  onCompanionModelSelect?: (patch: ChatSessionCompanionModelSelection) => void;
   companionPresented: PresentationValue;
   companionFocusRequest: (() => boolean) | undefined;
   onCompanionSubmit: (question: string | ChatSessionCompanionTurn) => void;
   onCompanionDraftChange: (draft: string) => void;
   onCompanionAttachmentsChange?: (attachments: ChatAttachment[]) => boolean | void;
   connected: boolean;
-  onClearCompanion: () => void;
-  discussion: SessionDiscussionPanelConfig | null;
+  onClearCompanion: () => Promise<boolean>;
+  discussion: ChatDiscussionPanelSource | null;
   discussionAvailable: boolean;
   discussionOpenUrl: string | null;
   discussionSourceGeneration: number;

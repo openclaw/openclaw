@@ -9,7 +9,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { withPreparedEventRow } from "./session-event-prepared-row.js";
+import { sessionEventPublicationRows, withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -114,9 +114,8 @@ export function createLifecycleEventBroadcastHandler(params: {
               projection.state.scope({ agentId: routingAgentId }).path,
           )
         : undefined;
-    // Committed lifecycle publications settle with the Gateway, not their producer's scope.
-    await runOutsideAsyncWorkScope(() =>
-      withPreparedEventRow(projection, query, (read, ancestors) => {
+    const publish = () =>
+      withPreparedEventRow(projection, query, (read, ancestors, record) => {
         const current = captured ?? projection?.capture(query);
         if (
           params.getSessionRowProjection?.() !== projection ||
@@ -124,7 +123,6 @@ export function createLifecycleEventBroadcastHandler(params: {
         ) {
           return;
         }
-        const record = read?.describe(query);
         const sessionRow = record && read?.present(record);
         const activeRunState =
           capacityState ??
@@ -142,7 +140,6 @@ export function createLifecycleEventBroadcastHandler(params: {
             ts: Date.now(),
             ...buildGatewaySessionSnapshot({
               sessionRow,
-              includeSession: true,
               agentId: eventAgentId,
               label: event.label,
               displayName: event.displayName,
@@ -164,12 +161,16 @@ export function createLifecycleEventBroadcastHandler(params: {
               ? {
                   prepareSessionProjection: prepareSessionEventProjection(projection, read, {
                     ancestors,
+                    reuseEnvelope: true,
                   }),
                 }
               : {}),
           },
         );
-      }),
+      });
+    // Capture lifecycle edges before queueing; the Gateway drain owns all waiting publications.
+    await runOutsideAsyncWorkScope(() =>
+      projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
     );
   };
 }

@@ -2,23 +2,29 @@ import type { ApplicationContext } from "../app/context.ts";
 import type { SessionDataInputs } from "./session-data-catalog.ts";
 
 export function createSessionDataHost(
-  context: ApplicationContext,
+  context?: ApplicationContext,
   overrides: Partial<SessionDataInputs> = {},
 ) {
   return {
-    isConnected: true,
+    isConnected: context !== undefined,
     get connected() {
-      return context.gateway.snapshot.phase === "connected";
+      return context?.gateway.snapshot.phase === "connected";
     },
     activeRouteId: "sessions",
     sessionCatalogRowsVisible: true,
     navigationVisible: true,
+    navigationCollapsed: false,
     navigationView: "sessions",
     sidebarAgentsMode: "chip",
     shouldPublishSessionData: () => true,
-    getRouteSessionKey: () => context.gateway.snapshot.sessionKey.trim(),
+    getRouteSessionKey: () => context?.gateway.snapshot.sessionKey.trim() ?? "",
     childSessionParents: () => new Set<string>(),
-    sessionDataContext: context,
+    get sessionDataContext() {
+      if (!context) {
+        throw new Error("Disconnected session data fixture has no application context");
+      }
+      return context;
+    },
     dismissTransientMenus: () => false,
     expandedAgentId: () => "main",
     promoteCreatedSession: () => undefined,

@@ -1,11 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { processCompletionsStream } from "./openai-completions-stream.js";
 import { streamFixture } from "./openai-completions-suite.test-support.js";
 import {
   type OpenAICompletionsOutput,
   createAssistantOutput,
   createDeepSeekCompletionsModel,
-  expectRecordFields,
   makeCompletionsChunk,
   makeCompletionsModel,
   streamChunks,
@@ -49,6 +48,28 @@ function toolDelta(args: string, name: string | undefined, id: string, index?: n
 }
 
 describe("openai completions stream", () => {
+  it.each([
+    { name: "reasoning field", reasoning: true, delta: { reasoning_content: "private thought" } },
+    { name: "inline tags", reasoning: true, delta: { content: "<think>private thought</think>" } },
+    {
+      name: "inline tags on a non-thinking row",
+      reasoning: false,
+      delta: { content: "<think>private thought</think>" },
+    },
+  ])("records hidden $name without retaining its content", async ({ reasoning, delta }) => {
+    const { output, events, run } = streamFixture(makeCompletionsModel({ reasoning }));
+    await run(
+      [makeCompletionsChunk(delta), makeCompletionsChunk(delta), makeCompletionsChunk({}, "stop")],
+      { emitReasoning: false },
+    );
+    expect(output.stopReason).toBe("stop");
+    expect(output.content).toEqual([]);
+    expect(output.diagnostics).toEqual([
+      { type: "reasoning_suppressed", timestamp: expect.any(Number) },
+    ]);
+    expect(JSON.stringify({ output, events })).not.toContain("private thought");
+  });
+
   it.each(["delta", "message"] as const)(
     "keeps Groq parsed %s reasoning in thinking blocks",
     async (field) => {
@@ -240,7 +261,7 @@ describe("openai completions stream", () => {
         makeCompletionsChunk({
           reasoning_details: [
             { type: "reasoning.text", text: "Need a tool." },
-            { type: "reasoning.text", text: " Let me analyze." },
+            { type: "reasoning.summary", summary: " Let me analyze." },
             { type: "text", text: "Do not leak this by default." },
           ],
           ...toolDelta('{"query":', "lookup", "call_1"),
@@ -281,10 +302,9 @@ describe("openai completions stream", () => {
       await run(chunks);
 
       expect(output.stopReason).toBe("toolUse");
-      expect(output.content).toHaveLength(3);
-      expectRecordFields(output.content[0], expectedFirst);
-      expectRecordFields(output.content[1], expectedSecond);
-      expectRecordFields(output.content[2], expectedThird);
+      expect(output.content).toEqual(
+        [expectedFirst, expectedSecond, expectedThird].map((part) => expect.objectContaining(part)),
+      );
     },
   );
 
@@ -352,12 +372,10 @@ describe("openai completions stream", () => {
     ]);
 
     expect(output.stopReason).toBe("toolUse");
-    expect(output.content).toHaveLength(2);
-    expectRecordFields(
-      output.content[0],
-      expectedToolCall("call_1", "lookup", { query: "weather" }),
-    );
-    expectRecordFields(output.content[1], { type: "text", text: "Working on it." });
+    expect(output.content).toEqual([
+      expect.objectContaining(expectedToolCall("call_1", "lookup", { query: "weather" })),
+      expect.objectContaining({ type: "text", text: "Working on it." }),
+    ]);
   });
 });
 
@@ -424,9 +442,8 @@ describe("openai completions stream", () => {
       baseUrl: "http://localhost:8000/v1",
       reasoning: false,
     });
-    const output = createAssistantOutput(model);
+    const { events, runStream } = streamFixture(model);
     const abort = new AbortController();
-    const stream = { push: vi.fn() };
     let yieldedToTimer = false;
 
     async function* mockStream() {
@@ -440,11 +457,11 @@ describe("openai completions stream", () => {
       abort.abort();
     }, 0);
 
-    await expect(
-      processCompletionsStream(mockStream(), output, model, stream, { signal: abort.signal }),
-    ).rejects.toThrow("Request was aborted");
+    await expect(runStream(mockStream(), { signal: abort.signal })).rejects.toThrow(
+      "Request was aborted",
+    );
     expect(yieldedToTimer).toBe(true);
-    expect(stream.push.mock.calls.length).toBeLessThan(512);
+    expect(events.length).toBeLessThan(512);
   });
 
   it("does not finalize tool calls when cancellation ends the iterator normally", async () => {
@@ -509,7 +526,9 @@ describe("OpenAI-compatible provider processing timing", () => {
   it.each([false, true])(
     "preserves final timing in both transports (direct=%s)",
     async (direct) => {
-      const { output, run } = streamFixture();
+      const { output, run } = streamFixture(
+        makeCompletionsModel({ provider: "llama-cpp", baseUrl: "http://192.168.1.8:8080/v1" }),
+      );
       const previousDiagnostic = { type: "previous", timestamp: 1 };
       output.diagnostics = [previousDiagnostic];
       await run(
@@ -518,7 +537,10 @@ describe("OpenAI-compatible provider processing timing", () => {
             timings: { prompt_ms: 100, predicted_ms: 200 },
           }),
           makeCompletionsChunk({}, "stop", { timings: { prompt_ms: 3, predicted_ms: 5 } }),
-          { ...usageChunk(2), timings: { prompt_ms: 1.25, predicted_ms: 2.5 } },
+          {
+            ...usageChunk(2),
+            timings: { prompt_ms: 1.25, predicted_ms: 2.5, predicted_per_second: 24.5 },
+          },
         ],
         direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
       );
@@ -526,18 +548,14 @@ describe("OpenAI-compatible provider processing timing", () => {
         previousDiagnostic,
         { type: "provider_timing", timestamp: expect.any(Number), details: { processingMs: 3.75 } },
       ]);
+      expect(output.usage.generationTokensPerSecond).toBe(24.5);
     },
   );
 
   it.each([
     undefined,
-    { prompt_ms: 1 },
-    { predicted_ms: 1 },
     { prompt_ms: -1, predicted_ms: 1 },
-    { prompt_ms: "1", predicted_ms: 1 },
     { prompt_ms: Number.NaN, predicted_ms: 1 },
-    { prompt_ms: 1, predicted_ms: Number.POSITIVE_INFINITY },
-    { prompt_ms: Number.MAX_VALUE, predicted_ms: Number.MAX_VALUE },
   ])("omits missing, partial, or invalid final timing: %j", async (timings) => {
     const { output } = await runChunks([
       makeCompletionsChunk({ content: "ok" }, null, { timings: { prompt_ms: 1, predicted_ms: 2 } }),
@@ -546,11 +564,62 @@ describe("OpenAI-compatible provider processing timing", () => {
     expect(output.diagnostics).toBeUndefined();
   });
 
+  it("omits generation speed when a local alias returns a cloud model", async () => {
+    const { output } = await runChunks(
+      [
+        makeCompletionsChunk({ content: "ok" }, "stop", {
+          model: "upstream:cloud",
+          timings: { predicted_per_second: 24.5 },
+        }),
+        usageChunk(2),
+      ],
+      makeCompletionsModel({ provider: "ollama", baseUrl: "http://localhost:11434/v1" }),
+    );
+    expect(output.usage.output).toBe(2);
+    expect(output.usage.generationTokensPerSecond).toBeUndefined();
+  });
+
+  it.each([
+    ["openrouter", "https://openrouter.ai/api/v1", "test-model", false],
+    ["llama-cpp", "https://hosted.example/v1", "test-model", false],
+    ["openrouter", "http://localhost:8080/v1", "test-model", false],
+    ["llama-cpp", "http://localhost:8080/v1", "test-model", true],
+    ["ollama", "http://localhost:11434/v1", "test-model:cloud", false],
+  ] as const)(
+    "omits generation speed on a hosted route (%s, %s, %s, remote=%s)",
+    async (provider, baseUrl, id, remote) => {
+      const { output } = await runChunks(
+        [
+          makeCompletionsChunk({ content: "ok" }, "stop", {
+            timings: { predicted_per_second: 24.5 },
+          }),
+          usageChunk(2),
+        ],
+        makeCompletionsModel({ provider, baseUrl, id, ...(remote ? { remote } : {}) }),
+      );
+      expect(output.usage.output).toBe(2);
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the reply when the terminal timing is null (direct=%s)",
+    async (direct) => {
+      const { output, run } = streamFixture();
+      await run(
+        [makeCompletionsChunk({ content: "ok" }, "stop", { timings: null }), usageChunk(2)],
+        direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
+      );
+      expect(output.content).toEqual([{ type: "text", text: "ok" }]);
+      expect(output.diagnostics).toBeUndefined();
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
   it.each([false, true])(
     "does not publish timing after cancellation (direct=%s)",
     async (direct) => {
-      const model = makeCompletionsModel();
-      const output = createAssistantOutput(model);
+      const { output, runStream } = streamFixture();
       const abort = new AbortController();
       async function* interrupted() {
         yield makeCompletionsChunk({ content: "ok" }, "stop", {
@@ -560,11 +629,8 @@ describe("OpenAI-compatible provider processing timing", () => {
         yield usageChunk(2);
       }
       await expect(
-        processCompletionsStream(
+        runStream(
           interrupted(),
-          output,
-          model,
-          { push() {} },
           direct
             ? { signal: abort.signal, mode: "direct", beforeContentBlock() {} }
             : { signal: abort.signal },

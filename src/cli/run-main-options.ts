@@ -1,6 +1,17 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command as CommanderCommand, Option as CommanderOption } from "commander";
 import { FLAG_TERMINATOR, isValueToken } from "../infra/cli-root-options.js";
 import { normalizeRootNoColorArgv } from "./argv.js";
+
+export function isCommanderParseExit(error: unknown): error is { exitCode: number } {
+  const candidate = asOptionalObjectRecord(error);
+  return (
+    typeof candidate?.exitCode === "number" &&
+    Number.isInteger(candidate.exitCode) &&
+    typeof candidate.code === "string" &&
+    candidate.code.startsWith("commander.")
+  );
+}
 
 function findCommandOption(command: CommanderCommand, token: string): CommanderOption | undefined {
   const equalsIndex = token.indexOf("=");
@@ -15,20 +26,6 @@ export function findSubcommand(
   return command.commands.find(
     (subcommand) => subcommand.name() === name || subcommand.aliases().includes(name),
   );
-}
-
-function shouldOptionConsumeFollowingToken(
-  option: CommanderOption | undefined,
-  token: string,
-  next: string | undefined,
-): boolean {
-  if (!option || token.includes("=")) {
-    return false;
-  }
-  if (option.required) {
-    return true;
-  }
-  return option.optional && isValueToken(next);
 }
 
 export function resolveRootOptionRole(
@@ -53,7 +50,10 @@ export function resolveRootOptionRole(
         // Unknown option surfaces may allow arbitrary flags; keep the value-safe behavior there.
         return "value";
       }
-      pendingValue = shouldOptionConsumeFollowingToken(option, arg, remainingArgs[index + 1]);
+      pendingValue =
+        option !== undefined &&
+        !arg.includes("=") &&
+        (option.required || (option.optional && isValueToken(remainingArgs[index + 1])));
       continue;
     }
     command = findSubcommand(command, arg) ?? command;
@@ -66,6 +66,30 @@ export function resolveRootOptionRole(
   return command !== program && arg !== undefined && findCommandOption(command, arg) !== undefined
     ? "command"
     : "root";
+}
+
+export async function isOfflineSetupExplanation({
+  primary,
+  argv,
+}: {
+  primary: string | null;
+  argv: string[];
+}): Promise<boolean> {
+  if (primary !== "setup") {
+    return false;
+  }
+  const args = argv.slice(2);
+  const positions = args.flatMap((arg, i) =>
+    arg === "--explain-error" || arg.startsWith("--explain-error=") ? [i] : [],
+  );
+  if (positions.length === 0) {
+    return false;
+  }
+  const { Command } = await import("commander");
+  const { registerSetupCommand } = await import("./program/register.setup.js");
+  const program = new Command();
+  registerSetupCommand(program);
+  return positions.some((i) => resolveRootOptionRole(program, args, i) === "command");
 }
 
 export function normalizeRootNoColorArgvForProgram(

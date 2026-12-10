@@ -138,6 +138,11 @@ failures are keyed by the normalized page origin (for example
 so each origin gets its own bucket; from non-loopback addresses the key
 stays the client IP. This is not configurable.
 
+Assistant media reads reject reusable credentials in the URL (`?token=`). Use a
+bearer header or a scoped `mediaTicket` instead; see
+[Assistant media route auth](/web/control-ui/security-model#assistant-media-route-auth).
+Local clients that send a bearer header continue to use their configured IP policy.
+
 ### Unconfigured same-host reverse proxies
 
 When a request arrives from a loopback socket with forwarding headers but the

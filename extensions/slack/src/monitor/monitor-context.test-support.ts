@@ -1,9 +1,11 @@
 import type { App } from "@slack/bolt";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { createSlackMonitorContext, type CreateSlackMonitorContextParams } from "./context.js";
 
 export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorContextParams> = {}) {
   return createSlackMonitorContext({
+    channelRuntime: createSlackTestChannelRuntime(),
     cfg: { channels: { slack: { enabled: true } }, session: { dmScope: "main" } },
     accountId: "default",
     botToken: "xoxb-test",
@@ -15,6 +17,7 @@ export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorCo
     teamId: "T_EXPECTED",
     apiAppId: "A_EXPECTED",
     historyLimit: 0,
+    dmHistoryLimit: 0,
     sessionScope: "per-sender",
     mainKey: "main",
     dmEnabled: true,
@@ -24,6 +27,7 @@ export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorCo
     groupDmEnabled: false,
     groupDmChannels: [],
     defaultRequireMention: true,
+    channelsConfig: undefined,
     groupPolicy: "allowlist",
     useAccessGroups: true,
     reactionMode: "off",
@@ -41,5 +45,6 @@ export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorCo
     typingReaction: "",
     mediaMaxBytes: 20 * 1024 * 1024,
     ...overrides,
+    channelsConfigKeys: overrides.channelsConfigKeys ?? Object.keys(overrides.channelsConfig ?? {}),
   });
 }

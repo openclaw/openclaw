@@ -2,28 +2,25 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
+import timers from "node:timers/promises";
 import { maxBytesForKind, mediaKindFromMime } from "@openclaw/media-core/constants";
 import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  ReplyMediaAttachment,
-  ReplyMediaFailureCode,
-  ReplyPayload,
-} from "../auto-reply/reply-payload.js";
+import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { resolveDeliveryQueueStateEnv } from "../infra/delivery-queue-sqlite.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
-import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
-import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
+import type { OutboundMediaAccess } from "../media/load-options.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
 import {
@@ -32,7 +29,7 @@ import {
   resolvePlaybackMetadataForSource,
   resolvePlaybackTranscode,
 } from "../media/playback-transcode.js";
-import { MEDIA_MAX_BYTES, saveMediaBuffer, saveMediaSource } from "../media/store.js";
+import { MEDIA_MAX_BYTES, saveMediaBuffer } from "../media/store.js";
 import { unlinkIfExists } from "../media/temp-files.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
@@ -72,11 +69,20 @@ import {
   insertManagedImageRecordWithFile,
 } from "./managed-image-attachments.custody.js";
 import {
+  createManagedImageAttachmentError,
+  getSanitizedManagedImageAttachmentError,
+} from "./managed-image-attachments.errors.js";
+import {
   formatLimitMiB,
   maxBytesForManagedMediaKind,
   resolveManagedMediaKind,
   type ManagedMediaKind,
 } from "./managed-image-attachments.media-kind.js";
+import {
+  createManagedMediaSourceLoader,
+  toRecordFilename,
+  type PreparedOutgoingMedia,
+} from "./managed-image-attachments.prepare.js";
 import {
   attachManagedImageRecordsToMessage,
   captureManagedImageContext,
@@ -106,12 +112,18 @@ import {
 import {
   iterateSessionTranscriptSourcePages,
   SOURCE_PAGE_MAX_BYTES,
+  SOURCE_PAGE_MAX_MESSAGES,
 } from "./session-transcript-source-pages.js";
 export {
   MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX,
   MANAGED_OUTGOING_MEDIA_ARTIFACT_ID_PREFIX,
   parseManagedOutgoingArtifactId,
 } from "./managed-outgoing-artifact-id.js";
+
+export {
+  prepareOutgoingMediaFromReplyPayload,
+  type PreparedOutgoingMedia,
+} from "./managed-image-attachments.prepare.js";
 
 const DEFAULT_TRANSIENT_OUTGOING_IMAGE_TTL_MS = 15 * 60 * 1000;
 
@@ -139,24 +151,6 @@ type ParsedMediaDataUrl = {
 
 type ManagedMediaBlock = Record<string, unknown>;
 
-export type PreparedOutgoingMedia = {
-  url: string;
-  filename?: string;
-  mimeType?: string;
-  trustedLocal: boolean;
-  durationMs?: number;
-  width?: number;
-  height?: number;
-};
-
-type CleanupManagedOutgoingMediaRecordsResult = {
-  deletedRecordCount: number;
-  deletedFileCount: number;
-  retainedCount: number;
-};
-
-type SessionManagedOutgoingAttachmentIndex = Set<string>;
-type ManagedOutgoingTranscriptMatch = "match" | "missing" | "unavailable";
 type ManagedOutgoingAttachmentRef = { attachmentId: string; sessionKey: string };
 const EMPTY_MANAGED_ATTACHMENT_REFS: readonly ManagedOutgoingAttachmentRef[] = [];
 
@@ -179,30 +173,6 @@ function resolveManagedImageAttachmentLimits(
     maxHeight: config?.maxHeight ?? DEFAULT_MANAGED_IMAGE_ATTACHMENT_LIMITS.maxHeight,
     maxPixels: config?.maxPixels ?? DEFAULT_MANAGED_IMAGE_ATTACHMENT_LIMITS.maxPixels,
   };
-}
-
-function createManagedImageAttachmentError(message: string) {
-  const error = new Error(message);
-  error.name = "ManagedImageAttachmentError";
-  return error;
-}
-
-function getSanitizedManagedImageAttachmentError(
-  error: unknown,
-  label: string,
-  kind: ManagedMediaKind | "media",
-): Error {
-  if (
-    error instanceof Error &&
-    (error.name === "ManagedImageAttachmentError" ||
-      error.message.startsWith("Managed image attachment ") ||
-      error.message.startsWith("Invalid image data URL"))
-  ) {
-    return error;
-  }
-  return createManagedImageAttachmentError(
-    `Managed ${kind} attachment ${JSON.stringify(label)} could not be prepared`,
-  );
 }
 
 export function buildManagedMediaFailureBlock(params: {
@@ -309,7 +279,7 @@ function parseMediaDataUrl(
 
   const maxBytes = maxBytesForManagedMediaKind(mediaKind, imageLimits.maxBytes);
   const base64 = base64Part.replace(/\s+/g, "");
-  const padding = Math.min(/=+$/u.exec(base64)?.[0].length ?? 0, 2);
+  const padding = Math.min(/[=]+$/u.exec(base64)?.[0].length ?? 0, 2);
   assertManagedMediaByteLimit(
     Math.floor((base64.length * 3) / 4) - padding,
     mediaKind,
@@ -331,94 +301,148 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   sessionKey?: string;
   agentId?: string;
   forceDeleteSessionRecords?: boolean;
+  scheduledSweep?: { intervalMs: number; signal: AbortSignal };
   hasActiveSessionRun?: (sessionKey: string, agentId: string | undefined) => boolean;
-}): Promise<CleanupManagedOutgoingMediaRecordsResult> {
+}): Promise<void> {
   const stateDir = params?.stateDir ?? resolveStateDir();
   const nowMs = params?.nowMs ?? Date.now();
   const transientMaxAgeMs = params?.transientMaxAgeMs ?? DEFAULT_TRANSIENT_OUTGOING_IMAGE_TTL_MS;
   const sessionKeyFilter = params?.sessionKey ?? null;
   const agentIdFilter = params?.agentId?.trim() ? normalizeAgentId(params.agentId) : undefined;
+  let cfg: ReturnType<typeof getRuntimeConfig> | undefined;
+  const getCleanupConfig = () => (cfg ??= getRuntimeConfig());
   const globalCompatibilityOwnerAgentId =
     sessionKeyFilter === "global" && agentIdFilter
-      ? tryResolveSessionCompatibilityOwnerAgentId(getRuntimeConfig(), "global")
+      ? tryResolveSessionCompatibilityOwnerAgentId(getCleanupConfig(), "global")
       : undefined;
   const forceDeleteSessionRecords = params?.forceDeleteSessionRecords === true;
   const entries = await listManagedImageRecordEntries({ stateDir });
   let pendingPreparedAttachmentIds: Set<string> | null | undefined;
 
-  let deletedRecordCount = 0;
-  let deletedFileCount = 0;
-  let retainedCount = 0;
-  const transcriptAttachmentIndexCache = new Map<
+  const history = new Map<
     string,
-    SessionManagedOutgoingAttachmentIndex | null
+    {
+      sessionKey: string;
+      agentId: string;
+      messageIds: Set<string>;
+      records: Map<string, ManagedImageRecord>;
+    }
   >();
-  for (const entry of entries) {
-    const { record } = entry;
-    if (sessionKeyFilter && record.sessionKey !== sessionKeyFilter) {
-      retainedCount += 1;
+  for (const { record, cleanupPending } of entries) {
+    const { sessionKey, agentId, messageId } = record;
+    if (sessionKeyFilter && sessionKey !== sessionKeyFilter) {
       continue;
     }
-    if (
-      sessionKeyFilter === "global" &&
-      record.sessionKey === "global" &&
-      (!agentIdFilter ||
-        resolveManagedSessionOwnerAgentId(
-          record.sessionKey,
-          record.agentId,
-          globalCompatibilityOwnerAgentId,
-        ) !== agentIdFilter)
-    ) {
-      retainedCount += 1;
-      continue;
+    let owner: string | undefined;
+    if (sessionKeyFilter === "global") {
+      owner = resolveManagedSessionOwnerAgentId(
+        sessionKey,
+        agentId,
+        globalCompatibilityOwnerAgentId,
+      );
+      if (!owner || owner !== agentIdFilter) {
+        continue;
+      }
     }
 
-    let shouldDelete = entry.cleanupPending;
-    if (!entry.cleanupPending && forceDeleteSessionRecords) {
-      shouldDelete = true;
-    } else if (!entry.cleanupPending && record.messageId) {
-      const transcriptMatch = await recordMatchesTranscriptMessage(
+    if (cleanupPending || forceDeleteSessionRecords) {
+      await deleteManagedImageRecordArtifacts(record, stateDir, cleanupPending);
+    } else if (messageId) {
+      const readAgentId =
+        owner ??
+        resolveManagedSessionOwnerAgentId(sessionKey, agentId) ??
+        tryResolveSessionCompatibilityOwnerAgentId(getCleanupConfig(), sessionKey);
+      if (!readAgentId) {
+        continue;
+      }
+      // Keep the literal session key separate from its owner. Both global spellings can exist.
+      const key = `${readAgentId}:${sessionKey}`;
+      let group = history.get(key);
+      if (!group) {
+        group = { sessionKey, agentId: readAgentId, messageIds: new Set(), records: new Map() };
+        history.set(key, group);
+      }
+      group.messageIds.add(messageId);
+      group.records.set(
+        buildManagedOutgoingAttachmentRefKey(messageId, record.attachmentId),
         record,
-        transcriptAttachmentIndexCache,
-        stateDir,
       );
-      // Session-store unavailability is not proof that durable chat history no longer owns media.
-      shouldDelete = transcriptMatch === "missing";
-    } else if (!entry.cleanupPending) {
+    } else {
       const createdAtMs = Date.parse(record.createdAt);
       const otherwiseDeletable =
         Number.isFinite(createdAtMs) &&
         nowMs - createdAtMs >= transientMaxAgeMs &&
-        params?.hasActiveSessionRun?.(record.sessionKey, record.agentId?.trim() || undefined) !==
-          true;
+        params?.hasActiveSessionRun?.(sessionKey, agentId?.trim() || undefined) !== true;
       if (otherwiseDeletable) {
         if (pendingPreparedAttachmentIds === undefined) {
           pendingPreparedAttachmentIds = await loadPendingPreparedAttachmentIds(stateDir);
         }
-        shouldDelete =
+        if (
           pendingPreparedAttachmentIds !== null &&
-          !pendingPreparedAttachmentIds.has(record.attachmentId);
+          !pendingPreparedAttachmentIds.has(record.attachmentId)
+        ) {
+          await deleteManagedImageRecordArtifacts(record, stateDir, false);
+        }
       }
-    }
-
-    const deleted = shouldDelete
-      ? await deleteManagedImageRecordArtifacts(record, stateDir, entry.cleanupPending)
-      : undefined;
-    if (deleted?.deletedRecord) {
-      deletedRecordCount += 1;
-      deletedFileCount += deleted.deletedFileCount;
-    } else {
-      retainedCount += 1;
     }
   }
 
-  deletedFileCount += await deleteAgedOrphanManagedImageFiles({
+  // Leave time between scheduled session reads for chat, without holding a reader or a
+  // transaction. Spend at most half the interval on pacing, and keep small sweeps quick.
+  const scheduled = params?.scheduledSweep;
+  const pauseMs = scheduled
+    ? Math.min(500, Math.floor(scheduled.intervalMs / (2 * history.size)))
+    : 0;
+  let firstSession = true;
+  const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
+  for (const { sessionKey, agentId, messageIds, records } of history.values()) {
+    if (scheduled) {
+      if (scheduled.signal.aborted) {
+        return;
+      }
+      if (!firstSession && pauseMs > 0) {
+        try {
+          await timers.setTimeout(pauseMs, undefined, { signal: scheduled.signal });
+        } catch (error) {
+          if (scheduled.signal.aborted) {
+            return;
+          }
+          throw error;
+        }
+      }
+      firstSession = false;
+    }
+    const matches = await withManagedImageSessionRead<Set<string> | false>(
+      {
+        cfg: getCleanupConfig(),
+        agentId,
+        sessionKey,
+        stateDir,
+        assertCurrent: assertCallerCurrent,
+        unavailable: false,
+      },
+      async (scope, assertCurrent) => {
+        const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+        assertCurrent();
+        return index ?? false;
+      },
+    );
+    // Unavailable history cannot prove absence. A missing session can.
+    if (matches === false) {
+      continue;
+    }
+    for (const [ref, record] of records) {
+      if (!matches?.has(ref)) {
+        await deleteManagedImageRecordArtifacts(record, stateDir, false);
+      }
+    }
+  }
+
+  await deleteAgedOrphanManagedImageFiles({
     stateDir,
     nowMs,
     minAgeMs: Math.max(transientMaxAgeMs, DEFAULT_TRANSIENT_OUTGOING_IMAGE_TTL_MS),
   });
-
-  return { deletedRecordCount, deletedFileCount, retainedCount };
 }
 
 export async function removeManagedOutgoingMediaBlocks(
@@ -501,57 +525,6 @@ function buildManagedMediaBlock(
 
 function buildManagedOutgoingAttachmentRefKey(messageId: string, attachmentId: string) {
   return `${messageId}::${attachmentId}`;
-}
-
-function toRecordFilename(
-  filePath: string,
-  attachmentName?: string,
-  fallbackName?: string,
-  contentType?: string,
-) {
-  const fallback = fallbackName ?? path.basename(filePath).trim();
-  if (!attachmentName?.trim()) {
-    return fallback || null;
-  }
-  const safeName = sanitizeUntrustedFileName(attachmentName, fallback);
-  const extension =
-    contentType === "application/octet-stream" || mimeTypeFromFilePath(safeName) === contentType
-      ? path.extname(safeName)
-      : path.extname(filePath);
-  return `${path.parse(safeName).name}${extension}`;
-}
-
-export function prepareOutgoingMediaFromReplyPayload(
-  payload: ReplyPayload,
-  metadataSource: ReplyPayload = payload,
-): PreparedOutgoingMedia[] {
-  const metadataByUrl = new Map<string, ReplyMediaAttachment>();
-  for (const entry of collectReplyMediaEntries(metadataSource)) {
-    const key = entry.url.trim();
-    if (key && entry.attachment && !metadataByUrl.has(key)) {
-      metadataByUrl.set(key, entry.attachment);
-    }
-  }
-  const seen = new Set<string>();
-  return collectReplyMediaEntries(payload).flatMap((entry) => {
-    const key = entry.url.trim();
-    if (!key || seen.has(key)) {
-      return [];
-    }
-    seen.add(key);
-    const attachment = metadataByUrl.get(key) ?? entry.attachment;
-    return [
-      {
-        url: entry.url,
-        ...(attachment?.name ? { filename: attachment.name } : {}),
-        ...(attachment?.mimeType ? { mimeType: attachment.mimeType } : {}),
-        trustedLocal: attachment?.trustedLocalMedia ?? payload.trustedLocalMedia === true,
-        ...(attachment?.durationMs !== undefined ? { durationMs: attachment.durationMs } : {}),
-        ...(attachment?.width !== undefined ? { width: attachment.width } : {}),
-        ...(attachment?.height !== undefined ? { height: attachment.height } : {}),
-      },
-    ];
-  });
 }
 
 export function parseManagedOutgoingRoute(value: string) {
@@ -637,74 +610,35 @@ async function loadPendingPreparedAttachmentIds(stateDir: string): Promise<Set<s
   }
 }
 
-async function recordMatchesTranscriptMessage(
-  record: ManagedImageRecord,
-  cache: Map<string, SessionManagedOutgoingAttachmentIndex | null>,
-  stateDir: string,
-): Promise<ManagedOutgoingTranscriptMatch> {
-  if (!record.messageId) {
-    return "missing";
-  }
-  const { sessionKey, agentId, messageId: requestedMessageId } = record;
-  const refKey = buildManagedOutgoingAttachmentRefKey(requestedMessageId, record.attachmentId);
-  const cacheKey = sessionKey === "global" && agentId ? `agent:${agentId}:global` : sessionKey;
-  if (cache.has(cacheKey)) {
-    const index = cache.get(cacheKey);
-    return index === null ? "unavailable" : index?.has(refKey) ? "match" : "missing";
-  }
-  const cfg = getRuntimeConfig();
-  const ownerAgentId =
-    resolveManagedSessionOwnerAgentId(sessionKey, agentId) ??
-    tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
-  if (!ownerAgentId) {
-    return "unavailable";
-  }
-  const result = await withManagedImageSessionRead<ManagedOutgoingTranscriptMatch>(
-    {
-      cfg,
-      agentId: ownerAgentId,
-      sessionKey,
-      stateDir,
-      assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
-      unavailable: "unavailable",
-    },
-    async (scope, assertCurrent) => {
-      const index = await readManagedOutgoingAttachmentIndex(scope);
-      assertCurrent();
-      cache.set(cacheKey, index);
-      return index === null ? "unavailable" : index.has(refKey) ? "match" : "missing";
-    },
-  );
-  if (result === null) {
-    cache.set(cacheKey, new Set());
-  }
-  return result ?? "missing";
-}
-
 async function readManagedOutgoingAttachmentIndex(
   scope: SessionTranscriptReadScope,
-): Promise<SessionManagedOutgoingAttachmentIndex | null> {
+  messageIds: Set<string>,
+): Promise<Set<string> | null> {
   // Archive file stats cannot establish current SQLite visibility. Reuse membership
   // only within a cleanup pass; each new request must select canonical history again.
   // Cleanup also owns off-path branches because rewind/switch can expose them again;
   // serving stays limited to visible history.
-  const pages = iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, scope, {
-    allowResetArchiveFallback: true,
-    includeOffPathMessages: true,
-  });
-  const index: SessionManagedOutgoingAttachmentIndex = new Set();
+  const index = new Set<string>();
+  const requestedIds = [...messageIds];
   try {
-    for await (const { messages } of pages) {
-      for (const message of messages) {
-        const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
-        if (typeof messageId !== "string" || !messageId) {
-          continue;
-        }
-        for (const ref of collectManagedOutgoingAttachmentRefs(
-          readAssistantDisplayContent(message),
-          scope.sessionKey,
-        )) {
-          index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
+    for (let start = 0; start < requestedIds.length; start += SOURCE_PAGE_MAX_MESSAGES) {
+      const pages = iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, scope, {
+        allowResetArchiveFallback: true,
+        includeOffPathMessages: true,
+        messageIds: requestedIds.slice(start, start + SOURCE_PAGE_MAX_MESSAGES),
+      });
+      for await (const { messages } of pages) {
+        for (const message of messages) {
+          const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
+          if (typeof messageId !== "string" || !messageIds.has(messageId)) {
+            continue;
+          }
+          for (const ref of collectManagedOutgoingAttachmentRefs(
+            readAssistantDisplayContent(message),
+            scope.sessionKey,
+          )) {
+            index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
+          }
         }
       }
     }
@@ -761,6 +695,7 @@ async function withManagedOutgoingMediaRead<T>(
   stateDir: string,
   consume: (assertCurrent: () => void) => Promise<T>,
   assertCallerCurrent: () => void = captureChannelReadScope()?.assertCurrent ?? (() => {}),
+  expectedSource?: { sessionId: string; idempotencyKey: string },
 ): Promise<T | null> {
   assertCallerCurrent();
   if (!record.messageId) {
@@ -776,17 +711,148 @@ async function withManagedOutgoingMediaRead<T>(
   return withManagedImageSessionRead(
     { cfg, agentId, sessionKey: record.sessionKey, stateDir, assertCurrent: assertCallerCurrent },
     async (scope, assertCurrent) => {
+      if (expectedSource && scope.sessionId !== expectedSource.sessionId) {
+        return null;
+      }
       const messages = await readSessionMessagesMatchingIdAsync(scope, record.messageId!);
       assertCurrent();
-      const matches = messages.some((message) =>
-        collectManagedOutgoingAttachmentRefs(
-          readAssistantDisplayContent(message),
-          record.sessionKey,
-        ).some((ref) => ref.attachmentId === record.attachmentId),
-      );
+      const matches = messages.some((message) => {
+        const row = asOptionalRecord(message);
+        return (
+          (!expectedSource ||
+            (row?.role === "assistant" && row.idempotencyKey === expectedSource.idempotencyKey)) &&
+          collectManagedOutgoingAttachmentRefs(
+            readAssistantDisplayContent(message),
+            record.sessionKey,
+          ).some((ref) => ref.attachmentId === record.attachmentId)
+        );
+      });
       return matches ? consume(assertCurrent) : null;
     },
   );
+}
+
+type ContextImageRequest = Omit<ManagedOutgoingMediaArtifactRequest, "artifactId"> & {
+  artifactIds: readonly string[];
+  agentId: string;
+  sessionId: string;
+  idempotencyKey: string;
+  maxBytes: number;
+  assertCurrent: () => void;
+};
+
+async function resolveInheritedContextImageSource(
+  params: ContextImageRequest,
+  record: ManagedImageRecord,
+  stateDir: string,
+) {
+  const messageId = record.messageId;
+  if (!messageId) {
+    return null;
+  }
+  const cfg = getRuntimeConfig();
+  const visited = new Set<string>();
+  const visibleImageIds = new Set<string>();
+  const agentId = normalizeAgentId(params.agentId);
+  let { sessionKey, sessionId } = params;
+  while (sessionKey !== record.sessionKey) {
+    if (visited.has(sessionId) || resolveManagedSessionOwnerAgentId(sessionKey) !== agentId) {
+      return null;
+    }
+    visited.add(sessionId);
+    const fork = await withManagedImageSessionRead(
+      {
+        cfg,
+        agentId,
+        sessionKey,
+        stateDir,
+        assertCurrent: params.assertCurrent,
+      },
+      async (scope, assertCurrent) => {
+        const { inheritedMessageSource } = await readSessionTranscriptAnchorsAsync(
+          { ...scope, sessionKey },
+          {
+            entryIds: [],
+            inheritedMessage: { sessionId, messageId, idempotencyKey: params.idempotencyKey },
+          },
+        );
+        if (!inheritedMessageSource || sessionKey !== params.sessionKey) {
+          assertCurrent();
+          return inheritedMessageSource ?? null;
+        }
+        const rows = await readSessionMessagesMatchingIdAsync(scope, messageId);
+        assertCurrent();
+        for (const message of rows) {
+          const row = asOptionalRecord(message);
+          if (row?.role === "assistant" && row.idempotencyKey === params.idempotencyKey) {
+            for (const block of readAssistantDisplayContent(row)) {
+              if (block.type === "image" && typeof block.artifactId === "string") {
+                visibleImageIds.add(block.artifactId);
+              }
+            }
+          }
+        }
+        return visibleImageIds.size > 0 ? inheritedMessageSource : null;
+      },
+    );
+    if (!fork) {
+      return null;
+    }
+    ({ sessionKey, sessionId } = fork);
+  }
+  return { sessionId, visibleImageIds };
+}
+
+export async function* readManagedOutgoingContextImages(params: ContextImageRequest) {
+  const stateDir = params.stateDir ?? resolveStateDir();
+  const sources = new Map<string, Awaited<ReturnType<typeof resolveInheritedContextImageSource>>>();
+  for (const artifactId of params.artifactIds) {
+    params.assertCurrent();
+    const record = await readManagedOutgoingMediaArtifactRecord({
+      ...params,
+      stateDir,
+      artifactId,
+    });
+    params.assertCurrent();
+    if (!record?.messageId || resolveManagedMediaKind(record.original.contentType) !== "image") {
+      continue;
+    }
+    let sessionId = params.sessionId;
+    if (record.sessionKey !== params.sessionKey) {
+      const key = JSON.stringify([record.sessionKey, record.messageId]);
+      let source = sources.get(key);
+      if (source === undefined) {
+        source = await resolveInheritedContextImageSource(params, record, stateDir);
+        sources.set(key, source);
+      }
+      if (!source?.visibleImageIds.has(artifactId)) {
+        continue;
+      }
+      sessionId = source.sessionId;
+    }
+    const image = await withManagedOutgoingMediaRead(
+      record,
+      stateDir,
+      async (assertCurrent) => {
+        try {
+          const { buffer } = await readLocalFileSafely({
+            filePath: resolveManagedImageOriginalPath(record),
+            maxBytes: params.maxBytes,
+          });
+          assertCurrent();
+          return { buffer, mimeType: record.original.contentType };
+        } catch {
+          assertCurrent();
+          return null;
+        }
+      },
+      params.assertCurrent,
+      { sessionId, idempotencyKey: params.idempotencyKey },
+    );
+    if (image) {
+      yield image;
+    }
+  }
 }
 
 type ManagedOutgoingMediaArtifactRequest = {
@@ -799,15 +865,22 @@ type ManagedOutgoingMediaArtifactRequest = {
 
 async function resolveManagedOutgoingMediaArtifactRecord(
   params: ManagedOutgoingMediaArtifactRequest,
+) {
+  const record = await readManagedOutgoingMediaArtifactRecord(params);
+  return record?.sessionKey === params.sessionKey ? record : null;
+}
+
+async function readManagedOutgoingMediaArtifactRecord(
+  params: Omit<ManagedOutgoingMediaArtifactRequest, "sessionKey">,
 ): Promise<ManagedImageRecord | null> {
-  const { artifactId, sessionKey, agentId, defaultAgentId } = params;
+  const { artifactId, agentId, defaultAgentId } = params;
   const stateDir = params.stateDir ?? resolveStateDir();
   const parsed = parseManagedOutgoingArtifactId(artifactId);
   if (!parsed) {
     return null;
   }
   const record = await readManagedImageRecord(parsed.attachmentId, stateDir);
-  if (!record || record.sessionKey !== sessionKey) {
+  if (!record) {
     return null;
   }
   const requestedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
@@ -840,10 +913,9 @@ export async function resolveManagedOutgoingMediaArtifactDownload(
 export async function resolveManagedOutgoingMediaUrlDownload(params: {
   sessionKey: string;
   url: string;
-  stateDir?: string;
 }): Promise<ManagedOutgoingMediaArtifactDownload | null> {
   const { url, sessionKey } = params;
-  const stateDir = params.stateDir ?? resolveStateDir();
+  const stateDir = resolveStateDir();
   const parsed = parseManagedOutgoingRoute(url);
   if (!parsed || parsed.sessionKey !== sessionKey) {
     return null;
@@ -881,7 +953,7 @@ export async function readManagedOutgoingImageThumbnail(
         const thumbnail = await readImageThumbnailFromFile(opened, maxBytes);
         assertCurrent();
         signal.throwIfAborted();
-        return thumbnail;
+        return thumbnail.data;
       } finally {
         await opened.handle.close();
       }
@@ -916,6 +988,8 @@ export async function createManagedOutgoingMediaBlocks(params: {
   messageId?: string | null;
   limits?: ManagedImageAttachmentLimitsConfig | null;
   localRoots?: readonly string[] | "any";
+  /** Preserve the already-authorized sender/remote-workspace reader for delivered media. */
+  mediaAccess?: OutboundMediaAccess;
   continueOnPrepareError?: boolean;
   onPrepareError?: (error: Error) => void;
   /** Reports each complete source group, including warnings or a failure card. */
@@ -941,7 +1015,8 @@ export async function createManagedOutgoingMediaBlocks(params: {
         { blocks, messageId: params.messageId ?? null, stateDir },
         context,
       );
-    let resolvedLocalRoots: readonly string[] | undefined;
+    const saveSource = createManagedMediaSourceLoader(params);
+    let explicitImages: Map<string, readonly ManagedMediaBlock[]> | undefined;
     for (const [index, item] of items.entries()) {
       const groupStart = blocks.length;
       const mediaUrl = item.url;
@@ -963,6 +1038,8 @@ export async function createManagedOutgoingMediaBlocks(params: {
 
       let savedOriginalPath: string | null = null;
       let insertedRecord: ManagedImageRecord | undefined;
+      let explicitDigest: string | undefined;
+      let failureCode: ReplyMediaFailureCode = "delivery-failed";
       try {
         params.assertCurrent?.();
         const parsedDataUrl = parseMediaDataUrl(mediaUrl, fallbackLabel, limits);
@@ -982,24 +1059,10 @@ export async function createManagedOutgoingMediaBlocks(params: {
               maxBytesForManagedMediaKind(parsedDataUrl.mediaKind, limits.maxBytes),
               `generated-${parsedDataUrl.mediaKind}-${index + 1}`,
             )
-          : await (async () => {
-              if (localMediaPath) {
-                const localRoots = params.localRoots;
-                const localMediaOptions =
-                  localRoots === "any"
-                    ? undefined
-                    : {
-                        resolveRoots: async () => {
-                          resolvedLocalRoots ??= await resolveLocalMediaRoots(localRoots);
-                          return resolvedLocalRoots;
-                        },
-                      };
-                await assertLocalMediaAllowed(localMediaPath, localRoots, localMediaOptions);
-              }
-              // File URLs have already been normalized for display metadata and policy checks.
-              // Pass that path to the store instead of treating URI syntax as a filename.
-              const ingestSource = localMediaPath ?? mediaUrl;
-              const maxBytes = Math.max(
+          : await saveSource({
+              source: mediaUrl,
+              localMediaPath,
+              maxBytes: Math.max(
                 limits.maxBytes,
                 localMediaPath && (inferredKind === "audio" || inferredKind === "video")
                   ? WEBCHAT_LOCAL_MEDIA_MAX_BYTES
@@ -1008,19 +1071,8 @@ export async function createManagedOutgoingMediaBlocks(params: {
                 maxBytesForKind("video"),
                 maxBytesForKind("document"),
                 MEDIA_MAX_BYTES,
-              );
-              if (hasHttpUrlPrefix(ingestSource)) {
-                const { saveRemoteMediaForStore } =
-                  await import("../media/store.remote.runtime.js");
-                return await saveRemoteMediaForStore({
-                  source: ingestSource,
-                  subdir: "outgoing/originals",
-                  maxBytes,
-                  abortSignal: params.abortSignal,
-                });
-              }
-              return await saveMediaSource(ingestSource, undefined, "outgoing/originals", maxBytes);
-            })();
+              ),
+            });
         savedOriginalPath = savedOriginal.path;
         let savedOriginalContentType = savedOriginal.contentType ?? item.mimeType;
         if (!savedOriginalContentType) {
@@ -1028,6 +1080,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
         }
         const mediaKind = resolveManagedMediaKind(savedOriginalContentType);
         if (!mediaKind) {
+          failureCode = "unsupported-format";
           throw new Error("Managed media attachment has an unsupported content type");
         }
         if (localMediaPath && mediaKind !== "image" && !item.trustedLocal) {
@@ -1050,6 +1103,18 @@ export async function createManagedOutgoingMediaBlocks(params: {
             ? parsedDataUrl.buffer
             : (await readLocalFileSafely({ filePath: savedOriginal.path })).buffer;
           assertManagedMediaByteLimit(originalBuffer.byteLength, "image", label, limits.maxBytes);
+          if (item.imageOrigin === "explicit") {
+            explicitDigest = sha256Hex(originalBuffer);
+          } else if (item.imageOrigin === "inspection" && explicitImages?.size) {
+            // The merge appends inspection copies after explicit attachments. Compare
+            // authorized originals, not filenames, resized pixels, or failed sends.
+            const original = explicitImages.get(sha256Hex(originalBuffer));
+            if (original) {
+              await unlinkIfExists(savedOriginal.path);
+              params.onPrepared?.(item, original);
+              continue;
+            }
+          }
           const metadata = await getImageMetadata(originalBuffer);
           originalStats = {
             width: metadata?.width ?? null,
@@ -1186,7 +1251,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
         if (params.continueOnPrepareError) {
           blocks.push(
             buildManagedMediaFailureBlock({
-              code: "delivery-failed",
+              code: failureCode,
               kind: hintedKind,
               label,
               mimeType: item.mimeType ?? mimeTypeFromFilePath(localMediaPath ?? mediaUrl),
@@ -1198,6 +1263,9 @@ export async function createManagedOutgoingMediaBlocks(params: {
         }
         await discardBlocks();
         throw sanitizedError;
+      }
+      if (explicitDigest) {
+        (explicitImages ??= new Map()).set(explicitDigest, blocks.slice(groupStart));
       }
       params.onPrepared?.(item, blocks.slice(groupStart));
     }
@@ -1301,7 +1369,6 @@ export async function handleManagedOutgoingMediaHttpRequest(
     if (!requestAuth) {
       return true;
     }
-    assertRequestCurrent = requestAuth.assertCurrent;
 
     const requestedScopes = resolveSharedSecretHttpOperatorScopes(req, requestAuth);
     const scopeAuth = authorizeOperatorScopesForMethod("chat.history", requestedScopes);
@@ -1337,11 +1404,7 @@ export async function handleManagedOutgoingMediaHttpRequest(
       getRemoteControlUiIngressContext(req)?.resolvePrincipal(),
       sessionKey,
     );
-    const assertRequest = assertRequestCurrent;
-    assertRequestCurrent = () => {
-      assertRequest?.();
-      ingressRead.assertCurrent();
-    };
+    assertRequestCurrent = () => ingressRead.assertCurrent();
     const record = await readManagedImageRecord(attachmentId, stateDir);
     assertCallerCurrent();
     if (!record || record.sessionKey !== sessionKey) {
@@ -1504,4 +1567,3 @@ export async function handleManagedOutgoingMediaHttpRequest(
   }
   return true;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

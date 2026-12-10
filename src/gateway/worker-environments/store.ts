@@ -8,6 +8,7 @@ import {
   type SqliteWorkerOperationAdmission,
 } from "../../infra/sqlite-worker-operation-admission.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
+import { createPendingPromiseTracker } from "../../shared/pending-promises.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   assertPublishedOpenClawStateDatabaseLifecycle,
@@ -17,14 +18,19 @@ import {
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
 import { stagePlacementTurnClaimWorkerPublication } from "./placement-turn-authority.js";
 import {
   isPreparedReservationWithinCapacity,
   preparedCapacityFromReservations,
   selectPreparedEnvironmentReservations,
 } from "./prepared-environment-store.js";
-import type { WorkerEnvironmentSessionIdentity } from "./session-attachment.js";
+import type {
+  WorkerEnvironmentAttachmentRecord,
+  WorkerEnvironmentSessionIdentity,
+} from "./session-attachment.js";
 import { isTerminalWorkerEnvironmentState } from "./state.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import { workerEnvironmentProjections } from "./store-projection.js";
@@ -71,13 +77,36 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-export async function createWorkerEnvironmentStore(
+export function createWorkerEnvironmentStore(
   options: { database?: OpenClawStateDatabase; now?: () => number } = {},
 ) {
+  return createWorkerEnvironmentStoreOwner(options);
+}
+
+/** Import only affected sources, publishing through the same live inventory owner. */
+export async function migrateWorkerEnvironmentMemberSources(
+  context: OpenClawStateWorkerContext,
+  input: LegacyOpenClawIdMemberRoleImport,
+  assertCurrent: () => void,
+): Promise<void> {
+  const store = await createWorkerEnvironmentStoreOwner({ context, assertCurrent });
+  try {
+    await store.importLegacyMemberSources(input, assertCurrent);
+  } finally {
+    await store.close();
+  }
+}
+
+async function createWorkerEnvironmentStoreOwner(options: {
+  database?: OpenClawStateDatabase;
+  now?: () => number;
+  context?: OpenClawStateWorkerContext;
+  assertCurrent?: () => void;
+}) {
   const inCreationScope = AsyncLocalStorage.snapshot();
-  let context = captureOpenClawStateWorkerContext(
-    options.database ? { path: options.database.path } : {},
-  );
+  let context =
+    options.context ??
+    captureOpenClawStateWorkerContext(options.database ? { path: options.database.path } : {});
   const pathname = context.admission.databasePath;
   const now = options.now ?? Date.now;
   let owner = workerEnvironmentProjections.acquire(() => context.admission.identity);
@@ -94,6 +123,7 @@ export async function createWorkerEnvironmentStore(
       throw new WorkerEnvironmentInventoryClosedError();
     }
     context.admission.assertCurrent();
+    options.assertCurrent?.();
   };
   const read = <T>(operation: () => T): T => {
     assertActive();
@@ -102,7 +132,7 @@ export async function createWorkerEnvironmentStore(
   async function snapshot(ids?: readonly string[]) {
     const reply = await executeExistingOpenClawStateRead(
       { path: pathname },
-      { type: "workerEnvironments.snapshot", ids },
+      { type: "workerEnvironments.snapshot", input: { ids } },
     );
     assertActive();
     if (!reply) {
@@ -110,14 +140,7 @@ export async function createWorkerEnvironmentStore(
     }
     return reply.facts;
   }
-  function track<T>(operation: Promise<T>): Promise<T> {
-    operations.add(operation);
-    void operation.then(
-      () => operations.delete(operation),
-      () => operations.delete(operation),
-    );
-    return operation;
-  }
+  const track = createPendingPromiseTracker(operations);
   function mutate<Key extends keyof Operations>(
     type: Key,
     input: Omit<Operations[Key]["input"], "publicationIncarnation">,
@@ -212,7 +235,11 @@ export async function createWorkerEnvironmentStore(
                     throw new Error("Worker inventory commit lacks affected authority facts");
                   }
                   committedIds = request.facts.map((fact) => fact.environmentId);
-                  owner.fence(request.facts, token);
+                  owner.fence(
+                    request.facts,
+                    token,
+                    type === "workerEnvironments.touchSessionAttachment",
+                  );
                 }
                 if (!grant()) {
                   throw new Error("Worker environment mutation admission expired");
@@ -309,14 +336,16 @@ export async function createWorkerEnvironmentStore(
     },
   });
   try {
-    await mutate("workerEnvironments.initialize", {});
-    // First creation publishes its physical identity through the captured admission.
-    workerEnvironmentProjections.get(context.admission.identity);
-    // Hydration joins the inventory writer queue.
-    await owner.enqueue(async () => {
-      const facts = await snapshot();
-      owner.install(facts, owner.nextSequence(), false);
-    });
+    if (!options.context) {
+      await mutate("workerEnvironments.initialize", {});
+      // First creation publishes its physical identity through the captured admission.
+      workerEnvironmentProjections.get(context.admission.identity);
+      // Hydration joins the inventory writer queue.
+      await owner.enqueue(async () => {
+        const facts = await snapshot();
+        owner.install(facts, owner.nextSequence(), false);
+      });
+    }
   } catch (error) {
     await close();
     throw error;
@@ -401,6 +430,7 @@ export async function createWorkerEnvironmentStore(
     inventoryVersion: () => read(() => versionOffset + owner.version()),
     get: (id: string) => read(() => owner.get(requireWorkerEnvironmentString(id, "id"))),
     list: () => read(() => owner.list()),
+    listForDisplay: () => read(() => owner.listForDisplay()),
     listForReconcile: () => read(() => owner.list(true)),
     getCredential: (id: string) =>
       read(() => owner.credential(requireWorkerEnvironmentString(id, "id"))),
@@ -423,10 +453,14 @@ export async function createWorkerEnvironmentStore(
         return isPreparedReservationWithinCapacity(prepared(), input);
       }),
     getSessionAttachmentRecord: (id: string) => read(() => owner.attachment(id)),
+    getSessionAttachmentBinding: (
+      id: string,
+    ): Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined =>
+      read(() => owner.attachment(id, "attachmentBinding")),
     listSessionAttachmentRecords: () => read(() => owner.attachments()),
-    findSessionAttachmentRecord(
+    findSessionAttachmentBinding(
       input: Pick<WorkerEnvironmentSessionIdentity, "agentId" | "sessionKey">,
-    ) {
+    ): Omit<WorkerEnvironmentAttachmentRecord, "createdAtMs" | "lastUsedAtMs"> | undefined {
       assertActive();
       const rows = owner
         .attachments()
@@ -436,7 +470,9 @@ export async function createWorkerEnvironmentStore(
             row.sessionKey === input.sessionKey &&
             row.closedAtMs === null,
         );
-      return rows.length === 1 ? owner.attachment(rows[0]!.sessionId) : undefined;
+      return rows.length === 1
+        ? owner.attachment(rows[0]!.sessionId, "attachmentBinding")
+        : undefined;
     },
     onCredentialRevoked(listener: (id: string) => void) {
       assertActive();
@@ -447,8 +483,29 @@ export async function createWorkerEnvironmentStore(
         revocationSubscriptions.delete(unsubscribe);
       };
     },
-    createIntent: (input: Input<"createIntent">, assertCurrent?: () => void) =>
-      mutate("workerEnvironments.createIntent", { input }, assertCurrent),
+    importLegacyMemberSources: (
+      input: LegacyOpenClawIdMemberRoleImport,
+      assertCurrent: () => void,
+    ) => mutate("workerEnvironments.importLegacyMemberSources", { input }, assertCurrent),
+    createIntent: (input: Input<"createIntent">, assertCurrent?: () => void) => {
+      read(() => owner.list());
+      return mutate("workerEnvironments.createIntent", { input }, assertCurrent);
+    },
+    recordResourceReceipt({ assertCurrent, ...input }: Input<"recordResourceReceipt">) {
+      return mutate("workerEnvironments.recordResourceReceipt", { input }, assertCurrent);
+    },
+    beginRetentionOperation({ assertCurrent, ...input }: Input<"beginRetentionOperation">) {
+      return mutate("workerEnvironments.beginRetentionOperation", { input }, assertCurrent);
+    },
+    recordRetentionObservation({ assertCurrent, ...input }: Input<"recordRetentionObservation">) {
+      return mutate("workerEnvironments.recordRetentionObservation", { input }, assertCurrent);
+    },
+    setRetentionRuntimeAdmission({
+      assertCurrent,
+      ...input
+    }: Input<"setRetentionRuntimeAdmission">) {
+      return mutate("workerEnvironments.setRetentionRuntimeAdmission", { input }, assertCurrent);
+    },
     ensureNodeEnrollment: (input: string) =>
       mutate("workerEnvironments.ensureNodeEnrollment", { input }),
     async revokeEnvironmentCredential(
@@ -502,7 +559,14 @@ export async function createWorkerEnvironmentStore(
       return mutate("workerEnvironments.recordError", { input }, assertCurrent);
     },
     ensurePreparedIntent({ assertCurrent, ...input }: Input<"ensurePreparedIntent">) {
+      read(() => owner.list());
       return mutate("workerEnvironments.ensurePreparedIntent", { input }, assertCurrent);
+    },
+    refreshPreparedProject({ assertCurrent, ...input }: Input<"refreshPreparedProject">) {
+      return mutate("workerEnvironments.refreshPreparedProject", { input }, assertCurrent);
+    },
+    refreshIdlePreparedProject({ assertCurrent, ...input }: Input<"refreshIdlePreparedProject">) {
+      return mutate("workerEnvironments.refreshIdlePreparedProject", { input }, assertCurrent);
     },
     requestPreparedDestroy({ assertCurrent, ...input }: Input<"requestPreparedDestroy">) {
       return mutate("workerEnvironments.requestPreparedDestroy", { input }, assertCurrent);
@@ -511,6 +575,7 @@ export async function createWorkerEnvironmentStore(
       input: Input<"createSessionAttachmentIntent">,
       assertCurrent: () => void,
     ) {
+      read(() => owner.list());
       return mutate("workerEnvironments.createSessionAttachmentIntent", { input }, assertCurrent);
     },
     closeSessionAttachment(input: string, assertCurrent: () => void = () => {}) {

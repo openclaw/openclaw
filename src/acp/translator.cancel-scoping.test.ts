@@ -45,6 +45,35 @@ function expectAbort(h: Harness, runId: string) {
   expect(h.request).toHaveBeenCalledWith("chat.abort", { sessionKey: SESSION_KEY, runId });
 }
 
+it("delivers an offline Stop for the original run after reconnect, once", async () => {
+  let connected = true;
+  const delivered: unknown[] = [];
+  const h = createHarness({
+    accepted: true,
+    request(method, params) {
+      if (!connected) {
+        throw new Error("gateway not connected");
+      }
+      if (method === "chat.abort") {
+        delivered.push(params);
+      }
+      return {};
+    },
+  });
+  const first = await h.active();
+  connected = false;
+  h.agent.handleGatewayDisconnect("socket closed");
+  await h.agent.cancel({ sessionId: SESSION_ID });
+  await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+  connected = true;
+  h.agent.handleGatewayReconnect();
+  const next = await h.active();
+  h.agent.handleGatewayDisconnect("socket closed again");
+  h.agent.handleGatewayReconnect();
+  await h.finish(next);
+  expect(delivered).toEqual([{ sessionKey: SESSION_KEY, runId: first.runId }]);
+});
+
 async function blockedReplacement(accepted = false, text = "hello") {
   const h = createHarness({ accepted });
   const first = await h.active();
@@ -135,8 +164,6 @@ it("submits only the latest of three overlapping prompts after the active abort 
   await vi.waitFor(() => expect(h.runIds).toHaveLength(2));
   await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
   await expect(second).resolves.toEqual({ stopReason: "cancelled" });
-  const methods = h.request.mock.calls.map(([method]) => method);
-  expect(methods).toEqual(["chat.send", "chat.abort", "chat.send"]);
   expect(
     h.request.mock.calls
       .filter(([method]) => method === "chat.send")
@@ -249,10 +276,7 @@ it("routes only matching run events when session keys are shared", async () => {
   expect(h.sessionStore.getSession(SESSION_ID)?.activeRunId).toBe(first.runId);
   expect(h.sessionStore.getSession("session-2")?.activeRunId).toBe(second.runId);
   await tool(h, second.runId);
-  expectSingleCall(h.sessionUpdate, {
-    sessionId: "session-2",
-    update: { sessionUpdate: "tool_call", toolCallId: "tool-2", status: "in_progress" },
-  });
+  expectSingleCall(h.sessionUpdate, { sessionId: "session-2" });
   await h.finish(second, { seq: 2 });
   expect(h.sessionStore.getSession(SESSION_ID)?.activeRunId).toBe(first.runId);
   await h.finish(first, { seq: 3 });

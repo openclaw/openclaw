@@ -1,5 +1,8 @@
 /** Builds the static and plugin-derived registry of secret migration targets. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
+import { createInstalledPluginEnabledPredicate } from "../plugins/installed-plugin-index.js";
+import { isManifestOwnerTrustedForInspection } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -16,6 +19,12 @@ type PluginConfigTargetScope = {
 
 const SECRET_INPUT_SHAPE = "secret_input"; // pragma: allowlist secret
 const SIBLING_REF_SHAPE = "sibling_ref"; // pragma: allowlist secret
+
+/** Static credential fields shared by auth-profile scanning and target discovery. */
+export const AUTH_PROFILE_SECRET_FIELDS = {
+  api_key: { authProfileType: "api_key", valueField: "key", refField: "keyRef" },
+  token: { authProfileType: "token", valueField: "token", refField: "tokenRef" },
+} as const;
 
 const WEB_PROVIDER_SECRET_CONFIGS = [
   { contract: "webSearchProviders", configPath: "webSearch.apiKey" },
@@ -81,16 +90,10 @@ function listPluginConfigSecretTargetRegistryEntries(
   plugins: readonly Pick<PluginManifestRecord, "id" | "configContracts">[],
 ): SecretTargetRegistryEntry[] {
   const entries: SecretTargetRegistryEntry[] = [];
-  const seen = new Set<string>();
   for (const record of plugins) {
     const secretInputs = record.configContracts?.secretInputs?.paths ?? [];
     for (const secretInput of secretInputs) {
       const entry = createPluginOpenClawConfigSecretTargetEntry(record.id, secretInput.path);
-      const key = `${entry.configFile}:${entry.pathPattern}`;
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
       entries.push(entry);
     }
   }
@@ -118,24 +121,21 @@ function listChannelSecretTargetRegistryEntries(
 }
 
 const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
-  ...(
-    [
-      ["api_key", "key"],
-      ["token", "token"],
-    ] as const
-  ).map(([authProfileType, field]): SecretTargetRegistryEntry => ({
-    id: `auth-profiles.${authProfileType}.${field}`,
-    targetType: `auth-profiles.${authProfileType}.${field}`,
-    configFile: "auth-profile-store",
-    pathPattern: `profiles.*.${field}`,
-    refPathPattern: `profiles.*.${field}Ref`,
-    secretShape: SIBLING_REF_SHAPE,
-    expectedResolvedValue: "string",
-    includeInPlan: true,
-    includeInConfigure: true,
-    includeInAudit: true,
-    authProfileType,
-  })),
+  ...Object.values(AUTH_PROFILE_SECRET_FIELDS).map(
+    ({ authProfileType, valueField, refField }): SecretTargetRegistryEntry => ({
+      id: `auth-profiles.${authProfileType}.${valueField}`,
+      targetType: `auth-profiles.${authProfileType}.${valueField}`,
+      configFile: "auth-profile-store",
+      pathPattern: `profiles.*.${valueField}`,
+      refPathPattern: `profiles.*.${refField}`,
+      secretShape: SIBLING_REF_SHAPE,
+      expectedResolvedValue: "string",
+      includeInPlan: true,
+      includeInConfigure: true,
+      includeInAudit: true,
+      authProfileType,
+    }),
+  ),
   ...[
     "tools.github.app.privateKey",
     "agents.entries.*.tools.github.app.privateKey",
@@ -148,14 +148,20 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     "gateway.remote.password",
     "gateway.remote.token",
   ].map((pathPattern) => createOpenClawConfigSecretTargetEntry(pathPattern)),
-  // Header strings support authored env references, but not structured SecretRef config writes.
-  ...["memory.search.remote.headers.*", "agents.entries.*.memory.search.remote.headers.*"].map(
-    (pathPattern): SecretTargetRegistryEntry =>
-      Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
-        includeInPlan: false,
-        includeInConfigure: false,
-        includeInAudit: false,
-      }),
+  // Command resolution targets; do not add these to migration plans, configure, or audit.
+  ...[
+    "memory.search.remote.headers.*",
+    "agents.entries.*.memory.search.remote.headers.*",
+    "tools.media.image.request.headers.*",
+    "tools.media.image.request.auth.token",
+    "tools.media.models[].request.headers.*",
+    "tools.media.models[].request.auth.token",
+  ].map((pathPattern): SecretTargetRegistryEntry =>
+    Object.assign(createOpenClawConfigSecretTargetEntry(pathPattern), {
+      includeInPlan: false,
+      includeInConfigure: false,
+      includeInAudit: false,
+    }),
   ),
   ...["tts", "agents.entries.*.tts"].flatMap((prefix) =>
     ["providers.*", "personas.*.providers.*"].map((providerPath): SecretTargetRegistryEntry => {
@@ -203,21 +209,20 @@ let cachedSecretTargetRegistry: SecretTargetRegistryEntry[] | null = null;
 function loadSecretTargetRegistryFromPluginMetadata(params: {
   config?: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-  preferPersisted?: boolean;
-  throwOnLoadError?: boolean;
   pluginConfig?: PluginConfigTargetScope;
   configuredOnly?: boolean;
 }): SecretTargetRegistryEntry[] {
-  const plugins = resolvePluginMetadataSnapshot({
+  const snapshot = resolvePluginMetadataSnapshot({
     ...(params.config !== undefined ? { config: params.config } : {}),
     env: params.env,
     allowWorkspaceScopedCurrent: true,
     ...(params.pluginConfig?.pluginIds ? { pluginIds: params.pluginConfig.pluginIds } : {}),
-    ...(params.preferPersisted !== undefined ? { preferPersisted: params.preferPersisted } : {}),
-  }).plugins;
-  return buildSecretTargetRegistryFromPlugins(plugins, {
-    throwOnLoadError: params.throwOnLoadError,
+  });
+  return buildSecretTargetRegistryFromPlugins(snapshot.plugins, {
     pluginConfig: params.pluginConfig,
+    isInstalledPluginEnabled: snapshot.plugins.some((plugin) => plugin.origin === "workspace")
+      ? createInstalledPluginEnabledPredicate(snapshot.index.plugins, params.config, params.env)
+      : undefined,
     ...(params.configuredOnly ? { config: params.config ?? {} } : {}),
   });
 }
@@ -231,6 +236,8 @@ export function buildSecretTargetRegistryFromPlugins(
     pluginConfig?: PluginConfigTargetScope;
     /** Restrict discovery to subtrees present in this config, including disabled owners. */
     config?: OpenClawConfig;
+    /** Activation captured by the metadata owner, including configless registry reads. */
+    isInstalledPluginEnabled?: (pluginId: string) => boolean;
   },
 ): SecretTargetRegistryEntry[] {
   const pluginConfigIds = options?.pluginConfig?.pluginIds
@@ -242,6 +249,7 @@ export function buildSecretTargetRegistryFromPlugins(
     ? plugins.filter((record) => pluginConfigIds.has(record.id))
     : plugins;
   const channelIds = options?.config ? new Set(Object.keys(options.config.channels ?? {})) : null;
+  const normalizedConfig = normalizePluginsConfig(options?.config?.plugins);
   const channelPlugins = (
     options?.pluginConfig
       ? options.pluginConfig.includeChannelContracts
@@ -250,6 +258,14 @@ export function buildSecretTargetRegistryFromPlugins(
       : plugins
   ).filter(
     (record) =>
+      (record.origin !== "workspace" ||
+        (options?.isInstalledPluginEnabled
+          ? options.isInstalledPluginEnabled(record.id)
+          : isManifestOwnerTrustedForInspection({
+              plugin: record,
+              normalizedConfig,
+              rootConfig: options?.config,
+            }))) &&
       (!channelIds ||
         // Shipped channel contracts may also declare their own plugin config secrets.
         pluginConfigIds?.has(record.id) ||
@@ -266,9 +282,8 @@ export function buildSecretTargetRegistryFromPlugins(
         Boolean(record.channelCatalogMeta?.id) ||
         Boolean(record.packageChannel?.id)),
   );
-  // Installed/workspace plugins own secret targets exactly like bundled ones
-  // (#104320: the Exa split moved web providers out of bundled origin and their
-  // targets vanished from the gateway's known-target registry). Entries stay
+  // Installed/workspace plugins own secret targets exactly like bundled ones.
+  // Filtering by bundled origin would hide those providers' secret targets. Entries stay
   // manifest-scoped — web-provider contract + sensitive hint, or declared
   // secretInput paths — so a non-bundled origin cannot widen target paths
   // beyond its own declared contracts.
@@ -302,21 +317,9 @@ export function getCoreSecretTargetRegistry(): SecretTargetRegistryEntry[] {
 export function getSecretTargetRegistry(params?: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  sourceTree?: boolean;
   pluginConfig?: PluginConfigTargetScope;
   configuredOnly?: boolean;
 }): SecretTargetRegistryEntry[] {
-  if (params?.sourceTree) {
-    // Docs generation needs the source plugin tree, never a process-cached or persisted snapshot.
-    return loadSecretTargetRegistryFromPluginMetadata({
-      env: {
-        ...process.env,
-        OPENCLAW_BUNDLED_PLUGINS_DIR: process.env.OPENCLAW_BUNDLED_PLUGINS_DIR ?? "extensions",
-      },
-      preferPersisted: false,
-      throwOnLoadError: true,
-    });
-  }
   if (params?.config || params?.pluginConfig) {
     // Config-scoped plugin roots and policy are not process-stable. Compile these registries per
     // request so one config cannot poison discovery for a later config in the same process.

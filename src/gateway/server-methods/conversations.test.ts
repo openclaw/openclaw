@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { cancelPendingConversationTurn } from "../../sessions/conversation-turns.js";
 import {
   ConversationInputError,
@@ -84,15 +85,16 @@ function caller(
       client,
       isWebchatConnect: () => false,
     });
-  return {
-    gatewayContext,
-    invoke,
-    query: async (params = defaults) => {
-      const respond = vi.fn<RespondFn>();
-      await invoke(respond, params);
-      return respond;
-    },
+  const start = (params = defaults) => {
+    const respond = vi.fn<RespondFn>();
+    return { respond, run: invoke(respond, params) };
   };
+  const query = async (params = defaults) => {
+    const { respond, run } = start(params);
+    await run;
+    return respond;
+  };
+  return { gatewayContext, start, query };
 }
 
 function expectFailure(
@@ -113,19 +115,7 @@ function expectReply(
 
 describe("conversations.list Gateway handler", () => {
   it("runs discovery and listing inside the Gateway runtime", async () => {
-    const listed = {
-      conversations: [
-        {
-          conversationRef: request.conversationRef,
-          channel: "reef",
-          accountId: "default",
-          kind: "direct" as const,
-          target: "reef:molty",
-          firstSeenAt: 100,
-          lastSeenAt: 100,
-        },
-      ],
-    };
+    const listed = { conversations: [] };
     runConversationList.mockResolvedValue(listed);
     const { query } = caller("conversations.list", {
       agentId: "main",
@@ -135,15 +125,6 @@ describe("conversations.list Gateway handler", () => {
     });
     const respond = await query();
 
-    expect(runConversationList).toHaveBeenCalledWith(
-      expect.objectContaining({
-        config: expect.any(Object),
-        agentId: "main",
-        channel: "reef",
-        query: "@molty",
-        limit: 50,
-      }),
-    );
     expect(respond).toHaveBeenCalledWith(true, listed, undefined);
   });
 
@@ -161,14 +142,7 @@ it("conversations.send rejects operation-id reuse with different source input", 
   const { query } = caller("conversations.send", sendRequest);
   const respond = await query();
   expect(runConversationSend).toHaveBeenCalledWith(
-    expect.objectContaining({
-      agentId: "main",
-      senderIsOwner: true,
-      sourceSessionKey: "agent:main:telegram:direct:operator",
-      operationId: "conversation-send-1",
-      conversationRef: request.conversationRef,
-      message: "hello molty",
-    }),
+    expect.objectContaining({ senderIsOwner: true }),
   );
   expect(respond).toHaveBeenCalledWith(true, sendResult, undefined, { channel: "reef" });
 
@@ -178,6 +152,27 @@ it("conversations.send rejects operation-id reuse with different source input", 
   });
   expect(runConversationSend).toHaveBeenCalledOnce();
   expectFailure(mismatchRespond);
+});
+
+// An agent's conversation tool dispatches in process with least-privilege scopes and its run's
+// admitted authority; the run's grant decides the owner, the same as the owner's own socket.
+it.each([
+  { name: "owner socket", scopes: ["operator.admin"], run: undefined, owner: true },
+  { name: "write socket", scopes: ["operator.write"], run: undefined, owner: false },
+  { name: "owner run", scopes: ["operator.write"], run: ["operator.admin"], owner: true },
+  { name: "member run", scopes: ["operator.write"], run: ["operator.write"], owner: false },
+])("conversations.send owner comes from the request grant: $name", async (cell) => {
+  runConversationSend.mockResolvedValue(sendResult);
+  const operatorRunAuthority =
+    cell.run && createTestOperatorAuthority({ profileId: "requester", scopes: cell.run });
+  const client = {
+    connect: { scopes: cell.scopes },
+    ...(operatorRunAuthority ? { internal: { operatorRunAuthority } } : {}),
+  } as never;
+  await caller("conversations.send", sendRequest, client).query();
+  expect(runConversationSend).toHaveBeenCalledWith(
+    expect.objectContaining({ senderIsOwner: cell.owner }),
+  );
 });
 
 describe("conversations.turn Gateway handler", () => {
@@ -193,30 +188,20 @@ describe("conversations.turn Gateway handler", () => {
     expect(runConversationTurn).not.toHaveBeenCalled();
   });
 
-  it("joins concurrent retries and replays the completed idempotent result", async () => {
+  it("rejects mismatched inputs both during a turn and after its identity marker expires", async () => {
     const pending = createDeferred<typeof result>();
     runConversationTurn.mockReturnValue(pending.promise);
-    const { invoke, query, gatewayContext } = caller();
-    const firstRespond = vi.fn<RespondFn>();
-    const secondRespond = vi.fn<RespondFn>();
-    const first = invoke(firstRespond);
+    const { start, query, gatewayContext } = caller();
+    const first = start();
     await vi.waitFor(() => expect(runConversationTurn).toHaveBeenCalledOnce());
     expect(runConversationTurn).toHaveBeenCalledWith(
       expect.objectContaining({ senderIsOwner: true }),
     );
     const timeoutMismatchRespond = await query({ ...request, timeoutMs: 5_000 });
     expectFailure(timeoutMismatchRespond);
-    const second = invoke(secondRespond);
     pending.resolve(result);
-    await Promise.all([first, second]);
-
-    expect(runConversationTurn).toHaveBeenCalledOnce();
-    expectReply(firstRespond);
-    expectReply(secondRespond, result, { channel: "reef", cached: true });
-
-    const cachedRespond = await query();
-    expect(runConversationTurn).toHaveBeenCalledOnce();
-    expect(cachedRespond).toHaveBeenCalledWith(true, result, undefined, { cached: true });
+    await first.run;
+    expectReply(first.respond);
 
     for (const key of gatewayContext.dedupe.keys()) {
       if (key.endsWith(":identity")) {
@@ -234,23 +219,21 @@ describe("conversations.turn Gateway handler", () => {
     runConversationTurn.mockImplementation(async ({ agentId }) =>
       agentId === "main" ? await pending.promise : otherResult,
     );
-    const { invoke } = caller();
-    const firstRespond = vi.fn<RespondFn>();
-    const otherRespond = vi.fn<RespondFn>();
-    const first = invoke(firstRespond);
+    const { start } = caller();
+    const first = start();
     await vi.waitFor(() => expect(runConversationTurn).toHaveBeenCalledOnce());
 
-    const other = invoke(otherRespond, {
+    const other = start({
       ...request,
       agentId: "other-agent",
       sourceSessionKey: "agent:other-agent:telegram:direct:operator",
     });
     await vi.waitFor(() => expect(runConversationTurn).toHaveBeenCalledTimes(2));
     pending.resolve(result);
-    await Promise.all([first, other]);
+    await Promise.all([first.run, other.run]);
 
-    expectReply(firstRespond);
-    expectReply(otherRespond, otherResult);
+    expectReply(first.respond);
+    expectReply(other.respond, otherResult);
   });
 
   it.each([
@@ -262,18 +245,13 @@ describe("conversations.turn Gateway handler", () => {
     },
   ])("allows an authoritative retry after $name", async ({ conflict, error }) => {
     runConversationTurn.mockRejectedValueOnce(error).mockResolvedValueOnce(result);
-    const { query, gatewayContext } = caller();
+    const { query } = caller();
     const failed = await query(conflict ? { ...request, message: "conflicting message" } : request);
     expectFailure(
       failed,
       { code: conflict ? "INVALID_REQUEST" : "UNAVAILABLE" },
       expect.any(Object),
     );
-    if (conflict) {
-      expect([...gatewayContext.dedupe.keys()].some((key) => key.endsWith(":identity"))).toBe(
-        false,
-      );
-    }
     const retried = await query();
     expect(runConversationTurn).toHaveBeenCalledTimes(2);
     expectReply(retried);

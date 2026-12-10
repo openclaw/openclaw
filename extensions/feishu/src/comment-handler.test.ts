@@ -1,7 +1,9 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
+import { createFeishuTestRoute } from "./bot.test-support.js";
 import { handleFeishuCommentEvent } from "./comment-handler.js";
 import { setFeishuRuntime } from "./runtime.js";
 import type { FeishuConfig } from "./types.js";
@@ -53,20 +55,6 @@ function buildConfig(overrides: Partial<FeishuConfig> = {}): ClawdbotConfig {
 
 let currentRuntimeConfig = buildConfig();
 
-function buildResolvedRoute(
-  matchedBy: "binding.channel" | "default" = "binding.channel",
-): ReturnType<PluginRuntime["channel"]["routing"]["resolveAgentRoute"]> {
-  return {
-    agentId: "main",
-    channel: "feishu",
-    accountId: "default",
-    sessionKey: "agent:main:feishu:direct:ou_sender",
-    mainSessionKey: "agent:main:main",
-    lastRoutePolicy: "session",
-    matchedBy,
-  };
-}
-
 function useRuntime(
   currentCfg = currentRuntimeConfig,
   matchedBy: "binding.channel" | "default" = "default",
@@ -83,7 +71,12 @@ function useRuntime(
           }: Parameters<PluginRuntime["channel"]["routing"]["buildAgentSessionKey"]>[0]) =>
             `agent:${agentId}:${channel}:${peer?.kind ?? "direct"}:${peer?.id ?? "peer"}`,
         ),
-        resolveAgentRoute: vi.fn(() => buildResolvedRoute(matchedBy)),
+        resolveAgentRoute: vi.fn(() =>
+          createFeishuTestRoute({
+            sessionKey: "agent:main:feishu:direct:ou_sender",
+            matchedBy,
+          }),
+        ),
       },
       inbound: {
         buildContext: buildChannelInboundEventContext,
@@ -148,7 +141,6 @@ describe("handleFeishuCommentEvent", () => {
       messageId: "drive-comment:evt_1",
       commentId: "comment_1",
       replyId: "reply_1",
-      noticeType: "add_comment",
       fileToken: "doc_token_1",
       fileType: "docx",
       isWholeComment: false,
@@ -161,6 +153,7 @@ describe("handleFeishuCommentEvent", () => {
       preview: "prompt body",
       rootCommentText: "root comment",
       targetReplyText: "latest reply",
+      senderReplyText: "latest reply",
     });
     deliverCommentThreadTextMock.mockResolvedValue({
       delivery_mode: "reply_comment",
@@ -207,6 +200,105 @@ describe("handleFeishuCommentEvent", () => {
     );
   });
 
+  it.each([
+    { name: "textless reply", text: "", author: "ou_sender", named: true, expected: "" },
+    { name: "named foreign reply", text: "/status", author: "ou_other", named: true, expected: "" },
+    {
+      name: "unnamed foreign reply",
+      text: "/status",
+      author: "ou_other",
+      named: false,
+      expected: "",
+    },
+    {
+      name: "reply without an author",
+      text: "/status",
+      author: undefined,
+      named: true,
+      expected: "",
+    },
+    {
+      name: "sender's named command",
+      text: "/status",
+      author: "ou_sender",
+      named: true,
+      expected: "/status",
+    },
+    {
+      name: "sender's unnamed command",
+      text: "/status",
+      author: "ou_sender",
+      named: false,
+      expected: "/status",
+    },
+  ])(
+    "preserves sender command attribution for $name",
+    async ({ text, author, named, expected }) => {
+      const { resolveDriveCommentEventTurn } =
+        await vi.importActual<typeof import("./monitor.comment.js")>("./monitor.comment.js");
+      resolveDriveCommentEventTurnMock.mockImplementationOnce(resolveDriveCommentEventTurn);
+      const replies = [
+        {
+          reply_id: "root",
+          user_id: "ou_other",
+          content: { elements: [{ type: "text_run", text_run: { text: "/new" } }] },
+        },
+        {
+          reply_id: "reply_1",
+          user_id: author,
+          content: { elements: text ? [{ type: "text_run", text_run: { text } }] : [] },
+        },
+      ];
+      createFeishuClientMock.mockReturnValueOnce({
+        request: vi.fn(async ({ url }: { url: string }) => ({
+          code: 0,
+          data: url.includes("/comments/batch_query")
+            ? { items: [{ comment_id: "comment_1", reply_list: { replies } }] }
+            : { metas: [{ title: "Project review" }] },
+        })),
+      });
+      const cfg = {
+        ...buildConfig({ dmPolicy: "allowlist", allowFrom: ["ou_sender"] }),
+        commands: { allowFrom: { "*": ["ou_sender"] } },
+      };
+      useRuntime(cfg, "binding.channel");
+      await handleComment({
+        cfg,
+        event: {
+          event_id: "evt_1",
+          comment_id: "comment_1",
+          reply_id: named ? "reply_1" : undefined,
+          notice_meta: {
+            notice_type: "add_reply",
+            file_token: "doc_token_1",
+            file_type: "docx",
+            from_user_id: { open_id: "ou_sender" },
+          },
+        },
+      });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
+      const dispatch = dispatchInboundMessageMock.mock.calls[0];
+      if (!dispatch) {
+        throw new Error("comment was not dispatched");
+      }
+      const ctx = dispatch[0].ctx;
+      expect(
+        await resolveCommandAuthorizationAsync({ ctx, cfg, commandAuthorized: false }),
+      ).toMatchObject({
+        senderId: "ou_sender",
+        isAuthorizedSender: true,
+      });
+      expect(ctx).toMatchObject({
+        RawBody: expected,
+        CommandBody: expected,
+        BodyForCommands: expected,
+        SenderId: "ou_sender",
+        Surface: "feishu-comment",
+      });
+      expect(ctx.BodyForAgent).toContain('Original comment text: "/new"');
+    },
+  );
+
   it("allows comment senders matched by user_id allowlist entries", async () => {
     await handleComment({
       cfg: buildConfig({ dmPolicy: "allowlist", allowFrom: ["on_sender_user"] }),
@@ -246,28 +338,20 @@ describe("handleFeishuCommentEvent", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("issues a pairing challenge before dynamic comment-agent creation", async () => {
-    const currentCfg = buildConfig({
+  it("issues a private pairing challenge in the comment thread before dynamic agent creation", async () => {
+    const log = vi.fn();
+    const cfg = buildConfig({
       dmPolicy: "pairing",
       allowFrom: [],
       dynamicAgentCreation: { enabled: true },
     });
-    useRuntime(currentCfg);
-
-    await handleComment();
-
-    expect(maybeCreateDynamicAgentMock).not.toHaveBeenCalled();
-    expect(deliverCommentThreadTextMock).toHaveBeenCalledTimes(1);
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-  });
-
-  it("issues a pairing challenge in the comment thread when dmPolicy=pairing", async () => {
-    const log = vi.fn();
+    useRuntime(cfg);
     await handleComment({
       runtime: { log, error: vi.fn(), exit: vi.fn() },
-      cfg: buildConfig({ dmPolicy: "pairing", allowFrom: [] }),
+      cfg,
     });
 
+    expect(maybeCreateDynamicAgentMock).not.toHaveBeenCalled();
     expect(deliverCommentThreadTextMock).toHaveBeenCalledTimes(1);
     expect(deliverCommentThreadTextMock).toHaveBeenCalledWith(
       createFeishuClientMock.mock.results[0]?.value,

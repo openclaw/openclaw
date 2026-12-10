@@ -11,7 +11,7 @@ import {
   resolveIMessageDuplicateSourceOwner,
   type ResolvedIMessageAccount,
 } from "./accounts.js";
-import { monitorIMessageProvider } from "./monitor.js";
+import { monitorIMessageProvider } from "./monitor/monitor-provider.js";
 import { IMESSAGE_LEGACY_OUTBOUND_SEND_DEP_KEYS } from "./outbound-send-deps.js";
 import { probeIMessage } from "./probe.js";
 import { resolveIMessageRemoteHost } from "./remote-host.js";
@@ -31,6 +31,7 @@ export async function sendIMessageOutbound(params: {
   accountId?: string;
   deps?: { [channelId: string]: unknown };
   replyToId?: string;
+  replyToIdSource?: "explicit" | "implicit";
   conversationReadOrigin?: "delegated" | "direct-operator";
   onDeliveryResult?: NonNullable<Parameters<IMessageSendFn>[2]["onDeliveryResult"]>;
   assertDirectAdapterHandoff?: () => void;
@@ -54,6 +55,7 @@ export async function sendIMessageOutbound(params: {
     maxBytes,
     accountId: params.accountId,
     replyToId: params.replyToId,
+    replyToIdSource: params.replyToIdSource,
     conversationReadOrigin: params.conversationReadOrigin,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -104,7 +106,7 @@ export async function startIMessageGatewayAccount(
   );
   const ownerAccountId = resolveIMessageDuplicateSourceOwner({ cfg: ctx.cfg, account });
   if (ownerAccountId) {
-    // openclaw/openclaw#65141: this account shares a local Messages source with
+    // This account shares a local Messages source with
     // an already-owning account, so spawning a second `imsg rpc` would deliver
     // every inbound twice. Keep the account enabled for outbound sends, status,
     // and capability surfaces; just park the watcher slot until shutdown. Lifecycle stays silent:

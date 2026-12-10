@@ -48,6 +48,8 @@ final class PairingApprovalCenter {
         let caps: [String]
         /// Node command surface (drives the elevated-access warning).
         let commands: [String]
+        /// Node permission map; only `true` entries are requested access.
+        var permissions: [String: Bool] = [:]
         let isRepair: Bool
         /// nil until a fresh gateway list confirms pairing history; a positive
         /// trust claim must never come from a stale snapshot.
@@ -64,7 +66,11 @@ final class PairingApprovalCenter {
 
     typealias DecisionHandler = @MainActor (Card, Decision) async -> Void
 
-    private(set) var cards: [Card] = []
+    private let approvalSource = UUID()
+    private(set) var cards: [Card] = [] {
+        didSet { ApprovalPromptState.shared.setPending(!self.cards.isEmpty, source: self.approvalSource) }
+    }
+
     private(set) var decisionsInFlight: Set<Card.ID> = []
     private var handlersByKind: [Kind: DecisionHandler] = [:]
     private let logger = Logger(subsystem: "ai.openclaw", category: "pairing-decisions")
@@ -75,6 +81,10 @@ final class PairingApprovalCenter {
     /// Request ids the visible panel has already presented. Periodic queue
     /// syncs must not re-activate the app; only genuinely new requests may.
     private var presentedRequestIds: Set<Card.ID> = []
+
+    isolated deinit {
+        ApprovalPromptState.shared.setPending(false, source: self.approvalSource)
+    }
 
     func register(kind: Kind, handler: @escaping DecisionHandler) {
         self.handlersByKind[kind] = handler
@@ -289,6 +299,7 @@ final class PairingApprovalPanelController {
             backing: .buffered,
             defer: false)
         panel.title = String(localized: "OpenClaw Pairing Approval")
+        panel.sharingType = .none
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {

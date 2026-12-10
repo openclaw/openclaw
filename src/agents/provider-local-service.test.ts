@@ -5,11 +5,18 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import {
+  captureSecretRedactionRegistrySnapshot,
+  installSecretRedactionRegistrySnapshot,
+  isSecretValueRegisteredForRedaction,
+} from "../logging/secret-redaction-registry.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
@@ -17,7 +24,8 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
-import { hasLocalServiceProcessExited } from "./provider-local-service-process.js";
+import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
+import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
   createConfiguredProviderLocalServiceAcquirer,
@@ -58,7 +66,7 @@ function serviceTarget(port: number, providerId: string, service: LocalService) 
   return { providerId, baseUrl: baseUrl(port), service };
 }
 
-function serviceModel(port: number, provider: string, service: LocalService) {
+function serviceModel(port: number, provider: string, service = localService(port)) {
   return attachModelProviderLocalService(
     makeProviderModelFixture<"openai-completions">({
       id: "demo",
@@ -77,11 +85,21 @@ function closeServer(server: net.Server): Promise<void> {
 }
 
 async function verifyOneShotExit(
-  moduleUrl: URL,
-  script: string,
+  target: ReturnType<typeof serviceTarget>,
+  body: string,
   pidPath: string,
   signal?: AbortSignal,
 ) {
+  const moduleUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.providerLocalService);
+  const script = [
+    `import fs from "node:fs";`,
+    `import { ensureProviderLocalService, getManagedProviderLocalServiceDiagnosticsForTest } from ${JSON.stringify(moduleUrl.href)};`,
+    `if (!process.send) throw new Error("missing one-shot host IPC");`,
+    `process.on("disconnect", () => {});`,
+    `const target = ${JSON.stringify(target)};`,
+    body,
+    `process.send({ kind: ${JSON.stringify(ONE_SHOT_HOST_READY_KIND)} });`,
+  ].join("\n");
   const parent = spawn(
     process.execPath,
     [...resolveRuntimeWorkerArgv(moduleUrl).slice(0, -1), "--input-type=module", "-e", script],
@@ -189,29 +207,36 @@ describe("provider local service", () => {
     tempDirs.cleanup();
   });
 
-  it("treats signaled local service children as exited", () => {
-    expect(hasLocalServiceProcessExited({ exitCode: null, signalCode: "SIGTERM" })).toBe(true);
-    expect(hasLocalServiceProcessExited({ exitCode: 0, signalCode: null })).toBe(true);
-    expect(hasLocalServiceProcessExited({ exitCode: null, signalCode: null })).toBe(false);
-  });
-
   it("starts an on-demand local service and stops it after idle", async () => {
     const port = await fixture.claimPort();
+    onTestFinished(registerProcessExitCleanup(() => {}));
+    const exitListeners = process.listenerCount("exit");
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
     const reconcile = vi.fn<NonNullable<ProviderPlugin["reconcileLocalService"]>>(async () => {
       expect((await fetch(healthUrl)).ok).toBe(true);
     });
-    const model = attachModelProviderRuntimePluginHandle(
-      serviceModel(port, "local-demo", localService(port)),
-      { plugin: { reconcileLocalService: reconcile } } as never,
-    );
+    const model = attachModelProviderRuntimePluginHandle(serviceModel(port, "local-demo"), {
+      plugin: { reconcileLocalService: reconcile },
+    } as never);
 
     const acquire = (signal?: AbortSignal) =>
       ensureModelProviderLocalService(model, undefined, signal);
-    const firstLease = await withSpawnReadyHealthProbe(acquire);
-    const secondLease = await acquire();
-    if (!firstLease || !secondLease) {
-      throw new Error("Expected provider local service lease");
+    const firstLease = expectDefined(
+      await withSpawnReadyHealthProbe(acquire),
+      "Expected first lease",
+    );
+    expect(process.listenerCount("exit")).toBe(exitListeners);
+    const secondLease = expectDefined(await acquire(), "Expected second lease");
+    for (let index = 0; index < 8; index++) {
+      const lease = expectDefined(
+        await ensureProviderLocalService(
+          serviceTarget(port, `local-alias-${index}`, localService(port)),
+        ),
+        "Expected alias lease",
+      );
+      expect(process.listenerCount("exit")).toBe(exitListeners);
+      lease.release();
+      expect(process.listenerCount("exit")).toBe(exitListeners);
     }
     reconcile.mockImplementationOnce(() => {
       throw new Error("reconcile failed");
@@ -248,6 +273,7 @@ describe("provider local service", () => {
     await waitForProbeFailure(healthUrl);
     await stopManagedProviderLocalServices();
     expect(hasManagedProviderLocalServices()).toBe(false);
+    expect(process.listenerCount("exit")).toBe(exitListeners);
   });
 
   it("resolves process configuration for root and exact legacy baseURL endpoints", async () => {
@@ -318,10 +344,7 @@ describe("provider local service", () => {
     try {
       const lease = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
 
-      if (!lease) {
-        throw new Error("Expected provider local service lease");
-      }
-      lease.release();
+      expectDefined(lease, "Expected local service lease").release();
 
       expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
     } finally {
@@ -350,9 +373,7 @@ describe("provider local service", () => {
       }),
     );
 
-    if (!lease) {
-      throw new Error("Expected provider local service lease");
-    }
+    expectDefined(lease, "Expected local service lease");
     expect((await fetch(healthUrl)).status).toBe(401);
     expect(
       (
@@ -425,8 +446,7 @@ describe("provider local service", () => {
   it("serializes concurrent chat and embedding starts with independent leases", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
-    const tempDir = tempDirs.make("openclaw-local-service-");
-    const startsPath = path.join(tempDir, "starts.txt");
+    const startsPath = path.join(tempDirs.make("openclaw-local-service-"), "starts.txt");
     const service = scriptService(
       port,
       `const fs=require("node:fs");const http=require("node:http");fs.appendFileSync(${JSON.stringify(
@@ -456,8 +476,7 @@ describe("provider local service", () => {
     const secondPort = firstPort + 1;
     const firstHealthUrl = `http://127.0.0.1:${firstPort}/v1/models`;
     const secondHealthUrl = `http://127.0.0.1:${secondPort}/v1/models`;
-    const tempDir = tempDirs.make("openclaw-local-service-key-");
-    const startsPath = path.join(tempDir, "starts.txt");
+    const startsPath = path.join(tempDirs.make("openclaw-local-service-key-"), "starts.txt");
     const args = [
       "-e",
       `const fs=require("node:fs");const http=require("node:http");fs.appendFileSync(process.env.STARTS_PATH,process.env.LOCAL_SERVICE_PORT+"\\n");const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"application/json"});res.end('{"ok":true}');});server.listen(Number(process.env.LOCAL_SERVICE_PORT),"127.0.0.1");process.on("SIGTERM",()=>server.close(()=>process.exit(0)));`,
@@ -488,6 +507,59 @@ describe("provider local service", () => {
     await Promise.all([waitForProbeFailure(firstHealthUrl), waitForProbeFailure(secondHealthUrl)]);
     const starts = (await fs.readFile(startsPath, "utf8")).trim().split("\n").toSorted();
     expect(starts).toEqual([String(firstPort), String(secondPort)].toSorted());
+  });
+
+  it("keeps a leased replacement alive when its predecessor's failed probe arrives late", async ({
+    signal,
+  }) => {
+    const port = await fixture.claimPort();
+    const service = scriptService(
+      port,
+      [
+        "let healthy = true;",
+        'require("node:http").createServer((req, res) => {',
+        '  if (req.url === "/v1/unhealthy") healthy = false;',
+        "  res.writeHead(healthy ? 200 : 503).end(String(process.pid));",
+        `}).listen(${port}, "127.0.0.1");`,
+      ].join("\n"),
+      { idleStopMs: 0 },
+    );
+    const target = serviceTarget(port, "local-late-probe", service);
+    const acquire = async () =>
+      expectDefined(await ensureProviderLocalService(target, signal), "Expected service lease");
+    const pidAt = async (endpoint: string) =>
+      (await fetch(`${target.baseUrl}/${endpoint}`, { signal })).text();
+
+    (await acquire()).release();
+    const firstPid = await pidAt("unhealthy");
+    const probed = createDeferredCore<number>();
+    const deliver = createDeferredCore();
+    const realFetch = globalThis.fetch;
+    const probe = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (...args) => {
+      const response = await realFetch(...args);
+      probed.resolve(response.status);
+      await deliver.promise;
+      return response;
+    });
+
+    const late = acquire();
+    try {
+      expect(await withinTest(Promise.race([probed.promise, late]), signal)).toBe(503);
+      const inUse = await acquire();
+      try {
+        const replacementPid = await pidAt("unhealthy");
+        expect(replacementPid).not.toBe(firstPid);
+        deliver.resolve();
+        await late;
+        expect(await pidAt("models")).toBe(replacementPid);
+      } finally {
+        inUse.release();
+      }
+    } finally {
+      deliver.resolve();
+      probe.mockRestore();
+      (await late).release();
+    }
   });
 
   it("restarts an OpenClaw-managed local service when its health endpoint is down", async () => {
@@ -528,26 +600,108 @@ describe("provider local service", () => {
       expect((await fetch(healthUrl)).status).toBe(503);
 
       const secondLease = await ensureModelProviderLocalService(model);
-      if (!secondLease) {
-        throw new Error("Expected restarted provider local service lease");
-      }
       expect((await fetch(healthUrl)).ok).toBe(true);
       // Replacement acquisition joins the retired process tree before spawning anew.
       expect(isPidAlive(firstForkedPid)).toBe(false);
-      secondLease.release();
+      expectDefined(secondLease, "Expected restarted local service lease").release();
 
       const starts = (await fs.readFile(startsPath, "utf8")).trim().split("\n");
       expect(starts).toHaveLength(2);
+
+      // Pending acquisitions must share recovery, not count as responses using the server.
+      await fs.writeFile(statusPath, "down", "utf8");
+      const concurrentLeases = await Promise.all([
+        ensureModelProviderLocalService(model),
+        ensureModelProviderLocalService(model),
+      ]);
+      expect((await fetch(healthUrl)).ok).toBe(true);
+      expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toHaveLength(3);
+      for (const lease of concurrentLeases) {
+        expectDefined(lease, "Expected shared restart lease").release();
+      }
     } finally {
       killPidIfAlive(firstForkedPid);
     }
   });
 
+  it("keeps a busy local service alive for overlapping leases and restarts it once idle", async ({
+    signal,
+  }) => {
+    const port = await fixture.claimPort();
+    const healthUrl = `${baseUrl(port)}/models`;
+    const tempDir = tempDirs.make("openclaw-local-service-busy-");
+    const startsPath = path.join(tempDir, "starts.txt");
+    const statusPath = path.join(tempDir, "status.txt");
+    const service = scriptService(
+      port,
+      [
+        `const fs=require("node:fs");const http=require("node:http");`,
+        `fs.appendFileSync(${JSON.stringify(startsPath)},process.pid+"\\n");`,
+        `fs.writeFileSync(${JSON.stringify(statusPath)},"ok");`,
+        `let stream;`,
+        `const server=http.createServer((req,res)=>{`,
+        `  if(req.url==="/stream"){stream=res;res.write("first\\n");return;}`,
+        `  if(req.url==="/finish"){stream.end("last\\n");res.end(String(process.pid));return;}`,
+        `  res.statusCode=fs.readFileSync(${JSON.stringify(statusPath)},"utf8")==="ok"?200:503;`,
+        `  res.end("health");`,
+        `});`,
+        `server.listen(${port},"127.0.0.1");`,
+        `process.on("SIGTERM",()=>process.exit(0));`,
+      ].join("\n"),
+      { idleStopMs: 0 },
+    );
+    const model = serviceModel(port, "local-busy", service);
+    const firstLease = expectDefined(
+      await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
+      "Expected first lease",
+    );
+    const firstPid = Number((await fs.readFile(startsPath, "utf8")).trim());
+    const response = await fetch(`http://127.0.0.1:${port}/stream`, { signal });
+    const reader = expectDefined(response.body, "Expected streaming response").getReader();
+    onTestFinished(() => reader.cancel().catch(() => {}));
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("first\n");
+
+    await fs.writeFile(statusPath, "down");
+    expect((await fetch(healthUrl, { signal })).status).toBe(503);
+    const secondLease = expectDefined(
+      await ensureProviderLocalService(serviceTarget(port, "local-busy", service)),
+      "Expected overlapping lease",
+    );
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toEqual([String(firstPid)]);
+    expect(isPidAlive(firstPid)).toBe(true);
+    expect((await fetch(healthUrl, { signal })).status).toBe(503);
+    const finished = await fetch(`http://127.0.0.1:${port}/finish`, { signal });
+    expect(await finished.text()).toBe(String(firstPid));
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("last\n");
+    expect((await reader.read()).done).toBe(true);
+
+    firstLease.release();
+    firstLease.release();
+    const thirdLease = expectDefined(
+      await ensureModelProviderLocalService(model),
+      "Expected the second lease to keep protecting the busy service",
+    );
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toEqual([String(firstPid)]);
+    secondLease.release();
+    thirdLease.release();
+    const restartedLease = expectDefined(
+      await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
+      "Expected restarted lease",
+    );
+    expect(isPidAlive(firstPid)).toBe(false);
+    expect((await fs.readFile(startsPath, "utf8")).trim().split("\n")).toHaveLength(2);
+    expect((await fetch(healthUrl, { signal })).ok).toBe(true);
+    restartedLease.release();
+  });
+
   it.each([
-    ["code 17", "process.exit(17)", false],
-    ["signal SIGTERM", "process.kill(process.pid, 'SIGTERM')", true],
     [
-      "code 17; stderr: startup-😀-failure",
+      "The local exit server stopped (SIGTERM).\nTry starting it manually to see the error.",
+      "process.kill(process.pid, 'SIGTERM')",
+      true,
+    ],
+    [
+      "The local exit server stopped during startup (exit code 17).\nServer output: startup-😀-failure",
       [
         `const bytes=Buffer.from("startup-😀-failure","utf8");`,
         `const split=Buffer.byteLength("startup-","utf8")+2;`,
@@ -566,47 +720,38 @@ describe("provider local service", () => {
         modelRoute
           ? ensureModelProviderLocalService(serviceModel(port, "local-exit", service))
           : ensureProviderLocalService(serviceTarget(port, "local-exit", service)),
-      ).rejects.toThrow(`local-exit local service exited before readiness with ${exit}`);
+      ).rejects.toThrow(exit);
       expect(Date.now() - startedAt).toBeLessThan(5_000);
     },
   );
 
   it("does not keep one-shot hosts alive through diagnostic pipes", async ({ signal }) => {
     const port = await fixture.claimPort();
-    const tempDir = tempDirs.make("openclaw-local-service-unref-");
-    const servicePidPath = path.join(tempDir, "service.pid");
-    const moduleUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.providerLocalService);
-    const script = [
-      `import fs from "node:fs/promises";`,
-      `import { ensureProviderLocalService, getManagedProviderLocalServiceDiagnosticsForTest } from ${JSON.stringify(moduleUrl.href)};`,
-      `if (!process.send) throw new Error("missing one-shot host IPC");`,
-      `process.on("disconnect", () => {});`,
-      `const port = ${port};`,
-      `const lease = await ensureProviderLocalService({`,
-      `  providerId: "local-unref",`,
-      `  baseUrl: "http://127.0.0.1:" + port + "/v1",`,
-      `  service: {`,
-      `    command: process.execPath,`,
-      `    args: ["-e", ${JSON.stringify(
+    const servicePidPath = path.join(tempDirs.make("openclaw-local-service-unref-"), "service.pid");
+    const target = serviceTarget(port, "local-unref", {
+      command: process.execPath,
+      args: [
+        "-e",
         `const http=require("node:http");const server=http.createServer((req,res)=>{res.writeHead(200);res.end("ok");});server.listen(${port},"127.0.0.1");setInterval(()=>process.stderr.write("tick\\\\n"),10);`,
-      )}],`,
-      `    readyTimeoutMs: 5000,`,
-      `  },`,
-      `});`,
+      ],
+      readyTimeoutMs: 5000,
+    });
+    const script = [
+      `const lease = await ensureProviderLocalService(target);`,
       `const [diagnostics] = getManagedProviderLocalServiceDiagnosticsForTest();`,
-      `if (diagnostics.stdoutTail || diagnostics.stderrTail) throw new Error("runtime output was retained");`,
-      `await fs.writeFile(${JSON.stringify(servicePidPath)}, String(diagnostics.pid));`,
+      `if (Buffer.byteLength(diagnostics.stderrTail) > 8192) throw new Error("unbounded runtime output");`,
+      `await fs.promises.writeFile(${JSON.stringify(servicePidPath)}, String(diagnostics.pid));`,
       `lease?.release();`,
-      `process.send({ kind: ${JSON.stringify(ONE_SHOT_HOST_READY_KIND)} });`,
     ].join("\n");
-    await verifyOneShotExit(moduleUrl, script, servicePidPath, signal);
+    await verifyOneShotExit(target, script, servicePidPath, signal);
   });
 
   it("does not keep failed one-shot hosts alive through diagnostic pipes", async () => {
     const port = await fixture.claimPort();
-    const tempDir = tempDirs.make("openclaw-local-service-failed-unref-");
-    const servicePidPath = path.join(tempDir, "service.pid");
-    const moduleUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.providerLocalService);
+    const servicePidPath = path.join(
+      tempDirs.make("openclaw-local-service-failed-unref-"),
+      "service.pid",
+    );
     const failedServiceReadyTimeoutMs = 60_000;
     const serviceScript = [
       `const fs=require("node:fs");`,
@@ -614,17 +759,18 @@ describe("provider local service", () => {
       `process.on("SIGTERM",()=>{});`,
       `setInterval(()=>process.stderr.write("tick\\n"),10);`,
     ].join("");
+    const target = serviceTarget(port, "local-failed-unref", {
+      command: process.execPath,
+      args: ["-e", serviceScript],
+      readyTimeoutMs: failedServiceReadyTimeoutMs,
+    });
     // Advance only the nested host's readiness clock after the service PID exists.
     // This preserves live-child failure cleanup without spending the deadline in wall time.
     const script = [
-      `import fs from "node:fs";`,
-      `import { ensureProviderLocalService } from ${JSON.stringify(moduleUrl.href)};`,
-      `if (!process.send) throw new Error("missing one-shot host IPC");`,
-      `process.on("disconnect", () => {});`,
-      `const realNow = Date.now.bind(Date);`,
+      `const realNow = performance.now.bind(performance);`,
       `const realSetTimeout = globalThis.setTimeout.bind(globalThis);`,
       `let clockOffsetMs = 0;`,
-      `Date.now = () => realNow() + clockOffsetMs;`,
+      `performance.now = () => realNow() + clockOffsetMs;`,
       `globalThis.setTimeout = (callback, delay, ...args) => {`,
       `  if (clockOffsetMs === 0 && fs.existsSync(${JSON.stringify(servicePidPath)})) {`,
       `    return realSetTimeout(() => {`,
@@ -636,22 +782,13 @@ describe("provider local service", () => {
       `  return realSetTimeout(callback, delay, ...args);`,
       `};`,
       `try {`,
-      `  await ensureProviderLocalService({`,
-      `    providerId: "local-failed-unref",`,
-      `    baseUrl: "http://127.0.0.1:${port}/v1",`,
-      `    service: {`,
-      `      command: process.execPath,`,
-      `      args: ["-e", ${JSON.stringify(serviceScript)}],`,
-      `      readyTimeoutMs: ${failedServiceReadyTimeoutMs},`,
-      `    },`,
-      `  });`,
+      `  await ensureProviderLocalService(target);`,
       `} catch (error) {`,
       `  if (!(error instanceof Error) || !error.message.includes("did not become ready")) throw error;`,
       `}`,
       `if (clockOffsetMs === 0) throw new Error("test clock did not advance");`,
-      `process.send({ kind: ${JSON.stringify(ONE_SHOT_HOST_READY_KIND)} });`,
     ].join("\n");
-    await verifyOneShotExit(moduleUrl, script, servicePidPath);
+    await verifyOneShotExit(target, script, servicePidPath);
   });
 
   it("honors request aborts while waiting for local service readiness", async () => {
@@ -706,7 +843,7 @@ describe("provider local service", () => {
     }
 
     expect(startupError?.message).toContain(
-      "local-diagnostics local service exited before readiness with code 17",
+      "The local diagnostics server stopped during startup (exit code 17).",
     );
     expect(startupError?.message).toContain("[redacted]");
     expect(startupError?.message).not.toContain(diagnosticSecret);
@@ -717,9 +854,224 @@ describe("provider local service", () => {
     expect(getManagedProviderLocalServiceDiagnosticsForTest()).toEqual([]);
   });
 
+  describe("request headers in local service diagnostics", () => {
+    beforeEach(() => {
+      const registrySnapshot = captureSecretRedactionRegistrySnapshot();
+      installSecretRedactionRegistrySnapshot({ values: [] });
+      onTestFinished(() => installSecretRedactionRegistrySnapshot(registrySnapshot));
+    });
+
+    const sdkOs =
+      new Map([
+        ["android", "Android"],
+        ["darwin", "MacOS"],
+        ["freebsd", "FreeBSD"],
+        ["ios", "iOS"],
+        ["linux", "Linux"],
+        ["openbsd", "OpenBSD"],
+        ["win32", "Windows"],
+      ]).get(process.platform) ?? `Other:${process.platform}`;
+    const sdkArch = new Set(["x32", "x64", "arm", "arm64"]).has(process.arch)
+      ? process.arch
+      : `other:${process.arch}`;
+    const sdkHeaders = {
+      "X-Stainless-Arch": sdkArch,
+      "x-stainless-lang": "js",
+      "X-Stainless-OS": sdkOs,
+      "x-stainless-retry-count": "0",
+      "x-stainless-runtime": "node",
+    };
+    const sdkPlatformLine = `SDK platform: ${sdkOs} ${sdkArch} node`;
+    const bearer = "synthetic-local-service-bearer";
+    const authHeaders = { Authorization: `Bearer ${bearer}` };
+    const diagnosticLines = "port: 8080\nfailed to load model config.json";
+    const configuredOs = "synthetic-local-service-os";
+    const configuredHeaders = { "X-Stainless-OS": configuredOs };
+    const shortOs = "q7Zp4";
+    const shortOsHeaders = { "X-Stainless-OS": shortOs };
+
+    it.each<{
+      name: string;
+      modelHeaders: Record<string, string> | undefined;
+      probeHeaders: Record<string, string>;
+      stderr: string;
+      expected: string;
+      hidden: string[];
+    }>([
+      {
+        name: "matching SDK header values and a bearer credential",
+        modelHeaders: {},
+        probeHeaders: { ...sdkHeaders, ...authHeaders },
+        stderr: `${diagnosticLines}\nechoed bearer: ${bearer}`,
+        expected: `${diagnosticLines}\nechoed bearer: [redacted]`,
+        hidden: [bearer],
+      },
+      {
+        name: "matching SDK header values also present in model headers",
+        modelHeaders: sdkHeaders,
+        probeHeaders: sdkHeaders,
+        stderr: `${diagnosticLines}\n${sdkPlatformLine}`,
+        expected: `${diagnosticLines}\n${sdkPlatformLine}`,
+        hidden: [],
+      },
+      {
+        name: "a configured SDK header name and a bearer credential",
+        modelHeaders: configuredHeaders,
+        // The SDK applies configured headers after its metadata defaults.
+        probeHeaders: { ...sdkHeaders, ...authHeaders, ...configuredHeaders },
+        stderr: `echoed OS: ${configuredOs}\nechoed bearer: ${bearer}`,
+        expected: "echoed OS: [redacted]\nechoed bearer: [redacted]",
+        hidden: [configuredOs, bearer],
+      },
+      {
+        name: "a short runtime OS override absent from model headers",
+        modelHeaders: undefined,
+        probeHeaders: shortOsHeaders,
+        stderr: `echoed OS: ${shortOs}`,
+        expected: "echoed OS: [redacted]",
+        hidden: [shortOs],
+      },
+    ])(
+      "reports startup stderr with $name",
+      async ({ modelHeaders, probeHeaders, stderr, expected, hidden }) => {
+        const port = await fixture.claimPort();
+        const service = scriptService(
+          port,
+          `process.stderr.write(${JSON.stringify(stderr + "\n")}, () => process.exit(17));`,
+        );
+        const model = {
+          ...serviceModel(port, "local-header-startup", service),
+          headers: modelHeaders,
+        };
+        const startup = ensureModelProviderLocalService(model, probeHeaders);
+        const error: unknown = await startup.catch((caught: unknown) => caught);
+
+        if (!(error instanceof Error)) {
+          throw new Error("Expected local service startup to fail");
+        }
+        expect(error.message).toContain("stopped during startup (exit code 17).");
+        expect.soft(error.message).toContain(`Server output: ${expected}`);
+        for (const value of hidden) {
+          expect.soft(error.message).not.toContain(value);
+        }
+      },
+    );
+
+    function diagnosticService(port: number) {
+      return scriptService(
+        port,
+        [
+          `let healthHeaders = {};`,
+          `require("node:http").createServer((req, res) => {`,
+          `  if (req.url === "/v1/models") healthHeaders = req.headers;`,
+          `  if (req.url === "/v1/diagnostics") {`,
+          `    const bearer = healthHeaders.authorization?.slice("Bearer ".length) ?? "absent";`,
+          `    const os = healthHeaders["x-stainless-os"] ?? "absent";`,
+          `    process.stderr.write(${JSON.stringify(diagnosticLines + "\n")} +`,
+          `      "echoed OS: " + os + "\\nechoed bearer: " + bearer + "\\n");`,
+          `  }`,
+          `  res.end(healthHeaders["x-stainless-retry-count"] ?? "absent");`,
+          `}).listen(${port}, "127.0.0.1");`,
+        ].join("\n"),
+      );
+    }
+
+    async function readLeaseTail(port: number, lease: ProviderLocalServiceLease): Promise<string> {
+      const response = await fetch(`${baseUrl(port)}/diagnostics`);
+      expect(response.ok).toBe(true);
+      await response.text();
+      const readTail = () => getLocalServiceDiagnosticTail(lease);
+      await expect.poll(readTail, { timeout: 2_000 }).toMatch(/echoed bearer: [^\n]+\n/u);
+      return readTail();
+    }
+
+    it("preserves stderr context and redacts the bearer credential on a ready lease", async () => {
+      const port = await fixture.claimPort();
+      const model = {
+        ...serviceModel(port, "local-header-lease", diagnosticService(port)),
+        headers: {},
+      };
+      const lease = expectDefined(
+        await withSpawnReadyHealthProbe(() =>
+          ensureModelProviderLocalService(model, { ...sdkHeaders, ...authHeaders }),
+        ),
+        "Expected a ready lease",
+      );
+      onTestFinished(lease.release);
+
+      const tail = await readLeaseTail(port, lease);
+      expect.soft(tail).toContain(`${diagnosticLines}\n`);
+      expect(tail).toContain("echoed bearer: [redacted]\n");
+      expect(tail).not.toContain(bearer);
+    });
+
+    it.each([
+      { name: "configured", modelHeaders: shortOsHeaders },
+      { name: "runtime", modelHeaders: undefined },
+    ])("redacts a short $name credential supplied by a reused lease", async ({ modelHeaders }) => {
+      const port = await fixture.claimPort();
+      const model = {
+        ...serviceModel(port, "local-header-lease", diagnosticService(port)),
+        headers: {},
+      };
+      const first = expectDefined(
+        await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model)),
+        "Expected an initial lease without credentials",
+      );
+      onTestFinished(first.release);
+
+      // Only the reused lease receives this value, which is too short for the registry.
+      const lease = expectDefined(
+        await ensureModelProviderLocalService(
+          { ...model, headers: modelHeaders },
+          { ...authHeaders, ...shortOsHeaders },
+        ),
+        "Expected a reused lease with credentials",
+      );
+      onTestFinished(lease.release);
+
+      const tail = await readLeaseTail(port, lease);
+      expect(tail).not.toContain(shortOs);
+      expect(tail).toContain("echoed OS: ***\n");
+      expect(tail).not.toContain("echoed bearer: absent\n");
+      expect(tail).not.toContain(bearer);
+    });
+
+    it("registers a runtime OS override when the owned service lease is issued", async () => {
+      const port = await fixture.claimPort();
+      const model = { ...serviceModel(port, "local-header-registry"), headers: undefined };
+      const runtimeOs = "synthetic-os-value";
+      const probeHeaders = { "X-Stainless-OS": runtimeOs };
+      expect(isSecretValueRegisteredForRedaction(runtimeOs)).toBe(false);
+
+      const lease = expectDefined(
+        await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model, probeHeaders)),
+        "Expected a ready lease",
+      );
+      onTestFinished(lease.release);
+
+      expect(isSecretValueRegisteredForRedaction(runtimeOs)).toBe(true);
+    });
+
+    it("sends SDK retry metadata on the health probe", async () => {
+      const port = await fixture.claimPort();
+      const model = {
+        ...serviceModel(port, "local-header-health", diagnosticService(port)),
+        headers: {},
+      };
+      const lease = expectDefined(
+        await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model, sdkHeaders)),
+        "Expected a ready lease",
+      );
+      onTestFinished(lease.release);
+
+      const response = await fetch(`${baseUrl(port)}/observed-retry-count`);
+      expect(await response.text()).toBe("0");
+    });
+  });
+
   it("does not spawn a local service after its last startup caller aborts", async () => {
-    const tempDir = tempDirs.make("openclaw-local-service-abort-");
-    const pidPath = path.join(tempDir, "child.pid");
+    const pidPath = path.join(tempDirs.make("openclaw-local-service-abort-"), "child.pid");
     const controller = new AbortController();
     let probeCount = 0;
     let childPid: number | undefined;

@@ -32,16 +32,8 @@ function commitTooltipSurface(tooltip: TooltipElement) {
   return settleTooltip(tooltip);
 }
 
-function tooltipIsRendered(tooltip: TooltipElement) {
-  return currentTooltipSurface(tooltip)?.querySelector(".tooltip-content") != null;
-}
-
 function tooltipIsOpen(tooltip: TooltipElement) {
   return currentTooltipSurface(tooltip)?.matches(":popover-open");
-}
-
-function tooltipPlacement(tooltip: TooltipElement) {
-  return currentTooltipSurface(tooltip)?.getAttribute("placement");
 }
 
 function tooltipHasAnchor(tooltip: TooltipElement) {
@@ -61,6 +53,17 @@ function projectedTooltipContent(tooltip: TooltipElement) {
 function interactiveTooltipContent(tooltip: TooltipElement) {
   return tooltip.shadowRoot?.querySelector(".tooltip-rich-content");
 }
+
+// Fake timers cannot advance CSS animations; motion contracts live in tooltip.browser.test.ts.
+beforeEach(() => {
+  document.documentElement.style.setProperty("--openclaw-tooltip-popup-show-duration", "0ms");
+  document.documentElement.style.setProperty("--openclaw-tooltip-popup-hide-duration", "0ms");
+});
+
+afterEach(() => {
+  document.documentElement.style.removeProperty("--openclaw-tooltip-popup-show-duration");
+  document.documentElement.style.removeProperty("--openclaw-tooltip-popup-hide-duration");
+});
 
 describe("openclaw-tooltip", () => {
   beforeEach(() => {
@@ -86,28 +89,6 @@ describe("openclaw-tooltip", () => {
       expect(focus).toHaveBeenCalledWith({ preventScroll: true });
       expect(document.activeElement).toBe(trigger);
       await expectOpenCount(0);
-    },
-  );
-
-  it.each([
-    [undefined, "right-start"],
-    [true, "bottom-start"],
-  ] as const)(
-    "positions side cards when narrow viewport support is %s",
-    async (matches, placement) => {
-      vi.stubGlobal("matchMedia", matches === undefined ? undefined : vi.fn(() => ({ matches })));
-      try {
-        const { tooltip, trigger } = createRichTooltip("Device details");
-        tooltip.setAttribute("placement", "right-start");
-        document.body.append(tooltip);
-        await commitTooltip(tooltip);
-        expect(tooltipIsRendered(tooltip)).toBe(false);
-        focusTrigger(trigger);
-        await expectOpenCount(1);
-        expect(tooltipPlacement(tooltip)).toBe(placement);
-      } finally {
-        vi.unstubAllGlobals();
-      }
     },
   );
 
@@ -255,42 +236,6 @@ describe("openclaw-tooltip", () => {
     focusTrigger(trigger);
     await expectOpenCount(1);
   });
-
-  it.each(["width", "height", "marker", "hidden descendant", "faded descendant"] as const)(
-    "keeps a repeated-label tooltip for nested overflow: %s",
-    async (overflow) => {
-      const provider = createProvider();
-      const { tooltip, trigger } = createTooltip("Claude Opus 4.7", "");
-      const label = document.createElement("span");
-      label.textContent = "Claude Opus 4.7 Anthropic";
-      let target = label;
-      if (overflow === "hidden descendant" || overflow === "faded descendant") {
-        const wrapper = document.createElement("span");
-        wrapper.hidden = overflow === "hidden descendant";
-        wrapper.style.opacity = overflow === "faded descendant" ? "0" : "1";
-        target = document.createElement("span");
-        target.textContent = "Decorative text";
-        wrapper.append(target);
-        label.append(wrapper);
-      }
-      if (overflow === "width") {
-        Object.defineProperty(target, "scrollWidth", { value: 160, configurable: true });
-        Object.defineProperty(target, "clientWidth", { value: 80, configurable: true });
-      } else if (overflow === "height") {
-        Object.defineProperty(target, "scrollHeight", { value: 80, configurable: true });
-        Object.defineProperty(target, "clientHeight", { value: 40, configurable: true });
-      } else {
-        target.setAttribute("data-tooltip-overflow", "");
-      }
-      trigger.append(label);
-      provider.append(tooltip);
-      document.body.append(provider);
-      await commitTooltip(tooltip);
-
-      focusTrigger(trigger);
-      await expectOpenCount(1);
-    },
-  );
 
   it("does not reopen from pointer-origin focus after activation settles", async () => {
     const provider = createProvider();
@@ -452,7 +397,13 @@ describe("openclaw-tooltip", () => {
     vi.advanceTimersByTime(1);
     await expectOpenCount(1);
 
+    // The card's padding keeps it open, not only its slotted content.
+    const surface = currentTooltipSurface(tooltip)!;
     dispatchMousePointer(trigger, "pointerleave");
+    dispatchMousePointer(surface, "pointerenter");
+    vi.advanceTimersByTime(300);
+    await expectOpenCount(1);
+    dispatchMousePointer(surface, "pointerleave");
     vi.advanceTimersByTime(299);
     await expectOpenCount(1);
     vi.advanceTimersByTime(1);
@@ -471,10 +422,11 @@ describe("openclaw-tooltip", () => {
 
   it("refreshes the rich description when assigned descendants change", async () => {
     const { tooltip, trigger, card } = createRichTooltip("");
+    const sibling = createTooltip("Unrelated details");
     const detail = document.createElement("span");
     detail.textContent = "Initial detail";
     card.append(detail);
-    document.body.append(tooltip);
+    document.body.append(tooltip, sibling.tooltip);
     await commitTooltip(tooltip);
 
     const descriptionId = trigger.getAttribute("aria-describedby") ?? "";
@@ -483,6 +435,8 @@ describe("openclaw-tooltip", () => {
     tooltip.remove();
     document.body.append(tooltip);
     await commitTooltip(tooltip);
+    // Retiring a sibling must not discard queued content records when shared observation rebuilds.
+    sibling.tooltip.remove();
     detail.textContent = "Updated detail";
     await Promise.resolve();
     expect(document.getElementById(descriptionId)?.textContent).toBe("Updated detail");

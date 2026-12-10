@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost } from "../host.js";
+import { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -8,7 +10,10 @@ import type {
   Model,
   ToolCall,
 } from "../types.js";
+import type { GoogleInteractionsRequestBody } from "./google-interactions-request.js";
 import { streamGoogleInteractions, streamSimpleGoogleInteractions } from "./google-interactions.js";
+import { makeProviderModel } from "./provider-model.test-support.js";
+import { makeStallingStream } from "./provider-stream.test-support.js";
 
 const completedSse = (params?: {
   status?: string;
@@ -31,18 +36,11 @@ const completedSse = (params?: {
   })}\n\n`;
 
 function makeInteractionsModel(provider = "google"): Model<"google-interactions"> {
-  return {
-    id: "gemini-3-flash-preview",
+  return makeProviderModel("google-interactions", provider, "gemini-3-flash-preview", {
     name: "Gemini 3 Flash",
-    api: "google-interactions",
-    provider,
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 8_192,
-  };
+  });
 }
 
 function sseResponse(body: BodyInit): Response {
@@ -54,6 +52,13 @@ function mockSse(body: BodyInit): void {
     "fetch",
     vi.fn(async () => sseResponse(body)),
   );
+}
+
+function requestJson(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    throw new Error("expected a JSON string request body");
+  }
+  return JSON.parse(body);
 }
 
 describe("google-interactions provider", () => {
@@ -72,6 +77,462 @@ describe("google-interactions provider", () => {
   const basicContext: Context = {
     messages: [{ role: "user", content: "Hello", timestamp: 0 }],
   };
+
+  it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
+    vi.stubGlobal("fetch", fetchMock);
+    const buildModelFetch = vi.fn(
+      (_model: Model, _timeoutMs?: number, _options?: unknown) => fetchMock,
+    );
+    configureAiTransportHost({
+      buildModelFetch,
+      resolveProviderRequestHeaders: () => ({
+        "X-Goog-User-Project": "host-project",
+        DPoP: "host-proof",
+      }),
+    });
+    const model = {
+      ...makeInteractionsModel(),
+      cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
+      headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
+    };
+    // The Google wrapper passes perUserQuota through the simple options bag.
+    const options = {
+      apiKey: "plan-token",
+      perUserQuota: true,
+      headers: { dPoP: "option-proof", "X-Trace": "keep" },
+    };
+    const result = await streamSimpleGoogleInteractions(model, basicContext, options).result();
+    expect(result.stopReason).toBe("stop");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota",
+    );
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer plan-token");
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("user-agent")).toMatch(/^openclaw\/\S+$/);
+    expect(headers.get("x-trace")).toBe("keep");
+    for (const name of ["x-goog-api-key", "x-goog-user-project", "dpop"]) {
+      expect(headers.has(name)).toBe(false);
+    }
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
+      store: false,
+      stream: true,
+    });
+    expect(buildModelFetch.mock.calls[0]).toEqual([
+      expect.objectContaining({ id: model.id }),
+      3_600_000,
+      { sanitizeSse: true },
+    ]);
+    expect(result.usage.cost).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
+  });
+
+  it.each([
+    { timeoutMs: 1234, modelTimeoutMs: 5678, expected: 1234 },
+    { timeoutMs: undefined, modelTimeoutMs: 5678, expected: 5678 },
+  ])(
+    "retains configured plan request timeouts ($expected)",
+    async ({ timeoutMs, modelTimeoutMs, expected }) => {
+      const buildModelFetch = vi.fn((_model: Model, _timeoutMs?: number) => globalThis.fetch);
+      mockSse(completedSse());
+      configureAiTransportHost({
+        buildModelFetch,
+        resolveModelRequestTimeoutMs: () => modelTimeoutMs,
+      });
+      await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "plan-token",
+        perUserQuota: true,
+        timeoutMs,
+      }).result();
+      expect(buildModelFetch.mock.calls[0]?.[1]).toBe(expected);
+    },
+  );
+
+  it("preserves failed response status, body and Retry-After for host cooldown", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response("burst limit", {
+            status: 429,
+            headers: { "Retry-After": "60" },
+          }),
+      ),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.errorMessage).toContain("HTTP 429: burst limit");
+    expect(result.errorMessage).toContain("Retry-After: 60 seconds");
+    expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable", perUserQuota: true, code: "google_plan_unavailable" },
+    {
+      status: 504,
+      message: "Deadline exceeded",
+      perUserQuota: true,
+      code: "google_plan_unavailable",
+    },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: true,
+      code: "google_plan_permission_propagating",
+    },
+    ...[
+      "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+      "Request had insufficient authentication scopes.",
+      "SERVICE_DISABLED",
+      "OAuth client is not authorized",
+    ].map((detail) => ({
+      status: 403,
+      message: `${detail}. Propagation of the new permission may take a few minutes.`,
+      perUserQuota: true,
+      code: "403",
+    })),
+    { status: 403, message: "Permission denied", perUserQuota: true, code: "403" },
+    { status: 403, message: "Permission may take a few minutes", perUserQuota: true, code: "403" },
+    { status: 401, message: "UNAUTHENTICATED", perUserQuota: true, code: "401" },
+    { status: 503, message: "Unavailable", perUserQuota: false, code: "503" },
+    { status: 504, message: "Deadline exceeded", perUserQuota: false, code: "504" },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: false,
+      code: "403",
+    },
+  ])(
+    "attributes opening failures without local replay: %j",
+    async ({ status, message, perUserQuota, code }) => {
+      const fetchMock = vi.fn(async () => Response.json({ error: { message } }, { status }));
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(message);
+      expect(result.errorCode).toBe(code);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "RATE_LIMIT_EXCEEDED",
+          metadata: { quota_limit: "PlanTokensPerMonth" },
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "MONTHLY_ALLOWANCE_EXHAUSTED",
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaMetric: "generativelanguage.googleapis.com/plan_tokens_per_month" }],
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaId: "GenerateRequestsPerMinutePerUser" }],
+        },
+      ],
+      message: "Your monthly allowance is available, but requests are too frequent.",
+      allowance: false,
+    },
+    {
+      details: [],
+      message: "You've reached your monthly Google AI Ultra allowance in third-party apps.",
+      allowance: true,
+    },
+    {
+      details: [],
+      message: "Too many requests.",
+      allowance: false,
+    },
+  ])("classifies structured plan quotas: %j", async ({ details, message, allowance }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: { code: 429, message, details } }, { status: 429 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe(allowance ? "google_plan_allowance_exhausted" : "429");
+    expect(result.errorType).toBe(allowance ? "usage_limit_reached" : undefined);
+    expect(result.retryAfterMs).toBeUndefined();
+  });
+
+  it.each([
+    { quotaValue: 0, quotaId: "PlanTokensPerMonth" },
+    { quotaValue: "0", quotaId: "GenerateRequestsPerMinutePerUser" },
+  ])("keeps zero quota distinct from spent allowance: %j", async ({ quotaValue, quotaId }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 429,
+              message: "Request cannot be served.",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  metadata: { quota_limit: "PlanTokensPerMonth" },
+                },
+                {
+                  "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                  violations: [{ quotaId: "PlanTokensPerMonth" }, { quotaId, quotaValue }],
+                },
+              ],
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    for (const perUserQuota of [true, false]) {
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorCode).toBe(perUserQuota ? "google_plan_not_on_plan" : "429");
+      expect(result.errorType).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      code: "invalid_request",
+      message: "Model gemini-3-flash-preview is not supported for per-user quota requests.",
+    },
+    { code: "failed_precondition", message: "User location is not supported for the API use." },
+    { code: "invalid_request", message: "Unknown request parameter." },
+  ])("does not relabel API-key errors as plan refusals: %j", async (error) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error }, { status: 400 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-api-key",
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe("400");
+    expect(result.errorType).toBeUndefined();
+  });
+
+  it.each(
+    (["direct", "simple"] as const).flatMap((adapter) => [
+      { adapter, options: {}, processing: undefined },
+      {
+        adapter,
+        options: { videoMetadata: { startOffset: 0, endOffset: 10, fps: 0.5 } },
+        processing: { type: "static", start_offset: 0, end_offset: 10, fps: 0.5 },
+      },
+      {
+        adapter,
+        options: { video_metadata: { start_offset: 2, end_offset: 5 } },
+        processing: { type: "static", start_offset: 2, end_offset: 5 },
+      },
+    ]),
+  )(
+    "sends native video from the transient provider context handoff ($adapter, $options)",
+    async ({ adapter, options, processing }) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+        sseResponse(completedSse()),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const handoff = vi.fn(async () => ({
+        messages: [
+          {
+            role: "user" as const,
+            timestamp: 0,
+            content: [{ type: "video" as const, mimeType: "video/mp4", data: "dmlkZW8=" }],
+          },
+        ],
+      }));
+      const streamOptions = {
+        apiKey: "test-key",
+        ...options,
+        [PROVIDER_MODEL_INPUT]: ["text", "image", "video"] as Array<"text" | "image" | "video">,
+        [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      };
+      const stream =
+        adapter === "simple"
+          ? streamSimpleGoogleInteractions(makeInteractionsModel(), basicContext, streamOptions)
+          : streamGoogleInteractions(makeInteractionsModel(), basicContext, streamOptions);
+      expect((await stream.result()).stopReason).toBe("stop");
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
+        input: [
+          {
+            type: "user_input",
+            content: [
+              {
+                type: "video",
+                mime_type: "video/mp4",
+                data: "dmlkZW8=",
+                ...(processing ? { processing } : {}),
+              },
+            ],
+          },
+        ],
+      });
+    },
+  );
+
+  it.each(["mutate", "replace"] as const)(
+    "isolates native video from payload hooks that %s the request",
+    async (mode) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+        sseResponse(completedSse()),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      let hookPayload: unknown;
+      const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-key",
+        [PROVIDER_MODEL_INPUT]: ["text", "image", "video"],
+        [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+          messages: [
+            {
+              role: "user",
+              timestamp: 0,
+              content: [0, 1, 2].map(() => ({
+                type: "video" as const,
+                mimeType: "video/mp4",
+                data: "cHJpdmF0ZS12aWRlbw==",
+              })),
+            },
+          ],
+        }),
+        onPayload: (payload) => {
+          hookPayload = structuredClone(payload);
+          // SAFETY: onPayload receives the Interactions request built by this transport.
+          const body = payload as GoogleInteractionsRequestBody;
+          const step = body.input[0];
+          if (step?.type !== "user_input") {
+            throw new Error("expected user input");
+          }
+          const first = step.content[0];
+          const second = step.content[1];
+          if (!first || !second) {
+            throw new Error("expected video slots");
+          }
+          Object.assign(first, { text: "edited placeholder", data: "injected" });
+          step.content[1] = { ...second };
+          step.content[2] = { type: "text", text: "hook replacement" };
+          step.content.push({ type: "video", mime_type: "video/mp4", data: "injected" });
+          return mode === "replace" ? { ...body, input: [...body.input] } : undefined;
+        },
+      });
+      expect((await stream.result()).stopReason).toBe("stop");
+      expect(JSON.stringify(hookPayload)).not.toContain("cHJpdmF0ZS12aWRlbw==");
+      expect(hookPayload).toMatchObject({
+        input: [
+          {
+            content: Array.from({ length: 3 }, () => ({
+              type: "text",
+              text: "(video omitted: native video slot unavailable)",
+            })),
+          },
+        ],
+      });
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
+        input: [
+          {
+            content: [
+              { type: "video", mime_type: "video/mp4", data: "cHJpdmF0ZS12aWRlbw==" },
+              { type: "text", text: "(video omitted: native video slot unavailable)" },
+              { type: "text", text: "hook replacement" },
+              { type: "text", text: "(video omitted: native video slot unavailable)" },
+            ],
+          },
+        ],
+      });
+    },
+  );
+
+  it.each(["cachedContent", "cached_content"])(
+    "streams with %s configured while keeping system instructions and tools inline",
+    async (cacheOption) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+        sseResponse(
+          'data: {"event_type":"step.delta","delta":{"type":"text","text":"Hello"}}\n\n' +
+            completedSse() +
+            "data: [DONE]\n\n",
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const context: Context = {
+        ...basicContext,
+        systemPrompt: "Keep instructions inline.",
+        tools: [
+          {
+            name: "lookup",
+            description: "Look up a value",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      };
+      const options = {
+        apiKey: "test-key",
+        cacheRetention: "long" as const,
+        [cacheOption]: "cachedContents/operator-cache",
+      };
+      const stream = streamGoogleInteractions(makeInteractionsModel(), context, options);
+      const events: AssistantMessageEvent[] = [];
+      for await (const event of stream) {
+        events.push(event);
+      }
+      expect((await stream.result()).content).toEqual([{ type: "text", text: "Hello" }]);
+      expect(events.some((event) => event.type === "text_delta")).toBe(true);
+      expect(events.at(-1)?.type).toBe("done");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse",
+      );
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toEqual({
+        model: "gemini-3-flash-preview",
+        input: [{ type: "user_input", content: [{ type: "text", text: "Hello" }] }],
+        system_instruction: "Keep instructions inline.",
+        tools: [
+          {
+            type: "function",
+            name: "lookup",
+            description: "Look up a value",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+        store: false,
+        stream: true,
+      });
+    },
+  );
 
   it("exposes cumulative tool input before the provider completes the call", async ({
     onTestFinished,
@@ -129,20 +590,18 @@ describe("google-interactions provider", () => {
     const encoder = new TextEncoder();
 
     // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(
-          encoder.encode(
-            'data: {"event_type":"step.delta","delta":{"type":"text","text":"Hello world"}}\n\n' +
-              completedSse() +
-              "data: [DONE]\n\n",
-          ),
-        );
-      },
-      cancel() {
+    const stream = makeStallingStream(
+      [
+        encoder.encode(
+          'data: {"event_type":"step.delta","delta":{"type":"text","text":"Hello world"}}\n\n' +
+            completedSse() +
+            "data: [DONE]\n\n",
+        ),
+      ],
+      () => {
         cancelCalled = true;
       },
-    });
+    );
 
     mockSse(stream);
 
@@ -194,9 +653,98 @@ describe("google-interactions provider", () => {
           : streamGoogleInteractions(makeInteractionsModel(provider), basicContext, {})
       ).result();
       expect(capturedHeaders).toBeDefined();
+      expect(new Headers(capturedHeaders).get("x-goog-api-client")).toMatch(/^openclaw\//u);
       expect(new Headers(capturedHeaders).get("x-goog-api-key")).toBe(
         geminiKey || "google-fallback-key",
       );
+    },
+  );
+
+  it.each([false, true])(
+    "round-trips keyword parameters through Interactions (deltas=%s)",
+    async (deltas) => {
+      const wireArgs = { from_: "source", data: { from_: "opaque" } };
+      const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+      mockSse(
+        frame({
+          event_type: "step.start",
+          step: {
+            type: "function_call",
+            id: "call_kw",
+            name: "lookup",
+            arguments: deltas ? {} : wireArgs,
+          },
+        }) +
+          (deltas
+            ? frame({
+                event_type: "step.delta",
+                delta: {
+                  type: "arguments_delta",
+                  arguments: JSON.stringify(wireArgs),
+                },
+              })
+            : "") +
+          frame({ event_type: "step.stop" }) +
+          completedSse({ status: "requires_action" }),
+      );
+      const model = makeInteractionsModel();
+      const tools = [
+        {
+          name: "lookup",
+          description: "Lookup",
+          parameters: {
+            type: "object",
+            properties: { from: { type: "string" }, data: { type: "object" } },
+            required: ["from"],
+          },
+        },
+      ];
+      const output = await streamGoogleInteractions(
+        model,
+        { ...basicContext, tools },
+        { apiKey: "test-key" },
+      ).result();
+      expect(output.stopReason).toBe("toolUse");
+      expect(output.content).toEqual([
+        {
+          type: "toolCall",
+          id: "call_kw",
+          name: "lookup",
+          arguments: { from: "source", data: { from_: "opaque" } },
+        },
+      ]);
+      const payload = requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body);
+      expect(payload).toMatchObject({
+        tools: [
+          {
+            type: "function",
+            name: "lookup",
+            parameters: {
+              type: "object",
+              properties: { from_: { type: "string" }, data: { type: "object" } },
+              required: ["from_"],
+            },
+          },
+        ],
+      });
+      mockSse(completedSse());
+      await streamGoogleInteractions(
+        model,
+        { messages: [output, makeTextToolResult("call_kw", "lookup", "ok", false, 0)], tools },
+        { apiKey: "test-key" },
+      ).result();
+      expect(requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body)).toMatchObject({
+        input: [
+          { type: "function_call", id: "call_kw", name: "lookup", arguments: wireArgs },
+          {
+            type: "function_result",
+            call_id: "call_kw",
+            name: "lookup",
+            result: [{ type: "text", text: "ok" }],
+            is_error: false,
+          },
+        ],
+      });
     },
   );
 
@@ -322,12 +870,7 @@ describe("google-interactions provider", () => {
         }
         return cancellation.promise;
       });
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode(ssePayload));
-        },
-        cancel,
-      });
+      const body = makeStallingStream([encoder.encode(ssePayload)], cancel);
 
       mockSse(body);
 
@@ -472,6 +1015,42 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe("gateway_timeout");
   });
 
+  it.each([
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
+    { status: 403, message: "Propagation of the new permission may take a few minutes." },
+  ])("does not stamp plan policy after streaming starts: $status", async ({ status, message }) => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse(
+        `data: ${JSON.stringify({ event_type: "error", error: { code: status, message } })}\n\n`,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain(message);
+    expect(result.errorCode).not.toEqual(expect.stringMatching(/^google_plan_/));
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
+  it.each(["requires_continuation", "in_progress", "a_future_status"])(
+    "never reports a turn that ended with status %s as complete",
+    async (status) => {
+      mockSse(completedSse({ status }) + "data: [DONE]\n\n");
+
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(`status: ${status}`);
+    },
+  );
+
   it.each(["completion", "step.stop"])("maps cumulative %s usage and costs", async (source) => {
     const cumulativeUsage = {
       total_input_tokens: 100,
@@ -514,6 +1093,41 @@ describe("google-interactions provider", () => {
   });
 
   it.each([
+    ["priority", "priority", 1.8],
+    ["priority", "standard", 1],
+    ["flex", null, 0.5],
+  ] as const)("prices requested %s fulfilled as %s", async (requested, fulfilled, multiplier) => {
+    const headers: Record<string, string> = { "Content-Type": "text/event-stream" };
+    if (fulfilled) {
+      headers["x-gemini-service-tier"] = fulfilled;
+    }
+    const usage = {
+      total_input_tokens: 1_000_000,
+      total_output_tokens: 0,
+      total_tokens: 1_000_000,
+    };
+    const sse = completedSse({ usage }) + "data: [DONE]\n\n";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(sse, { status: 200, headers })),
+    );
+    const model = {
+      ...makeInteractionsModel(),
+      cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+    };
+    const result = await streamGoogleInteractions(model, basicContext, {
+      apiKey: "test-api-key",
+      onPayload: (body) => ({ ...(body as object), service_tier: requested }),
+    }).result();
+    expect(result.usage.cost.total).toBeCloseTo(multiplier);
+  });
+
+  it.each([
+    {
+      modelId: "gemini-3.5-flash",
+      reasoning: "medium" as const,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
     {
       modelId: "gemini-2.5-flash",
       reasoning: "low" as const,
@@ -540,19 +1154,12 @@ describe("google-interactions provider", () => {
       expected: { thinking_summaries: "auto" },
     },
   ])(
-    "maps $modelId reasoning=$reasoning into the request",
+    "maps $modelId reasoning=$reasoning and sampling controls into the request",
     async ({ modelId, reasoning, expected }) => {
-      let requestBody: Record<string, unknown> | undefined;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (_url: string, init?: RequestInit) => {
-          if (typeof init?.body !== "string") {
-            throw new Error("expected serialized Interactions request body");
-          }
-          requestBody = JSON.parse(init.body);
-          return sseResponse(new TextEncoder().encode(completedSse() + "data: [DONE]\n\n"));
-        }),
-      );
+      const options = { apiKey: "test-api-key", reasoning, topP: 0.4, seed: 7 };
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
 
       await streamSimpleGoogleInteractions(
         {
@@ -562,10 +1169,41 @@ describe("google-interactions provider", () => {
           thinkingLevelMap: { xhigh: "high", max: "high" },
         },
         basicContext,
+        options,
+      ).result();
+
+      const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body);
+      expect(request).toHaveProperty("model", modelId);
+      expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
+    },
+  );
+
+  it.each([
+    { reasoning: "xhigh", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "max", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "xhigh", thinkingLevelMap: undefined, expected: "high" },
+  ] as const)(
+    "sends $expected for fixture reasoning=$reasoning map=$thinkingLevelMap",
+    async ({ reasoning, thinkingLevelMap, expected }) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        {
+          ...makeInteractionsModel(),
+          id: "fixture-thinking-row",
+          reasoning: true,
+          thinkingLevelMap,
+        },
+        basicContext,
         { apiKey: "test-api-key", reasoning },
       ).result();
 
-      expect(requestBody?.generation_config).toEqual(expected);
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toHaveProperty(
+        "generation_config.thinking_level",
+        expected,
+      );
     },
   );
 });

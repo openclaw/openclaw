@@ -15,7 +15,7 @@ import {
 import { AcpxRuntime } from "./runtime.js";
 import { resolveAcpxSessionResource } from "./session-owner.js";
 
-export type TestSessionStore = {
+type TestSessionStore = {
   load(sessionId: string): Promise<Record<string, unknown> | undefined>;
   save(record: Record<string, unknown>): Promise<void>;
 };
@@ -115,6 +115,16 @@ export function makeEmptySessionStore(): TestSessionStore {
   return {
     load: vi.fn(async () => undefined),
     save: vi.fn(async () => {}),
+  };
+}
+
+export function makeSessionStore(initial?: Record<string, unknown>) {
+  let record = initial;
+  return {
+    load: vi.fn<TestSessionStore["load"]>(async () => record),
+    save: vi.fn<TestSessionStore["save"]>(async (next) => {
+      record = next;
+    }),
   };
 }
 

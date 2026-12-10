@@ -4,7 +4,9 @@ import type {
   ControlUiHost,
   ControlUiPageNavigationOptions,
   ControlUiPageTarget,
+  ControlUiSession,
 } from "../../../src/plugin-sdk/control-ui.js";
+import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import { isRouteId, pathForRoute, pluginTabLocation } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -21,7 +23,9 @@ import {
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
+import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 
 export function createControlUiPluginHost(
@@ -87,6 +91,8 @@ export function createControlUiPluginHost(
     };
   };
   const dock = getContext().assistantDock;
+  let rosterSource: readonly ControlUiSession[] | undefined;
+  let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
   // Only an activation that actually docked a conversation owns a close-on-dispose.
   let dockCloseRetained = false;
   return {
@@ -116,6 +122,16 @@ export function createControlUiPluginHost(
         canAdmin: access.canAdmin,
         assistantAgentId: snapshot.assistantAgentId,
       };
+    },
+    get recoveryStorage() {
+      return createPluginRecoveryStorage(
+        current().gateway,
+        owner.client,
+        owner.descriptor.pluginId,
+        () => {
+          current();
+        },
+      );
     },
     request: (method, params = {}) => call(() => owner.client.request(method, params)),
     onEvent(event, listener) {
@@ -155,7 +171,23 @@ export function createControlUiPluginHost(
     },
     sessions: {
       get rows() {
-        return structuredClone(current().sessions.state.result?.sessions ?? []);
+        const rows = current().sessions.state.result?.sessions;
+        if (rows !== rosterSource) {
+          const snapshot = structuredClone(rows ?? []);
+          // The cloned rows are plain RPC data. Freeze them before sharing the snapshot.
+          const pending: object[] = [snapshot];
+          while (pending.length) {
+            const value = Object.freeze(pending.pop()!);
+            for (const child of Object.values(value)) {
+              if (child && typeof child === "object" && !Object.isFrozen(child)) {
+                pending.push(child);
+              }
+            }
+          }
+          rosterSource = rows;
+          rosterSnapshot = snapshot;
+        }
+        return rosterSnapshot;
       },
       get selectedKey() {
         return current().gateway.snapshot.sessionKey;
@@ -293,6 +325,15 @@ export function createControlUiPluginHost(
       },
     },
     ui: {
+      showToast({ message, severity, placement, signal }) {
+        current();
+        showToast({
+          message,
+          severity,
+          placement: placement === "background" ? "top-right" : "top-center",
+          signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
+        });
+      },
       invalidate: () => runtime.invalidate(owner),
       registerPage: (value) => runtime.register(owner, "pages", value),
       registerNavigation: (value) => runtime.register(owner, "navigation", value),
@@ -355,6 +396,18 @@ export function createControlUiPluginHost(
       registerAction: (value) => runtime.register(owner, "actions", value),
       registerAccessory: (value) => runtime.register(owner, "accessories", value),
       registerWidget: (value) => runtime.register(owner, "widgets", value),
+      registerInlineView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Inline view version must be an integer from 1 to 65535.");
+        }
+        return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+      },
+      registerNoticeView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Invalid plugin notice view version.");
+        }
+        return runtime.register(owner, "noticeViews", value, value.id + "@" + value.version);
+      },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {
         current();

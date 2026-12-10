@@ -22,8 +22,10 @@ export type SessionPatch = Pick<
   | "contextWindow"
   | "thinkingLevel"
   | "fastMode"
+  | "cyberAccessProgram"
   | "verboseLevel"
   | "reasoningLevel"
+  | "responseUsage"
   | "permissionMode"
   | "toolOverrides"
   | "communication"
@@ -51,6 +53,8 @@ export type SessionPatchOptions = {
   };
   /** Publish the write receipt before list reconciliation can fail. */
   onConfirmed?: (result: SessionPatchResult) => void;
+  /** Release a queued write's receipt after replay or discard, including failed replay. */
+  onDeferredSettled?: () => void;
   /** Called for a rejected settings write while it still owns a pending field. */
   onRejected?: (error: unknown) => void;
   /** Revalidate explicit user intent after the settings tail, before dispatch. */
@@ -66,13 +70,15 @@ export type SessionPatchOptions = {
 export type SessionPatchResult = SessionsPatchResult & { listRefreshError?: string };
 export type SessionPatchOutcome = SessionPatchResult | { queued: true };
 
-export function isSessionDisplayMetadataPatch(patch: Record<string, unknown>): boolean {
+export function isSessionDeferredPatch(patch: Record<string, unknown>): boolean {
   const fields = Object.keys(patch);
   return (
-    fields.length > 0 &&
-    fields.every(
-      (field) => field === "label" || field === "icon" || field === "color" || field === "category",
-    )
+    (fields.length === 1 && typeof patch.archived === "boolean") ||
+    (fields.length > 0 &&
+      fields.every(
+        (field) =>
+          field === "label" || field === "icon" || field === "color" || field === "category",
+      ))
   );
 }
 

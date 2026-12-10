@@ -1,12 +1,7 @@
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationContext } from "./context.ts";
-
-function looksLikeMcpAppLink(href: string): boolean {
-  return /^(?:(?:codex|chatgpt|openclaw):\/\/plugins\/|https:\/\/chatgpt\.com\/plugins\/)[^/?#]+\/app\/[^/?#]+\/?(?:[?#]|$)/iu.test(
-    href,
-  );
-}
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export function startMcpAppRouting(context: Pick<ApplicationContext, "navigate">) {
   let disposed = false;
@@ -21,13 +16,17 @@ export function startMcpAppRouting(context: Pick<ApplicationContext, "navigate">
       return;
     }
     const href = anchor.href;
-    if (!looksLikeMcpAppLink(href)) {
+    if (
+      !/^(?:(?:codex|chatgpt|openclaw):\/\/plugins\/|https:\/\/chatgpt\.com\/plugins\/)[^/?#]+\/app\/[^/?#]+\/?(?:[?#]|$)/iu.test(
+        href,
+      )
+    ) {
       return;
     }
     // Chat links use target=_blank. Suppress navigation for app-shaped links even
     // when strict parsing later rejects them.
     event.preventDefault();
-    void import("./mcp-app-routing.ts")
+    void retryControlUiImport(() => import("./mcp-app-routing.ts"))
       .then(({ navigateMcpAppLink }) => {
         if (!disposed) {
           navigateMcpAppLink(context, href);

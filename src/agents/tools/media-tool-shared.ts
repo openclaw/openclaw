@@ -12,7 +12,9 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
+import type { decodeDataUrl } from "../../media/image-data-url.js";
 import { getDefaultLocalRootsCore } from "../../media/local-media-access.js";
 import {
   classifyMediaReferenceSource,
@@ -28,6 +30,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { resolveUserPath } from "../../utils.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   createSandboxBridgeReadFile,
@@ -39,12 +42,12 @@ import { normalizeWorkspaceDir } from "../workspace-dir.js";
 import type { AgentWorkspaceReadiness } from "../workspace-readiness.js";
 import {
   ToolInputError,
+  readFiniteNumberParam,
   readNumberParam,
   readPositiveIntegerParam,
   readStringArrayParam,
   readToolStringParam,
 } from "./common.js";
-import type { decodeDataUrl } from "./image-tool.helpers.js";
 import {
   capabilityAuthOperation,
   getCurrentCapabilityMetadataSnapshot,
@@ -55,21 +58,18 @@ import {
   coerceToolModelConfig,
   hasProviderAuthForTool,
   hasToolModelConfig,
-  resolveDefaultModelRef,
   type ToolModelConfig,
 } from "./model-config.helpers.js";
-
-type TextToolAttempt = {
-  provider: string;
-  model: string;
-  error: string;
-};
 
 type TextToolResult = {
   text: string;
   provider: string;
   model: string;
-  attempts: TextToolAttempt[];
+  attempts: {
+    provider: string;
+    model: string;
+    error: string;
+  }[];
 };
 
 export const REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS = 120_000;
@@ -109,13 +109,8 @@ type CapabilityProviderSource =
   | readonly CapabilityProvider[]
   | (() => readonly CapabilityProvider[]);
 
-type GenerationCapabilityProviderKey =
-  | "imageGenerationProviders"
-  | "videoGenerationProviders"
-  | "musicGenerationProviders";
-
 /** @deprecated Only synchronous tool-constructor compatibility uses this path. */
-export function isCapabilityProviderConfigured<T extends CapabilityProvider>(params: {
+function isCapabilityProviderConfigured<T extends CapabilityProvider>(params: {
   providers: readonly T[];
   provider?: T;
   providerId?: string;
@@ -123,7 +118,6 @@ export function isCapabilityProviderConfigured<T extends CapabilityProvider>(par
   workspaceDir?: string;
   agentDir?: string;
   authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
 }): boolean {
   const provider =
     params.provider ??
@@ -151,9 +145,7 @@ export function isCapabilityProviderConfigured<T extends CapabilityProvider>(par
     provider: providerId,
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
-    agentDir: params.agentDir,
     authStore: params.authStore,
-    authProfileStoreSource: params.authProfileStoreSource,
   });
 }
 
@@ -172,17 +164,20 @@ export async function isCapabilityProviderConfiguredAsync<T extends CapabilityPr
     : isCapabilityProviderConfigured({ ...params, provider });
 }
 
+/** Runtime deps for generation: the prepared providers and the requester's admitted authority. */
 export function createCapabilityProviderRuntimeDeps<T extends CapabilityProvider>(
   providers: readonly T[] | undefined,
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
 ) {
   const prepared = providers ? [...providers] : undefined;
-  return prepared
-    ? {
-        getProvider: (providerId?: string) =>
-          findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
-        listProviders: () => prepared,
-      }
-    : undefined;
+  return {
+    ...(prepared && {
+      getProvider: (providerId?: string) =>
+        findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
+      listProviders: () => prepared,
+    }),
+    operatorAuthority,
+  };
 }
 
 export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(params: {
@@ -208,49 +203,6 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   return undefined;
 }
 
-async function resolveCapabilityModelCandidatesForTool(params: {
-  cfg?: OpenClawConfig;
-  workspaceDir?: string;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
-  providers: readonly CapabilityProvider[];
-}): Promise<string[]> {
-  const providerDefaults = new Map<string, { ref: string; aliases: string[] }>();
-  for (const provider of params.providers) {
-    const providerId = provider.id.trim();
-    const modelId = provider.defaultModel?.trim();
-    if (
-      !providerId ||
-      !modelId ||
-      providerDefaults.has(providerId) ||
-      !(await isCapabilityProviderConfiguredAsync({
-        ...params,
-        provider,
-      }))
-    ) {
-      continue;
-    }
-    const aliases = (provider.aliases ?? []).flatMap((alias) => {
-      const normalized = normalizeProviderId(alias);
-      return normalized ? [normalized] : [];
-    });
-    providerDefaults.set(providerId, { ref: `${providerId}/${modelId}`, aliases });
-  }
-
-  const primaryProvider = resolveDefaultModelRef(params.cfg).provider;
-  const normalizedPrimaryProvider = normalizeProviderId(primaryProvider);
-  const providerIds = [...providerDefaults.keys()].toSorted();
-  const matchesPrimaryProvider = (providerId: string): boolean =>
-    normalizeProviderId(providerId) === normalizedPrimaryProvider ||
-    providerDefaults.get(providerId)!.aliases.includes(normalizedPrimaryProvider);
-  const orderedProviders = [
-    ...providerIds.filter(matchesPrimaryProvider),
-    ...providerIds.filter((providerId) => !matchesPrimaryProvider(providerId)),
-  ];
-  return uniqueStrings(orderedProviders.map((id) => providerDefaults.get(id)!.ref));
-}
-
 /**
  * Builds the model config for a generation tool from explicit config first, then configured
  * provider defaults ordered around the agent's primary provider.
@@ -260,7 +212,6 @@ export async function resolveCapabilityModelConfigForTool(params: {
   workspaceDir?: string;
   agentDir?: string;
   authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   modelConfig?: AgentModelConfig;
   modelOverride?: string;
   providers: CapabilityProviderSource;
@@ -272,11 +223,23 @@ export async function resolveCapabilityModelConfigForTool(params: {
     return explicit;
   }
   const providers = typeof params.providers === "function" ? params.providers() : params.providers;
+  // The generation runtime owns automatic provider order and readiness; the tool takes its list.
+  const candidates = params.cfg
+    ? await resolveCapabilityModelCandidatesAsync({
+        cfg: params.cfg,
+        modelConfig: undefined,
+        parseModelRef: parseGenerationModelRef,
+        agentDir: params.agentDir,
+        listProviders: () => [...providers],
+      })
+    : [];
   return buildToolModelConfigFromCandidates({
-    ...params,
+    cfg: params.cfg,
+    workspaceDir: params.workspaceDir,
+    authStore: params.authStore,
     explicit,
-    candidates: await resolveCapabilityModelCandidatesForTool({ ...params, providers }),
-    // Candidate selection already checked each provider against its current auth owner.
+    candidates: candidates.map((candidate) => `${candidate.provider}/${candidate.model}`),
+    // The runtime selector already checked each provider's readiness.
     isProviderConfigured: () => true,
   });
 }
@@ -287,10 +250,9 @@ export function hasGenerationToolAvailability(params: {
   agentDir?: string;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   modelConfig?: AgentModelConfig;
   providers?: CapabilityProviderSource;
-  providerKey: GenerationCapabilityProviderKey;
+  providerKey: "imageGenerationProviders" | "videoGenerationProviders" | "musicGenerationProviders";
 }): boolean {
   if (params.cfg?.plugins?.enabled === false) {
     return false;
@@ -332,9 +294,7 @@ export function hasGenerationToolAvailability(params: {
       provider: providerId,
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
-      agentDir: params.agentDir,
       authStore: params.authStore,
-      authProfileStoreSource: params.authProfileStoreSource,
       capability: capabilityAuthOperation(params.providerKey),
     }),
   );
@@ -417,18 +377,20 @@ export function buildMediaReferenceDetails(
   kind: "image" | "video" | "pdf",
   options?: { includeEmpty?: boolean; singleRewriteKey?: string },
 ): Record<string, unknown> {
+  // Inline payloads are provider inputs, not printable receipt metadata.
+  const describeInput = (input: string) => (/^data:/i.test(input) ? "[inline image]" : input);
   const single = entries.length === 1 ? entries[0] : undefined;
   if (single) {
     const rewriteKey = options?.singleRewriteKey ?? "rewrittenFrom";
     return {
-      [kind]: single.resolvedInput,
+      [kind]: describeInput(single.resolvedInput),
       ...(single.rewrittenFrom ? { [rewriteKey]: single.rewrittenFrom } : {}),
     };
   }
   if (entries.length > 1 || options?.includeEmpty) {
     return {
       [`${kind}s`]: entries.map((entry) => ({
-        [kind]: entry.resolvedInput,
+        [kind]: describeInput(entry.resolvedInput),
         ...(entry.rewrittenFrom ? { rewrittenFrom: entry.rewrittenFrom } : {}),
       })),
     };
@@ -442,6 +404,7 @@ export async function resolveMediaToolReferenceAccess(params: {
   workspaceDir?: string;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   sandbox?: SandboxedBridgeMediaPathConfig | null;
 }): Promise<{ resolvedPath: string | null; localRoots: string[]; rewrittenFrom?: string }> {
   const root = normalizeWorkspaceDir(
@@ -470,11 +433,23 @@ export async function resolveMediaToolReferenceAccess(params: {
           inboundFallbackDir: "media/inbound",
         })
       : { resolved: resolveHostPath() };
+  // A policy that lets read open host files lets media tools load the same file.
+  // Ordinary turns supply their admitted read decision. Older explicit-policy
+  // factory callers retain the shipped ToolFsPolicy contract.
+  const hostReadRoot =
+    params.fsPolicy?.workspaceOnly === false &&
+    params.mediaHostReadAllowed !== false &&
+    !params.sandbox &&
+    !params.isDataUrl &&
+    path.isAbsolute(pathInfo.resolved)
+      ? [path.dirname(pathInfo.resolved)]
+      : [];
   return {
     resolvedPath: params.isDataUrl ? null : pathInfo.resolved,
     localRoots: uniqueStrings([
       ...(workspaceOnly ? hostRoots : [...getDefaultLocalRootsCore(), ...hostRoots]),
       ...(params.fsPolicy?.readOnlyRoots ?? []),
+      ...hostReadRoot,
     ]),
     ...(pathInfo.rewrittenFrom ? { rewrittenFrom: pathInfo.rewrittenFrom } : {}),
   };
@@ -513,6 +488,7 @@ export async function loadMediaToolReferences<T>(params: {
   workspaceDir?: string;
   cwd?: string;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   maxBytes: number;
   ssrfPolicy?: SsrFPolicy;
   signal?: AbortSignal;
@@ -558,6 +534,7 @@ export async function loadMediaToolReferences<T>(params: {
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
       fsPolicy: params.fsPolicy,
+      mediaHostReadAllowed: params.mediaHostReadAllowed,
       sandbox: params.sandbox,
     });
     params.signal?.throwIfAborted();
@@ -569,7 +546,7 @@ export async function loadMediaToolReferences<T>(params: {
     let media: LoadedToolReferenceMedia;
     try {
       if (reference.isDataUrl) {
-        const { decodeDataUrl } = await import("./image-tool.helpers.js");
+        const { decodeDataUrl } = await import("../../media/image-data-url.js");
         params.signal?.throwIfAborted();
         media = decodeDataUrl(resolvedInput, { maxBytes: params.maxBytes });
       } else {
@@ -645,16 +622,22 @@ export function resolveMediaToolInboundRoots(options?: {
   );
 }
 
-export function resolvePromptAndModelOverride(
+export function resolveMediaAnalysisParams(
   args: Record<string, unknown>,
   defaultPrompt: string,
 ): {
   prompt: string;
   modelOverride?: string;
+  maxBytesMb?: number;
 } {
   const prompt = normalizeOptionalString(args.prompt) ?? defaultPrompt;
   const modelOverride = normalizeOptionalString(args.model);
-  return { prompt, modelOverride };
+  const maxBytesMb = readFiniteNumberParam(args, "maxBytesMb", {
+    min: 0,
+    minExclusive: true,
+    message: "maxBytesMb must be greater than 0",
+  });
+  return { prompt, modelOverride, maxBytesMb };
 }
 
 export function buildTextToolResult(

@@ -1,12 +1,47 @@
-import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import type { AgentMessage } from "./runtime/index.js";
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
-  sanitizeTranscriptImageDataUrlField,
-  sanitizeTranscriptImageRecord,
-  shouldPreserveNestedTranscriptImageDataUrlFields,
-} from "./transcript-sanitize-images.js";
-import { sanitizeCompactionReplayState } from "./transcript-sanitize-replay.js";
+  sanitizeInlineImageBase64,
+  sanitizeInlineImageDataUrlForStorage,
+} from "@openclaw/media-core/inline-image-data-url";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { cloneTranscriptEnvelope } from "../config/sessions/transcript-json.js";
+import type { AgentMessage } from "./runtime/index.js";
+
+const isImageMimeType = (value: unknown): value is string =>
+  typeof value === "string" && /^image\//iu.test(value.trim());
+
+function sanitizeTranscriptImageRecord(
+  source: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const isImageBlock = source.type === "image";
+  const isBase64SourceBlock = source.type === "base64";
+  if ((!isImageBlock && !isBase64SourceBlock) || typeof source.data !== "string") {
+    return undefined;
+  }
+  const mimeTypeFields = ["mimeType", "mediaType", "media_type"].filter((key) =>
+    isImageMimeType(source[key]),
+  );
+  const mimeType = mimeTypeFields.map((key) => source[key]).find(isImageMimeType);
+  if (!mimeType) {
+    return undefined;
+  }
+  const sanitized = sanitizeInlineImageBase64({
+    base64: source.data,
+    mimeType: mimeType.trim().toLowerCase(),
+  });
+  if (!sanitized) {
+    return undefined;
+  }
+  const hasCanonicalMimeTypes = mimeTypeFields.every((key) => source[key] === sanitized.mimeType);
+  if (source.data === sanitized.base64 && hasCanonicalMimeTypes) {
+    return source;
+  }
+  const next = Object.assign(cloneTranscriptEnvelope(source), { data: sanitized.base64 });
+  for (const field of mimeTypeFields) {
+    next[field] = sanitized.mimeType;
+  }
+  return next;
+}
 
 function isPlainTranscriptObject(value: object): value is Record<string, unknown> {
   const prototype = Object.getPrototypeOf(value);
@@ -19,7 +54,11 @@ type TranscriptValueLocation =
   | "assistant-content-block"
   | "nested";
 
-type TranscriptAssistantRoute = NonNullable<Parameters<typeof sanitizeCompactionReplayState>[1]>;
+type TranscriptAssistantRoute = {
+  api?: string;
+  model?: string;
+  provider?: string;
+};
 
 const GOOGLE_REASONING_APIS = new Set([
   "google-generative-ai",
@@ -45,12 +84,8 @@ function isOpenAIReplayContextHash(value: unknown): value is string {
   return typeof value === "string" && OPENAI_REPLAY_CONTEXT_HASH_RE.test(value);
 }
 
-function isOpenAIResponsesApi(api: string): boolean {
-  return OPENAI_RESPONSES_APIS.has(api);
-}
-
 function isOpenAIResponsesRoute(route: TranscriptAssistantRoute | undefined): boolean {
-  return typeof route?.api === "string" && isOpenAIResponsesApi(route.api);
+  return isOpenAIResponsesApi(route?.api);
 }
 
 function isGoogleReasoningRoute(route: TranscriptAssistantRoute | undefined): boolean {
@@ -82,13 +117,19 @@ function isGitHubCopilotResponsesRoute(route: TranscriptAssistantRoute | undefin
   );
 }
 
-function isStructurallyValidOpaqueReplayToken(value: string): boolean {
+function isStructurallyValidOpaqueReplayToken(value: unknown): value is string {
   return (
+    typeof value === "string" &&
     value.length > 0 &&
     value === value.trim() &&
     OPAQUE_REPLAY_TOKEN_RE.test(value) &&
     !value.includes("\u2026")
   );
+}
+
+/** Gemini encrypted reasoning joins opaque segments with dots; every segment must be intact. */
+function isDotJoinedOpaqueReplayToken(value: unknown): value is string {
+  return typeof value === "string" && value.split(".").every(isStructurallyValidOpaqueReplayToken);
 }
 
 function resolveTranscriptAssistantRoute(
@@ -120,16 +161,48 @@ function isOpenAIResponseItemId(
   return isSafeReplayIdentifier(value, isGitHubCopilotResponsesRoute(route) ? 64 : 512);
 }
 
-const replaySanitizerHelpers = {
-  isAnthropicReasoningRoute,
-  isOpenAIReplayContextHash,
-  isOpenAIResponseItemId,
-  isOpenAIResponsesApi,
-  isOpenAIResponsesRoute,
-  isPlainTranscriptObject,
-  isStructurallyValidOpaqueReplayToken,
-  sanitizeTranscriptStructuredValue,
-};
+/**
+ * Keep only the Responses item-recovery receipt. Older provider compaction checkpoints
+ * (Anthropic `compaction` blocks, Responses compaction items) are dropped: no transport
+ * replays them, and the transcript still holds every message they summarized.
+ */
+function sanitizeItemRecoveryReplayState(
+  value: unknown,
+  route: TranscriptAssistantRoute | undefined,
+): Record<string, unknown> | undefined {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !isPlainTranscriptObject(value) ||
+    value.type !== "openai-responses-compaction-suppression" ||
+    !isOpenAIResponsesRoute(route) ||
+    value.v !== 1 ||
+    value.data !== "rejected" ||
+    typeof value.itemRecovery !== "string" ||
+    !isSafeReplayIdentifier(value.itemRecovery) ||
+    value.provider !== route?.provider ||
+    typeof value.api !== "string" ||
+    !isOpenAIResponsesApi(value.api) ||
+    value.model !== route?.model ||
+    !isOpenAIReplayContextHash(value.baseUrlHash) ||
+    (value.sessionHash !== undefined && !isOpenAIReplayContextHash(value.sessionHash)) ||
+    (value.authProfileHash !== undefined && !isOpenAIReplayContextHash(value.authProfileHash))
+  ) {
+    return undefined;
+  }
+  return {
+    v: 1,
+    type: value.type,
+    data: value.data,
+    itemRecovery: value.itemRecovery,
+    provider: value.provider,
+    api: value.api,
+    model: value.model,
+    baseUrlHash: value.baseUrlHash,
+    ...(value.sessionHash !== undefined ? { sessionHash: value.sessionHash } : {}),
+    ...(value.authProfileHash !== undefined ? { authProfileHash: value.authProfileHash } : {}),
+  };
+}
 
 const OPENAI_REASONING_REPLAY_METADATA_KEYS = new Set([
   "v",
@@ -201,12 +274,7 @@ export function sanitizeOpenAIReasoningSignature(
   }
   const encryptedContent = parsed.encrypted_content;
   const hasEncryptedContent = Object.hasOwn(parsed, "encrypted_content");
-  if (
-    encryptedContent !== undefined &&
-    encryptedContent !== null &&
-    (typeof encryptedContent !== "string" ||
-      !isStructurallyValidOpaqueReplayToken(encryptedContent))
-  ) {
+  if (encryptedContent != null && !isStructurallyValidOpaqueReplayToken(encryptedContent)) {
     return undefined;
   }
   if (
@@ -244,13 +312,18 @@ export function sanitizeOpenAIReasoningSignature(
   });
 }
 
-function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
+const REASONING_DETAIL_REPLAY_FIELDS = new Set(["type", "data", "id", "format", "index"]);
+
+/**
+ * Validated form of a serialized `reasoning.encrypted` detail: the stored string when it holds only
+ * replay fields, otherwise a copy without the other fields. Undefined when invalid.
+ */
+export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
     !parsed ||
     parsed.type !== "reasoning.encrypted" ||
-    typeof parsed.data !== "string" ||
-    !isStructurallyValidOpaqueReplayToken(parsed.data) ||
+    !isDotJoinedOpaqueReplayToken(parsed.data) ||
     (parsed.id !== undefined &&
       parsed.id !== null &&
       (typeof parsed.id !== "string" || !isSafeReplayIdentifier(parsed.id))) ||
@@ -263,6 +336,10 @@ function sanitizeOpenAICompletionsToolSignature(value: string): string | undefin
       (typeof parsed.index !== "number" || !Number.isSafeInteger(parsed.index) || parsed.index < 0))
   ) {
     return undefined;
+  }
+  // A record with only replay fields keeps its bytes, so history replays the request that sent it.
+  if (Object.keys(parsed).every((key) => REASONING_DETAIL_REPLAY_FIELDS.has(key))) {
+    return value;
   }
   return JSON.stringify({
     type: "reasoning.encrypted",
@@ -320,25 +397,18 @@ function sanitizeTranscriptStructuredValue(
     location === "root" && source.role === "assistant"
       ? resolveTranscriptAssistantRoute(source)
       : assistantRoute;
-  let next: Record<string, unknown> | null = null;
-  if (source !== value) {
-    next = { ...source };
-  }
+  let next: Record<string, unknown> | null = source !== value ? source : null;
   for (const [key, item] of Object.entries(source)) {
     if (location === "root" && source.role === "assistant" && key === "providerReplay") {
-      const sanitizedReplay = sanitizeCompactionReplayState(
-        item,
-        currentAssistantRoute,
-        replaySanitizerHelpers,
-      );
+      const sanitizedReplay = sanitizeItemRecoveryReplayState(item, currentAssistantRoute);
       if (sanitizedReplay !== undefined) {
         if (sanitizedReplay !== item) {
-          next ??= { ...source };
+          next ??= cloneTranscriptEnvelope(source);
           next[key] = sanitizedReplay;
         }
         continue;
       }
-      next ??= { ...source };
+      next ??= cloneTranscriptEnvelope(source);
       delete next[key];
       continue;
     }
@@ -372,17 +442,21 @@ function sanitizeTranscriptStructuredValue(
     ) {
       sanitizedField = sanitizeOpenAICompletionsToolSignature(item);
     }
-    if (sanitizedField === undefined && typeof item === "string") {
-      sanitizedField = sanitizeTranscriptImageDataUrlField({
-        source,
-        key,
-        value: item,
-        preserveImageDataUrlFields,
-      });
+    if (
+      sanitizedField === undefined &&
+      typeof item === "string" &&
+      item.slice(0, "data:".length).toLowerCase() === "data:"
+    ) {
+      const isImageDataUrlField =
+        (preserveImageDataUrlFields && key === "url") ||
+        (source.type === "input_image" && key === "image_url") ||
+        ((source.type === "image" || source.type === "image_url") && key === "url") ||
+        (source.type === "image" && (key === "source" || key === "data"));
+      sanitizedField = isImageDataUrlField ? sanitizeInlineImageDataUrlForStorage(item) : undefined;
     }
     if (sanitizedField !== undefined) {
       if (sanitizedField !== item) {
-        next ??= { ...source };
+        next ??= cloneTranscriptEnvelope(source);
         next[key] = sanitizedField;
       }
       continue;
@@ -393,7 +467,11 @@ function sanitizeTranscriptStructuredValue(
     const sanitized = sanitizeTranscriptStructuredValue(
       item,
       seen,
-      preserveImageDataUrlFields || shouldPreserveNestedTranscriptImageDataUrlFields(source, key),
+      preserveImageDataUrlFields ||
+        (key === "image_url" &&
+          (source.type === "image_url" ||
+            source.type === "input_image" ||
+            source.type === "image")),
       location === "root" && source.role === "assistant" && key === "content" && Array.isArray(item)
         ? "assistant-content-array"
         : "nested",
@@ -402,7 +480,7 @@ function sanitizeTranscriptStructuredValue(
     if (sanitized === item) {
       continue;
     }
-    next ??= { ...source };
+    next ??= cloneTranscriptEnvelope(source);
     next[key] = sanitized;
   }
   seen.delete(value);

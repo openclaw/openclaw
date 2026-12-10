@@ -7,6 +7,10 @@
   },
   "enabledByDefault": true,
   "providers": ["xiaomi", "xiaomi-token-plan"],
+  "providerNames": {
+    "xiaomi": "Xiaomi MiMo",
+    "xiaomi-token-plan": "Xiaomi MiMo Token Plan"
+  },
   "autoEnableWhenConfiguredProviders": ["xiaomi", "xiaomi-token-plan"],
   "setup": {
     "providers": [
@@ -29,6 +33,7 @@
       "xiaomi": {
         "baseUrl": "https://api.xiaomimimo.com/v1",
         "api": "openai-completions",
+        "family": "xiaomi",
         "models": [
           {
             "id": "mimo-v2.6-pro",
@@ -108,6 +113,7 @@
       "xiaomi-token-plan": {
         "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
         "api": "openai-completions",
+        "family": "xiaomi",
         "models": [
           {
             "id": "mimo-v2.6-pro",

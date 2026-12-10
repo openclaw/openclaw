@@ -161,23 +161,19 @@ test.for(["direct", "restart"] as const)(
                 ordinaryDispatched.resolve();
                 return;
               }
-              const result =
-                frame.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND
-                  ? (async () => {
-                      stopRequested.resolve();
-                      await releaseStopReply.promise;
-                      return respondToNodeShutdown(respondingNode, frame);
-                    })()
-                  : respondToNodeShutdown(respondingNode, frame);
-              if (!result) {
-                stopped.reject(new Error(`unexpected shutdown command: ${frame.command}`));
-                return;
-              }
               if (frame.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND) {
+                stopRequested.resolve();
                 stopRequests.push(JSON.parse(frame.paramsJSON));
-                void result.then(stopped.resolve, stopped.reject);
+                void releaseStopReply.promise
+                  .then(() => respondToNodeShutdown(respondingNode, frame))
+                  .then(stopped.resolve, stopped.reject);
               } else {
-                void result.catch(() => undefined);
+                const result = respondToNodeShutdown(respondingNode, frame);
+                if (!result) {
+                  stopped.reject(new Error(`unexpected shutdown command: ${frame.command}`));
+                } else {
+                  void result.catch(() => undefined);
+                }
               }
             },
           });
@@ -329,7 +325,7 @@ test.for(["direct", "restart"] as const)(
             await expect(reconnect).rejects.toMatchObject({
               name: "GatewayClientRequestError",
               message:
-                "gateway rejected websocket upgrade (HTTP 503): Gateway websocket admission closed",
+                "gateway rejected websocket upgrade (HTTP 503). Check the gateway or proxy logs.",
               gatewayCode: "UNAVAILABLE",
               retryable: true,
               details: { reason: "websocket-upgrade-rejected", httpStatus: 503 },

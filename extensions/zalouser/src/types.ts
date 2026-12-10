@@ -1,4 +1,6 @@
+import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelMessageSendTextContext } from "openclaw/plugin-sdk/channel-outbound";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import type { z } from "zod";
 import type {
   ZalouserAccountSchema,
@@ -41,6 +43,8 @@ export type ZaloInboundMessage = {
   groupName?: string;
   content: string;
   commandContent?: string;
+  commandInvocationText?: string;
+  commandSource?: ChannelCommandSource;
   timestampMs: number;
   msgId?: string;
   cliMsgId?: string;
@@ -49,10 +53,13 @@ export type ZaloInboundMessage = {
   canResolveExplicitMention?: boolean;
   implicitMention?: boolean;
   quotedGlobalMsgId?: string;
-  quotedOwnerId?: string;
   quotedBody?: string;
   eventMessage?: ZaloEventMessage;
-  raw: unknown;
+  attachment?: {
+    kind: "image" | "video" | "document";
+    url: string;
+    fileName?: string;
+  };
 };
 
 export type ZcaUserInfo = ZcaFriend;
@@ -68,6 +75,7 @@ export type ZaloSendOptions = ZaloSendHandoff & {
   mediaUrl?: string;
   caption?: string;
   isGroup?: boolean;
+  mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   textMode?: "markdown" | "plain";
@@ -77,7 +85,6 @@ export type ZaloSendOptions = ZaloSendHandoff & {
 };
 
 export type ZaloGroupContext = {
-  groupId: string;
   name?: string;
   members?: string[];
 };

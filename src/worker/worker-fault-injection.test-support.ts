@@ -9,6 +9,7 @@ import { WebSocketServer } from "../../packages/gateway-client/src/websocket.tes
 import {
   type WorkerLiveEventParams,
   WORKER_PROTOCOL_FEATURES,
+  WORKER_PUBLIC_INGRESS_PATH,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerInferenceTerminalOutcome } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -25,6 +26,7 @@ import {
 } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
+import { gatewayTestTextTransport } from "../gateway/server/connection-transport.test-support.js";
 import * as workerServer from "../gateway/server/ws-connection/worker-connection.js";
 import type { GatewayWsClient } from "../gateway/server/ws-types.js";
 import type { WorkerInstallationArtifact } from "../gateway/worker-environments/bundle.js";
@@ -58,6 +60,7 @@ import {
   WorkerFaultPlacementLifecycle,
 } from "./worker-fault-placement-lifecycle.test-support.js";
 import { bindWorkerFixtureTurnSource } from "./worker-fault-session-target.test-support.js";
+import { createWorkerLaunchDescriptorForTest } from "./worker-process.test-support.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
@@ -158,13 +161,17 @@ type ProviderPlan =
 export type WorkerClients = Awaited<ReturnType<ComposedGatewayHarness["createClients"]>>;
 
 type WorkerClientOptions = {
+  executeInference?: WorkerInferenceExecutor;
   admissionProof?: string;
   epoch?: number;
   baseLeafId?: string | null;
   initialSeq?: number;
   initialAckedSeq?: number;
   runId?: string;
+  modelRef?: WorkerLaunchDescriptor["assignment"]["modelRef"];
 };
+
+type TurnSource = Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>;
 
 export class ComposedGatewayHarness {
   readonly socketPath: string;
@@ -178,6 +185,7 @@ export class ComposedGatewayHarness {
   providerCalls = 0;
   replacementProviderCalls = 0;
   connectionCount = 0;
+  withholdReply?: (method: string) => boolean;
   transcriptGate: TranscriptGate | undefined;
   providerPlan: ProviderPlan = { kind: "immediate", text: "done" };
 
@@ -196,14 +204,13 @@ export class ComposedGatewayHarness {
   private useReplacementExecutor = false;
   private connectionsPaused = false;
   private unsubscribeLive: (() => void) | undefined;
-  private readonly turnSources = new Map<
-    string,
-    Awaited<ReturnType<typeof bindWorkerFixtureTurnSource>>
-  >();
+  private readonly turnSources = new Map<string, TurnSource>();
+  private tcpUrl: string | undefined;
 
   static async create(
     root: string,
     artifact: WorkerInstallationArtifact = BUNDLE_ARTIFACT,
+    nodeDeviceId?: string,
   ): Promise<ComposedGatewayHarness> {
     const target = {
       agentId: "main",
@@ -224,7 +231,11 @@ export class ComposedGatewayHarness {
       sessionId: SESSION_ID,
       credential: CREDENTIAL,
       sshEndpoint: SSH_ENDPOINT,
-      handshake: workerHandshake(artifact),
+      nodeDeviceId,
+      handshake: {
+        ...workerHandshake(artifact),
+        ...(nodeDeviceId && artifact.install === "bundle" ? { installKind: artifact.install } : {}),
+      },
       rpcSetVersion: WORKER_RPC_SET_VERSION,
     });
     return new ComposedGatewayHarness(root, sessionTarget, database, store, artifact);
@@ -280,8 +291,21 @@ export class ComposedGatewayHarness {
     return expectDefined(this.store.get(ENVIRONMENT_ID), "fault environment missing").ownerEpoch;
   }
 
-  async start(): Promise<void> {
+  get connectionEndpoint(): WorkerLaunchDescriptor["connectionEndpoint"] {
+    return this.tcpUrl
+      ? { kind: "websocket", url: this.tcpUrl }
+      : { kind: "unix", socketPath: this.socketPath };
+  }
+
+  async start(transport: "unix" | "tcp" = "unix"): Promise<void> {
     configRuntime.setRuntimeConfigSnapshot(this.cfg);
+    if (transport === "tcp") {
+      const { listenLoopback } = await import("../../test/helpers/gateway-integration-fixtures.js");
+      this.tcpUrl =
+        (await listenLoopback(this.httpServer)).replace(/^http:/u, "ws:") +
+        WORKER_PUBLIC_INGRESS_PATH;
+      return;
+    }
     // ws forwards bind errors first; wait there so failed binds reject setup.
     const listening = once(this.webSocketServer, "listening");
     this.httpServer.listen(this.socketPath);
@@ -338,19 +362,18 @@ export class ComposedGatewayHarness {
         this.placementStore,
         claim,
         this.sessionTarget,
-        this.executeInference,
+        params.executeInference ?? this.executeInference,
+        params.modelRef,
       );
       this.turnSources.set(claim.claimId, source);
     }
-    const descriptor: WorkerLaunchDescriptor = {
-      version: 4,
-      connectionEndpoint: { kind: "unix", socketPath: this.socketPath },
+    const descriptor = createWorkerLaunchDescriptorForTest({
+      connectionEndpoint: this.connectionEndpoint,
       admission: {
         environmentId: ENVIRONMENT_ID,
         credential,
         sessionId: SESSION_ID,
         ownerEpoch: epoch,
-        rpcSetVersion: WORKER_RPC_SET_VERSION,
         handshake: workerHandshake(this.artifact),
       },
       assignment: {
@@ -361,10 +384,7 @@ export class ComposedGatewayHarness {
         turnId: "fault-turn",
         prompt: "fault injection",
         workspaceDir: this.root,
-        modelRef: MODEL_REF,
-        inferenceOptions: {},
-        suppressPromptTranscript: false,
-        initialMessages: [],
+        modelRef: params.modelRef ?? MODEL_REF,
         transcript: { baseLeafId: params.baseLeafId ?? null, nextSeq: params.initialSeq ?? 1 },
         liveEvents: {
           ackedSeq: params.initialAckedSeq ?? 0,
@@ -374,7 +394,7 @@ export class ComposedGatewayHarness {
           allowedToolNames: ["read", "write", "edit", "apply_patch", "exec", "process"],
         },
       },
-    };
+    });
     source.setToolAssignment(descriptor.assignment);
     return descriptor;
   }
@@ -389,13 +409,27 @@ export class ComposedGatewayHarness {
       admissionDeadlineMs: 5_000,
       reconnectBackoff: { initialMs: 1, maxMs: 1, factor: 1, jitter: 0 },
     });
+    const transcript = new WorkerTranscriptCommitClient(connection, {
+      runEpoch: admission.ownerEpoch,
+      baseLeafId: assignment.transcript.baseLeafId,
+      initialSeq: assignment.transcript.nextSeq,
+    });
     return {
       connection,
-      transcript: new WorkerTranscriptCommitClient(connection, {
-        runEpoch: admission.ownerEpoch,
-        baseLeafId: assignment.transcript.baseLeafId,
-        initialSeq: assignment.transcript.nextSeq,
-      }),
+      async start() {
+        await connection.start();
+        const response = await connection.rpc.request("turn-admission", {
+          runEpoch: admission.ownerEpoch,
+          systemPrompt: assignment.systemPrompt ?? "",
+          prompt: typeof assignment.prompt === "string" ? assignment.prompt : "fault injection",
+          messages: [],
+        });
+        if (!response.ok || response.payload.outcome !== "allow") {
+          throw new Error("Fault fixture input admission rejected");
+        }
+        transcript.admitInput(response.payload.baseLeafId);
+      },
+      transcript,
       live: new WorkerLiveEventClient(connection, {
         runEpoch: admission.ownerEpoch,
         initialAckedSeq: assignment.liveEvents.ackedSeq,
@@ -567,7 +601,6 @@ export class ComposedGatewayHarness {
 
   private createService(): workerEnv.WorkerEnvironmentService {
     const committer = createWorkerTranscriptCommitter({
-      getConfig: () => this.cfg,
       store: createWorkerTranscriptCommitStore({ database: this.database }),
     });
     return workerEnv.createWorkerEnvironmentService({
@@ -628,6 +661,7 @@ export class ComposedGatewayHarness {
     const service = this.serviceValue;
     const cleanup = workerServer.attachWorkerWsMessageHandler({
       socket,
+      transport: gatewayTestTextTransport(socket),
       connectionWork: this.connectionWork,
       connId,
       service: {
@@ -666,7 +700,7 @@ export class ComposedGatewayHarness {
       advanceHandshakePhase: () => {},
       setCloseCause: () => {},
       setLastFrameMeta: () => {},
-      logGateway: { warn: () => {} },
+      logGateway: { warn: () => {}, debug: () => {}, isEnabled: () => false },
       logWsControl: { warn: () => {} },
     });
     this.socketCleanups.add(cleanup);
@@ -686,6 +720,10 @@ export class ComposedGatewayHarness {
         : undefined;
     const method =
       typeof response?.id === "string" ? this.requestMethods.get(response.id) : undefined;
+    // Hold only the selected acknowledgements. Transcript and terminal replies must still pass.
+    if (method && this.withholdReply?.(method)) {
+      return { kind: "sent" } as const;
+    }
     const faultIndex = this.faults.findIndex((fault) => {
       if (fault.kind === "drop-response") {
         return method === fault.method;

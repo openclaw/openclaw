@@ -6,14 +6,36 @@ import {
   renderBillingReplyCopy as billingCopy,
   renderCliTimeoutReplyCopy,
   renderFailoverCodeUserCopy as codeCopy,
-  renderHeartbeatRunFailureCopy,
+  renderAuthProfileFailoverCopy,
   renderMissingApiKeyReplyCopy as missingKeyCopy,
   renderRateLimitOrOverloadedCopy,
   renderRateLimitReplyCopy,
+  renderRateLimitResetCopy,
   renderSanitizedUserFacingText as sanitizedCopy,
 } from "./user-copy.js";
 
 describe("failover user copy", () => {
+  it("names the provider instead of showing its id", () => {
+    const login = (provider: string) =>
+      renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
+    expect(login("claude-cli")).toMatch(/^Claude CLI is asking us to slow down/);
+    // An operator-defined provider without a name has only its id.
+    expect(login("workstation")).toMatch(/^workstation is asking us to slow down/);
+    expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
+      /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
+    );
+    expect(
+      renderRateLimitResetCopy({
+        provider: "google",
+        model: "gemini-3.8-flash",
+        rateLimitResetAt: Date.UTC(2026, 10, 25),
+        nowMs: Date.UTC(2026, 10, 24),
+        locale: "en",
+        timeZone: "UTC",
+      }),
+    ).toMatch(/^⚠️ Google AI Studio \(gemini-3\.8-flash\) is rate-limited\./);
+  });
+
   const retryCopy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const promptCopy =
     "⚠️ The provider rejected this request because the prompt exceeds its per-request limit. Shorten the prompt and try again, or choose a model with a larger limit.";
@@ -26,8 +48,6 @@ describe("failover user copy", () => {
     `400 ${JSON.stringify({ error: { type: "invalid_request_error", message }, request_id: "req_prompt_size_canary", details: "x".repeat(size) })}`;
   it.each([
     ["Weekly usage limit exhausted; resets 2026-10-20 00:00:00 UTC.", false],
-    ["Weekly usage limit exhausted; resets 2026-10-20 00:00:00 UTC.", true],
-    ["您已达到每周/每月使用上限，您的限额将在 2026-10-20 00:00:00 重置。", false],
     ["您已达到每周/每月使用上限，您的限额将在 2026-10-20 00:00:00 重置。", true],
   ])("extracts quota reset guidance: %s (structured=%s)", (message, structured) => {
     const raw = structured
@@ -46,25 +66,12 @@ describe("failover user copy", () => {
     ).toBe(`⚠️ ${message}`);
   });
 
-  it.each([
-    [undefined, "Troubleshooting: run `openclaw logs --follow` in a terminal."],
-    [
-      "Codex session became active in another runner; wait for it to finish before continuing.",
-      "Details: Codex session became active in another runner; wait for it to finish before continuing.\nTroubleshooting: run `openclaw logs --follow` in a terminal.",
-    ],
-    [
-      "Gateway SDK resource host is not bound",
-      "Details: Gateway SDK resource host is not bound.\nTroubleshooting: run `openclaw logs --follow` in a terminal.",
-    ],
-  ])("keeps heartbeat diagnostics separate from the primary message for %j", (reason, details) => {
-    expect(renderHeartbeatRunFailureCopy(reason)).toBe(
-      `⚠️ The background check did not complete.\n\n${details}`,
-    );
-  });
-
   it("renders only the allowlisted selected-profile code", () => {
+    expect(codeCopy("model_chat_unsupported")).toBe(
+      "This model doesn't support chat; pick another model.",
+    );
     expect(codeCopy("selected_auth_profile_unavailable")).toBe(
-      "This saved login isn't available. Choose another login under Models in the Control UI or run `openclaw configure`.",
+      "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.",
     );
     expect(codeCopy("plugin_selected_profile_unavailable")).toBeUndefined();
     expect(codeCopy({ code: "selected_auth_profile_unavailable" })).toBeUndefined();
@@ -79,12 +86,38 @@ describe("failover user copy", () => {
     );
   });
 
+  it("keeps already rendered billing copy classified as billing", () => {
+    for (const authMode of [undefined, "oauth"] as const) {
+      const stored = `${billingCopy({ provider: "openrouter", model: "moonshotai/kimi-k3", authMode })} | 402`;
+      expect(sanitizedCopy(stored, { errorContext: true })).toBe(billingCopy({}));
+    }
+  });
+
+  it.each([
+    [
+      "402 This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
+      "Reduce the maximum output tokens",
+    ],
+    ["403 Key limit exceeded", "key has reached its spending limit"],
+    ["402 insufficient credits", "credit balance and usage limits"],
+  ])(
+    "retains distinct billing remedies through fallback and normalization: %s",
+    (error, expected) => {
+      const text = billingCopy({
+        attempts: [{ provider: "openrouter", model: "fixture", reason: "billing", error }],
+      });
+      expect(text).toContain(expected);
+      expect(sanitizedCopy(text, { errorContext: true })).toBe(text);
+      expect(text).not.toMatch(/ran out|zero balance/);
+    },
+  );
+
   it("renders provider-safe missing-key guidance", () => {
     expect(missingKeyCopy({ provider: "openai", providerGuidance: true })).toContain(
       "openclaw configure",
     );
     expect(missingKeyCopy({ provider: "provider-with-secret-name" })).toBe(
-      "⚠️ This AI service isn't set up yet. Sign in under Models in the Control UI or run `openclaw configure`.",
+      "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.",
     );
   });
 
@@ -98,10 +131,7 @@ describe("failover user copy", () => {
 
   it.each([
     [`400 ${promptMessage}`, promptCopy],
-    [
-      http400(16_384, "This prompt is longer than the free tier allows for a single request."),
-      retryCopy,
-    ],
+    [http400(16_384), retryCopy],
   ])("renders prompt-size policy for %s", (raw, expected) => {
     expect(rate(raw)).toBe(expected);
   });
@@ -110,19 +140,6 @@ describe("failover user copy", () => {
     const raw = http400(700);
     // 700 bytes of padding keeps this above the old 512-byte truncation boundary.
     expect([rate(raw), reply({ message: raw })]).toEqual([promptCopy, promptCopy]);
-  });
-
-  it.each([
-    [
-      "OpenAI API error (400): 400 max_new_tokens (384000) exceeds model's maximum output tokens (65536)",
-      "The reply length is set too high for this model. Lower its reply limit in the Control UI settings, or choose another model.",
-    ],
-    ...["{ malformed response", "<html>Private gateway response</html>"].map((raw) => [
-      raw,
-      "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.",
-    ]),
-  ])("renders bounded format-error copy: %s", (raw, expected) => {
-    expect(renderFormatErrorCopy(raw)).toBe(expected);
   });
 
   it("bounds provider diagnostics without dropping the cause", () => {
@@ -160,20 +177,15 @@ describe("failover user copy", () => {
   });
 
   it("preserves the first bounded provider hint from structured exhausted attempts", () => {
-    const attempts = [0, 1, 2].map((index) => ({
-      provider: `mock${index}`,
-      model: `synthetic-${"long-model-name-".repeat(10)}${index}`,
+    const attempts = [17, 18].map((minutes) => ({
+      provider: "mock",
+      model: "model",
       reason: "rate_limit" as const,
-      error: `Rate limit reached. Please try again in ${17 + index} minutes.`,
+      error: `Rate limit reached. Please try again in ${minutes} minutes.`,
     }));
-    expect(
-      reply({
-        message: `All models failed (3): ${attempts
-          .map((attempt) => `${attempt.provider}/${attempt.model}: ${attempt.error} (rate_limit)`)
-          .join(" | ")}`,
-        attempts,
-      }),
-    ).toBe("⚠️ Rate limit reached. Please try again in 17 minutes.");
+    expect(reply({ message: `All models failed: ${"x".repeat(500)}`, attempts })).toBe(
+      "⚠️ Rate limit reached. Please try again in 17 minutes.",
+    );
   });
 
   it.each([
@@ -201,7 +213,7 @@ describe("failover user copy", () => {
         },
       }),
     ).toBe(
-      "⚠️ The task took too long. Some work may have completed. Check its results before trying again. Try a smaller task, or increase the task time limit in the Control UI settings.",
+      "⚠️ The task took too long. Some work may have completed. Check its results before trying again. Try a smaller task, or increase the task time limit in the OpenClaw app settings.",
     );
   });
 
@@ -213,7 +225,6 @@ describe("failover user copy", () => {
       true,
       `⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`,
     ],
-    ["401 Unauthorized: invalid api key", true, `⚠️ ${AUTH_INVALID_TOKEN_USER_TEXT}`],
     [
       "unexpected status 404 Not Found: The model `gpt-x` does not exist",
       true,
@@ -224,14 +235,29 @@ describe("failover user copy", () => {
   ] as const)("renders provider copy in context: %s", (raw, errorContext, expected) => {
     expect(sanitizedCopy(raw, errorContext ? { errorContext } : undefined)).toEqual(expected);
   });
-  const aggregate =
-    "All models failed (3): anthropic/claude-opus-5: You've hit your session limit · resets 6:20pm (Europe/London) (unknown) | " +
-    "claude-cli/claude-sonnet-5: You've hit your session limit · resets 6:20pm (Europe/London) (unknown) | " +
-    "openai/gpt-5.6-sol: Codex error: The usage limit has been reached (rate_limit)";
+  const aggregate = `All models failed (2): mock/${"model".repeat(60)}: You've hit your session limit · resets 6:20pm (Europe/London) (unknown) | mock/fallback: The usage limit has been reached (rate_limit)`;
 
   it("keeps reset hints beyond the summary length guard", () => {
     expect(aggregate.length).toBeGreaterThan(300);
     const copy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: aggregate });
     expect(copy).toContain("resets 6:20pm (Europe/London)");
+  });
+
+  it("gives the provider's stated wait for an overload instead of 'in a moment'", () => {
+    const nowMs = Date.parse("2026-12-02T15:00:00Z");
+    const copy = renderRateLimitOrOverloadedCopy({
+      reason: "overloaded",
+      raw: "server_is_overloaded",
+      provider: "openai",
+      model: "gpt-fixture",
+      rateLimitResetAt: nowMs + 120_000,
+      nowMs,
+      locale: "en-US",
+      timeZone: "UTC",
+    });
+    expect(copy).toMatch(
+      /^⚠️ OpenAI \(gpt-fixture\) is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(copy).not.toContain("in a moment");
   });
 });

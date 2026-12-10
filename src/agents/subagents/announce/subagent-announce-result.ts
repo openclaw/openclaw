@@ -1,11 +1,21 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { readTerminalSourceReplyDeliveryMirror } from "../../../shared/chat-message-content.js";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
+import {
+  parseInlineDirectives,
+  stripInlineDirectiveTagsForDelivery,
+} from "../../../utils/directive-tags.js";
+import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+  SUBAGENT_ENDED_REASON_KILLED,
+} from "../registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
@@ -24,7 +34,13 @@ type SubagentAnnounceResultDeps = Pick<
   findSessionTranscriptArchiveEventReadOnly: typeof import("../../../config/sessions/session-history.js").findSessionTranscriptArchiveEventReadOnly;
 };
 
-export type PreparedAnnounceResult = { text: string | undefined; isCurrent: () => boolean };
+export type PreparedAnnounceResult = {
+  text: string | undefined;
+  turnTainted?: true;
+  isCurrent: () => boolean;
+};
+
+type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
 
 export class SubagentAnnouncePreparationConflictError extends Error {
   override name = "SubagentAnnouncePreparationConflictError";
@@ -59,18 +75,45 @@ export async function readSubagentRunAnnounceResultUsing(
   ) {
     return { text: capturedResult, isCurrent };
   }
+  if (!resolveSubagentChildAgentId(child)) {
+    return { text: capturedResult, isCurrent };
+  }
+  const answer = await readSubagentRunFinalAnswerUsing(child, deps, () => {
+    if (!isCurrent()) {
+      throw new SubagentAnnouncePreparationConflictError(
+        "The completed child run's transcript identity changed during announcement.",
+      );
+    }
+  });
+  if (!answer) {
+    return {
+      text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+      isCurrent,
+    };
+  }
+  return { text: answer.text, turnTainted: answer.turnTainted, isCurrent };
+}
+
+/**
+ * Read the complete visible final answer this exact run recorded, including an archived
+ * transcript after delete-mode cleanup. The bounded lifecycle preview is not consulted.
+ */
+export async function readSubagentRunFinalAnswerUsing(
+  child: SubagentRunRecord,
+  deps: SubagentFinalAnswerDeps,
+  assertCurrent?: () => void,
+): Promise<{ text: string; completedAt?: number; turnTainted?: true } | undefined> {
   const runId = child.runId;
-  const childSessionKey = child.childSessionKey;
   const childAgentId = resolveSubagentChildAgentId(child);
   if (!childAgentId) {
-    return { text: capturedResult, isCurrent };
+    return undefined;
   }
   const target = child.execution.transcriptTarget;
   const agentId = target?.agentId ?? childAgentId;
   const storePath =
     target?.storePath ??
     deps.resolveSessionStorePathCore(deps.getRuntimeConfig().session?.store, { agentId });
-  const sessionKey = target?.sessionKey ?? childSessionKey;
+  const sessionKey = target?.sessionKey ?? child.childSessionKey;
   return withSubagentSessionSource({ agentId, storePath, sessionKey }, async (source) => {
     const sourcePath = source?.path ?? storePath;
     const sessionId =
@@ -79,7 +122,12 @@ export async function readSubagentRunAnnounceResultUsing(
     const scope = { agentId, storePath: sourcePath, sessionKey };
     const found =
       sessionId && (source || !isIncognitoSessionKey(sessionKey))
-        ? await deps.findTranscriptEvent({ ...scope, sessionId }, { kind: "visible-final", runId })
+        ? await deps.findTranscriptEvent(
+            { ...scope, sessionId },
+            { kind: "visible-final", runId },
+            undefined,
+            "subagent-final-answer",
+          )
         : undefined;
     let event: unknown = found?.event;
     if (!event && !isIncognitoSessionKey(sessionKey)) {
@@ -87,31 +135,47 @@ export async function readSubagentRunAnnounceResultUsing(
       event = (await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId))
         ?.event;
     }
-    if (!isCurrent()) {
-      throw new SubagentAnnouncePreparationConflictError(
-        "The completed child run's transcript identity changed during announcement.",
-      );
-    }
-    const answer = isRecord(event) ? extractStoredAssistantText(event.message) : undefined;
-    if (!answer) {
-      return {
-        text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
-        isCurrent,
-      };
-    }
-    return { text: answer, isCurrent };
+    assertCurrent?.();
+    const message = isRecord(event) ? asOptionalObjectRecord(event.message) : undefined;
+    // Explicit delivery records already own their display text, including literal NO_REPLY.
+    // Parent review keeps media references as data rather than extracting channel attachments.
+    const answer =
+      message?.display === true || readTerminalSourceReplyDeliveryMirror(message)
+        ? extractStoredAssistantText(message)
+        : stripInlineDirectiveTagsForDelivery(
+            parseInlineDirectives(
+              prepareTerminalAssistantReply(
+                message && {
+                  content: typeof message.text === "string" ? message.text : message.content,
+                  stopReason: message.stopReason,
+                  phase: message.phase,
+                },
+              ).text,
+            ).text,
+          ).text;
+    const metadata = asOptionalObjectRecord(message?.["__openclaw"]);
+    return answer
+      ? {
+          text: answer,
+          ...(metadata?.turnTainted === true ? { turnTainted: true as const } : {}),
+          // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
+          completedAt:
+            message?.stopReason === "stop" && metadata?.runTerminal === true
+              ? asFiniteNumber(message.timestamp)
+              : undefined,
+        }
+      : undefined;
   });
 }
 
 function describeSubagentOutcome(child: ChildCompletionRow): string {
   const outcome = child.execution.outcome;
+  if (child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART) {
+    return outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown";
+  }
   if (child.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
     const error = outcome?.error?.trim();
     return error ? `cancelled: ${error}` : "cancelled";
-  }
-  if (child.execution.interruptionReason === "gateway-restart") {
-    const error = outcome?.error?.trim();
-    return error ? `interrupted by gateway restart: ${error}` : "interrupted by gateway restart";
   }
   if (!outcome) {
     return "unknown";
@@ -131,10 +195,8 @@ export type ChildCompletionRow = Pick<
   "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
 > & {
   announceResult?: string;
-  execution: Pick<
-    SubagentRunRecord["execution"],
-    "endedAt" | "outcome" | "transcriptTarget" | "interruptionReason"
-  >;
+  turnTainted?: true;
+  execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
     Pick<
       NonNullable<SubagentRunRecord["completion"]>,
@@ -143,9 +205,7 @@ export type ChildCompletionRow = Pick<
   >;
 };
 
-export function buildChildCompletionFindings(
-  children: Array<ChildCompletionRow>,
-): string | undefined {
+export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   const sorted = children.toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {
       return a.createdAt - b.createdAt;
@@ -187,13 +247,16 @@ export function buildChildCompletionFindings(
       child.childSessionKey.trim() ||
       `child ${index + 1}`;
     const displayIndex: number = sections.length + 1;
+    // Requesters may quote results verbatim, so keep the child's characters.
     const result = {
       label: "Child result",
       text: resultText?.trim() || "(no output)",
+      encoding: "verbatim" as const,
       truncationMarker: `[result truncated; sessions_history sessionKey=${JSON.stringify(child.childSessionKey)} (text fields truncated to 4,000 characters)]`,
     };
     const resultBlock = wrapPromptDataBlock(result) || "Child result: (no output)";
     sections.push({
+      turnTainted: child.turnTainted,
       result,
       childSessionKey: child.childSessionKey,
       resultBlock,
@@ -263,9 +326,12 @@ export function buildChildCompletionFindings(
     }
     remaining -= section.resultBlock.length - section.minimumChars;
   }
-  return [
-    heading,
-    ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
-    ...(summary ? [summary] : []),
-  ].join("\n\n");
+  return {
+    text: [
+      heading,
+      ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
+      ...(summary ? [summary] : []),
+    ].join("\n\n"),
+    ...(visible.some((section) => section.turnTainted) ? { turnTainted: true as const } : {}),
+  };
 }

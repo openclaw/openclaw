@@ -1,32 +1,26 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { deliverLineAutoReply } from "./auto-reply-delivery.js";
 import {
-  baseDeliveryParams,
   createDeps,
   createQuickReply,
   createImageMessage,
   LINE_TEST_CFG,
   type LineAutoReplyDeps,
 } from "./auto-reply-delivery.test-helpers.js";
+import { deliver } from "./delivery.test-support.js";
 import { processLineMessage as processOrderedLineMessage } from "./markdown-to-line.js";
 import { prepareLineReplyPayload } from "./rich-messages.js";
-import { createLocationMessage as createRealLocationMessage } from "./send.js";
-import { buildTemplateMessageFromPayload } from "./template-messages.js";
+import {
+  buildTemplateMessageFromPayload,
+  createLocationMessage as createRealLocationMessage,
+} from "./template-messages.js";
+import type { LineChannelData } from "./types.js";
 
 const replyOptions = { cfg: LINE_TEST_CFG, accountId: "acc" };
 const replyArgs = (messages: unknown[]) => ["token", messages, replyOptions] as const;
 
-type DeliveryParams = Parameters<typeof deliverLineAutoReply>[0];
-function deliver(
-  payload: DeliveryParams["payload"],
-  lineData: DeliveryParams["lineData"] = {},
-  overrides: Partial<DeliveryParams> = {},
-) {
-  return deliverLineAutoReply({ ...baseDeliveryParams, payload, lineData, ...overrides });
-}
-function deliverMedia(url: string, lineData: DeliveryParams["lineData"] = {}, text?: string) {
+function deliverMedia(url: string, lineData: LineChannelData = {}, text?: string) {
   return deliver(
     { mediaUrls: [url], channelData: { line: lineData }, ...(text ? { text } : {}) },
     lineData,
@@ -135,6 +129,9 @@ describe("deliverLineAutoReply", () => {
       prepared.channelData?.line as Record<string, unknown> | undefined,
       "prepared LINE channel data",
     );
+    expect(prepared.text).toBe("Agent needs input:\n1. Alpha");
+    expect(lineData.flexMessage).toBeUndefined();
+    expect(lineData.quickReplyItems).toHaveLength(1);
     const { replyMessageLine } = createDeps();
 
     await deliver(prepared, lineData);
@@ -142,6 +139,16 @@ describe("deliverLineAutoReply", () => {
     expect(replyMessageLine.mock.calls[0]?.[1]).toMatchObject([
       { type: "text", text: "Agent needs input:\n1. Alpha" },
     ]);
+    expect(replyMessageLine.mock.calls[0]?.[1][0]).toMatchObject({
+      quickReply: {
+        items: [
+          {
+            type: "action",
+            action: { type: "postback", label: "Alpha", data: "alpha", displayText: "Alpha" },
+          },
+        ],
+      },
+    });
   });
 
   it("delivers whatever the location builder returns, including its text degradation", async () => {
@@ -247,22 +254,12 @@ describe("deliverLineAutoReply", () => {
     );
   });
 
-  it("delivers a bare audio URL through the shared media builder", async () => {
-    const { buildMediaMessage, replyMessageLine, pushMessagesLine } = createMediaDeps();
+  it("delivers a bare audio URL as an audio reply", async () => {
+    const { replyMessageLine, pushMessagesLine } = createMediaDeps();
 
     const result = await deliverMedia("https://example.com/voice.m4a");
 
     expect(result.status).toBe("delivered");
-    expect(buildMediaMessage).toHaveBeenCalledWith(
-      "https://example.com/voice.m4a",
-      {
-        mediaKind: undefined,
-        previewImageUrl: undefined,
-        durationMs: undefined,
-        trackingId: undefined,
-      },
-      "line:user:1",
-    );
     expect(replyMessageLine).toHaveBeenCalledExactlyOnceWith(
       ...replyArgs([
         { type: "audio", originalContentUrl: "https://example.com/voice.m4a", duration: 60_000 },

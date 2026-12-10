@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -8,6 +9,8 @@ import {
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
+import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
+import { readJob, withCronGatewayState } from "./ops.gateway.test-support.js";
 import type { DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -23,23 +26,20 @@ function routingFixture(overrides: Partial<CronJob> = {}, deps: RoutingDeps = {}
     ...deps,
   });
   const job = makeCronJob({
-    id: "topic-routed-job",
     name: "Topic-routed job",
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    payload: { kind: "agentTurn", message: "report" },
-    delivery: { ...primaryDelivery },
+    delivery: primaryDelivery,
     ...overrides,
   });
   const deferredNotifications: DeferredCronNotifications = [];
   return {
-    state,
     job,
     send,
-    deferredNotifications,
-    apply: (result: Parameters<typeof applyJobResult>[2]) =>
-      applyJobResult(state, job, result, { deferredNotifications }),
-    drain: () => runPostPersistCronNotifications(state, structuredClone(deferredNotifications)),
+    apply: (result: Omit<Parameters<typeof applyJobResult>[2], "errorReason">) =>
+      applyJobResult(state, job, { ...result, errorReason: undefined }, { deferredNotifications }),
+    drain: async () => {
+      expect(send).not.toHaveBeenCalled();
+      await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+    },
   };
 }
 
@@ -77,6 +77,7 @@ beforeEach(() => {
   setActivePluginRegistry(
     createTestRegistry([
       testPlugin("telegram", [], ["telegram", "tg"], "telegram:"),
+      testPlugin("slack", [], ["slack"]),
       testPlugin("googlechat", ["gchat", "google-chat"], ["googlechat", "google-chat", "gchat"]),
     ]),
   );
@@ -84,73 +85,188 @@ beforeEach(() => {
 
 afterEach(resetPluginRuntimeStateForTest);
 
-type RoutingCase = {
-  name: string;
-  delivery?: Partial<NonNullable<CronJob["delivery"]>>;
-  failureAlert?: CronJob["failureAlert"];
-  globalAlert?: NonNullable<RoutingDeps["cronConfig"]>["failureAlert"];
-  expected: object;
-};
+type RoutingCase = [Partial<NonNullable<CronJob["delivery"]>>, CronJob["failureAlert"], object];
 it.each<RoutingCase>([
-  {
-    name: "keeps numeric zero as a distinct primary thread",
-    delivery: { threadId: 0, failureDestination: { ...failureDestination, to: "tg:19098680" } },
-    expected: { ...alternateRoute, to: "tg:19098680" },
-  },
-  {
-    name: "lets an explicit alert route override an unthreaded failure destination",
-    failureAlert: { to: "tg:19098680" },
-    delivery: { failureDestination },
-    expected: { ...failureDestination, to: "tg:19098680", threadId: 42, alternateRoute: false },
-  },
-  {
-    name: "preserves an unthreaded failure destination when the alert only selects its mode",
-    failureAlert: { mode: "announce" },
-    delivery: { failureDestination },
-    expected: alternateRoute,
-  },
-  {
-    name: "does not equate case-sensitive recipient identities across provider aliases",
-    delivery: { channel: "googlechat", to: "googlechat:RoomA" },
-    failureAlert: { to: "gchat:rooma" },
-    expected: {
-      channel: "googlechat",
-      to: "gchat:rooma",
-      accountId: undefined,
-      threadId: undefined,
-    },
-  },
-  {
-    name: "does not inherit the primary account for another channel",
-    globalAlert: { enabled: true, after: 1, channel: "slack" },
-    expected: { channel: "slack", to: undefined, accountId: undefined },
-  },
-])("$name", ({ delivery, failureAlert, globalAlert, expected }) => {
-  const { state, job } = routingFixture(
-    {
-      delivery: { ...primaryDelivery, ...delivery },
-      ...(failureAlert ? { failureAlert } : {}),
-    },
-    {
-      defaultAgentId: "main",
-      cronConfig: { failureAlert: globalAlert ?? { enabled: true, after: 1 } },
-      sendCronFailureAlert: undefined,
-    },
-  );
-  expect(resolveFailureAlert(state, job)).toMatchObject(expected);
+  [
+    { threadId: 0, failureDestination: { ...failureDestination, to: "tg:19098680" } },
+    undefined,
+    { ...alternateRoute, to: "tg:19098680" },
+  ],
+  [
+    { failureDestination },
+    { to: "tg:19098680" },
+    { ...failureDestination, to: "tg:19098680", threadId: 42, alternateRoute: false },
+  ],
+  [{ failureDestination }, { mode: "announce" }, alternateRoute],
+  [
+    { channel: "googlechat", to: "googlechat:RoomA" },
+    { to: "gchat:rooma" },
+    { channel: "googlechat", to: "gchat:rooma", accountId: undefined, threadId: undefined },
+  ],
+])("resolves the account and thread for %j / %j", (delivery, failureAlert, expected) => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { enabled: true, after: 1 } } } },
+      { delivery: { ...primaryDelivery, ...delivery }, failureAlert },
+    ),
+  ).toMatchObject(expected);
+});
+
+it("persists the account for the effective failure alert channel", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = { failureAlert: { channel: "telegram", to: "42" } };
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "alert-edit",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
+    } as const;
+    for (const [route, patch, accountId] of [
+      [{ channel: "telegram" }, { channel: "slack" }, undefined],
+      [{}, { channel: "telegram" }, "tg-ops"],
+      [{}, { channel: "slack" }, undefined],
+      [{ channel: "slack" }, { channel: null }, undefined],
+      [
+        { mode: "webhook", channel: "telegram", to: "https://example.com/alerts" },
+        { channel: "slack" },
+        "tg-ops",
+      ],
+      [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+      [{ to: "tg:42" }, { channel: "slack", to: "C123" }, undefined],
+    ] as const) {
+      const job = await fixture.cron.add(
+        makeCronJob({ id: crypto.randomUUID(), failureAlert: { ...route, accountId: "tg-ops" } }),
+        { operatorSource },
+      );
+      const expected = { ...route, ...patch, channel: patch.channel ?? undefined, accountId };
+      const revision = resolveCronOperatorExecutionRevision({ ...job, failureAlert: expected });
+      await fixture.cron.update(
+        job.id,
+        { failureAlert: patch },
+        {
+          operatorSource,
+          operatorSourceExecutionRevision: revision,
+        },
+      );
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.failureAlert).toEqual(expected);
+      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
+    }
+  });
+});
+
+it("persists primary and both failure account changes with the authorized definition", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "delivery-edit",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
+    } as const;
+    for (const [route, patch, accountId] of [
+      [{ channel: "telegram", to: "42" }, { channel: "slack", to: "C123" }, undefined],
+      [{ channel: "last", to: "tg:42" }, { to: "slack:C123" }, undefined],
+      [{ channel: "Telegram", to: "tg:42" }, { channel: "last" }, "tg-ops"],
+      [{ channel: "telegram", to: "42" }, { channel: "last" }, "tg-ops"],
+      [
+        { channel: "telegram", to: "42" },
+        { channel: "slack", to: "C123", accountId: "slack-ops" },
+        "slack-ops",
+      ],
+    ] as const) {
+      const delivery = {
+        mode: "announce" as const,
+        ...route,
+        accountId: "tg-ops",
+        failureDestination: { ...route, accountId: "tg-ops" },
+      };
+      const job = await fixture.cron.add(
+        makeCronJob({
+          id: crypto.randomUUID(),
+          delivery,
+          failureAlert: { channel: "telegram", accountId: "tg-ops" },
+        }),
+        { operatorSource },
+      );
+      const expected = {
+        ...delivery,
+        ...patch,
+        accountId,
+        failureDestination: { ...route, ...patch, accountId },
+      };
+      const failureAlert = { channel: "slack" };
+      const revision = resolveCronOperatorExecutionRevision({
+        ...job,
+        delivery: expected,
+        failureAlert,
+      });
+      await fixture.cron.update(
+        job.id,
+        { delivery: { ...patch, failureDestination: patch }, failureAlert },
+        { operatorSource, operatorSourceExecutionRevision: revision },
+      );
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.delivery).toEqual(expected);
+      expect.soft(stored?.failureAlert).toEqual(failureAlert);
+      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
+    }
+  });
+});
+
+it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
+  await withCronGatewayState(async (fixture) => {
+    fixture.state.deps.cronConfig = {
+      failureAlert: { enabled: false, channel: "telegram", to: "42" },
+    };
+    for (const [route, patch, accountId] of [
+      [{}, { channel: "slack", to: "C123" }, undefined],
+      [{ channel: "slack" }, { channel: null, to: "tg:42" }, undefined],
+      [{ channel: "telegram", to: "42" }, { to: "43" }, "tg-ops"],
+      [
+        { channel: "telegram", to: "42" },
+        { channel: "slack", to: "C123", accountId: "slack-ops" },
+        "slack-ops",
+      ],
+    ] as const) {
+      const failureAlert = { channel: "slack", to: "C456", accountId: "slack-alerts" };
+      const job = await fixture.cron.add(
+        makeCronJob({
+          id: crypto.randomUUID(),
+          delivery: {
+            mode: "none",
+            failureDestination: { ...route, accountId: "tg-ops" },
+          },
+          failureAlert,
+        }),
+      );
+      await fixture.cron.update(job.id, { delivery: { failureDestination: patch } });
+      const stored = await readJob(fixture, job.id);
+      expect.soft(stored?.delivery?.failureDestination).toEqual({
+        ...route,
+        ...patch,
+        ...("channel" in patch && patch.channel === null ? { channel: undefined } : {}),
+        accountId,
+      });
+      expect.soft(stored?.failureAlert).toEqual(failureAlert);
+    }
+  });
+});
+
+it("does not inherit the primary account for another channel", () => {
+  expect(
+    resolveFailureAlert(
+      { deps: { cronConfig: { failureAlert: { enabled: true, after: 1, channel: "slack" } } } },
+      { delivery: primaryDelivery },
+    ),
+  ).toMatchObject({ channel: "slack", to: undefined, accountId: undefined });
 });
 
 it("routes required delivery failure outside the failed topic", async () => {
-  const { send, apply, drain, deferredNotifications } = routingFixture(
-    {
-      delivery: {
-        ...primaryDelivery,
-        bestEffort: false,
-        failureDestination,
-      },
-    },
-    { storePath: "/tmp/openclaw-cron-unthreaded-failure-destination.json" },
-  );
+  const { send, apply, drain } = routingFixture({
+    delivery: { ...primaryDelivery, bestEffort: false, failureDestination },
+  });
   apply({
     status: "ok",
     deliveryAttempted: true,
@@ -160,8 +276,6 @@ it("routes required delivery failure outside the failed topic", async () => {
     endedAt: 2_000,
   });
 
-  expect(deferredNotifications).toHaveLength(1);
-  expect(send).not.toHaveBeenCalled();
   await drain();
   expect(send).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
@@ -175,19 +289,32 @@ it("routes required delivery failure outside the failed topic", async () => {
   );
 });
 
-it("carries run start time without using it for alert cooldown", async () => {
+it("does not wake the owner's session when a plain refusal alert has no transport", async () => {
+  const wake = vi.fn(async () => ({ ok: true as const }));
+  const repair = vi.fn(async () => {});
+  const { apply, drain } = routingFixture(
+    { agentId: "main", owner: { sessionKey: "agent:main:owner" } },
+    { sendCronFailureAlert: undefined, enqueueSessionEvent: wake, runCronFailureRepair: repair },
+  );
+  apply({
+    status: "error",
+    error: "The automation's human owner no longer exists.",
+    failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: false },
+    startedAt: 1_000,
+    endedAt: 2_000,
+  });
+
+  await drain();
+  expect(repair).not.toHaveBeenCalled();
+  expect(wake).not.toHaveBeenCalled();
+});
+
+it("preserves the aliased primary route and run time while starting cooldown at completion", async () => {
   const runAtMs = Date.parse("2026-07-30T00:00:00.000Z");
   const endedAt = runAtMs + 5 * 60_000;
   const { job, send, apply, drain } = routingFixture(
+    { failureAlert: { to: "tg:19098680" } },
     {
-      id: "failed-run",
-      name: "Failed run",
-      createdAtMs: runAtMs,
-      updatedAtMs: runAtMs,
-      delivery: { mode: "announce", channel: "telegram", to: "telegram:19098680" },
-    },
-    {
-      storePath: "/tmp/openclaw-cron-failure-alert-run-time.json",
       cronConfig: { failureAlert: { enabled: true, after: 1, cooldownMs: 60_000 } },
       nowMs: () => endedAt,
     },
@@ -200,27 +327,10 @@ it("carries run start time without using it for alert cooldown", async () => {
   });
 
   expect(job.state.lastFailureAlertAtMs).toBe(endedAt);
-  expect(send).not.toHaveBeenCalled();
-  await drain();
-  expect(send).toHaveBeenCalledWith(expect.objectContaining({ runAtMs }));
-});
-
-it("keeps the primary account and topic on provider-aliased failure alerts", async () => {
-  const { send, apply, drain } = routingFixture(
-    { failureAlert: { to: "tg:19098680" } },
-    { storePath: "/tmp/openclaw-cron-failure-alert-thread-routing.json" },
-  );
-  apply({
-    status: "error",
-    error: "provider unavailable",
-    startedAt: 1,
-    endedAt: 2,
-  });
-
-  expect(send).not.toHaveBeenCalled();
   await drain();
   expect(send).toHaveBeenCalledWith(
     expect.objectContaining({
+      runAtMs,
       ...failureDestination,
       to: "tg:19098680",
       threadId: 42,

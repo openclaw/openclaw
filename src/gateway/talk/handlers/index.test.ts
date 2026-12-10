@@ -1,35 +1,44 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-/** Tests for talk gateway methods that coordinate speech and audio providers. */
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
-import { createDeferred } from "../../../../test/helpers/promise.js";
-import {
-  clearTestEmbeddedRun as clearActiveEmbeddedRun,
-  registerTestEmbeddedRun as setActiveEmbeddedRun,
-  createEmbeddedRunHandle,
-} from "../../../agents/embedded-agent-runner/runs.test-support.js";
+import { createAdmittedRunOperatorAuthority } from "../../../agents/admitted-run-context.js";
+import { prepareOperatorModelPolicy } from "../../../agents/operator-model-policy.js";
 import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.test-support.js";
 import { resolveCommandAuthorization } from "../../../auto-reply/command-auth.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { captureRuntimeConfigWithSource } from "../../../config/runtime-config-capture-state.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../../config/runtime-source-projection.js";
-import { normalizeResolvedSecretInputString } from "../../../config/types.secrets.js";
+import {
+  normalizeResolvedSecretInputString,
+  type SecretInput,
+} from "../../../config/types.secrets.js";
+import { validateConfigObject } from "../../../config/validation-core.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
-import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
-import { setActiveDegradedSecretOwners } from "../../../secrets/runtime-degraded-state.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../talk/describe-view-tool.js";
-import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-types.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { decideTurnGrant } from "../../operator-admission.js";
 import { resolveChatSendCallerContext } from "../../server-methods/gateway-client-identity.js";
+import { fixedStoreOwnershipConfig } from "../../server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "../../server-methods/types.js";
+import { gatewayConnect, gatewayProfile } from "../../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import { preparedTalkSessionProjection as projection } from "../test-helpers.js";
+import {
+  callTalkHandler,
+  invokeTalkHandler,
+  markTalkOwnerCold,
+  mocks as providerMocks,
+  readClient,
+  realtimeConfig,
+  voiceCallConfig,
+  voiceModelConfig,
+} from "./catalog.test-support.js";
 import { createBrowserProvider, createBrowserSessionMock } from "./client-fixtures.test-support.js";
 import { forgetLegacyVoiceBinding } from "./client-legacy-voice-bindings.js";
 import { createBrowserConsultOwnerFixture } from "./client-owner.test-support.js";
@@ -37,9 +46,9 @@ import { talkConfigAccentCases } from "./config-accent.test-support.js";
 import {
   createTalkConfig,
   defineRealtimeConfigProjectionTests,
+  talkRealtimeConfigProjectionCases,
   type TalkConfigProjectionResponse,
 } from "./config-realtime.test-support.js";
-import { createTalkHandlerCaller } from "./handler-invocation.test-support.js";
 import { talkHandlers } from "./index.js";
 import {
   expectRecordFields,
@@ -49,44 +58,10 @@ import {
   mockCallArg,
 } from "./responses.test-support.js";
 
+/** Tests for talk gateway methods that coordinate speech and audio providers. */
+
 const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn<() => OpenClawConfig>(),
-  getCanonicalUserPreferences: vi.fn<
-    () => Promise<{ profileId: string; entries: Record<string, unknown> } | undefined>
-  >(async () => undefined),
-  projectConfigOntoRuntimeSourceSnapshot: vi.fn<(config: OpenClawConfig) => OpenClawConfig>(),
-  canonicalizeSpeechProviderId: vi.fn((providerId: string | undefined) => providerId),
-  getSpeechProvider: vi.fn(),
-  listSpeechProviders: vi.fn(() => []),
-  synthesizeSpeech: vi.fn(),
-  canonicalizeRealtimeVoiceProviderId: vi.fn((providerId: string | undefined) =>
-    providerId === "gemini-live" ? "google" : providerId?.trim().toLowerCase(),
-  ),
-  listRealtimeVoiceProviders: vi.fn<() => RealtimeVoiceProviderPlugin[]>(() => []),
-  canonicalizeRealtimeTranscriptionProviderId: vi.fn((providerId: string | undefined) =>
-    providerId === "openai-realtime" ? "openai" : providerId?.trim().toLowerCase(),
-  ),
-  getRealtimeTranscriptionProvider: vi.fn(),
-  listRealtimeTranscriptionProviders: vi.fn(() => []),
-  resolveConfiguredRealtimeVoiceProviderAsync: vi.fn(),
-  isRealtimeVoiceProviderConfiguredAsync: vi.fn(
-    async ({
-      provider,
-      cfg,
-      providerConfig,
-    }: {
-      provider: {
-        isConfigured: (ctx: { cfg?: unknown; providerConfig: unknown }) => boolean;
-      };
-      cfg?: unknown;
-      providerConfig: unknown;
-    }) => provider.isConfigured({ cfg, providerConfig }),
-  ),
-  resolveRealtimeVoiceProviderCapabilitiesAsync: vi.fn(
-    ({ provider }: { provider: { capabilities?: unknown } }) => provider.capabilities,
-  ),
-  resolveInternalRealtimeVoiceGatewayRelayLaunchError: vi.fn(),
-  cancelInternalRealtimeVoiceBrowserSession: vi.fn(async () => undefined),
   createTalkRealtimeRelaySession: vi.fn(),
   sendTalkRealtimeRelayAudio: vi.fn(),
   acknowledgeTalkRealtimeRelayMark: vi.fn(),
@@ -123,9 +98,8 @@ const mocks = vi.hoisted(() => ({
   sendTalkTranscriptionRelayAudio: vi.fn(),
   stopTalkTranscriptionRelaySession: vi.fn(),
   chatSend: vi.fn(),
-  controlRealtimeVoiceAgentRun: vi.fn(),
+  controlTalkAgentRun: vi.fn(),
   steerTalkRealtimeRelayAgentRun: vi.fn(),
-  resolveSessionKeyFromResolveParams: vi.fn(),
   resolveRealtimeVoiceAgentContextInstructions: vi.fn(async (): Promise<string> => ""),
   resolveAgentWorkspaceDir: vi.fn(() => "/tmp/openclaw-agent-workspace"),
   readSessionPreviewItemsFromTranscriptAsync: vi.fn(() => [
@@ -141,7 +115,9 @@ const mocks = vi.hoisted(() => ({
   resolveClientVoiceAgentSessionId: vi
     .fn<() => Promise<string | undefined>>()
     .mockResolvedValue("session-main"),
-  assertClientVoiceSessionOpen: vi.fn(),
+  assertClientVoiceSessionOpen: vi.fn<
+    typeof import("../../../talk/client-voice-session-read.js").assertClientVoiceSessionOpen
+  >(async () => "client"),
   registerClientVoiceConsultRun: vi.fn(
     ({ onRegistered }: { onRegistered?: (release: () => void) => void }) => {
       const release = () => {};
@@ -157,78 +133,19 @@ const mocks = vi.hoisted(() => ({
   gatewayControlClose: vi.fn(async () => undefined),
   gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
   createTalkClientGatewayControlOwner: vi.fn(),
-  agentRuntime: {},
+  agentRuntime: { session: { prepareSessionEntryPatch: vi.fn() } },
 }));
 
-vi.mock("../../../config/config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../config/config.js")>()),
-  projectConfigOntoRuntimeSourceSnapshot: mocks.projectConfigOntoRuntimeSourceSnapshot,
-}));
-
-vi.mock("../../../state/user-preferences.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../state/user-preferences.js")>()),
-  getCanonicalUserPreferences: mocks.getCanonicalUserPreferences,
-}));
-
-vi.mock("../../../tts/provider-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../tts/provider-registry.js")>()),
-  canonicalizeSpeechProviderId: mocks.canonicalizeSpeechProviderId,
-  getSpeechProvider: mocks.getSpeechProvider,
-  listSpeechProviders: mocks.listSpeechProviders,
-}));
-
-// mock-isolation: Keep synthesis stubbed while using real settings/readiness without barrel initialization.
-vi.mock("../../../tts/tts.js", async () => ({
-  isTtsProviderConfiguredAsync: (await import("../../../tts/tts-provider-resolution.js"))
-    .isTtsProviderConfiguredAsync,
-  resolveTtsConfig: (await import("../../../tts/tts-settings.js")).resolveTtsConfig,
-  synthesizeSpeech: mocks.synthesizeSpeech,
-}));
-
-vi.mock("../../../tts/tts-synthesis.js", () => ({ synthesizeTalkSpeech: mocks.synthesizeSpeech }));
-
-vi.mock("../../../talk/provider-registry.js", () => ({
-  canonicalizeRealtimeVoiceProviderId: mocks.canonicalizeRealtimeVoiceProviderId,
-  getRealtimeVoiceProvider: (providerId: string | undefined) =>
-    mocks
-      .listRealtimeVoiceProviders()
-      .find((provider: { id: string }) => provider.id === providerId),
-  listRealtimeVoiceProviders: mocks.listRealtimeVoiceProviders,
-}));
-
-vi.mock("../../../realtime-transcription/provider-registry.js", () => ({
-  canonicalizeRealtimeTranscriptionProviderId: mocks.canonicalizeRealtimeTranscriptionProviderId,
-  getRealtimeTranscriptionProvider: mocks.getRealtimeTranscriptionProvider,
-  listRealtimeTranscriptionProviders: mocks.listRealtimeTranscriptionProviders,
-}));
-
-// mock-isolation: Keep provider registration and credential state outside handler tests.
-vi.mock("../../../talk/provider-resolver.js", () => ({
-  isRealtimeVoiceProviderConfiguredAsync: mocks.isRealtimeVoiceProviderConfiguredAsync,
-  resolveConfiguredRealtimeVoiceProviderAsync: mocks.resolveConfiguredRealtimeVoiceProviderAsync,
-  resolveRealtimeVoiceProviderCapabilitiesAsync:
-    mocks.resolveRealtimeVoiceProviderCapabilitiesAsync,
-}));
-
-vi.mock("../../../talk/provider-internal.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../talk/provider-internal.js")>();
-  return {
-    ...actual,
-    cancelInternalRealtimeVoiceBrowserSession: mocks.cancelInternalRealtimeVoiceBrowserSession,
-    resolveInternalRealtimeVoiceGatewayRelayLaunchError:
-      mocks.resolveInternalRealtimeVoiceGatewayRelayLaunchError,
-  };
-});
-
+// mock-isolation: Handler routing tests stub active-run control instead of driving live session runs.
 vi.mock("../../../talk/agent-run-control.js", () => ({
-  controlRealtimeVoiceAgentRun: mocks.controlRealtimeVoiceAgentRun,
+  controlTalkAgentRun: mocks.controlTalkAgentRun,
 }));
 
 vi.mock("../../../talk/agent-consult-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../talk/agent-consult-runtime.js")>();
   return {
     ...actual,
-    consultRealtimeVoiceAgent: mocks.consultRealtimeVoiceAgent,
+    consultRealtimeVoiceAgentInSessionRuntime: mocks.consultRealtimeVoiceAgent,
   };
 });
 
@@ -279,6 +196,14 @@ vi.mock("../../../talk/client-voice-session-write.js", async (importOriginal) =>
   return {
     ...actual,
     ensureClientVoiceAgentSessionEntry: mocks.ensureClientVoiceAgentSessionEntry,
+  };
+});
+
+vi.mock("../../../talk/client-voice-session-source.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../talk/client-voice-session-source.js")>();
+  return {
+    ...actual,
     // Creation is mocked here; expose its supplied source without acquiring a database writer.
     captureClientVoiceSessionWriter: ({
       physicalSource,
@@ -298,13 +223,6 @@ vi.mock("../../server-methods/chat-send-handler.js", async () => {
     handleTrustedInternalChatSend: createTrustedInternalChatSendFixture(mocks.chatSend),
   };
 });
-
-vi.mock("../../sessions-resolve.js", () => ({
-  withPreparedSessionResolve: async (
-    { isCurrent: _isCurrent, ...params }: Record<string, unknown>,
-    consume: (result: unknown) => unknown,
-  ) => consume(mocks.resolveSessionKeyFromResolveParams(params)),
-}));
 
 vi.mock("../relay/session-create.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../relay/session-create.js")>()),
@@ -344,33 +262,33 @@ vi.mock("../transcription-relay.js", async (importOriginal) => {
 });
 
 function setSourceConfig(config: OpenClawConfig) {
-  mocks.projectConfigOntoRuntimeSourceSnapshot.mockReturnValue(config);
+  providerMocks.projectConfigOntoRuntimeSourceSnapshot.mockReturnValue(config);
 }
 
-const callTalkHandler = createTalkHandlerCaller(talkHandlers);
+function realtimeProvider() {
+  return {
+    id: "openai",
+    label: "OpenAI Realtime",
+    isConfigured: () => true,
+    createBridge: vi.fn(),
+  };
+}
 
-async function invokeTalkHandler(
-  method: string,
-  options: Omit<Parameters<typeof callTalkHandler>[1], "respond" | "params"> & {
-    params?: Record<string, unknown>;
-  } = {},
+function resolveRealtimeProvider(
+  provider: ReturnType<typeof realtimeProvider>,
+  providerConfig: Record<string, unknown>,
 ) {
-  const respond = vi.fn();
-  await callTalkHandler(method, { params: {}, ...options, respond });
-  return respond;
+  providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    provider,
+    providerConfig,
+  });
 }
 
-function realtimeConfig(realtime: NonNullable<OpenClawConfig["talk"]>["realtime"]): OpenClawConfig {
-  return { talk: { realtime } };
-}
-
-function voiceCallConfig(config: Record<string, unknown>): OpenClawConfig {
-  return { plugins: { entries: { "voice-call": { config } } } };
-}
-
-function voiceModelConfig(primary: string): OpenClawConfig {
-  return { agents: { defaults: { voiceModel: { primary } } } };
-}
+const redactedSecretRef = {
+  source: "__OPENCLAW_REDACTED__",
+  provider: "__OPENCLAW_REDACTED__",
+  id: "__OPENCLAW_REDACTED__",
+};
 
 function relaySession(relaySessionId: string, model: string, voice: string) {
   return {
@@ -413,710 +331,6 @@ beforeEach(() => {
       control: mocks.gatewayControl,
     }),
   );
-  rpcSourceTesting.clear();
-  setActiveDegradedSecretOwners([]);
-  mocks.getRealtimeTranscriptionProvider.mockImplementation((providerId: string | undefined) => {
-    const normalized = providerId?.trim().toLowerCase();
-    const providers = mocks.listRealtimeTranscriptionProviders() as Array<{
-      id: string;
-      aliases?: string[];
-    }>;
-    return providers.find(
-      (provider) =>
-        provider.id.toLowerCase() === normalized ||
-        provider.aliases?.some((alias) => alias.toLowerCase() === normalized),
-    );
-  });
-});
-
-function markTalkOwnerCold(ownerId: string): void {
-  setActiveDegradedSecretOwners([
-    {
-      ownerKind: "capability",
-      ownerId,
-      state: "unavailable",
-      paths: [],
-      refKeys: [],
-      reason: "secret reference was not found",
-    },
-  ]);
-}
-
-describe("talk.catalog handler", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.listSpeechProviders.mockReturnValue([]);
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([]);
-    mocks.listRealtimeVoiceProviders.mockReturnValue([]);
-  });
-
-  it("reads independent provider sections while speech availability is pending", async () => {
-    const realtimeRead = createDeferred<boolean>();
-    mocks.listSpeechProviders.mockReturnValue([
-      {
-        id: "speech",
-        label: "Speech",
-        isConfiguredAsync: () => realtimeRead.promise,
-      },
-    ] as never);
-    mocks.listRealtimeVoiceProviders.mockReturnValue([
-      {
-        id: "realtime",
-        label: "Realtime",
-        isConfigured: () => {
-          realtimeRead.resolve(true);
-          return true;
-        },
-      },
-    ] as never);
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockRejectedValue(new Error("unavailable"));
-
-    const respond = await invokeTalkHandler("talk.catalog", {
-      config: realtimeConfig({ provider: "realtime" }),
-    });
-    expectRespondOk(respond, {
-      speech: expect.objectContaining({
-        providers: [expect.objectContaining({ id: "speech", configured: true })],
-      }),
-      realtime: expect.objectContaining({
-        providers: [expect.objectContaining({ id: "realtime", configured: true })],
-      }),
-    });
-  });
-
-  it("rejects an ambiguous owner before discovering catalog providers", async () => {
-    const respond = vi.fn();
-    await mocks.listRealtimeTranscriptionProviders.withImplementation(
-      () => {
-        throw new Error("provider discovery failed");
-      },
-      () =>
-        callTalkHandler("talk.catalog", {
-          params: {},
-          respond,
-          config: {
-            agents: { ownership: "explicit", entries: { primary: {}, voice: {} } },
-          },
-        }),
-    );
-
-    expectRespondError(respond, {
-      code: ErrorCodes.INVALID_REQUEST,
-      message: expect.stringContaining("Talk session ownership has no explicit owner"),
-    });
-    expect(mocks.canonicalizeSpeechProviderId).not.toHaveBeenCalled();
-    expect(mocks.listRealtimeTranscriptionProviders).not.toHaveBeenCalled();
-    expect(mocks.listRealtimeVoiceProviders).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["talk.catalog", {}],
-    ["talk.client.create", { provider: "openai" }],
-    ["talk.session.create", { mode: "realtime", transport: "gateway-relay", provider: "openai" }],
-  ] as const)("isolates a cold realtime owner for %s", async (method, params) => {
-    markTalkOwnerCold("talk:realtime");
-    mocks.listRealtimeVoiceProviders.mockReturnValue([
-      {
-        id: "openai",
-        label: "Realtime",
-        resolveConfig: () => {
-          throw new Error("cold SecretRef");
-        },
-      },
-    ] as never);
-
-    const respond = await invokeTalkHandler(method, {
-      params,
-      config: realtimeConfig({ provider: "openai" }),
-    });
-    if (method === "talk.catalog") {
-      expect(expectRespondOk(respond)).toMatchObject({
-        realtime: { ready: false, providers: [{ configured: false }] },
-      });
-    } else {
-      expectRespondError(respond, { code: ErrorCodes.UNAVAILABLE });
-    }
-  });
-
-  it.each([[[]], [["transcribe-default", "transcribe-alternate"]]])(
-    "returns safe catalogs with transcription models %j",
-    async (models) => {
-      mocks.listSpeechProviders.mockReturnValue([
-        {
-          id: "elevenlabs",
-          label: "ElevenLabs",
-          aliases: ["11labs"],
-          models: ["eleven_flash_v2_5"],
-          voices: ["voice-1"],
-          isConfigured: vi.fn(() => true),
-        } as never,
-      ]);
-      mocks.listRealtimeTranscriptionProviders.mockReturnValue([
-        {
-          id: "openai",
-          label: "OpenAI Realtime Transcription",
-          aliases: ["openai-realtime"],
-          defaultModel: "gpt-4o-transcribe",
-          models,
-          resolveConfig: vi.fn(({ rawConfig }) => rawConfig),
-          isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "stt-key"),
-        } as never,
-        {
-          id: "deepgram",
-          label: "Deepgram Realtime Transcription",
-          aliases: ["deepgram-realtime"],
-          resolveConfig: vi.fn(({ rawConfig }) => rawConfig),
-          isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "deepgram-key"),
-        } as never,
-      ]);
-      mocks.listRealtimeVoiceProviders.mockReturnValue([
-        {
-          id: "google",
-          label: "Google Live Voice",
-          defaultModel: "gemini-live",
-          resolveConfig: vi.fn(({ rawConfig }) => rawConfig),
-          isConfigured: vi.fn(
-            ({ providerConfig }) =>
-              providerConfig.apiKey === "live-key" &&
-              providerConfig.project === "base" &&
-              providerConfig.model === "talk-model",
-          ),
-          capabilities: {
-            transports: ["provider-websocket", "gateway-relay"],
-            inputAudioFormats: [{ encoding: "pcm16", sampleRateHz: 24000, channels: 1 }],
-            outputAudioFormats: [{ encoding: "pcm16", sampleRateHz: 24000, channels: 1 }],
-            supportsBrowserSession: true,
-            supportsBargeIn: true,
-            supportsToolCalls: true,
-            supportsVideoFrames: true,
-            supportsSessionResumption: true,
-          },
-          createBrowserSession: vi.fn(),
-          createBridge: vi.fn(),
-        } as never,
-        {
-          id: "openai",
-          label: "OpenAI Realtime",
-          resolveConfig: vi.fn(({ rawConfig }) => rawConfig),
-          isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "openai-key"),
-          createBridge: vi.fn(),
-        } as never,
-      ]);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-        provider: { id: "google" },
-        providerConfig: { apiKey: "live-key", project: "base", model: "talk-model" },
-        capabilities: expectDefined(
-          mocks.listRealtimeVoiceProviders()[0],
-          "configured realtime fixture",
-        ).capabilities,
-      } as never);
-
-      const respond = await invokeTalkHandler("talk.catalog", {
-        client: { connect: { scopes: ["operator.read"] } },
-        config: {
-          talk: {
-            provider: "elevenlabs",
-            providers: { elevenlabs: { apiKey: "speech-key" } },
-            realtime: {
-              provider: "google",
-              providers: {
-                google: { apiKey: "live-key", project: "base" },
-              },
-              model: "talk-model",
-            },
-          },
-          ...voiceCallConfig({
-            streaming: {
-              provider: "openai-realtime",
-              providers: { "openai-realtime": { apiKey: "stt-key" } },
-            },
-          }),
-        } as OpenClawConfig,
-      });
-
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        {
-          modes: ["realtime", "stt-tts", "transcription"],
-          transports: ["webrtc", "provider-websocket", "gateway-relay", "managed-room"],
-          brains: ["agent-consult", "direct-tools", "none"],
-          speech: {
-            activeProvider: "elevenlabs",
-            providers: [
-              {
-                id: "elevenlabs",
-                label: "ElevenLabs",
-                aliases: ["11labs"],
-                configured: true,
-                modes: ["stt-tts"],
-                brains: ["agent-consult"],
-                models: ["eleven_flash_v2_5"],
-                voices: ["voice-1"],
-              },
-            ],
-          },
-          transcription: {
-            ready: true,
-            activeProvider: "openai",
-            providers: [
-              {
-                id: "openai",
-                label: "OpenAI Realtime Transcription",
-                aliases: ["openai-realtime"],
-                configured: true,
-                modes: ["transcription"],
-                transports: ["gateway-relay"],
-                brains: ["none"],
-                defaultModel: "gpt-4o-transcribe",
-                ...(models?.length ? { models } : {}),
-              },
-              {
-                id: "deepgram",
-                label: "Deepgram Realtime Transcription",
-                aliases: ["deepgram-realtime"],
-                configured: false,
-                modes: ["transcription"],
-                transports: ["gateway-relay"],
-                brains: ["none"],
-              },
-            ],
-          },
-          realtime: {
-            ready: true,
-            activeProvider: "google",
-            providers: [
-              {
-                id: "google",
-                label: "Google Live Voice",
-                configured: true,
-                defaultModel: "gemini-live",
-                modes: ["realtime"],
-                transports: ["provider-websocket", "gateway-relay"],
-                brains: ["agent-consult"],
-                inputAudioFormats: [{ encoding: "pcm16", sampleRateHz: 24000, channels: 1 }],
-                outputAudioFormats: [{ encoding: "pcm16", sampleRateHz: 24000, channels: 1 }],
-                supportsBrowserSession: true,
-                supportsBargeIn: true,
-                supportsToolCalls: true,
-                supportsVideoFrames: true,
-                supportsSessionResumption: true,
-              },
-              {
-                id: "openai",
-                label: "OpenAI Realtime",
-                configured: false,
-                modes: ["realtime"],
-                brains: ["agent-consult"],
-                supportsBrowserSession: false,
-              },
-            ],
-          },
-        },
-        undefined,
-      );
-      const responsePayload = JSON.stringify(mockCallArg(respond, 0, 1));
-      expect(responsePayload).not.toContain("speech-key");
-      expect(responsePayload).not.toContain("stt-key");
-      expect(responsePayload).not.toContain("live-key");
-    },
-  );
-
-  it("emits realtime models and voices and mirrors create-time configured inputs", async () => {
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime",
-      defaultModel: "gpt-realtime-2.1",
-      models: ["gpt-realtime-2.1"],
-      voices: ["alloy", "marin"],
-      resolveConfig: vi.fn(
-        ({ rawConfig, agentId, surface }: RealtimeVoiceProviderResolveConfigContext) => ({
-          ...rawConfig,
-          model:
-            rawConfig.model ??
-            (agentId === "voice" && surface === "browser-session"
-              ? "scoped-browser-default"
-              : "legacy-default"),
-        }),
-      ),
-      isConfigured: vi.fn(() => false),
-      createBridge: vi.fn(),
-      createBrowserSession: vi.fn(),
-    };
-    mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider: { id: "openai" },
-      providerConfig: { model: "gpt-live-test-canary" },
-      capabilities: {
-        transports: ["gateway-relay"],
-        inputAudioFormats: [],
-        outputAudioFormats: [],
-        voices: ["marin", "cedar"],
-        voiceSelectionPolicy: "allowlist-default",
-        modelFamilySettings: {
-          family: "gpt-live",
-          unlistedModelVoices: "active",
-          unsupportedTransports: ["provider-websocket"],
-          gatewayRelayHandlesAgentConsult: true,
-          hint: {
-            titleKey: "talkPage.gptLive.title",
-            descriptionKey: "talkPage.gptLive.hint",
-            readyKey: "talkPage.gptLive.ready",
-          },
-        },
-      },
-    } as never);
-
-    const respond = await invokeTalkHandler("talk.catalog", {
-      client: { connect: { scopes: ["operator.read"] } },
-      context: {
-        getRuntimeConfig: () =>
-          ({
-            talk: {
-              agentId: "voice",
-              realtime: {
-                provider: "openai",
-                providers: { openai: { model: "gpt-realtime-2.1" } },
-                model: "gpt-live-test-canary",
-              },
-            },
-          }) as OpenClawConfig,
-      },
-    });
-
-    const catalog = expectRespondOk(respond) as {
-      realtime: { providers: Array<Record<string, unknown>> };
-    };
-    expect(catalog.realtime.providers[0]).toMatchObject({
-      defaultModel: "scoped-browser-default",
-      models: ["gpt-realtime-2.1"],
-      voices: ["alloy", "marin"],
-      activeVoices: ["marin", "cedar"],
-      activeVoiceSelectionPolicy: "allowlist-default",
-      modelFamilySettings: {
-        family: "gpt-live",
-        unlistedModelVoices: "active",
-        unsupportedTransports: ["provider-websocket"],
-        gatewayRelayHandlesAgentConsult: true,
-        hint: {
-          titleKey: "talkPage.gptLive.title",
-          descriptionKey: "talkPage.gptLive.hint",
-          readyKey: "talkPage.gptLive.ready",
-        },
-      },
-    });
-    expect(JSON.stringify(catalog)).not.toContain("gpt-live-test-canary");
-    // Catalog readiness must mirror talk.client.create: top-level
-    // talk.realtime.model overrides the provider-level model and the resolved
-    // agent scope is consulted, or GPT-Live over OAuth reads as unconfigured.
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerConfigOverrides: { model: "gpt-live-test-canary" },
-        agentId: expect.any(String),
-      }),
-    );
-    expect(catalog.realtime.providers[0]).toMatchObject({ configured: true });
-  });
-
-  it.each([undefined, "force-agent-consult"])(
-    "resolves the relay catalog default for consult policy %s",
-    async (consultRouting) => {
-      const autoRespondToAudio = consultRouting !== "force-agent-consult";
-      const expectedModel = autoRespondToAudio ? "relay-default" : "manual-relay-default";
-      const azure = { endpoint: "https://example.openai.azure.com" };
-      const isConfigured = vi.fn(({ providerConfig }) => providerConfig.model === expectedModel);
-      const provider = {
-        id: "relay",
-        label: "Relay Voice",
-        defaultModel: "legacy-default",
-        resolveConfig: vi.fn(
-          ({
-            rawConfig,
-            agentId,
-            surface,
-            autoRespondToAudio: autoRespond,
-          }: RealtimeVoiceProviderResolveConfigContext) => ({
-            ...rawConfig,
-            model:
-              agentId === "voice" && surface === "gateway-relay" && rawConfig.azure !== undefined
-                ? autoRespond === false
-                  ? "manual-relay-default"
-                  : "relay-default"
-                : "legacy-default",
-          }),
-        ),
-        voices: ["relay-default"],
-        isConfigured,
-        capabilities: {
-          transports: ["gateway-relay"],
-          supportsToolCalls: true,
-        },
-        createBridge: vi.fn(),
-      };
-      mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-        provider,
-        providerConfig: { model: expectedModel, azure },
-        capabilities: provider.capabilities,
-      } as never);
-
-      const respond = await invokeTalkHandler("talk.catalog", {
-        id: "relay-catalog",
-        client: { connect: { scopes: ["operator.read"] } },
-        context: {
-          getRuntimeConfig: () =>
-            ({
-              talk: {
-                agentId: "voice",
-                realtime: {
-                  provider: "relay",
-                  transport: "gateway-relay",
-                  consultRouting,
-                  providers: { relay: { azure } },
-                },
-              },
-            }) as OpenClawConfig,
-        },
-      });
-
-      expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: "voice", surface: "gateway-relay", autoRespondToAudio }),
-      );
-      const catalog = expectRespondOk(respond);
-      expect(catalog.realtime).toEqual(expect.objectContaining({ ready: true }));
-      expect(catalog.realtime.providers[0]).toMatchObject({
-        configured: true,
-        defaultModel: expectedModel,
-        voices: ["relay-default"],
-      });
-      expect(provider.resolveConfig).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["realtime-fast", "realtime-fast-alias"])(
-    "reports the runtime-selected automatic providers and configured rows for %s",
-    async (configKey) => {
-      const transcriptionSlow = {
-        id: "transcription-slow",
-        label: "Transcription Slow",
-        autoSelectOrder: 20,
-        isConfigured: vi.fn(({ providerConfig }) => providerConfig.enabled === true),
-      };
-      const transcriptionFast = {
-        id: "transcription-fast",
-        label: "Transcription Fast",
-        models: ["transcribe-model"],
-        autoSelectOrder: 10,
-        isConfigured: vi.fn(
-          ({ providerConfig }) =>
-            providerConfig.enabled === true && providerConfig.model === "transcribe-model",
-        ),
-      };
-      const realtimeSlow = {
-        id: "realtime-slow",
-        label: "Realtime Slow",
-        autoSelectOrder: 20,
-        isConfigured: vi.fn(({ providerConfig }) => providerConfig.enabled === true),
-        createBridge: vi.fn(),
-      };
-      const realtimeFast = {
-        id: "realtime-fast",
-        aliases: ["realtime-fast-alias"],
-        label: "Realtime Fast",
-        autoSelectOrder: 10,
-        isConfigured: vi.fn(({ providerConfig }) => providerConfig.enabled === true),
-        createBridge: vi.fn(),
-      };
-      mocks.listRealtimeTranscriptionProviders.mockReturnValue([
-        transcriptionSlow,
-        transcriptionFast,
-      ] as never);
-      mocks.listRealtimeVoiceProviders.mockReturnValue([realtimeSlow, realtimeFast] as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-        provider: realtimeFast,
-        providerConfig: { enabled: true },
-      } as never);
-
-      const respond = await invokeTalkHandler("talk.catalog", {
-        client: { connect: { scopes: ["operator.read"] } },
-        config: {
-          ...voiceModelConfig("transcription-fast/transcribe-model"),
-          ...realtimeConfig({
-            providers: {
-              "realtime-slow": { enabled: true },
-              [configKey]: { enabled: true },
-            },
-          }),
-          ...voiceCallConfig({
-            streaming: {
-              providers: {
-                "transcription-slow": { enabled: true },
-                "transcription-fast": { enabled: true },
-              },
-            },
-          }),
-        } as OpenClawConfig,
-      });
-
-      expect(mockCallArg(respond, 0, 1)).toMatchObject({
-        transcription: {
-          ready: true,
-          activeProvider: "transcription-fast",
-          providers: [
-            { id: "transcription-slow", configured: true },
-            { id: "transcription-fast", configured: true },
-          ],
-        },
-        realtime: {
-          ready: true,
-          activeProvider: "realtime-fast",
-          providers: [
-            { id: "realtime-slow", configured: true },
-            { id: "realtime-fast", configured: true },
-          ],
-        },
-      });
-    },
-  );
-
-  it("includes a provider-map transcription provider missing from the active registry", async () => {
-    const openai = {
-      id: "openai",
-      label: "OpenAI Realtime Transcription",
-      isConfigured: vi.fn(() => false),
-    };
-    const xai = {
-      id: "xai",
-      label: "xAI Realtime Transcription",
-      resolveConfig: vi.fn(({ rawConfig }) => rawConfig),
-      isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "xai-key"),
-    };
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([openai] as never);
-    mocks.getRealtimeTranscriptionProvider.mockImplementation((providerId: string | undefined) =>
-      providerId === "xai" ? (xai as never) : undefined,
-    );
-
-    const respond = await invokeTalkHandler("talk.catalog", {
-      client: { connect: { scopes: ["operator.read"] } },
-      config: voiceCallConfig({
-        streaming: {
-          providers: { xai: { apiKey: "xai-key" } },
-        },
-      }) as OpenClawConfig,
-    });
-
-    expect(mockCallArg(respond, 0, 1)).toMatchObject({
-      transcription: {
-        ready: true,
-        activeProvider: "xai",
-        providers: [
-          { id: "openai", configured: false },
-          { id: "xai", configured: true },
-        ],
-      },
-    });
-  });
-
-  it("reports the provider selected by runtime resolution when aliases collide", async () => {
-    const transcriptionAlias = {
-      id: "transcription-alias",
-      label: "Transcription Alias",
-      aliases: ["shared-transcription"],
-      isConfigured: vi.fn(() => true),
-    };
-    const transcriptionDirect = {
-      id: "shared-transcription",
-      label: "Transcription Direct",
-      isConfigured: vi.fn(() => true),
-    };
-    const realtimeAlias = {
-      id: "realtime-alias",
-      label: "Realtime Alias",
-      aliases: ["shared-realtime"],
-      isConfigured: vi.fn(() => true),
-      createBridge: vi.fn(),
-    };
-    const realtimeDirect = {
-      id: "shared-realtime",
-      label: "Realtime Direct",
-      isConfigured: vi.fn(() => true),
-      createBridge: vi.fn(),
-    };
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
-      transcriptionAlias,
-      transcriptionDirect,
-    ] as never);
-    mocks.listRealtimeVoiceProviders.mockReturnValue([realtimeAlias, realtimeDirect] as never);
-    mocks.canonicalizeRealtimeTranscriptionProviderId.mockReturnValueOnce("shared-transcription");
-    mocks.canonicalizeRealtimeVoiceProviderId.mockReturnValueOnce("shared-realtime");
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider: realtimeAlias,
-      providerConfig: { enabled: true },
-    } as never);
-
-    const respond = await invokeTalkHandler("talk.catalog", {
-      client: { connect: { scopes: ["operator.read"] } },
-      config: {
-        ...realtimeConfig({
-          provider: "shared-realtime",
-          providers: { "shared-realtime": { enabled: true } },
-        }),
-        ...voiceCallConfig({
-          streaming: {
-            provider: "shared-transcription",
-            providers: { "shared-transcription": { enabled: true } },
-          },
-        }),
-      } as OpenClawConfig,
-    });
-
-    expect(mockCallArg(respond, 0, 1)).toMatchObject({
-      transcription: { ready: true, activeProvider: "transcription-alias" },
-      realtime: { ready: true, activeProvider: "realtime-alias" },
-    });
-  });
-
-  it.each([false, true])(
-    "reports unavailable catalog providers with explicit selection=%s",
-    async (explicit) => {
-      mocks.listRealtimeTranscriptionProviders.mockReturnValue([
-        { id: "transcription", label: "Transcription", isConfigured: vi.fn(() => false) },
-      ] as never);
-      mocks.listRealtimeVoiceProviders.mockReturnValue([
-        {
-          id: "realtime",
-          label: "Realtime",
-          isConfigured: vi.fn(() => false),
-          createBridge: vi.fn(),
-        },
-      ] as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockImplementation(() => {
-        throw new Error(
-          explicit
-            ? "Realtime provider is not configured"
-            : "No realtime voice provider configured",
-        );
-      });
-
-      const respond = await invokeTalkHandler("talk.catalog", {
-        client: { connect: { scopes: ["operator.read"] } },
-        config: explicit
-          ? {
-              ...realtimeConfig({ provider: "realtime" }),
-              ...voiceCallConfig({ streaming: { provider: "transcription" } }),
-            }
-          : {},
-      });
-      const catalog = mockCallArg(respond, 0, 1) as Record<string, Record<string, unknown>>;
-      for (const kind of ["transcription", "realtime"]) {
-        expect(catalog[kind]).toMatchObject({ ready: false });
-        if (explicit) {
-          expect(catalog[kind]).toMatchObject({ activeProvider: kind });
-        } else {
-          expect(catalog[kind]).not.toHaveProperty("activeProvider");
-        }
-      }
-    },
-  );
 });
 
 describe("talk.speak handler", () => {
@@ -1158,7 +372,7 @@ describe("talk.speak handler", () => {
 
       mocks.getRuntimeConfig.mockReturnValue(runtimeConfig);
       setSourceConfig(diskConfig);
-      mocks.getSpeechProvider.mockReturnValue({
+      providerMocks.getSpeechProvider.mockReturnValue({
         id: "acme",
         label: "Acme Speech",
         resolveTalkConfig: ({
@@ -1186,7 +400,7 @@ describe("talk.speak handler", () => {
           return talkProviderConfig;
         },
       });
-      mocks.synthesizeSpeech.mockImplementation(
+      providerMocks.synthesizeSpeech.mockImplementation(
         async ({ cfg }: { cfg: OpenClawConfig; text: string; disableFallback: boolean }) => {
           expect(cfg.tts?.provider).toBe("acme");
           expect(cfg.tts?.providers?.acme?.apiKey).toBe("env-acme-key");
@@ -1212,8 +426,8 @@ describe("talk.speak handler", () => {
         return;
       }
       expect(mocks.getRuntimeConfig).not.toHaveBeenCalled();
-      expect(mocks.projectConfigOntoRuntimeSourceSnapshot).not.toHaveBeenCalled();
-      expectRecordFields(mockCallArg(mocks.synthesizeSpeech), {
+      expect(providerMocks.projectConfigOntoRuntimeSourceSnapshot).not.toHaveBeenCalled();
+      expectRecordFields(mockCallArg(providerMocks.synthesizeSpeech), {
         text: "Hello from talk mode.",
         disableFallback: true,
       });
@@ -1247,10 +461,10 @@ describe("talk.config handler", () => {
       },
       source,
     );
-    mocks.projectConfigOntoRuntimeSourceSnapshot.mockImplementationOnce(
+    providerMocks.projectConfigOntoRuntimeSourceSnapshot.mockImplementationOnce(
       projectConfigOntoRuntimeSourceSnapshot,
     );
-    mocks.getSpeechProvider.mockReturnValue({ id: "acme" });
+    providerMocks.getSpeechProvider.mockReturnValue({ id: "acme" });
 
     const respond = await invokeTalkHandler("talk.config", { config: runtime });
     expect(expectRespondOk(respond)).toMatchObject({
@@ -1260,11 +474,7 @@ describe("talk.config handler", () => {
         talk: {
           providers: {
             acme: {
-              apiKey: {
-                source: "__OPENCLAW_REDACTED__",
-                provider: "__OPENCLAW_REDACTED__",
-                id: "__OPENCLAW_REDACTED__",
-              },
+              apiKey: redactedSecretRef,
             },
           },
         },
@@ -1286,7 +496,7 @@ describe("talk.config handler", () => {
           ? "healthy-talk-key"
           : { source: "env", provider: "default", id: "MISSING" },
       );
-      mocks.getSpeechProvider.mockReturnValue({ id: "acme" });
+      providerMocks.getSpeechProvider.mockReturnValue({ id: "acme" });
       setSourceConfig(runtimeConfig);
 
       const respond = await invokeTalkHandler("talk.config", {
@@ -1305,8 +515,8 @@ describe("talk.config handler", () => {
       ...createTalkConfig("healthy-talk-key"),
       ui: { seamColor: "#123456", prefs: { accent: "#52c99a" } },
     };
-    mocks.getSpeechProvider.mockReturnValue({ id: "acme" });
-    mocks.getCanonicalUserPreferences.mockResolvedValue(
+    providerMocks.getSpeechProvider.mockReturnValue({ id: "acme" });
+    providerMocks.getCanonicalUserPreferences.mockResolvedValue(
       profileId ? { profileId, entries: { "ui.accent": profileAccent } } : undefined,
     );
     setSourceConfig(runtimeConfig);
@@ -1324,45 +534,22 @@ describe("talk.config handler", () => {
       expectedAccent ? { seamColor: expectedAccent } : undefined,
     );
     if (profileId) {
-      expect(mocks.getCanonicalUserPreferences).toHaveBeenCalledWith(profileId, ["ui.accent"]);
+      expect(providerMocks.getCanonicalUserPreferences).toHaveBeenCalledWith(profileId, [
+        "ui.accent",
+      ]);
     } else {
-      expect(mocks.getCanonicalUserPreferences).not.toHaveBeenCalled();
+      expect(providerMocks.getCanonicalUserPreferences).not.toHaveBeenCalled();
     }
   });
 
-  it.each<{
-    name: string;
-    runtimeConfig: OpenClawConfig;
-    sourceConfig?: OpenClawConfig;
-    expected: Record<string, unknown>;
-    providerConfig?: Record<string, unknown>;
-  }>([
-    {
-      name: "runtime transport absent from source",
-      runtimeConfig: realtimeConfig({ transport: "provider-websocket" }),
-      sourceConfig: {},
-      expected: { transport: "provider-websocket" },
-    },
-    {
-      name: "unavailable non-OpenAI model without a bundled projector",
-      runtimeConfig: realtimeConfig({
-        provider: "other-realtime",
-        model: "other-live-model",
-        providers: {
-          "other-realtime": { model: "other-live-model", voice: "other-voice" },
-        },
-      }),
-      expected: { provider: "other-realtime", model: "other-live-model" },
-      providerConfig: { model: "other-live-model", voice: "other-voice" },
-    },
-  ])(
+  it.each(talkRealtimeConfigProjectionCases)(
     "projects realtime config: $name",
     async ({ runtimeConfig, sourceConfig, expected, providerConfig }) => {
       setSourceConfig(sourceConfig ?? runtimeConfig);
-      mocks.listRealtimeVoiceProviders.mockReturnValue([]);
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([]);
 
       const respond = await invokeTalkHandler("talk.config", {
-        client: { connect: { scopes: ["operator.read"] } },
+        client: readClient(),
         config: runtimeConfig,
       });
       const response = expectRespondOk(respond) as { config?: { talk?: Record<string, unknown> } };
@@ -1378,7 +565,7 @@ describe("talk.config handler", () => {
 
   defineRealtimeConfigProjectionTests(async (runtimeConfig, includeSecrets) => {
     setSourceConfig(runtimeConfig);
-    mocks.listRealtimeVoiceProviders.mockReturnValue([]);
+    providerMocks.listRealtimeVoiceProviders.mockReturnValue([]);
 
     const respond = await invokeTalkHandler("talk.config", {
       params: includeSecrets ? { includeSecrets: true } : {},
@@ -1402,7 +589,7 @@ describe("talk.config handler", () => {
         }),
       }),
     );
-    mocks.listRealtimeVoiceProviders.mockReturnValue([
+    providerMocks.listRealtimeVoiceProviders.mockReturnValue([
       {
         id: "openai",
         label: "OpenAI Realtime",
@@ -1412,7 +599,7 @@ describe("talk.config handler", () => {
           providerConfig.apiKey === "runtime-azure-secret",
       },
     ] as never);
-    const sourceConfig = {
+    const configWithKey = (apiKey: SecretInput): OpenClawConfig => ({
       ...voiceModelConfig("openai/gpt-realtime"),
       ...realtimeConfig({
         speakerVoice: "marin",
@@ -1420,38 +607,23 @@ describe("talk.config handler", () => {
         providers: {
           "other-realtime": {},
           " OpenAI ": {
-            apiKey: {
-              source: "env",
-              provider: "default",
-              id: "AZURE_OPENAI_API_KEY",
-            },
+            apiKey,
             azureEndpoint: "https://example.openai.azure.com",
             azureDeployment: "realtime-prod",
           },
         },
       }),
-    } as OpenClawConfig;
-    const runtimeConfig = {
-      ...sourceConfig,
-      talk: {
-        ...sourceConfig.talk,
-        realtime: {
-          ...sourceConfig.talk?.realtime,
-          providers: {
-            "other-realtime": {},
-            " OpenAI ": {
-              apiKey: "runtime-azure-secret",
-              azureEndpoint: "https://example.openai.azure.com",
-              azureDeployment: "realtime-prod",
-            },
-          },
-        },
-      },
-    } as OpenClawConfig;
+    });
+    const sourceConfig = configWithKey({
+      source: "env",
+      provider: "default",
+      id: "AZURE_OPENAI_API_KEY",
+    });
+    const runtimeConfig = configWithKey("runtime-azure-secret");
     setSourceConfig(sourceConfig);
 
     const respond = await invokeTalkHandler("talk.config", {
-      client: { connect: { scopes: ["operator.read"] } },
+      client: readClient(),
       config: runtimeConfig,
     });
 
@@ -1462,13 +634,8 @@ describe("talk.config handler", () => {
       speakerVoice: "marin",
       speakerVoiceId: "voice-id",
     });
-    const providers = realtime.providers as Record<string, unknown> | undefined;
-    expectRecordFields(providers?.openai, {
-      apiKey: {
-        source: "__OPENCLAW_REDACTED__",
-        provider: "__OPENCLAW_REDACTED__",
-        id: "__OPENCLAW_REDACTED__",
-      },
+    expectRecordFields((realtime.providers as Record<string, unknown> | undefined)?.openai, {
+      apiKey: redactedSecretRef,
       azureEndpoint: "https://example.openai.azure.com",
       azureDeployment: "realtime-prod",
     });
@@ -1477,10 +644,12 @@ describe("talk.config handler", () => {
       rawConfig: { apiKey: "runtime-azure-secret", model: "gpt-realtime" },
     });
     expect(JSON.stringify(response)).not.toContain("runtime-azure-secret");
+    // Source values supply the wire projection; provider discovery belongs to runtime config.
+    expect(providerMocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
   it("passes runtime-resolved tts provider secrets to strict provider resolvers", async () => {
-    const sourceConfig = {
+    const configWithTts = (apiKey: SecretInput, timeoutMs: number): OpenClawConfig => ({
       talk: {
         provider: "acme",
         providers: {
@@ -1492,31 +661,16 @@ describe("talk.config handler", () => {
           },
         },
       },
-      tts: {
-        provider: "acme",
-        timeoutMs: 12_345,
-        providers: {
-          acme: {
-            apiKey: { source: "env", provider: "default", id: "ACME_SPEECH_API_KEY" },
-          },
-        },
-      },
-    } as OpenClawConfig;
-    const runtimeConfig = {
-      ...sourceConfig,
-      tts: {
-        provider: "acme",
-        timeoutMs: 54_321,
-        providers: {
-          acme: {
-            apiKey: "env-acme-key",
-          },
-        },
-      },
-    } as OpenClawConfig;
+      tts: { provider: "acme", timeoutMs, providers: { acme: { apiKey } } },
+    });
+    const sourceConfig = configWithTts(
+      { source: "env", provider: "default", id: "ACME_SPEECH_API_KEY" },
+      12_345,
+    );
+    const runtimeConfig = configWithTts("env-acme-key", 54_321);
 
     setSourceConfig(sourceConfig);
-    mocks.getSpeechProvider.mockReturnValue({
+    providerMocks.getSpeechProvider.mockReturnValue({
       id: "acme",
       label: "Acme Strict Speech",
       resolveTalkConfig: ({
@@ -1551,7 +705,7 @@ describe("talk.config handler", () => {
     });
 
     const respond = await invokeTalkHandler("talk.config", {
-      client: { connect: { scopes: ["operator.read"] } },
+      client: readClient(),
       config: runtimeConfig,
     });
 
@@ -1563,158 +717,134 @@ describe("talk.config handler", () => {
     expectRecordFields(resolved?.config, { apiKey: "__OPENCLAW_REDACTED__" });
   });
 
-  it.each(["refs", "raw", "resolver", "redacted"])(
-    "projects Talk credentials safely from %s",
-    async (kind) => {
-      const includeSecrets = kind !== "redacted";
-      const multiProvider = kind === "refs" || kind === "raw";
-      const raw = kind === "raw";
-      const secretRef = (id: string) => ({ source: "env" as const, provider: "default", id });
-      const configWithKeys = (runtime: boolean): OpenClawConfig => ({
-        talk: {
-          provider: "acme",
+  it.each(["refs", "raw", "resolver"])("projects Talk credentials safely from %s", async (kind) => {
+    const multiProvider = kind === "refs" || kind === "raw";
+    const raw = kind === "raw";
+    const secretRef = (id: string) => ({ source: "env" as const, provider: "default", id });
+    const fixtureKey = (runtime: boolean, label: string, id: string) =>
+      runtime ? `runtime-${label}` : raw ? `source-${label}` : secretRef(id);
+    const configWithKeys = (runtime: boolean): OpenClawConfig => ({
+      talk: {
+        provider: "acme",
+        providers: {
+          acme: {
+            apiKey: fixtureKey(runtime, "active-talk-key", "ACME_SPEECH_API_KEY"),
+            voiceId: "active-voice",
+            ...(raw
+              ? { clientSecret: runtime ? "runtime-client-secret" : "source-client-secret" }
+              : {}),
+          },
+          other: {
+            apiKey: fixtureKey(runtime, "inactive-talk-key", "OTHER_SPEECH_API_KEY"),
+            voiceId: "inactive-voice",
+          },
+        },
+        realtime: {
+          provider: "openai",
           providers: {
-            acme: {
-              apiKey: runtime
-                ? "runtime-active-talk-key"
-                : raw
-                  ? "source-active-talk-key"
-                  : secretRef("ACME_SPEECH_API_KEY"),
-              voiceId: "active-voice",
+            openai: {
+              apiKey: fixtureKey(runtime, "realtime-key", "OPENAI_REALTIME_API_KEY"),
               ...(raw
-                ? { clientSecret: runtime ? "runtime-client-secret" : "source-client-secret" }
-                : {}),
-            },
-            other: {
-              apiKey: runtime
-                ? "runtime-inactive-talk-key"
-                : raw
-                  ? "source-inactive-talk-key"
-                  : secretRef("OTHER_SPEECH_API_KEY"),
-              voiceId: "inactive-voice",
-            },
-          },
-          realtime: {
-            provider: "openai",
-            providers: {
-              openai: {
-                apiKey: runtime
-                  ? "runtime-realtime-key"
-                  : raw
-                    ? "source-realtime-key"
-                    : secretRef("OPENAI_REALTIME_API_KEY"),
-                ...(raw
-                  ? {
-                      authToken: runtime
-                        ? "runtime-realtime-auth-token"
-                        : "source-realtime-auth-token",
-                    }
-                  : { voice: "cedar" }),
-              },
+                ? {
+                    authToken: runtime
+                      ? "runtime-realtime-auth-token"
+                      : "source-realtime-auth-token",
+                  }
+                : { voice: "cedar" }),
             },
           },
         },
-      });
-      const sourceConfig = multiProvider
-        ? configWithKeys(false)
-        : createTalkConfig(secretRef("ACME_SPEECH_API_KEY"));
-      const runtimeConfig = multiProvider
-        ? configWithKeys(true)
-        : createTalkConfig("runtime-resolved-talk-key");
-      mocks.getSpeechProvider.mockReturnValue(
-        kind === "resolver"
-          ? {
-              id: "acme",
-              label: "Acme Speech",
-              resolveTalkConfig: ({
-                talkProviderConfig,
-              }: {
-                talkProviderConfig: Record<string, unknown>;
-              }) => ({
-                ...talkProviderConfig,
-                voiceId: "resolver-voice",
-                clientSecret: "resolver-client-secret",
-                authToken: "resolver-auth-token",
-              }),
-            }
-          : undefined,
-      );
-      setSourceConfig(sourceConfig);
-
-      const respond = await invokeTalkHandler("talk.config", {
-        params: includeSecrets ? { includeSecrets: true } : {},
-        client: {
-          connect: { scopes: [includeSecrets ? "operator.talk.secrets" : "operator.read"] },
-        },
-        config: runtimeConfig,
-      });
-      const response = expectRespondOk(respond) as { config?: { talk?: Record<string, unknown> } };
-      const talkConfig = response.config?.talk;
-      const resolved = talkConfig?.resolved as Record<string, unknown> | undefined;
-      const serialized = JSON.stringify(response);
-      if (kind === "refs") {
-        const providers = talkConfig?.providers as Record<string, unknown> | undefined;
-        expectRecordFields((providers?.acme as Record<string, unknown> | undefined)?.apiKey, {
-          source: "env",
-          provider: "default",
-          id: "ACME_SPEECH_API_KEY",
-        });
-        expectRecordFields((providers?.other as Record<string, unknown> | undefined)?.apiKey, {
-          source: "env",
-          provider: "default",
-          id: "OTHER_SPEECH_API_KEY",
-        });
-        const realtime = talkConfig?.realtime as Record<string, unknown> | undefined;
-        const realtimeProviders = realtime?.providers as Record<string, unknown> | undefined;
-        expectRecordFields(
-          (realtimeProviders?.openai as Record<string, unknown> | undefined)?.apiKey,
-          { source: "env", provider: "default", id: "OPENAI_REALTIME_API_KEY" },
-        );
-        expectRecordFields(resolved, { provider: "acme" });
-      }
-      if (multiProvider) {
-        expectRecordFields(resolved?.config, {
-          apiKey: "runtime-active-talk-key",
-          ...(raw ? { clientSecret: "__OPENCLAW_REDACTED__" } : {}),
-        });
-        expect(serialized).toContain("runtime-active-talk-key");
-        expect(serialized).not.toContain("runtime-inactive-talk-key");
-        expect(serialized).not.toContain("runtime-realtime-key");
-        if (raw) {
-          for (const secret of [
-            "source-active-talk-key",
-            "source-inactive-talk-key",
-            "source-realtime-key",
-            "source-client-secret",
-            "source-realtime-auth-token",
-            "runtime-client-secret",
-            "runtime-realtime-auth-token",
-          ]) {
-            expect(serialized).not.toContain(secret);
+      },
+    });
+    const sourceConfig = multiProvider
+      ? configWithKeys(false)
+      : createTalkConfig(secretRef("ACME_SPEECH_API_KEY"));
+    const runtimeConfig = multiProvider
+      ? configWithKeys(true)
+      : createTalkConfig("runtime-resolved-talk-key");
+    providerMocks.getSpeechProvider.mockReturnValue(
+      kind === "resolver"
+        ? {
+            id: "acme",
+            label: "Acme Speech",
+            resolveTalkConfig: ({
+              talkProviderConfig,
+            }: {
+              talkProviderConfig: Record<string, unknown>;
+            }) => ({
+              ...talkProviderConfig,
+              voiceId: "resolver-voice",
+              clientSecret: "resolver-client-secret",
+              authToken: "resolver-auth-token",
+            }),
           }
+        : undefined,
+    );
+    setSourceConfig(sourceConfig);
+
+    const respond = await invokeTalkHandler("talk.config", {
+      params: { includeSecrets: true },
+      client: {
+        connect: { scopes: ["operator.talk.secrets"] },
+      },
+      config: runtimeConfig,
+    });
+    const response = expectRespondOk(respond) as { config?: { talk?: Record<string, unknown> } };
+    const talkConfig = response.config?.talk;
+    const resolved = talkConfig?.resolved as Record<string, unknown> | undefined;
+    const serialized = JSON.stringify(response);
+    if (kind === "refs") {
+      const providers = talkConfig?.providers as Record<string, unknown> | undefined;
+      expectRecordFields((providers?.acme as Record<string, unknown> | undefined)?.apiKey, {
+        source: "env",
+        provider: "default",
+        id: "ACME_SPEECH_API_KEY",
+      });
+      expectRecordFields((providers?.other as Record<string, unknown> | undefined)?.apiKey, {
+        source: "env",
+        provider: "default",
+        id: "OTHER_SPEECH_API_KEY",
+      });
+      const realtime = talkConfig?.realtime as Record<string, unknown> | undefined;
+      const realtimeProviders = realtime?.providers as Record<string, unknown> | undefined;
+      expectRecordFields(
+        (realtimeProviders?.openai as Record<string, unknown> | undefined)?.apiKey,
+        { source: "env", provider: "default", id: "OPENAI_REALTIME_API_KEY" },
+      );
+      expectRecordFields(resolved, { provider: "acme" });
+    }
+    if (multiProvider) {
+      expectRecordFields(resolved?.config, {
+        apiKey: "runtime-active-talk-key",
+        ...(raw ? { clientSecret: "__OPENCLAW_REDACTED__" } : {}),
+      });
+      expect(serialized).toContain("runtime-active-talk-key");
+      expect(serialized).not.toContain("runtime-inactive-talk-key");
+      expect(serialized).not.toContain("runtime-realtime-key");
+      if (raw) {
+        for (const secret of [
+          "source-active-talk-key",
+          "source-inactive-talk-key",
+          "source-realtime-key",
+          "source-client-secret",
+          "source-realtime-auth-token",
+          "runtime-client-secret",
+          "runtime-realtime-auth-token",
+        ]) {
+          expect(serialized).not.toContain(secret);
         }
-      } else if (kind === "resolver") {
-        expectRecordFields(resolved?.config, {
-          apiKey: "runtime-resolved-talk-key",
-          voiceId: "resolver-voice",
-          clientSecret: "__OPENCLAW_REDACTED__",
-          authToken: "__OPENCLAW_REDACTED__",
-        });
-        expect(serialized).not.toContain("resolver-client-secret");
-        expect(serialized).not.toContain("resolver-auth-token");
-      } else {
-        expectRecordFields(resolved, { provider: "acme" });
-        const resolvedConfig = expectRecordFields(resolved?.config, {});
-        expectRecordFields(resolvedConfig.apiKey, {
-          source: "__OPENCLAW_REDACTED__",
-          provider: "__OPENCLAW_REDACTED__",
-          id: "__OPENCLAW_REDACTED__",
-        });
-        expect(serialized).not.toContain("runtime-resolved-talk-key");
-        expect(serialized).not.toContain("ACME_SPEECH_API_KEY");
       }
-    },
-  );
+    } else {
+      expectRecordFields(resolved?.config, {
+        apiKey: "runtime-resolved-talk-key",
+        voiceId: "resolver-voice",
+        clientSecret: "__OPENCLAW_REDACTED__",
+        authToken: "__OPENCLAW_REDACTED__",
+      });
+      expect(serialized).not.toContain("resolver-client-secret");
+      expect(serialized).not.toContain("resolver-auth-token");
+    }
+  });
 });
 
 describe("talk.session unified handlers", () => {
@@ -1738,9 +868,9 @@ describe("talk.session unified handlers", () => {
           clientSecret: "fixture",
         })),
       };
-      mocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
-      mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
         provider,
         providerConfig: { model: "voice-current" },
       } as never);
@@ -1772,7 +902,7 @@ describe("talk.session unified handlers", () => {
           providerConfig: { model: "voice-current" },
         });
       } else {
-        expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
+        expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
           expect.objectContaining({
             configuredProviderId: "acme",
             providerConfigOverrides: { model: "voice-current" },
@@ -1782,9 +912,237 @@ describe("talk.session unified handlers", () => {
     },
   );
 
+  it.each(["talk.client.create", "talk.session.create"])(
+    "%s refuses a realtime model the caller's role model policy denies",
+    async (method) => {
+      const provider = {
+        id: "acme",
+        label: "Acme",
+        defaultModel: "voice-restricted",
+        isConfigured: () => true,
+        createBridge: vi.fn(),
+        createBrowserSession: vi.fn(async () => ({
+          provider: "acme",
+          transport: "webrtc",
+          clientSecret: "fixture",
+        })),
+      };
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      mocks.createTalkRealtimeRelaySession.mockReturnValue({ relaySessionId: "role-realtime" });
+      const config: OpenClawConfig = {};
+      const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "guest",
+        scopes: ["operator.talk"],
+        grant: decideTurnGrant(["operator.talk"]),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: config,
+          policy: { sourceAgent: "main", allow: ["acme/voice-small"] },
+          manifestPlugins: [],
+        }),
+      });
+      const create = (model?: string) => {
+        // The resolver is mocked; it applies a requested model as the provider config model.
+        providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+          provider,
+          providerConfig: model ? { model } : {},
+        } as never);
+        return invokeTalkHandler(method, {
+          params: {
+            mode: "realtime",
+            ...(method === "talk.session.create" ? { transport: "gateway-relay" } : {}),
+            ...(model ? { model } : {}),
+          },
+          context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
+          client: {
+            connId: "conn-1",
+            connect: { scopes: ["operator.talk"] },
+            internal: { operatorRunAuthority },
+          },
+        });
+      };
+
+      // A requested model and the provider default are both outside the role's allowed set.
+      for (const model of ["voice-restricted", undefined]) {
+        expectRespondError(await create(model), {
+          code: ErrorCodes.FORBIDDEN,
+          message: expect.stringContaining("Your role on this Gateway does not allow it."),
+        });
+      }
+      expect(provider.createBrowserSession).not.toHaveBeenCalled();
+      expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
+
+      expectRespondOk(await create("voice-small"));
+    },
+  );
+
+  it("talk.session.create refuses a transcription model the caller's role model policy denies", async () => {
+    const provider = {
+      id: "acme",
+      label: "Acme",
+      defaultModel: "stt-restricted",
+      resolveConfig: ({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig,
+      isConfigured: () => true,
+      createSession: vi.fn(),
+    };
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+    providerMocks.getRealtimeTranscriptionProvider.mockReturnValue(provider as never);
+    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
+      transcriptionSessionId: "role-stt",
+    });
+    const config = voiceCallConfig({
+      streaming: { provider: "acme", providers: { acme: {} } },
+    });
+    const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.talk"],
+      grant: decideTurnGrant(["operator.talk"]),
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", allow: ["acme/stt-small"] },
+        manifestPlugins: [],
+      }),
+    });
+    const create = (model?: string) =>
+      invokeTalkHandler("talk.session.create", {
+        params: { mode: "transcription", ...(model ? { model } : {}) },
+        config,
+        client: {
+          connId: "conn-1",
+          connect: { scopes: ["operator.talk"] },
+          internal: { operatorRunAuthority },
+        },
+      });
+
+    // A requested model and the provider default are both outside the role's allowed set.
+    for (const model of ["stt-restricted", undefined]) {
+      expectRespondError(await create(model), {
+        code: ErrorCodes.FORBIDDEN,
+        message: expect.stringContaining("Your role on this Gateway does not allow it."),
+      });
+    }
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+
+    expectRespondOk(await create("stt-small"));
+  });
+
+  it.each(["talk.client.create", "talk.session.create"])(
+    "%s keeps the configured realtime model under a role policy without an allow list",
+    async (method) => {
+      const provider = {
+        id: "acme",
+        label: "Acme",
+        defaultModel: "voice-default",
+        isConfigured: () => true,
+        createBridge: vi.fn(),
+        createBrowserSession: vi.fn(async () => ({
+          provider: "acme",
+          transport: "webrtc",
+          clientSecret: "fixture",
+        })),
+      };
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      mocks.createTalkRealtimeRelaySession.mockReturnValue({ relaySessionId: "role-realtime" });
+      const config: OpenClawConfig = {};
+      const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "guest",
+        scopes: ["operator.talk"],
+        grant: decideTurnGrant(["operator.talk"]),
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: config,
+          policy: { sourceAgent: "main", deny: ["acme/voice-denied"] },
+          manifestPlugins: [],
+        }),
+      });
+      const create = (model?: string) => {
+        providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+          provider,
+          providerConfig: model ? { model } : {},
+        } as never);
+        return invokeTalkHandler(method, {
+          params: {
+            mode: "realtime",
+            ...(method === "talk.session.create" ? { transport: "gateway-relay" } : {}),
+            ...(model ? { model } : {}),
+          },
+          context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
+          client: {
+            connId: "conn-1",
+            connect: { scopes: ["operator.talk"] },
+            internal: { operatorRunAuthority },
+          },
+        });
+      };
+
+      // A requested model outside the source agent's text models, or a denied one, is refused.
+      for (const model of ["voice-unlisted", "voice-denied"]) {
+        expectRespondError(await create(model), {
+          code: ErrorCodes.FORBIDDEN,
+          message: expect.stringContaining("Your role on this Gateway does not allow it."),
+        });
+      }
+      expect(provider.createBrowserSession).not.toHaveBeenCalled();
+      expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
+
+      expectRespondOk(await create());
+    },
+  );
+
+  it("talk.session.create keeps the configured transcription model under a role policy without an allow list", async () => {
+    const provider = {
+      id: "acme",
+      label: "Acme",
+      defaultModel: "stt-default",
+      resolveConfig: ({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig,
+      isConfigured: () => true,
+      createSession: vi.fn(),
+    };
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+    providerMocks.getRealtimeTranscriptionProvider.mockReturnValue(provider as never);
+    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
+      transcriptionSessionId: "role-stt",
+    });
+    const config = voiceCallConfig({
+      streaming: { provider: "acme", providers: { acme: {} } },
+    });
+    const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.talk"],
+      grant: decideTurnGrant(["operator.talk"]),
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", deny: ["acme/stt-denied"] },
+        manifestPlugins: [],
+      }),
+    });
+    const create = (model?: string) =>
+      invokeTalkHandler("talk.session.create", {
+        params: { mode: "transcription", ...(model ? { model } : {}) },
+        config,
+        client: {
+          connId: "conn-1",
+          connect: { scopes: ["operator.talk"] },
+          internal: { operatorRunAuthority },
+        },
+      });
+
+    for (const model of ["stt-unlisted", "stt-denied"]) {
+      expectRespondError(await create(model), {
+        code: ErrorCodes.FORBIDDEN,
+        message: expect.stringContaining("Your role on this Gateway does not allow it."),
+      });
+    }
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+
+    expectRespondOk(await create());
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.resolveSessionKeyFromResolveParams.mockImplementation(({ p }) => {
+    providerMocks.resolveSessionKeyFromResolveParams.mockImplementation(({ p }) => {
       const key = (p as { key?: unknown }).key;
       return {
         ok: true,
@@ -1792,7 +1150,7 @@ describe("talk.session unified handlers", () => {
       };
     });
     mocks.steerTalkRealtimeRelayAgentRun.mockResolvedValue(steeredRun("agent:main:main"));
-    mocks.controlRealtimeVoiceAgentRun.mockResolvedValue(steeredRun("session:main"));
+    mocks.controlTalkAgentRun.mockResolvedValue(steeredRun("session:main"));
   });
 
   it("creates and drives a realtime gateway-relay session through the unified API", async () => {
@@ -1804,14 +1162,24 @@ describe("talk.session unified handlers", () => {
       isConfigured: () => true,
       createBridge: vi.fn(),
     };
-    mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider,
-      providerConfig: { apiKey: "openai-key", model: "gpt-realtime" },
-    });
+    providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+    resolveRealtimeProvider(provider, { apiKey: "openai-key", model: "gpt-realtime" });
     mocks.createTalkRealtimeRelaySession.mockReturnValue(
       relaySession("relay-unified-1", "gpt-realtime", "alloy"),
     );
+
+    const action = (method: string, params: Record<string, unknown> = {}, id?: string) =>
+      invokeTalkHandler(`talk.session.${method}`, {
+        params: { sessionId: "relay-unified-1", ...params },
+        id,
+        context: {},
+      });
+    const expectRelayCall = (mock: ReturnType<typeof vi.fn>, params: Record<string, unknown>) =>
+      expect(mock).toHaveBeenCalledWith({
+        relaySessionId: "relay-unified-1",
+        connId: "conn-1",
+        ...params,
+      });
 
     const createRespond = await invokeTalkHandler("talk.session.create", {
       params: {
@@ -1836,7 +1204,7 @@ describe("talk.session unified handlers", () => {
       } as OpenClawConfig,
     });
 
-    expectRecordFields(mockCallArg(mocks.resolveConfiguredRealtimeVoiceProviderAsync), {
+    expectRecordFields(mockCallArg(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync), {
       configuredProviderId: "openai",
       providerConfigs: { openai: { apiKey: "openai-key" } },
       defaultModel: "gpt-realtime-default",
@@ -1888,14 +1256,8 @@ describe("talk.session unified handlers", () => {
       brain: "agent-consult",
     });
 
-    await invokeTalkHandler("talk.session.appendAudio", {
-      params: { sessionId: "relay-unified-1", audioBase64: "aGVsbG8=", timestamp: 42 },
-      id: "2",
-      context: {},
-    });
-    expect(mocks.sendTalkRealtimeRelayAudio).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    await action("appendAudio", { audioBase64: "aGVsbG8=", timestamp: 42 }, "2");
+    expectRelayCall(mocks.sendTalkRealtimeRelayAudio, {
       audioBase64: "aGVsbG8=",
       timestamp: 42,
     });
@@ -1904,25 +1266,23 @@ describe("talk.session unified handlers", () => {
       status: "applied",
       turnId: "turn-7",
     });
-    const cancelRespond = await invokeTalkHandler("talk.session.cancelOutput", {
-      params: { sessionId: "relay-unified-1", reason: "barge-in", turnId: "turn-7" },
-      id: "3",
-      context: {},
-    });
-    expect(mocks.cancelTalkRealtimeRelayTurn).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    const cancelRespond = await action(
+      "cancelOutput",
+      { reason: "barge-in", turnId: "turn-7" },
+      "3",
+    );
+    expectRelayCall(mocks.cancelTalkRealtimeRelayTurn, {
       reason: "barge-in",
       turnId: "turn-7",
     });
     expectRespondOk(cancelRespond, { ok: true, status: "applied", turnId: "turn-7" });
     for (const status of ["stale", "idle"] as const) {
       mocks.cancelTalkRealtimeRelayTurn.mockResolvedValueOnce({ status });
-      const nonAppliedRespond = await invokeTalkHandler("talk.session.cancelOutput", {
-        params: { sessionId: "relay-unified-1", reason: "barge-in", turnId: "turn-old" },
-        id: `3-${status}`,
-        context: {},
-      });
+      const nonAppliedRespond = await action(
+        "cancelOutput",
+        { reason: "barge-in", turnId: "turn-old" },
+        `3-${status}`,
+      );
       expectRespondOk(nonAppliedRespond, { ok: true, status });
     }
     expect(mocks.cancelTalkRealtimeRelayTurn).toHaveBeenLastCalledWith({
@@ -1932,14 +1292,8 @@ describe("talk.session unified handlers", () => {
       turnId: "turn-old",
     });
 
-    const markRespond = await invokeTalkHandler("talk.session.acknowledgeMark", {
-      params: { sessionId: "relay-unified-1", markName: "audio-mark-1" },
-      id: "3-mark",
-      context: {},
-    });
-    expect(mocks.acknowledgeTalkRealtimeRelayMark).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    const markRespond = await action("acknowledgeMark", { markName: "audio-mark-1" }, "3-mark");
+    expectRelayCall(mocks.acknowledgeTalkRealtimeRelayMark, {
       markName: "audio-mark-1",
     });
     expectRespondOk(markRespond, { ok: true });
@@ -1962,7 +1316,7 @@ describe("talk.session unified handlers", () => {
         result: { status: "working" },
         options: { suppressResponse: true, willContinue: true },
       },
-      client: { connId: "conn-1" } as never,
+      client: { connId: "conn-1", connect: { scopes: ["operator.talk"] } } as never,
       isWebchatConnect: () => false,
       respond: toolRespond as never,
       context: {} as never,
@@ -1970,9 +1324,7 @@ describe("talk.session unified handlers", () => {
     expect(toolRespond).not.toHaveBeenCalled();
     acceptToolResult();
     await toolRequest;
-    expect(mocks.submitTalkRealtimeRelayToolResult).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    expectRelayCall(mocks.submitTalkRealtimeRelayToolResult, {
       callId: "call-1",
       result: { status: "working" },
       options: { suppressResponse: true, willContinue: true },
@@ -2007,16 +1359,14 @@ describe("talk.session unified handlers", () => {
       id: "5",
       context: {},
     });
-    expect(mocks.steerTalkRealtimeRelayAgentRun).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    expectRelayCall(mocks.steerTalkRealtimeRelayAgentRun, {
       authority: {
         senderIsOwner: false,
         replyCaller: expect.objectContaining({
           ApprovalReviewerDeviceId: undefined,
           ChatType: "direct",
           GatewayClientCaps: [],
-          GatewayClientScopes: [],
+          GatewayClientScopes: ["operator.talk"],
           OriginatingChannel: "webchat",
           Provider: "webchat",
           Surface: "webchat",
@@ -2043,7 +1393,7 @@ describe("talk.session unified handlers", () => {
     ] as const) {
       const rejectedClose = await invokeTalkHandler("talk.session.close", {
         params: { sessionId },
-        client: { connId },
+        client: { connId, connect: { scopes: ["operator.talk"] } },
         context: {},
       });
       expectRespondError(rejectedClose, { code: ErrorCodes.UNAVAILABLE, message });
@@ -2055,17 +1405,12 @@ describe("talk.session unified handlers", () => {
       id: "6",
       context: {},
     });
-    expect(mocks.stopTalkRealtimeRelaySession).toHaveBeenCalledWith({
-      relaySessionId: "relay-unified-1",
-      connId: "conn-1",
+    expectRelayCall(mocks.stopTalkRealtimeRelaySession, {
       disposition: undefined,
     });
     expect(closeRespond).toHaveBeenCalledWith(true, { ok: true }, undefined);
 
-    const closedSession = await invokeTalkHandler("talk.session.close", {
-      params: { sessionId: "relay-unified-1" },
-      context: {},
-    });
+    const closedSession = await action("close", {});
     expectRespondError(closedSession, {
       code: ErrorCodes.UNAVAILABLE,
       message: "Error: Unknown Talk session",
@@ -2087,10 +1432,7 @@ describe("talk.session unified handlers", () => {
         },
       },
     };
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider,
-      providerConfig: { model },
-    });
+    resolveRealtimeProvider(provider, { model });
     mocks.createTalkRealtimeRelaySession.mockReturnValue(
       relaySession("relay-talk-owner", model, "alloy"),
     );
@@ -2120,7 +1462,7 @@ describe("talk.session unified handlers", () => {
       context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
     });
 
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
+    expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "research" }),
     );
     expectSessionEntryEnsure(
@@ -2163,7 +1505,7 @@ describe("talk.session unified handlers", () => {
       isConfigured: () => false,
       createBridge: vi.fn(),
     };
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockImplementationOnce((input) => {
+    providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockImplementationOnce((input) => {
       expect(input).toEqual(
         expect.objectContaining({
           agentId: "voice-agent",
@@ -2230,17 +1572,9 @@ describe("talk.session unified handlers", () => {
   });
 
   it("rejects forced consult routing when the provider resolves gpt-live", async () => {
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime",
-      isConfigured: () => true,
-      createBridge: vi.fn(),
-    };
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider,
-      providerConfig: { model: "gpt-live-test-canary" },
-    });
-    mocks.resolveInternalRealtimeVoiceGatewayRelayLaunchError.mockReturnValueOnce(
+    const provider = realtimeProvider();
+    resolveRealtimeProvider(provider, { model: "gpt-live-test-canary" });
+    providerMocks.resolveInternalRealtimeVoiceGatewayRelayLaunchError.mockReturnValueOnce(
       "GPT-Live gateway-relay sessions cannot use forced agent consult routing; GPT-Live delegates to the agent natively",
     );
 
@@ -2259,7 +1593,7 @@ describe("talk.session unified handlers", () => {
       }) as OpenClawConfig,
     });
 
-    expect(mocks.resolveInternalRealtimeVoiceGatewayRelayLaunchError).toHaveBeenCalledWith({
+    expect(providerMocks.resolveInternalRealtimeVoiceGatewayRelayLaunchError).toHaveBeenCalledWith({
       provider,
       cfg: expect.any(Object),
       providerConfig: { model: "gpt-live-test-canary" },
@@ -2276,16 +1610,8 @@ describe("talk.session unified handlers", () => {
   });
 
   it("returns classified talk issue details when realtime relay creation fails", async () => {
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime",
-      isConfigured: () => true,
-      createBridge: vi.fn(),
-    };
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider,
-      providerConfig: { apiKey: "bad-key" },
-    });
+    const provider = realtimeProvider();
+    resolveRealtimeProvider(provider, { apiKey: "bad-key" });
     mocks.createTalkRealtimeRelaySession.mockImplementation(() => {
       throw new Error("OpenAI API key rejected with 401");
     });
@@ -2333,7 +1659,7 @@ describe("talk.session unified handlers", () => {
         isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "stt-key"),
         createSession: vi.fn(),
       };
-      mocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+      providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
       mocks.createTalkTranscriptionRelaySession.mockReturnValue({
         provider: "openai",
         mode: "transcription",
@@ -2395,38 +1721,27 @@ describe("talk.session unified handlers", () => {
     },
   );
 
-  it("does not create a transcription relay after its requester disconnects during provider preparation", async () => {
-    const preparing = createDeferred();
-    const ready = createDeferred();
-    const provider = {
-      id: "openai",
-      label: "OpenAI Realtime Transcription",
-      isConfiguredAsync: async () => {
-        preparing.resolve();
-        await ready.promise;
-        return true;
-      },
-      createSession: vi.fn(),
-    };
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
-    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
-      transcriptionSessionId: "revoked-transcription",
+  it("does not start Voice Call streaming when the selected Talk media path is unavailable", async () => {
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      { id: "xai", label: "xAI Realtime Transcription", isConfigured: () => true },
+    ] as never);
+
+    const prepared = validateConfigObject({
+      ...voiceCallConfig({ streaming: { provider: "xai" } }),
+      talk: { agentId: "main", transcription: { provider: "media-understanding" } },
     });
-    const client = { connId: "revoked-transcription", invalidated: false };
-    const respond = vi.fn();
-    const creation = callTalkHandler("talk.session.create", {
-      params: { mode: "transcription", provider: "openai", model: "test-transcription" },
-      client,
-      respond,
+    if (!prepared.ok) {
+      throw new Error("Talk fixture did not validate");
+    }
+    const respond = await invokeTalkHandler("talk.session.create", {
+      params: { mode: "transcription", transport: "gateway-relay", brain: "none" },
+      config: prepared.config,
     });
-    await preparing.promise;
-    client.invalidated = true;
-    ready.resolve();
-    await creation;
 
     expectRespondError(respond, {
       code: ErrorCodes.UNAVAILABLE,
-      message: expect.stringContaining("Gateway requester authority changed"),
+      message:
+        "Error: No configured audio transcription provider is available; check tools.media.models",
     });
     expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
   });
@@ -2440,11 +1755,12 @@ describe("talk.session unified handlers", () => {
       isConfigured: vi.fn(({ providerConfig }) => providerConfig.apiKey === "openai-key"),
       createSession: vi.fn(),
     };
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([
       { id: "xai", label: "xAI Realtime Transcription", isConfigured: () => true },
     ] as never);
-    mocks.getRealtimeTranscriptionProvider.mockImplementation((providerId: string | undefined) =>
-      providerId === "openai-realtime" ? (openai as never) : undefined,
+    providerMocks.getRealtimeTranscriptionProvider.mockImplementation(
+      (providerId: string | undefined) =>
+        providerId === "openai-realtime" ? (openai as never) : undefined,
     );
     mocks.createTalkTranscriptionRelaySession.mockReturnValue({
       provider: "openai",
@@ -2493,14 +1809,7 @@ describe("talk.session unified handlers", () => {
     },
     {
       name: "persisted fixed-store owner",
-      config: {
-        session: { store: "/tmp/shared-sessions.sqlite", scope: "global" },
-        agents: {
-          ownership: "explicit",
-          entries: { ops: {}, research: {} },
-          defaults: { sessionStore: { agentId: "ops" } },
-        },
-      },
+      config: fixedStoreOwnershipConfig("/tmp/shared-sessions.sqlite"),
       sessionKey: "global",
       scope: "operator.admin",
       agentId: "ops",
@@ -2527,13 +1836,13 @@ describe("talk.session unified handlers", () => {
         ...(spawnedBy ? { brain: "agent-consult" } : {}),
       });
       if (spawnedBy) {
-        expect(mocks.resolveSessionKeyFromResolveParams).toHaveBeenCalledWith({
+        expect(providerMocks.resolveSessionKeyFromResolveParams).toHaveBeenCalledWith({
           projection,
           client,
           p: { key: sessionKey, agentId, spawnedBy, includeGlobal: true, includeUnknown: true },
         });
       } else {
-        expect(mocks.resolveSessionKeyFromResolveParams).toHaveBeenCalledWith(
+        expect(providerMocks.resolveSessionKeyFromResolveParams).toHaveBeenCalledWith(
           expect.objectContaining({
             p: expect.objectContaining({ key: "global", agentId: "ops" }),
           }),
@@ -2570,7 +1879,7 @@ describe("talk.session unified handlers", () => {
         config: brain ? {} : { agents: { entries: { worker: {} } } },
       });
       expectRespondError(respond, { code: ErrorCodes.INVALID_REQUEST, message });
-      expect(mocks.resolveSessionKeyFromResolveParams).not.toHaveBeenCalled();
+      expect(providerMocks.resolveSessionKeyFromResolveParams).not.toHaveBeenCalled();
       if (!brain) {
         return;
       }
@@ -2634,12 +1943,7 @@ describe("talk.client.toolCall handler", () => {
     const client: GatewayClient = {
       connId,
       authenticatedUserId: "ada@example.test",
-      authenticatedUserProfile: {
-        profileId: "profile-ada",
-        displayName: "Ada",
-        hasAvatar: false,
-        updatedAt: 1,
-      },
+      authenticatedUserProfile: gatewayProfile("profile-ada", "Ada"),
       connect: {
         minProtocol: 1,
         maxProtocol: 1,
@@ -2679,72 +1983,6 @@ describe("talk.client.toolCall handler", () => {
     expect(copiedClient.connect.caps).toEqual(["tool-events"]);
   });
 
-  it.each([false, true])(
-    "resolves a consult voice binding with existing record=%s",
-    async (existing) => {
-      if (existing) {
-        mocks.resolveOpenClientVoiceSessionId.mockReturnValueOnce("voice-test");
-      }
-
-      const respond = await invokeTalkHandler("talk.client.toolCall", {
-        params: {
-          sessionKey: "main",
-          callId: existing ? "call-legacy" : "call-unbound",
-          name: "openclaw_agent_consult",
-          args: { question: existing ? "Continue the call" : "Do something" },
-        },
-        client: existing
-          ? { connId: "conn-legacy" }
-          : {
-              connId: "conn-1",
-              connect: { scopes: ["operator.admin"], caps: ["tool-events", "task-suggestions"] },
-            },
-      });
-      const physicalSource = mockCallArg(mocks.assertClientVoiceSessionOpen, 0, 1);
-      expect(physicalSource).toMatchObject({
-        options: { agentId: "main" },
-        assertCurrent: expect.any(Function),
-      });
-      if (existing) {
-        expect(mocks.assertClientVoiceSessionOpen).toHaveBeenCalledWith(
-          {
-            agentId: "main",
-            sessionKey: "main",
-            voiceSessionId: "voice-test",
-          },
-          physicalSource,
-        );
-        expectRespondOk(respond, { runId: "run-voice-1" });
-      } else {
-        expect(mocks.createOrResumeClientVoiceSession).toHaveBeenCalledWith({
-          agentId: "main",
-          sessionKey: "main",
-          origin: "client",
-          physicalSource,
-          assertCurrent: expect.any(Function),
-          requester: expect.any(Function),
-          source: {
-            assertCurrent: expect.any(Function),
-            storePath: expect.any(String),
-          },
-        });
-        expect(mocks.registerClientVoiceConsultRun).toHaveBeenCalledWith(
-          expect.objectContaining({
-            voiceSessionId: "voice-test",
-            runId: "run-voice-1",
-            physicalSource,
-          }),
-        );
-        expect(mocks.chatSend.mock.calls[0]?.[0].client.connect).toMatchObject({
-          scopes: ["operator.admin"],
-          caps: ["tool-events"],
-        });
-        expect(mocks.chatSend).toHaveBeenCalledTimes(1);
-        expect(respond).toHaveBeenCalledWith(true, expect.anything(), undefined);
-      }
-    },
-  );
-
   it.each(["closed", "relay"] as const)(
     "keeps legacy consults usable after rejecting an explicit %s voice record",
     async (kind) => {
@@ -2763,13 +2001,13 @@ describe("talk.client.toolCall handler", () => {
             name: "openclaw_agent_consult",
             args: { question: "Continue the call" },
           },
-          client: { connId },
+          client: { connId, connect: { scopes: ["operator.talk"] } },
           context: { getRuntimeConfig: () => ({}) },
         });
         return respond;
       };
       await mocks.assertClientVoiceSessionOpen.withImplementation(
-        ({ voiceSessionId }: { voiceSessionId: string }) => {
+        async ({ voiceSessionId }) => {
           if (voiceSessionId !== rejectedVoiceSessionId) {
             return "client";
           }
@@ -2829,7 +2067,7 @@ describe("talk.client.toolCall handler", () => {
         toolsAllow: configured
           ? undefined
           : ["read", "web_search", "web_fetch", "x_search", "memory_search", "memory_get"],
-        transcript: { display: false, excludeFromContext: true },
+        transcript: { display: false },
         prepareAssistantTranscriptMessage: expect.any(Function),
         beforeDispatch: expect.any(Function),
       });
@@ -2866,51 +2104,6 @@ describe("talk.client.toolCall handler", () => {
 
     expectRespondOk(respond, { runId: "run-active" });
     finishRun?.();
-  });
-
-  it("links relay-owned agent consult runs so relay cancellation can abort them", async () => {
-    const target = await prepareTalkSessionTarget({}, "main");
-    rpcSourceTesting.set(
-      "run-voice-1",
-      createRpcSourceForTest(
-        {},
-        {
-          runId: "run-voice-1",
-          sessionId: "session-main",
-          sessionKey: target.canonicalKey,
-          agentId: target.agentId,
-          storeScope: target.storePath,
-        },
-      ),
-    );
-
-    const respond = await invokeTalkHandler("talk.client.toolCall", {
-      params: {
-        sessionKey: "main",
-        voiceSessionId: "relay-1",
-        relaySessionId: "relay-1",
-        callId: "call-1",
-        name: "openclaw_agent_consult",
-        args: { question: "What now?" },
-      },
-      context: {
-        getRuntimeConfig: () => ({}),
-        logGateway: { warn: vi.fn() },
-      },
-    });
-
-    expect(mocks.registerTalkRealtimeRelayAgentRun).toHaveBeenCalledWith({
-      relaySessionId: "relay-1",
-      connId: "conn-1",
-      sessionKey: "agent:main:main",
-      runId: "run-voice-1",
-      callId: "call-1",
-      transcriptSessionId: "session-main",
-      assertCurrent: expect.any(Function),
-      registerVoice: expect.any(Function),
-    });
-    expect(mocks.registerClientVoiceConsultRun).toHaveBeenCalledOnce();
-    expectRespondOk(respond, { runId: "run-voice-1" });
   });
 
   it.each([
@@ -2990,7 +2183,7 @@ describe("talk.client.steer handler", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.controlRealtimeVoiceAgentRun.mockResolvedValue(steeredRun("agent:main:main"));
+    mocks.controlTalkAgentRun.mockResolvedValue(steeredRun("agent:main:main"));
   });
 
   it.each([
@@ -3006,7 +2199,7 @@ describe("talk.client.steer handler", () => {
       params: { sessionKey: "agent:main:main", text, ...(mode ? { mode } : {}) },
       context: await createSteerContext("conn-2"),
     });
-    expect(mocks.controlRealtimeVoiceAgentRun).not.toHaveBeenCalled();
+    expect(mocks.controlTalkAgentRun).not.toHaveBeenCalled();
     expectRespondError(respond, {
       code: ErrorCodes.INVALID_REQUEST,
       ...(message ? { message } : {}),
@@ -3017,7 +2210,7 @@ describe("talk.client.steer handler", () => {
 describe("talk.client.create handler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.resolveRealtimeVoiceProviderCapabilitiesAsync.mockImplementation(
+    providerMocks.resolveRealtimeVoiceProviderCapabilitiesAsync.mockImplementation(
       ({ provider }: { provider: { capabilities?: unknown } }) => provider.capabilities,
     );
     mocks.resolveRealtimeVoiceAgentContextInstructions.mockResolvedValue(
@@ -3045,10 +2238,7 @@ describe("talk.client.create handler", () => {
       ]);
       const createBrowserSession = createBrowserSessionMock();
       const provider = createBrowserProvider(createBrowserSession);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-        provider,
-        providerConfig: { apiKey: "openai-key", model: "gpt-realtime" },
-      });
+      resolveRealtimeProvider(provider, { apiKey: "openai-key", model: "gpt-realtime" });
 
       const respond = await invokeTalkHandler("talk.client.create", {
         params: {
@@ -3086,7 +2276,7 @@ describe("talk.client.create handler", () => {
         } as OpenClawConfig,
       });
 
-      expectRecordFields(mockCallArg(mocks.resolveConfiguredRealtimeVoiceProviderAsync), {
+      expectRecordFields(mockCallArg(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync), {
         configuredProviderId: "openai",
         providerConfigs: { openai: { apiKey: "openai-key" } },
         defaultModel: "gpt-realtime",
@@ -3204,7 +2394,7 @@ describe("talk.client.create handler", () => {
             }
           : {}),
       };
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
         provider,
         providerConfig: handoff ? {} : { model: "gpt-live-1" },
         capabilities: {
@@ -3221,7 +2411,7 @@ describe("talk.client.create handler", () => {
           ? { sessionKey: "main", transport: "webrtc" }
           : { sessionKey: "main", model: "gpt-live-1" },
         client: handoff
-          ? { connId: "conn-1" }
+          ? { connId: "conn-1", connect: { scopes: ["operator.talk"] } }
           : { connId: "conn-1", connect: { scopes: ["operator.write"] } },
         config: realtimeConfig(
           handoff
@@ -3242,7 +2432,7 @@ describe("talk.client.create handler", () => {
         expect(createInput.initialItems).toEqual([]);
         expect(createInput.instructions).not.toContain("openclaw_agent_consult");
       } else {
-        expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
+        expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
           expect.objectContaining({
             agentId: "main",
             providerConfigOverrides: { model: "gpt-live-1" },
@@ -3268,7 +2458,7 @@ describe("talk.client.create handler", () => {
 
   it("fails a requested Gateway-owned session without provider/auth support", async () => {
     const createBrowserSession = vi.fn();
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
       provider: createBrowserProvider(createBrowserSession),
       providerConfig: { model: "gpt-realtime-2.1" },
       capabilities: {
@@ -3291,120 +2481,6 @@ describe("talk.client.create handler", () => {
       message:
         'Realtime provider "openai" does not support gateway-control-v1 with its configured authentication',
     });
-  });
-
-  it("binds GPT-Live delegations to the voice session and browser-owned steer lifecycle", async () => {
-    const started = createDeferred();
-    const release = createDeferred();
-    let releaseSource = () => {};
-    const config = realtimeConfig({ provider: "openai", model: "gpt-live-1" }) as OpenClawConfig;
-    const context = {
-      getRuntimeConfig: () => config,
-      logGateway: { warn: vi.fn() },
-    };
-    const createBrowserSession = createBrowserSessionMock();
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-      provider: createBrowserProvider(createBrowserSession),
-      providerConfig: { model: "gpt-live-1" },
-      capabilities: {
-        transports: ["webrtc"],
-        handlesAgentConsult: true,
-        supportsToolCalls: false,
-        supportsVideoFrames: false,
-      },
-    });
-    mocks.consultRealtimeVoiceAgent.mockImplementationOnce(async (rawParams?: unknown) => {
-      const params = rawParams as {
-        onRunStarted?: (params: {
-          runId: string;
-          sessionId: string;
-          timeoutMs: number;
-        }) => Promise<{ cleanup?: () => void } | void>;
-      };
-      const registration = await params.onRunStarted?.({
-        runId: "talk-realtime-consult:gpt-live",
-        sessionId: "session-main",
-        timeoutMs: 30_000,
-      });
-      const source = rpcSourceTesting.get("talk-realtime-consult:gpt-live")!;
-      releaseSource = await claimRpcSourceForTest(source);
-      const handle = createEmbeddedRunHandle({ runId: "talk-realtime-consult:gpt-live" });
-      const operation = source.input.claim?.operation;
-      setActiveEmbeddedRun("session-main", handle, "agent:main:main", undefined, "main", operation);
-      started.resolve();
-      try {
-        await release.promise;
-        return { text: "Done" };
-      } finally {
-        clearActiveEmbeddedRun("session-main", handle, "agent:main:main");
-        registration?.cleanup?.();
-      }
-    });
-
-    await invokeTalkHandler("talk.client.create", {
-      params: {
-        sessionKey: "main",
-        voiceSessionId: "voice-test",
-        model: "gpt-live-1",
-        capabilities: ["voice-transcript"],
-      },
-      context,
-    });
-    const createInput = mockCallArg(createBrowserSession) as Record<string, unknown>;
-    const providerConsult = createInput.runAgentConsult as ((params: {
-      prompt: string;
-    }) => Promise<{ text: string }>) & { claimAppend?: () => boolean };
-    const consult = providerConsult({ prompt: "Check the release" });
-    await started.promise;
-
-    const voiceWriter = expectRecordFields(
-      mockCallArg(mocks.createOrResumeClientVoiceSession, 0, 1),
-      { source: expect.any(Object) },
-    );
-    expect(mocks.registerClientVoiceConsultRun).toHaveBeenCalledWith({
-      agentId: "main",
-      sessionKey: "main",
-      voiceSessionId: "voice-test",
-      runId: "talk-realtime-consult:gpt-live",
-      config,
-      assertCurrent: expect.any(Function),
-      physicalSource: voiceWriter.source,
-    });
-    const consultSource = rpcSourceTesting.get("talk-realtime-consult:gpt-live")!;
-
-    mocks.controlRealtimeVoiceAgentRun.mockResolvedValueOnce({
-      ok: true,
-      mode: "steer",
-      sessionKey: "main",
-      active: true,
-      queued: true,
-      target: "current",
-      message: "Got it.",
-      speak: true,
-      show: true,
-      suppress: false,
-    });
-
-    const steerRespond = await invokeTalkHandler("talk.client.steer", {
-      params: { sessionKey: "main", text: "Use the safer plan", mode: "steer" },
-      context,
-    });
-    expect(mocks.controlRealtimeVoiceAgentRun).toHaveBeenCalledWith({
-      sessionKey: "agent:main:main",
-      runTarget: expect.objectContaining({ runId: "talk-realtime-consult:gpt-live" }),
-      getToolAuthorityOverlay: expect.any(Function),
-      text: "Use the safer plan",
-      mode: "steer",
-      cancelRun: expect.any(Function),
-    });
-    expectRespondOk(steerRespond, { ok: true, mode: "steer" });
-
-    release.resolve();
-    await expect(consult).resolves.toEqual({ text: "Done" });
-    expect(providerConsult.claimAppend?.()).toBe(true);
-    releaseSource();
-    await consultSource.input.settlement.promise;
-    expect(rpcSourceTesting.has("talk-realtime-consult:gpt-live")).toBe(false);
   });
 
   it.each([
@@ -3455,7 +2531,7 @@ describe("talk.client.create handler", () => {
         return browserSession;
       });
       const provider = createBrowserProvider(createBrowserSession);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
         provider,
         providerConfig: failure === "startup" ? { apiKey: "test-api-key" } : {},
       });
@@ -3471,7 +2547,7 @@ describe("talk.client.create handler", () => {
           expect.objectContaining({ initialItems: [] }),
         );
       } else {
-        expect(mocks.cancelInternalRealtimeVoiceBrowserSession).toHaveBeenCalledWith({
+        expect(providerMocks.cancelInternalRealtimeVoiceBrowserSession).toHaveBeenCalledWith({
           provider,
           request: expect.objectContaining({ providerConfig: {} }),
           session: browserSession,
@@ -3495,7 +2571,7 @@ describe("talk.client.create handler", () => {
       ...createBrowserProvider(createBrowserSession),
       capabilities: { supportsVideoFrames: true },
     };
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
       provider,
       providerConfig: { apiKey: "test-api-key" },
       capabilities: provider.capabilities,
@@ -3510,7 +2586,7 @@ describe("talk.client.create handler", () => {
     });
 
     const createInput = mockCallArg(createBrowserSession) as Record<string, unknown>;
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
+    expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: "main",
         surface: "browser-session",
@@ -3697,8 +2773,8 @@ describe("talk.client.create handler", () => {
             provider,
           ]
         : [provider];
-      mocks.listRealtimeVoiceProviders.mockReturnValue(providers as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue(providers as never);
+      providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
         provider,
         providerConfig: {
           apiKey: `${providerId}-key`,
@@ -3707,7 +2783,7 @@ describe("talk.client.create handler", () => {
       });
 
       const respond = await invokeTalkHandler("talk.client.create", { config });
-      expectRecordFields(mockCallArg(mocks.resolveConfiguredRealtimeVoiceProviderAsync), {
+      expectRecordFields(mockCallArg(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync), {
         configuredProviderId: expectedProvider,
         providerConfigs: expectedProviders,
         defaultModel: expectedModel,
@@ -3752,11 +2828,8 @@ describe("talk.client.create handler", () => {
           },
         },
       });
-      mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
-        provider,
-        providerConfig: { apiKey: "openai-key", model },
-      });
+      providerMocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
+      resolveRealtimeProvider(provider, { apiKey: "openai-key", model });
 
       const respond = await invokeTalkHandler("talk.client.create", {
         params: { model },
@@ -3802,12 +2875,12 @@ describe("talk.client.create handler", () => {
       name: "direct tools",
       params: { sessionKey: "main" },
       config: realtimeConfig({ brain: "direct-tools" }),
-      message: 'talk.client.create only supports brain="agent-consult"',
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     },
   ])("rejects unsupported browser launch: $name", async ({ params, config, message }) => {
     const respond = await invokeTalkHandler("talk.client.create", { params, config });
     expectRespondError(respond, { message });
-    expect(mocks.resolveConfiguredRealtimeVoiceProviderAsync).not.toHaveBeenCalled();
+    expect(providerMocks.resolveConfiguredRealtimeVoiceProviderAsync).not.toHaveBeenCalled();
   });
 
   it("rejects Gateway-owned sessions returned by a browser-session provider", async () => {
@@ -3822,7 +2895,7 @@ describe("talk.client.create handler", () => {
         outputSampleRateHz: 24_000,
       },
     }));
-    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
       provider: {
         id: "custom",
         label: "Custom",
@@ -3879,7 +2952,7 @@ describe("role-required Talk session creation", () => {
       vi.clearAllMocks();
       const profile = ensureProfileForEmail("talk-required@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
         provider: {
           id: "openai",
           label: "OpenAI Realtime",
@@ -3893,7 +2966,7 @@ describe("role-required Talk session creation", () => {
         },
         providerConfig: {},
       });
-      mocks.resolveRealtimeVoiceProviderCapabilitiesAsync.mockImplementation(
+      providerMocks.resolveRealtimeVoiceProviderCapabilitiesAsync.mockImplementation(
         ({ provider }: { provider: { capabilities?: unknown } }) => provider.capabilities,
       );
       mocks.createOrResumeClientVoiceSession.mockResolvedValue("voice-required");
@@ -3923,7 +2996,7 @@ describe("role-required Talk session creation", () => {
         params,
         client: {
           connId: "conn-required",
-          connect: { scopes: ["operator.talk"] },
+          connect: gatewayConnect(["operator.talk"]),
           authenticatedUserProfile: { profileId: profile.id },
         },
         context: { getRuntimeConfig: () => config, logGateway: { warn: vi.fn() } },
@@ -3943,4 +3016,3 @@ describe("role-required Talk session creation", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

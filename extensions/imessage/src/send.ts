@@ -10,7 +10,6 @@ import {
 import {
   createMessageReceiptFromOutboundResults,
   type MessageReceipt,
-  type MessageReceiptPartKind,
   type MessageReceiptSourceResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -43,7 +42,7 @@ import { withIMessageReceiptGuidReader } from "./chat-db.js";
 import { resolveIMessageChatDbLookupPath } from "./cli-path.js";
 import { createIMessageRpcClient, type IMessageRpcClient } from "./client.js";
 import { DEFAULT_IMESSAGE_SEND_TIMEOUT_MS } from "./constants.js";
-import { normalizeIMessageMessageId } from "./message-guid.js";
+import { normalizeIMessageMessageId, resolveIMessageSendResultId } from "./message-guid.js";
 import { resolveAuthorizedIMessageReplyReference } from "./message-resource.js";
 import { rememberIMessageReplyCache } from "./monitor-reply-cache.js";
 import {
@@ -56,6 +55,7 @@ import {
 } from "./monitor/sanitize-outbound.js";
 import { withIMessageRemoteFile } from "./remote-file.js";
 import { resolveIMessageRemoteHost } from "./remote-host.js";
+import { clearIMessageSendFailure, withIMessageSendFailureStatus } from "./send-status.js";
 import {
   bindIMessageCliSend,
   requestIMessageRpcSend,
@@ -63,6 +63,7 @@ import {
 } from "./send-transport.js";
 import {
   formatIMessageChatTarget,
+  iMessageTargetRpcParams,
   type IMessageService,
   normalizeIMessageHandle,
   parseIMessageTarget,
@@ -87,6 +88,7 @@ type IMessageSendOpts = IMessageSendHandoff & {
   accountId?: string;
   conversationReadOrigin?: "delegated" | "direct-operator";
   replyToId?: string;
+  replyToIdSource?: "explicit" | "implicit";
   mediaUrl?: string;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
@@ -124,21 +126,6 @@ type IMessageDeliveryProgress = IMessageSendResult & {
   replyToId?: string;
 };
 
-function resolveMessageId(result: Record<string, unknown> | null | undefined): string | null {
-  if (!result) {
-    return null;
-  }
-  const raw =
-    (typeof result.messageGuid === "string" && result.messageGuid.trim()) ||
-    (typeof result.messageId === "string" && result.messageId.trim()) ||
-    (typeof result.message_id === "string" && result.message_id.trim()) ||
-    (typeof result.id === "string" && result.id.trim()) ||
-    (typeof result.guid === "string" && result.guid.trim()) ||
-    (typeof result.message_id === "number" ? String(result.message_id) : null) ||
-    (typeof result.id === "number" ? String(result.id) : null);
-  return raw ? raw.trim() : null;
-}
-
 function isNumericMessageRowId(value: string | null | undefined): value is string {
   return typeof value === "string" && /^\d+$/.test(value.trim());
 }
@@ -163,32 +150,6 @@ function canResolveLatestSentMessageGuidFromChatDb(dbPath?: string): boolean {
   } catch {
     return false;
   }
-}
-
-async function resolveApprovalBindingMessageGuid(params: {
-  dbPath?: string;
-  messageId: string | null;
-  result: Record<string, unknown> | null | undefined;
-}): Promise<string | null> {
-  // Tapbacks identify their target by GUID, never the numeric ROWID some sends return.
-  for (const key of ["messageGuid", "guid", "messageId", "message_id", "id"]) {
-    const guid = normalizeResolvedMessageGuid(params.result?.[key]);
-    if (guid) {
-      return guid;
-    }
-  }
-  const messageId = params.messageId?.trim();
-  if (!messageId || !isNumericMessageRowId(messageId)) {
-    return null;
-  }
-  const dbPath = params.dbPath?.trim();
-  return dbPath
-    ? normalizeResolvedMessageGuid(
-        await withIMessageReceiptGuidReader(dbPath, (read) =>
-          read({ type: "messageGuid", input: { messageId } }),
-        ),
-      )
-    : null;
 }
 
 async function resolveFallbackSentMessageGuid(params: {
@@ -226,40 +187,6 @@ async function resolveFallbackSentMessageGuid(params: {
   });
 }
 
-function createIMessageSendReceipt(params: {
-  messageId: string;
-  target: ReturnType<typeof parseIMessageTarget>;
-  kind: MessageReceiptPartKind;
-  replyToId?: string;
-}): MessageReceipt {
-  const messageId = params.messageId.trim();
-  const results: MessageReceiptSourceResult[] = normalizeIMessageMessageId(messageId)
-    ? [
-        {
-          channel: "imessage",
-          messageId,
-          meta: {
-            targetKind: params.target.kind,
-          },
-        },
-      ]
-    : [];
-  if (results[0]) {
-    if (params.target.kind === "chat_id") {
-      results[0].chatId = String(params.target.chatId);
-    } else if (params.target.kind === "chat_guid") {
-      results[0].conversationId = params.target.chatGuid;
-    } else if (params.target.kind === "chat_identifier") {
-      results[0].conversationId = params.target.chatIdentifier;
-    }
-  }
-  return createMessageReceiptFromOutboundResults({
-    results,
-    kind: params.kind,
-    ...(params.replyToId ? { replyToId: params.replyToId } : {}),
-  });
-}
-
 async function withOriginalIMessageAttachmentPath<T>(
   filePath: string,
   send: (attachmentPath: string) => Promise<T>,
@@ -274,22 +201,6 @@ async function withOriginalIMessageAttachmentPath<T>(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-imessage-outbound-" },
     async (workspace) => await send(await workspace.copyIn(filename, filePath)),
   );
-}
-
-function resolveOutboundEchoScope(params: {
-  accountId: string;
-  target: ReturnType<typeof parseIMessageTarget>;
-}): string {
-  if (params.target.kind === "chat_id") {
-    return `${params.accountId}:${formatIMessageChatTarget(params.target.chatId)}`;
-  }
-  if (params.target.kind === "chat_guid") {
-    return `${params.accountId}:chat_guid:${params.target.chatGuid}`;
-  }
-  if (params.target.kind === "chat_identifier") {
-    return `${params.accountId}:chat_identifier:${params.target.chatIdentifier}`;
-  }
-  return `${params.accountId}:imessage:${params.target.to}`;
 }
 
 function resolveIMessageSendFailure(result: Record<string, unknown>): string | null {
@@ -339,6 +250,18 @@ export async function sendMessageIMessage(
       cfg,
       accountId: opts.accountId,
     });
+  return await withIMessageSendFailureStatus(account.accountId, () =>
+    sendMessageIMessageForAccount(to, text, opts, cfg, account),
+  );
+}
+
+async function sendMessageIMessageForAccount(
+  to: string,
+  text: string,
+  opts: IMessageSendOpts,
+  cfg: OpenClawConfig,
+  account: ResolvedIMessageAccount,
+): Promise<IMessageSendResult> {
   const cliPath = opts.cliPath?.trim() || account.config.cliPath?.trim() || "imsg";
   const dbPath = opts.dbPath?.trim() || account.config.dbPath?.trim();
   const remoteHost = await resolveIMessageRemoteHost({
@@ -374,6 +297,7 @@ export async function sendMessageIMessage(
     }),
     service,
     replyToId: opts.replyToId,
+    replyToIdSource: opts.replyToIdSource,
     conversationReadOrigin: opts.conversationReadOrigin,
   });
   opts.assertDirectAdapterHandoff?.();
@@ -458,7 +382,14 @@ export async function sendMessageIMessage(
       await rpcClient.stop();
     }
   };
-  const echoScope = resolveOutboundEchoScope({ accountId: account.accountId, target });
+  const echoScope =
+    target.kind === "chat_id"
+      ? `${account.accountId}:${formatIMessageChatTarget(target.chatId)}`
+      : target.kind === "chat_guid"
+        ? `${account.accountId}:chat_guid:${target.chatGuid}`
+        : target.kind === "chat_identifier"
+          ? `${account.accountId}:chat_identifier:${target.chatIdentifier}`
+          : `${account.accountId}:imessage:${target.to}`;
 
   async function recordAcceptedSend(
     result: Record<string, unknown>,
@@ -467,15 +398,31 @@ export async function sendMessageIMessage(
       | { kind: "message"; startedAtMs: number },
   ): Promise<IMessageSendResult> {
     const isMessage = delivery.kind === "message";
-    const resolvedId = resolveMessageId(result);
+    const resolvedId = resolveIMessageSendResultId(result);
     const messageId =
       resolvedId ??
       (result.ok || result.success || (isMessage && result.status === "sent") ? "ok" : "unknown");
-    let guid = await resolveApprovalBindingMessageGuid({
-      dbPath: chatDbLookupPath,
-      messageId: resolvedId,
-      result,
-    });
+    // Tapbacks identify their target by GUID, never the numeric ROWID some sends return.
+    let guid: string | null = null;
+    for (const key of ["messageGuid", "guid", "messageId", "message_id", "id"]) {
+      guid = normalizeResolvedMessageGuid(result[key]);
+      if (guid) {
+        break;
+      }
+    }
+    if (!guid) {
+      const rowId = resolvedId?.trim();
+      if (rowId && isNumericMessageRowId(rowId)) {
+        const lookupPath = chatDbLookupPath?.trim();
+        if (lookupPath) {
+          guid = normalizeResolvedMessageGuid(
+            await withIMessageReceiptGuidReader(lookupPath, (read) =>
+              read({ type: "messageGuid", input: { messageId: rowId } }),
+            ),
+          );
+        }
+      }
+    }
     if (!guid && isMessage && opts.approvalPrompt && !filePath && !effectiveReplyToId) {
       guid = await resolveFallbackSentMessageGuid({
         dbPath: chatDbLookupPath,
@@ -541,7 +488,23 @@ export async function sendMessageIMessage(
         allowedDecisions: opts.approvalPrompt.allowedDecisions,
       });
     }
+    if (messageId !== "unknown") {
+      clearIMessageSendFailure(account.accountId);
+    }
     const replyToId = isMessage ? effectiveReplyToId : resolvedReplyToId;
+    const receiptMessageId = messageId.trim();
+    const results: MessageReceiptSourceResult[] = normalizeIMessageMessageId(receiptMessageId)
+      ? [{ channel: "imessage", messageId: receiptMessageId, meta: { targetKind: target.kind } }]
+      : [];
+    if (results[0]) {
+      if (target.kind === "chat_id") {
+        results[0].chatId = String(target.chatId);
+      } else if (target.kind === "chat_guid") {
+        results[0].conversationId = target.chatGuid;
+      } else if (target.kind === "chat_identifier") {
+        results[0].conversationId = target.chatIdentifier;
+      }
+    }
     return {
       messageId,
       ...(guid ? { guid } : {}),
@@ -550,9 +513,8 @@ export async function sendMessageIMessage(
       sentText: isMessage ? message : "",
       ...(isMessage && echoText ? { echoText } : {}),
       ...(echoMedia ? { echoMedia } : {}),
-      receipt: createIMessageSendReceipt({
-        messageId,
-        target,
+      receipt: createMessageReceiptFromOutboundResults({
+        results,
         kind: isMessage ? (filePath ? "media" : "text") : delivery.audioAsVoice ? "voice" : "media",
         ...(replyToId ? { replyToId } : {}),
       }),
@@ -741,6 +703,7 @@ export async function sendMessageIMessage(
     }
   }
   const params: Record<string, unknown> = {
+    ...iMessageTargetRpcParams(target),
     text: message,
     service: service || "auto",
     region,
@@ -754,16 +717,6 @@ export async function sendMessageIMessage(
   }
   if (filePath) {
     params.file = filePath;
-  }
-
-  if (target.kind === "chat_id") {
-    params.chat_id = target.chatId;
-  } else if (target.kind === "chat_guid") {
-    params.chat_guid = target.chatGuid;
-  } else if (target.kind === "chat_identifier") {
-    params.chat_identifier = target.chatIdentifier;
-  } else {
-    params.to = target.to;
   }
 
   opts.assertDirectAdapterHandoff?.();
@@ -843,4 +796,3 @@ export async function sendMessageIMessage(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

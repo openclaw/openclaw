@@ -80,6 +80,21 @@ afterEach(() => {
 });
 
 describe("DesktopClient", () => {
+  it("does not retain or receive clipboard text when the viewer is hidden", async () => {
+    const { connect, instances } = setupClient();
+    const handle = await connect();
+    const rfb = instances[0]!;
+    rfb.dispatchEvent(new Event("connect"));
+    const clipboard = () =>
+      rfb.dispatchEvent(new CustomEvent("clipboard", { detail: { text: "from guest" } }));
+    clipboard();
+    expect(handle.clipboardText).toBe("from guest");
+    handle.setPresented(false);
+    clipboard();
+    handle.setPresented(true);
+    expect(handle.clipboardText).toBeUndefined();
+  });
+
   it("retires noVNC callbacks after its permanent disconnect", async () => {
     const { instances, connect } = setupClient();
     const onConnect = vi.fn();
@@ -262,7 +277,7 @@ describe("DesktopClient", () => {
     });
 
     expect(sockets[0]?.url).toBe(expectedUrl);
-    expect(instances[0]?.target).toBe(target);
+    expect(target.contains(instances[0]!.target)).toBe(true);
     expect(instances[0]?.channel).toBe(sockets[0]);
   });
 
@@ -314,6 +329,14 @@ describe("DesktopClient", () => {
   ])(
     "gates Match at the authenticated controller boundary ($canResize/$viewOnly)",
     async ({ canResize, viewOnly, resizes }) => {
+      // JSDOM has no layout; this case covers the RFB resize permission boundary.
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
       const { instances, connect } = setupClient();
       const handle = await connect({
         canResize,
@@ -333,6 +356,10 @@ describe("DesktopClient", () => {
       expect([rfb.viewOnly, rfb.resizeSession]).toEqual([viewOnly, resizes]);
       handle.setSizingMode("actual");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([false, false]);
+      for (const mode of ["fit-height", "fit-width"] as const) {
+        handle.setSizingMode(mode);
+        expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, false]);
+      }
       handle.setSizingMode("match");
       expect([rfb.scaleViewport, rfb.resizeSession]).toEqual([true, resizes]);
       handle.setSizingMode("fit");

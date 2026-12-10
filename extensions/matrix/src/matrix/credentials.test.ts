@@ -6,19 +6,19 @@ import { createPluginStateSyncKeyedStore } from "openclaw/plugin-sdk/plugin-stat
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { hasAnyMatrixAuthAsync } from "../../auth-presence.js";
+import { matrixSetupPlugin } from "../channel.setup.js";
 import { getMatrixRuntime } from "../runtime.js";
 import { installMatrixTestRuntime } from "../test-runtime.js";
 import { resolveConfiguredMatrixBotUserIds } from "./accounts.js";
-import { openMatrixCredentialsStore } from "./credentials-read.js";
+import { loadMatrixCredentialsAsync, openMatrixCredentialsStore } from "./credentials-read.js";
 import {
   clearMatrixCredentials,
   credentialsMatchConfig,
   loadMatrixCredentials,
   saveBackfilledMatrixDeviceId,
   saveMatrixCredentials,
-  touchMatrixCredentials,
 } from "./credentials.js";
 
 const auth = {
@@ -35,7 +35,6 @@ const save = (value: Parameters<typeof saveMatrixCredentials>[0] = auth) =>
 const backfill = (value: Parameters<typeof saveBackfilledMatrixDeviceId>[0]) =>
   saveBackfilledMatrixDeviceId(value, {}, "default");
 const clear = () => clearMatrixCredentials({}, "default");
-const touch = () => touchMatrixCredentials({}, "default");
 
 let stateDir = "";
 
@@ -47,6 +46,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
@@ -131,21 +131,6 @@ it.each([
   },
 );
 
-it("touch updates lastUsedAt while preserving createdAt", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-03-01T10:00:00.000Z"));
-  await save();
-  const initial = load();
-  expect(initial).toMatchObject({ createdAt: expect.any(String) });
-
-  vi.setSystemTime(new Date("2026-03-01T10:05:00.000Z"));
-  await touch();
-  expect(load()).toMatchObject({
-    createdAt: initial?.createdAt,
-    lastUsedAt: "2026-03-01T10:05:00.000Z",
-  });
-});
-
 it("omits an explicitly undefined device id from persisted credentials", async () => {
   const withoutDevice = { ...auth, deviceId: undefined };
   await save(withoutDevice);
@@ -195,7 +180,6 @@ it.each(["before", "during comparison"])(
     }
 
     await expect(backfill({ ...auth, deviceId: "STALE" })).resolves.toBe("skipped");
-    await touch();
 
     expect(load()).toBeNull();
     expect(raw()).toMatchObject({ kind: "revoked" });
@@ -212,16 +196,88 @@ it("does not read or remove legacy credential files at runtime", async () => {
   expect(fs.existsSync(legacyPath)).toBe(true);
 });
 
-it("clears only the requested canonical account", async () => {
-  await save();
-  await saveMatrixCredentials(auth, {}, "ops");
+const removalAccounts = ["default", "ops", "archive"];
+const removalOrders = removalAccounts.flatMap((first) =>
+  removalAccounts.flatMap((second) =>
+    first === second
+      ? [[first]]
+      : [
+          [first, second],
+          [first, second].concat(
+            removalAccounts.filter((third) => third !== first && third !== second),
+          ),
+        ],
+  ),
+);
 
-  await clearMatrixCredentials({}, "ops");
+it.each(removalOrders.map((order) => ({ order })))(
+  "revokes only removed Matrix accounts in order $order",
+  async ({ order }) => {
+    // The CLI resolves the setup plugin, whose removal hook reads process.env.
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const credentials = (accountId: string) => ({
+      homeserver: auth.homeserver,
+      userId: `@${accountId}:example.org`,
+      accessToken: `token-${accountId}`,
+      deviceId: `device-${accountId}`,
+    });
+    const original = new Map<string, unknown>();
+    for (const accountId of removalAccounts) {
+      await saveMatrixCredentials(credentials(accountId), {}, accountId);
+      original.set(accountId, raw(accountId));
+    }
+    const removed = new Set<string>();
+    for (const accountId of order) {
+      await matrixSetupPlugin.lifecycle?.onAccountRemoved?.({
+        prevCfg: {},
+        accountId,
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      });
+      removed.add(accountId);
+      for (const candidate of removalAccounts) {
+        if (removed.has(candidate)) {
+          expect(await loadMatrixCredentialsAsync({}, candidate)).toBeNull();
+          expect(raw(candidate)).toEqual({
+            kind: "revoked",
+            accountId: candidate,
+            revokedAt: expect.any(String),
+          });
+        } else {
+          expect(raw(candidate)).toEqual(original.get(candidate));
+        }
+      }
+      const revoked = raw(accountId);
+      await expect(
+        saveBackfilledMatrixDeviceId(
+          { ...credentials(accountId), deviceId: "STALE" },
+          {},
+          accountId,
+        ),
+      ).resolves.toBe("skipped");
+      expect(raw(accountId)).toEqual(revoked);
+    }
 
-  expect(loadMatrixCredentials({}, "ops")).toBeNull();
-  expect(raw("ops")).toMatchObject({ kind: "revoked", accountId: "ops" });
-  expect(load()).not.toBeNull();
-});
+    const [first] = order;
+    assert(first);
+    const fresh = { ...credentials(first), accessToken: "fresh-token", deviceId: "FRESH" };
+    await saveMatrixCredentials(fresh, {}, first);
+    const finalRecords = removalAccounts.map((accountId) => raw(accountId));
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+    for (const [index, accountId] of removalAccounts.entries()) {
+      expect(raw(accountId)).toEqual(finalRecords[index]);
+      const stored = await loadMatrixCredentialsAsync({}, accountId);
+      if (accountId === first) {
+        expect(stored).toMatchObject(fresh);
+      } else if (removed.has(accountId)) {
+        expect(stored).toBeNull();
+      } else {
+        expect(stored).toMatchObject(credentials(accountId));
+        expect(raw(accountId)).toEqual(original.get(accountId));
+      }
+    }
+  },
+);
 
 it("keeps persisted-auth presence scoped to valid live records and the supplied environment", async () => {
   const accountId = "default";

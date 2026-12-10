@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
+  MessageInjectionClosedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
@@ -9,15 +10,14 @@ import type { ImageContent, TextContent } from "../../llm/types.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
+import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
 import {
   mergePreparedUserTurnMessageForRuntime,
   readModelPromptProjection,
 } from "../../sessions/user-turn-transcript.message.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptRecorder,
-} from "../../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { notifyListeners } from "../../shared/listeners.js";
 import { attachSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import {
@@ -31,11 +31,6 @@ import { stripFrontmatter } from "../utils/frontmatter.js";
 import { AgentSessionBase } from "./agent-session-base.js";
 import type { PromptOptions } from "./agent-session-types.js";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
-import {
-  createCompactionRequestBudget,
-  takePromptCompactionRequestBudget,
-  withCompactionQueuedContext,
-} from "./compaction/request-budget.js";
 import type { CustomMessage } from "./messages.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
@@ -209,17 +204,8 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     }
 
     if (msg.stopReason === "error" && this.retryCount > 0) {
-      this.emit({
-        type: "auto_retry_end",
-        success: false,
-        attempt: this.retryCount,
-        finalError: msg.errorMessage,
-      });
+      this.emit({ type: "auto_retry_end" });
       this.retryCount = 0;
-    }
-
-    if (await this.checkCompaction(msg)) {
-      return "continue";
     }
 
     // Messages queued by agent_end handlers arrive after the loop's final queue drain.
@@ -259,7 +245,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
    * @throws Error if no model selected or no API key available (when not streaming)
    */
   async prompt(text: string, options?: PromptOptions): Promise<void> {
-    const preparedCompactionBudget = takePromptCompactionRequestBudget(options);
     const expandPromptTemplates = options?.expandPromptTemplates ?? true;
     const preflightResult = options?.preflightResult;
     let steeringAccepted = false;
@@ -305,7 +290,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           );
         }
         if (options.streamingBehavior === "followUp") {
-          await this.queueFollowUp(expandedText, currentImages);
+          this.queueFollowUp(expandedText, currentImages);
         } else {
           const notify = this.queueSteer(
             this.createSteeringMessage(expandedText, currentImages),
@@ -335,40 +320,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
       }
 
-      // Check if we need to compact before sending (catches aborted responses).
-      // The pending user prompt below starts the next run; no intermediate continuation is needed.
       const persistedUserIdempotencyKey = options?.persistedUserIdempotencyKey;
-      const contextWindow = this.model.contextWindow;
-      const lastAssistant = this.findLastAssistantMessage();
-      if (lastAssistant) {
-        const pendingQueuedContextMessages = resolvePendingRuntimeContextReplay({
-          messages: this.agent.state.messages,
-          pendingContextMessages: this.pendingNextTurnMessages,
-          persistedUserIdempotencyKey,
-        }).pendingContextMessages;
-        await this.checkCompaction(
-          lastAssistant,
-          false,
-          preparedCompactionBudget
-            ? withCompactionQueuedContext(preparedCompactionBudget, pendingQueuedContextMessages)
-            : typeof contextWindow === "number" &&
-                Number.isFinite(contextWindow) &&
-                contextWindow > 0
-              ? createCompactionRequestBudget({
-                  contextWindow,
-                  reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
-                  systemPrompt: this.agent.state.systemPrompt,
-                  tools: this.agent.state.tools,
-                  pendingPrompt: expandedText,
-                  pendingImageCount: currentImages?.length,
-                  pendingQueuedContextMessages,
-                  pendingUserIdempotencyKey: persistedUserIdempotencyKey,
-                })
-              : undefined,
-        );
-      }
-
-      // Re-read after compaction: indices and queued context may have changed.
       const { persistedUserIndex, replayPersistedCarrier, pendingContextMessages } =
         resolvePendingRuntimeContextReplay({
           messages: this.agent.state.messages,
@@ -515,6 +467,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     canInject?: () => boolean,
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
+    onAccepted?: () => void,
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -539,9 +492,10 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       try {
         await withMessageInjectionAdmission(prepareInjection, () => {
           if (canInject && !canInject()) {
-            throw new Error("active session is finalizing");
+            throw new MessageInjectionClosedError();
           }
           notify = this.queueSteer(message, expandedText);
+          onAccepted?.();
         });
       } catch (error) {
         failure = { error };
@@ -575,7 +529,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       this.throwIfExtensionCommand(text);
     }
 
-    await this.queueFollowUp(this.expandPrompt(text), images);
+    this.queueFollowUp(this.expandPrompt(text), images);
   }
 
   private createSteeringMessage(
@@ -590,7 +544,12 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     queueIdentity?: string,
     currentInboundContext?: CurrentInboundPromptContext,
   ): AgentMessage {
-    const runtimeMessage = this.createUserMessage(text, images, transcriptContext?.message);
+    // Cold replay adds this same source envelope; include it before the first model request.
+    const runtimeMessage = this.createUserMessage(
+      annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
+      images,
+      transcriptContext?.message,
+    );
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
@@ -615,7 +574,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
   }
 
   /** Queue pre-expanded follow-up input without an extension-command check. */
-  private async queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
+  private queueFollowUp(text: string, images?: ImageContent[]): void {
     const message = this.createUserMessage(text, images);
     this.trackQueuedUserMessage(message, "followUp", text);
     this.emitQueueUpdate();

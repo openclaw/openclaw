@@ -4,10 +4,11 @@ import { extensionForMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
+import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  fetchProviderDownloadResponse,
+  fetchProviderDownload,
   type ProviderOperationDeadline,
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
@@ -79,6 +80,8 @@ export async function downloadGeneratedVideoAsset(params: {
   /** Zero preserves deadline-only downloads without adding an idle timeout. */
   chunkTimeoutMs?: number;
   metadata?: Record<string, unknown>;
+  /** Result transport only; strict target admission never inherits task trust. */
+  dispatcherPolicy?: PinnedDispatcherPolicy;
   fetchResponse?: GeneratedVideoResponseFactory;
 }): Promise<GeneratedVideoAsset> {
   const deadline = createProviderOperationDeadline({
@@ -91,16 +94,14 @@ export async function downloadGeneratedVideoAsset(params: {
   });
   const handle = params.fetchResponse
     ? await params.fetchResponse({ deadline, timeoutMs })
-    : {
-        response: await fetchProviderDownloadResponse({
-          url: params.url,
-          init: { method: "GET" },
-          deadline,
-          fetchFn: params.fetchFn,
-          provider: params.provider,
-          requestFailedMessage: params.requestFailedMessage,
-        }),
-      };
+    : await fetchProviderDownload({
+        url: params.url,
+        timeoutMs,
+        fetchFn: params.fetchFn,
+        provider: params.provider,
+        requestFailedMessage: params.requestFailedMessage,
+        dispatcherPolicy: params.dispatcherPolicy,
+      });
   try {
     const asset = await readGeneratedVideoAsset(handle.response, {
       label: params.label,

@@ -15,6 +15,23 @@ import {
   resolveUiSessionNavigationParentKey,
 } from "../lib/sessions/session-key.ts";
 
+/**
+ * Operator roots carry an implicit Home link for notices. Explicit creation
+ * records the parent's generation; delegation and forks have their own markers.
+ * Older rows without creation provenance keep their existing placement.
+ */
+export function isImplicitHomeLinkedRoot(row: GatewaySessionRow): boolean {
+  return (
+    row.createdVia === "operator" &&
+    row.spawnDepth === 0 &&
+    !row.parentSessionId &&
+    !row.spawnedBy &&
+    !row.forkSource &&
+    row.forkedFromParent !== true &&
+    !isSubagentSessionKey(row.key)
+  );
+}
+
 /** Resolve visual placement without changing persisted routing or transcript ancestry. */
 export function resolveSidebarSessionParentKey(
   row: GatewaySessionRow | undefined,
@@ -25,18 +42,10 @@ export function resolveSidebarSessionParentKey(
     return undefined;
   }
   const parentKey = resolveUiSessionNavigationParentKey(row) ?? listedParentKey;
-  // Operator roots carry an implicit Home link for notices. Explicit creation
-  // records the parent's generation; delegation and forks have their own markers.
-  // Older rows without creation provenance keep their existing placement.
   if (
     parentKey &&
-    row?.createdVia === "operator" &&
-    row.spawnDepth === 0 &&
-    !row.parentSessionId &&
-    !row.spawnedBy &&
-    !row.forkSource &&
-    row.forkedFromParent !== true &&
-    !isSubagentSessionKey(row.key) &&
+    row &&
+    isImplicitHomeLinkedRoot(row) &&
     [...mainSessionKeys].some((key) => areUiSessionKeysEquivalent(key, parentKey))
   ) {
     return undefined;
@@ -49,16 +58,17 @@ export function collectSidebarSessionChildKeys(
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>,
   mainSessionKeys: ReadonlySet<string>,
 ): Map<string, string[]> {
-  const children = new Map<string, string[]>();
-  const append = (parentKey: string, childKey: string) => {
-    const key = normalizeDefaultMainSessionAliasForUi(parentKey);
-    const keys = children.get(key) ?? [];
-    if (!keys.includes(childKey)) {
-      keys.push(childKey);
-      children.set(key, keys);
+  const children = new Map<string, Set<string>>();
+  const childrenForParent = (normalizedKey: string) => {
+    let keys = children.get(normalizedKey);
+    if (!keys) {
+      keys = new Set<string>();
+      children.set(normalizedKey, keys);
     }
+    return keys;
   };
   for (const row of rowsByKey.values()) {
+    let keys: Set<string> | undefined;
     for (const childKey of row.childSessions ?? []) {
       const parent = resolveSidebarSessionParentKey(
         rowsByKey.get(childKey),
@@ -66,17 +76,18 @@ export function collectSidebarSessionChildKeys(
         row.key,
       );
       if (areUiSessionKeysEquivalent(parent, row.key)) {
-        append(row.key, childKey);
+        keys ??= childrenForParent(normalizeDefaultMainSessionAliasForUi(row.key));
+        keys.add(childKey);
       }
     }
   }
   for (const row of rowsByKey.values()) {
     const parent = resolveSidebarSessionParentKey(row, mainSessionKeys);
     if (parent) {
-      append(parent, row.key);
+      childrenForParent(normalizeDefaultMainSessionAliasForUi(parent)).add(row.key);
     }
   }
-  return children;
+  return new Map(Array.from(children, ([parent, keys]) => [parent, [...keys]]));
 }
 
 /** Hidden runs keep failures on their own notice path; only plain unread state folds into reads. */
@@ -94,7 +105,7 @@ export function isAcknowledgeableHiddenRun(
 }
 
 /** Walk the same ancestry used by sidebar folding, preserving each source row. */
-export function collectSessionDescendantRows(
+function collectSessionDescendantRows(
   rows: readonly GatewaySessionRow[],
   parentKey: string,
   subagentsOnly = false,

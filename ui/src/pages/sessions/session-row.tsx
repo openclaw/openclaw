@@ -1,45 +1,39 @@
-import {
-  normalizeFastMode,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import type { SessionParticipantIdentity } from "@openclaw/gateway-protocol";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, For, Show } from "solid-js";
-import { formatAgentRuntimeLabel } from "../../../../src/shared/agent-runtime-display.js";
-import { formatFastModeValue } from "../../../../src/shared/fast-mode.js";
 import type { AgentIdentityResult, GatewaySessionRow } from "../../api/types.ts";
-import { AgentRowChip } from "../../components/agent-row-chip.tsx";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
-import {
-  formatThinkingOverrideLabel,
-  normalizeThinkingOptionValue,
-  resolveChatThinkingSelectState,
-} from "../../lib/chat/thinking.ts";
+import { AgentIdentityAvatar } from "../../components/solid/identity-avatar.tsx";
+import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
+import { normalizeAgentLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
+import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleContextMenuEvent } from "../../lib/keyboard-shortcuts.ts";
-import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
-import { formatSessionTokens } from "../../lib/presenter.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
-import { resolveSessionDisplayKind } from "../../lib/session-display.ts";
-import { formatGoalDetail, formatGoalSummary } from "../../lib/session-goal.ts";
+import {
+  formatSessionChannelLabel,
+  resolveChannelSessionInfo,
+  resolveSessionDisplayKind,
+  resolveSessionDisplayName,
+  resolveSessionTitleText,
+  resolveSessionWorkContext,
+  shortenOpaqueIdRuns,
+} from "../../lib/session-display.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import {
   resolveSessionPreferredFace,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
-import { formatSessionArchiveReason } from "../../lib/sessions/session-archive-reason.ts";
-import { parseAgentSessionKey, parseSessionKeyParts } from "../../lib/sessions/session-key.ts";
-import type { JSX as SolidJSX } from "../../types/solid-elements.js";
-import { CategoryCell } from "./category-cell.tsx";
-import { SessionStatusBadge } from "./session-status.tsx";
+import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { SubagentAvatarBadge } from "../chat/components/chat-subagent-badge.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
-import "../../components/tooltip.ts";
 
-const VERBOSE_LEVEL_VALUES = ["", "off", "on", "full"] as const;
-const FAST_LEVEL_VALUES = ["", "auto", "on", "off"] as const;
-const REASONING_LEVELS = ["", "off", "on", "stream"] as const;
 export function getAgentIdentity(
   agentIdentityById: Record<string, AgentIdentityResult>,
   agentId: string,
@@ -47,141 +41,116 @@ export function getAgentIdentity(
   return Object.hasOwn(agentIdentityById, agentId) ? (agentIdentityById[agentId] ?? null) : null;
 }
 
-function buildSessionLevelOptions(
-  values: readonly string[],
-  explicitOff = false,
-): Array<{ value: string; label: string }> {
-  return values.map((value) => ({
-    value,
-    label:
-      value === ""
-        ? t("sessionsView.inherit")
-        : explicitOff && value === "off"
-          ? t("sessionsView.offExplicit")
-          : t(`sessionsView.${value}`),
-  }));
-}
+type SessionFact = { key: string; text: string; icon?: "gitBranch" | "server"; mono?: boolean };
 
-function formatRuntimeMs(runtimeMs: number | undefined): string | null {
-  if (typeof runtimeMs !== "number" || !Number.isFinite(runtimeMs) || runtimeMs < 0) {
-    return null;
+function sessionFacts(row: GatewaySessionRow): SessionFact[] {
+  const facts: SessionFact[] = [];
+  const group = normalizeOptionalString(row.category);
+  if (group) {
+    facts.push({ key: "group", text: group });
   }
-  return formatDurationCompact(runtimeMs) ?? "0ms";
+  const work = resolveSessionWorkContext(row);
+  const branch = work?.kind === "project" ? work.branch : undefined;
+  if (branch) {
+    facts.push({ key: "branch", text: branch, icon: "gitBranch", mono: true });
+  }
+  const node = normalizeOptionalString(row.execNode);
+  if (node) {
+    facts.push({ key: "host", text: shortenOpaqueIdRuns(node), icon: "server", mono: true });
+  }
+  if (row.createdVia === "cron" || resolveSessionDisplayKind(row) === "cron") {
+    facts.push({ key: "origin", text: t("sessionsView.viaAutomation") });
+  } else {
+    const channel = resolveChannelSessionInfo(row.key, row.channel).channel;
+    if (channel) {
+      facts.push({
+        key: "origin",
+        text: t("sessionsView.viaChannel", { channel: formatSessionChannelLabel(channel) }),
+      });
+    }
+  }
+  return facts;
 }
 
-function SessionGoalStatus(props: { goal: GatewaySessionRow["goal"] }) {
-  const kind = createMemo(() =>
-    props.goal?.status === "active" || props.goal?.status === "complete" ? "ok" : "warn",
-  );
-  const detail = createMemo(() => {
-    const goal = props.goal;
-    return goal ? formatGoalDetail(goal) : "";
+function sessionTitle(row: GatewaySessionRow): string {
+  return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
+}
+
+function rowAgentId(row: GatewaySessionRow, fallback: string): string {
+  return parseAgentSessionKey(row.key)?.agentId ?? row.agentId ?? fallback;
+}
+
+function SessionAgentAvatar(props: {
+  agentId: string;
+  agents: SessionsProps["agents"];
+  agentIdentityById: SessionsProps["agentIdentityById"];
+}) {
+  const agent = createMemo(() => {
+    const id = props.agentId;
+    const row = props.agents.find((entry) => entry.id === id) ?? { id };
+    const identity = getAgentIdentity(props.agentIdentityById, id);
+    return {
+      id,
+      name: normalizeAgentLabel(row, identity),
+      avatar: resolveAgentAvatarUrl(row, identity),
+      textAvatar: resolveAgentTextAvatar(row, identity),
+    };
   });
-  const summary = createMemo(() => {
-    const goal = props.goal;
-    return goal ? formatGoalSummary(goal) : "";
-  });
-  // tabindex lets keyboard users trigger the tooltip; aria-label exposes the
-  // full objective detail that sighted users only get on hover.
+  return <AgentIdentityAvatar agent={agent()} class="session-row__agent" />;
+}
+
+function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null): boolean {
+  if (!row.unread || !viewerProfileId) {
+    return false;
+  }
+  const isViewer = (identity?: SessionParticipantIdentity) =>
+    identity?.type === "profile" && identity.id === viewerProfileId;
   return (
-    <Show when={props.goal}>
-      <openclaw-tooltip prop:content={detail()}>
-        <span tabindex="0" aria-label={detail()}>
-          <SettingsStatus kind={kind()} label={summary()} />
+    isViewer(row.createdActor?.identity) ||
+    isViewer(row.owner?.actor.identity) ||
+    (row.expandedParticipants ?? row.participants)?.some(({ identity }) => isViewer(identity)) ===
+      true
+  );
+}
+
+function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle: string }) {
+  const state = createMemo(() => {
+    const row = props.row;
+    if (row.status === "queued" || isSessionRunStateActive(row)) {
+      return "running" as const;
+    }
+    if (row.status === "failed" || row.status === "timeout") {
+      return "failed" as const;
+    }
+    return props.unread ? ("unread" as const) : ("idle" as const);
+  });
+  return (
+    <span class="session-row__state">
+      <Show when={state() === "running"}>
+        <span
+          class="session-row__spinner"
+          role="img"
+          aria-label={t("sessionsView.statusRunning")}
+        />
+      </Show>
+      <Show when={state() === "failed"}>
+        <span class="session-row__error" role="img" aria-label={t("sessionsView.statusFailed")}>
+          <Icon name="circleAlert" />
         </span>
-      </openclaw-tooltip>
-    </Show>
+      </Show>
+      <Show when={state() === "unread"}>
+        <span class="session-row__unread" role="img" aria-label={t("sessionsView.unread")} />
+      </Show>
+      <Show when={state() === "idle"}>
+        <span class="session-row__time">{props.idle}</span>
+      </Show>
+    </span>
   );
 }
 
-function sessionDetailItems(
-  row: GatewaySessionRow,
-  updated: string,
-): Array<{ label: string; value: string }> {
-  const details: Array<{ label: string; value: string }> = [
-    { label: t("sessionsView.key"), value: row.key },
-    { label: t("sessionsView.kind"), value: resolveSessionDisplayKind(row) },
-    { label: t("sessionsView.updated"), value: updated },
-    { label: t("sessionsView.tokens"), value: formatSessionTokens(row) },
-  ];
-  const add = (label: string, value: string | null | undefined) => {
-    const normalized = normalizeOptionalString(value);
-    if (normalized) {
-      details.push({ label, value: normalized });
-    }
-  };
-  add(t("sessionsView.group"), row.category);
-  add(t("sessionsView.status"), row.status);
-  if (row.goal) {
-    details.push({ label: t("sessionsView.goal"), value: formatGoalDetail(row.goal) });
-  }
-  add(t("sessionsView.goalNote"), row.goal?.lastStatusNote);
-  add(t("sessionsView.model"), row.model);
-  add(t("sessionsView.provider"), row.modelProvider);
-  add(t("sessionsView.runtime"), formatAgentRuntimeLabel(row.agentRuntime));
-  add(t("sessionsView.runDuration"), formatRuntimeMs(row.runtimeMs));
-  add(t("sessionsView.surface"), row.surface);
-  add(t("sessionsView.subject"), row.subject);
-  add(t("sessionsView.room"), row.room);
-  add(t("sessionsView.space"), row.space);
-  add(t("sessionsView.sessionId"), row.sessionId);
-  if (row.archiveReason) {
-    details.push({
-      label: t("sessionsView.archiveReason"),
-      value: formatSessionArchiveReason(row.archiveReason),
-    });
-  }
-  for (const [label, value] of [
-    [t("sessionsView.activeRun"), row.hasActiveRun],
-    [t("sessionsView.archived"), row.archived],
-    [t("sessionsView.pinned"), row.pinned],
-  ] as const) {
-    if (typeof value === "boolean") {
-      details.push({ label, value: value ? t("common.yes") : t("common.no") });
-    }
-  }
-  return details;
-}
-
-export function sessionsTableColumnCount(options: SessionsProps): number {
-  return 4 + Number(options.allAgentsScope) + Number(options.groupBy === "category");
-}
-
-function isRowControlTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element &&
-    Boolean(target.closest("a, button, input, label, select, textarea"))
-  );
-}
-
-export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
-  let menuTrigger: HTMLButtonElement | null = null;
-  let sessionLink: HTMLAnchorElement | undefined;
-  const row = createMemo(() => props.row);
-  const updated = createMemo(() =>
-    row().updatedAt ? formatRelativeTimestamp(row().updatedAt) : t("common.na"),
-  );
-  const isExpanded = createMemo(() => props.expandedSessionKey === row().key);
-  const detailsId = createMemo(() => `session-details-${encodeURIComponent(row().key)}`);
-  const displayName = createMemo(() => normalizeOptionalString(row().displayName) ?? null);
-  const trimmedLabel = createMemo(() => normalizeOptionalString(row().label) ?? "");
-  const showDisplayName = createMemo(() =>
-    Boolean(displayName() && displayName() !== row().key && displayName() !== trimmedLabel()),
-  );
-  const keyParts = createMemo(() => parseSessionKeyParts(row().key));
-  const agentIdentity = createMemo(() =>
-    keyParts() ? getAgentIdentity(props.agentIdentityById, keyParts()!.agentId) : null,
-  );
-  const identityEmoji = createMemo(() => normalizeOptionalString(agentIdentity()?.emoji) ?? "");
-  const identityName = createMemo(() => normalizeOptionalString(agentIdentity()?.name) ?? "");
-  const friendlyKeyLabel = createMemo(() =>
-    identityName() && keyParts()
-      ? `${identityEmoji() ? `${identityEmoji()} ` : ""}${identityName()} (${keyParts()!.channel})`
-      : null,
-  );
-  const keyCellTitle = createMemo(() => friendlyKeyLabel() ?? row().key);
+function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
   const canLink = createMemo(() => row().kind !== "global");
-  const chatUrl = createMemo(() =>
+  const href = createMemo(() =>
     canLink()
       ? sessionNavigationTarget({
           face: resolveSessionPreferredFace(row()),
@@ -193,44 +162,70 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
         }).href
       : undefined,
   );
-  const displayKind = createMemo(() => resolveSessionDisplayKind(row()));
-  const kindClass = createMemo(() => ["session-kind", `session-kind--${displayKind()}`]);
-  const rowClass = createMemo(() => [
-    "session-data-row session-data-row--expandable",
-    {
-      "session-data-row--archived": props.statusFilter === "all" && row().archived === true,
-      "session-data-row--expanded": isExpanded(),
-      "session-data-row--menu-open": props.sessionMenu?.key === row().key,
-    },
-  ]);
-  // The {count} placeholder predates the drawer redesign; it carries the session title.
-  const detailsToggleLabel = createMemo(() =>
-    isExpanded()
-      ? t("sessionsView.hideSessionDetails", { count: keyCellTitle() })
-      : t("sessionsView.showSessionDetails", { count: keyCellTitle() }),
-  );
-  const categoryMode = createMemo(() => props.groupBy === "category");
-  // Dropping on a row targets that row's group so the whole section area accepts drops.
-  const rowDrop = createMemo(() =>
+  return { canLink, href };
+}
+
+export type SessionRowProps = SessionsProps & {
+  row: GatewaySessionRow;
+  subagents: readonly GatewaySessionRow[];
+  selecting: boolean;
+  joinsPrevious?: boolean;
+  joinsNext?: boolean;
+  subagentsOpen: boolean;
+  onToggleSubagents: (key: string) => void;
+};
+
+export function SessionRow(props: SessionRowProps) {
+  let menuTrigger: HTMLButtonElement | null = null;
+  const row = createMemo(() => props.row);
+  const unread = createMemo(() => isViewerUnread(row(), props.viewerProfileId));
+  const title = createMemo(() => sessionTitle(row()));
+  const facts = createMemo(() => sessionFacts(row()));
+  const agentId = createMemo(() => rowAgentId(row(), props.agentId));
+  const creator = createMemo(() => {
+    const actor = row().createdActor ?? row().owner?.actor;
+    return actor?.type === "human" && actor.id ? actor : null;
+  });
+  const factsId = createMemo(() => "session-facts-" + encodeURIComponent(row().key));
+  const selected = createMemo(() => props.selectedKeys.has(row().key));
+  const menuOpen = createMemo(() => props.sessionMenu?.key === row().key);
+  const link = useSessionLink(props, row);
+  const categoryMode = () => props.groupBy === "category" && !props.selecting;
+  const drop = createMemo(() =>
     categoryDropHandlers(props, normalizeOptionalString(row().category) ?? null),
   );
-  const openMenuFromEvent: SolidJSX.EventHandler<
-    HTMLTableRowElement,
-    MouseEvent | KeyboardEvent
-  > = (event) => {
-    return handleContextMenuEvent(
+  const subagentCount = () => props.subagents.length;
+  const openMenu = (event: MouseEvent | KeyboardEvent) =>
+    handleContextMenuEvent(
       event,
       event instanceof KeyboardEvent ? menuTrigger : null,
       (trigger, x, y) => props.onOpenSessionMenu(row(), { x, y }, trigger),
     );
-  };
-
   return (
-    <>
-      <tr
-        class={rowClass()}
-        tabindex="0"
-        aria-controls={isExpanded() ? detailsId() : undefined}
+    <div
+      class={[
+        "session-row-item",
+        {
+          "session-row-item--with-subagents": subagentCount() > 0,
+          "session-row-item--subagents-open": props.subagentsOpen && subagentCount() > 0,
+        },
+      ]}
+      role="listitem"
+    >
+      <div
+        class={[
+          "session-row",
+          {
+            "session-row--selecting": props.selecting,
+            "session-row--selected": props.selecting && selected(),
+            "session-row--join-top": props.selecting && selected() && props.joinsPrevious,
+            "session-row--join-bottom": props.selecting && selected() && props.joinsNext,
+            "session-row--menu-open": menuOpen(),
+            "session-row--archived": props.statusFilter === "all" && row().archived === true,
+            "session-row--unread": unread(),
+          },
+        ]}
+        data-session-key={row().key}
         draggable={categoryMode() ? "true" : undefined}
         aria-description={categoryMode() ? t("sessionsView.dragSessionHint") : undefined}
         onDragStart={(event: DragEvent) => {
@@ -242,275 +237,198 @@ export function SessionRows(props: SessionsProps & { row: GatewaySessionRow }) {
             event.dataTransfer.effectAllowed = "move";
           }
         }}
-        onDragOver={(event: DragEvent) => rowDrop().dragover?.(event)}
-        onDragLeave={(event: DragEvent) => rowDrop().dragleave?.(event)}
-        onDrop={(event: DragEvent) => rowDrop().drop?.(event)}
-        onContextMenu={openMenuFromEvent}
-        onClick={(e: MouseEvent) => {
-          if (isRowControlTarget(e.target)) {
-            return;
-          }
-          props.onToggleDetails(row().key);
-        }}
-        onKeyDown={(e) => {
-          openMenuFromEvent(e);
-          if (e.defaultPrevented || isRowControlTarget(e.target)) {
-            return;
-          }
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            props.onToggleDetails(row().key);
+        onDragOver={(event: DragEvent) => drop().dragover?.(event)}
+        onDragLeave={(event: DragEvent) => drop().dragleave?.(event)}
+        onDrop={(event: DragEvent) => drop().drop?.(event)}
+        onContextMenu={(event: MouseEvent) => {
+          if (!props.selecting) {
+            openMenu(event);
           }
         }}
       >
-        <td class="data-table-checkbox-col">
-          <input
-            type="checkbox"
-            checked={props.selectedKeys.has(row().key)}
-            onChange={() => props.onToggleSelect(row().key)}
-            aria-label={`${t("sessionsView.selectSession")}: ${row().key}`}
-          />
-        </td>
-        <td class="data-table-key-col">
-          <openclaw-tooltip
-            prop:content={keyCellTitle()}
-            prop:descriptionTarget={canLink() ? () => sessionLink ?? null : undefined}
+        <span
+          class={[
+            "session-row__lead",
+            { "session-row__lead--creator": !props.selecting && creator() !== null },
+          ]}
+        >
+          <Show
+            when={props.selecting}
+            fallback={
+              <>
+                <Show when={creator()}>
+                  {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
+                </Show>
+                <SessionAgentAvatar
+                  agentId={agentId()}
+                  agents={props.agents}
+                  agentIdentityById={props.agentIdentityById}
+                />
+              </>
+            }
           >
-            <div class={["session-key-cell", { mono: !friendlyKeyLabel() }]}>
-              <div class="session-key-cell__text">
-                <span class="session-key-cell__primary">
-                  {row().unread === true ? (
-                    <span
-                      class="session-unread-dot"
-                      role="img"
-                      aria-label={t("sessionsView.unread")}
-                    />
-                  ) : undefined}
-                  {canLink() ? (
-                    <a
-                      ref={(element) => (sessionLink = element)}
-                      href={chatUrl()}
-                      class="session-link"
-                      onClick={(e: MouseEvent) => {
-                        if (!shouldHandleNavigationClick(e)) {
-                          return;
-                        }
-                        e.preventDefault();
-                        props.onNavigateToChat(row().key);
-                      }}
-                    >
-                      {friendlyKeyLabel() ?? row().key}
-                    </a>
-                  ) : (
-                    <span>{friendlyKeyLabel() ?? row().key}</span>
-                  )}
-                  {trimmedLabel() ? (
-                    <span class="session-label-chip" title={trimmedLabel()}>
-                      {trimmedLabel()}
-                    </span>
-                  ) : undefined}
-                </span>
-                {showDisplayName() ? (
-                  <span class="muted session-key-display-name">{displayName()}</span>
-                ) : undefined}
-              </div>
-            </div>
-          </openclaw-tooltip>
-        </td>
-        {props.allAgentsScope ? (
-          <td class="session-agent-col">
-            {row().kind === "global" && !row().agentId ? undefined : (
-              <AgentRowChip agentId={parseAgentSessionKey(row().key)?.agentId ?? row().agentId} />
-            )}
-          </td>
-        ) : undefined}
-        {categoryMode() ? <CategoryCell {...props} row={row()} /> : undefined}
-        <td>{updated()}</td>
-        <td class="session-actions-cell">
-          <div class="session-actions">
-            <button
-              class="session-details-toggle"
-              type="button"
-              aria-expanded={isExpanded() ? "true" : "false"}
-              aria-controls={isExpanded() ? detailsId() : undefined}
-              aria-label={detailsToggleLabel()}
-              onClick={(e: MouseEvent) => {
-                e.stopPropagation();
-                props.onToggleDetails(row().key);
-              }}
-            >
-              <Icon name="chevronDown" />
-            </button>
-            <button
-              ref={(element) => (menuTrigger = element)}
-              class="icon-btn"
-              type="button"
-              title={t("chat.sidebar.openSessionMenu")}
-              aria-label={t("chat.sidebar.openSessionMenu")}
-              aria-haspopup="menu"
-              aria-expanded={props.sessionMenu?.key === row().key ? "true" : "false"}
-              onClick={(event) => {
-                event.stopPropagation();
-                const trigger = event.currentTarget;
-                const rect = trigger.getBoundingClientRect();
-                props.onOpenSessionMenu(row(), { x: rect.right, y: rect.bottom + 4 }, trigger);
-              }}
-            >
-              <Icon name="moreHorizontal" />
-            </button>
-          </div>
-        </td>
-      </tr>
-      {isExpanded() ? <SessionDetails /> : undefined}
-    </>
-  );
-
-  function SessionDetails() {
-    const labelDisabledReason = createMemo(() => props.labelDisabledReason?.(row()));
-    const labelValue = createMemo(() => row().label ?? "");
-    // Commit-on-change drafts belong to the native input until the label itself changes.
-    const labelRef = createLiveValue(labelValue);
-    const rawThinking = createMemo(() => row().thinkingLevel ?? "");
-    const thinking = createMemo(() =>
-      rawThinking() ? normalizeThinkingOptionValue(rawThinking()) : "",
-    );
-    const fastMode = createMemo(() =>
-      row().fastMode === undefined ? "" : formatFastModeValue(row().fastMode),
-    );
-    const thinkingState = createMemo(() =>
-      resolveChatThinkingSelectState({
-        catalog: [],
-        session: row(),
-        defaults: props.result?.defaults,
-        sessionKey: row().key,
-        sessionsResult: null,
-      }),
-    );
-    const overrides = createMemo(() => [
-      {
-        id: "thinking",
-        label: t("sessionsView.thinking"),
-        current: thinking(),
-        options: [
-          { value: "", label: thinkingState().inherited.displayLabel },
-          ...thinkingState().options,
-        ],
-        onChange: (value: string) => props.onPatch(row().key, { thinkingLevel: value || null }),
-      },
-      {
-        id: "fast",
-        label: t("sessionsView.fast"),
-        current: fastMode(),
-        options: buildSessionLevelOptions(FAST_LEVEL_VALUES),
-        onChange: (value: string) =>
-          props.onPatch(row().key, {
-            fastMode: normalizeFastMode(value) ?? null,
-          }),
-      },
-      {
-        id: "verbose",
-        label: t("sessionsView.verbose"),
-        current: row().verboseLevel ?? "",
-        options: buildSessionLevelOptions(VERBOSE_LEVEL_VALUES, true),
-        onChange: (value: string) => props.onPatch(row().key, { verboseLevel: value || null }),
-      },
-      {
-        id: "reasoning",
-        label: t("sessionsView.reasoning"),
-        current: row().reasoningLevel ?? "",
-        options: buildSessionLevelOptions(REASONING_LEVELS),
-        onChange: (value: string) => props.onPatch(row().key, { reasoningLevel: value || null }),
-      },
-    ]);
-
-    return (
-      <tr id={detailsId()} class="session-details-row">
-        <td colspan={sessionsTableColumnCount(props)}>
-          <div class="session-details-panel">
-            <div class="session-details-panel__hero">
-              <div>
-                <div class="session-details-panel__eyebrow">{t("sessionsView.sessionDetails")}</div>
-                <div class="session-details-panel__title">{friendlyKeyLabel() ?? row().key}</div>
-                {showDisplayName() ? (
-                  <div class="muted session-details-panel__subtitle">{displayName()}</div>
-                ) : undefined}
-              </div>
-              <div class="session-details-panel__badges">
-                <SessionStatusBadge row={row()} /> <SessionGoalStatus goal={row().goal} />
-                <span class={kindClass()}>{resolveSessionDisplayKind(row())}</span>
-              </div>
-            </div>
-
-            <div class="session-details-section">
-              <div class="session-details-panel__eyebrow">{t("sessionsView.overrides")}</div>
-              <div class="session-overrides-grid">
-                <label class="session-override-field">
-                  <span class="session-override-field__label">{t("sessionsView.label")}</span>
-                  <input
-                    class="settings-input"
-                    ref={labelRef}
-                    disabled={props.loading || Boolean(labelDisabledReason())}
-                    title={labelDisabledReason() ?? undefined}
-                    placeholder={t("sessionsView.optionalPlaceholder")}
-                    onChange={(e) => {
-                      const value = normalizeOptionalString(e.currentTarget.value) ?? null;
-                      props.onPatch(row().key, { label: value }, { sessionScope: true });
-                    }}
-                  />
-                </label>
-                <For each={overrides()} keyed={(override) => override.id}>
-                  {(override) => {
-                    const current = createMemo(() => override().current);
-                    const choices = createMemo(() => {
-                      const options = override().options;
-                      const value = current();
-                      return !value || options.some((option) => option.value === value)
-                        ? options
-                        : [...options, { value, label: formatThinkingOverrideLabel(value) }];
-                    });
-                    return (
-                      <label class="session-override-field">
-                        <span class="session-override-field__label">{override().label}</span>
-                        <select
-                          class="settings-select"
-                          disabled={props.loading || Boolean(props.patchAdminDisabledReason)}
-                          title={props.patchAdminDisabledReason ?? undefined}
-                          onChange={(event) => override().onChange(event.currentTarget.value)}
-                        >
-                          <For each={choices()} keyed={(option) => option.value}>
-                            {(option) => {
-                              const value = createMemo(() => option().value);
-                              const selected = createMemo(() => current() === value());
-                              return (
-                                <option value={value()} selected={selected()}>
-                                  {option().label}
-                                </option>
-                              );
-                            }}
-                          </For>
-                        </select>
-                      </label>
-                    );
-                  }}
-                </For>
-              </div>
-            </div>
-
-            <div class="session-details-grid">
-              <For each={sessionDetailItems(row(), updated())}>
-                {(item) => (
-                  <div class="session-detail-stat">
-                    <div class="session-detail-stat__label">{item.label}</div>
-                    <openclaw-tooltip prop:content={item.value}>
-                      <div class="session-detail-stat__value">{item.value}</div>
-                    </openclaw-tooltip>
-                  </div>
+            <Checkbox
+              checked={selected()}
+              onChange={() => props.onToggleSelect(row().key)}
+              aria-label={t("sessionsView.selectSession") + ": " + title()}
+            />
+          </Show>
+        </span>
+        <a
+          class="session-row__main"
+          href={props.selecting ? undefined : link.href()}
+          role={props.selecting || !link.canLink() ? "button" : undefined}
+          tabindex={props.selecting || !link.canLink() ? 0 : undefined}
+          aria-pressed={props.selecting ? (selected() ? "true" : "false") : undefined}
+          aria-label={title()}
+          aria-describedby={facts().length > 0 ? factsId() : undefined}
+          onClick={(event: MouseEvent) => {
+            if (props.selecting) {
+              event.preventDefault();
+              props.onToggleSelect(row().key);
+              return;
+            }
+            if (link.canLink()) {
+              handleNavigationClick(event, () => props.onNavigateToChat(row().key));
+            }
+          }}
+          onKeyDown={(event: KeyboardEvent) => {
+            if (props.selecting && (event.key === " " || event.key === "Enter")) {
+              event.preventDefault();
+              props.onToggleSelect(row().key);
+              return;
+            }
+            if (!props.selecting) {
+              openMenu(event);
+            }
+          }}
+        >
+          <span class="session-row__title" title={title()}>
+            {title()}
+          </span>
+          <Show when={facts().length > 0}>
+            <span class="session-row__facts" id={factsId()}>
+              <For each={facts()} keyed={(fact) => fact.key}>
+                {(fact) => (
+                  <span class={["session-row__fact", { "session-row__fact--mono": fact().mono }]}>
+                    <Show when={fact().icon}>{(icon) => <Icon name={icon()} />}</Show>
+                    {fact().text}
+                  </span>
                 )}
               </For>
-            </div>
+            </span>
+          </Show>
+        </a>
+        <span class="session-row__end">
+          <SessionStateSlot
+            row={row()}
+            unread={unread()}
+            idle={
+              row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""
+            }
+          />
+          <Show when={!props.selecting}>
+            <span class="session-row__actions">
+              <Show when={row().archived !== true && row().kind !== "global"}>
+                <IconButton
+                  size={28}
+                  glyph="row"
+                  class="session-row__archive"
+                  icon="archive"
+                  label={t("sessionsView.archive") + ": " + title()}
+                  tooltip={t("sessionsView.archive")}
+                  disabled={Boolean(props.archiveDisabledReason)}
+                  onClick={() => void props.onArchive(row())}
+                />
+              </Show>
+              <IconButton
+                ref={(element: HTMLButtonElement) => (menuTrigger = element)}
+                size={28}
+                glyph="row"
+                class="session-row-menu-trigger"
+                icon="moreHorizontal"
+                label={t("chat.sidebar.openSessionMenu") + ": " + title()}
+                tooltip={t("chat.sidebar.openSessionMenu")}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen() ? "true" : "false"}
+                onClick={(event) => {
+                  const trigger = event.currentTarget;
+                  const rect = trigger.getBoundingClientRect();
+                  props.onOpenSessionMenu(row(), { x: rect.right, y: rect.bottom + 4 }, trigger);
+                }}
+              />
+            </span>
+          </Show>
+        </span>
+      </div>
+      <Show when={subagentCount() > 0}>
+        <button
+          type="button"
+          class="session-subagents-toggle"
+          aria-expanded={props.subagentsOpen ? "true" : "false"}
+          disabled={props.selecting}
+          onClick={() => props.onToggleSubagents(row().key)}
+        >
+          {subagentCount() === 1
+            ? t("sessionsView.subagentCountOne")
+            : t("sessionsView.subagentCountOther", { count: String(subagentCount()) })}
+          <Icon name={props.subagentsOpen ? "chevronDown" : "chevronRight"} />
+        </button>
+        <Show when={props.subagentsOpen && !props.selecting}>
+          <div class="session-subagents" role="list">
+            <For each={props.subagents} keyed={(child) => child.key}>
+              {(child) => <SubagentRow {...props} row={child()} />}
+            </For>
           </div>
-        </td>
-      </tr>
-    );
-  }
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
+  const row = createMemo(() => props.row);
+  const title = createMemo(() => sessionTitle(row()));
+  const model = createMemo(
+    () => normalizeOptionalString(row().modelDisplayName) ?? normalizeOptionalString(row().model),
+  );
+  const link = useSessionLink(props, row);
+  const duration = () => {
+    const runtimeMs = row().runtimeMs;
+    if (typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0) {
+      return formatDurationCompact(runtimeMs) ?? "";
+    }
+    return row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : "";
+  };
+  return (
+    <div class="session-subagent" role="listitem" data-session-key={row().key}>
+      <span class="session-row__lead">
+        <SubagentAvatarBadge sessionKey={row().key} />
+      </span>
+      <a
+        class="session-row__main"
+        href={link.href()}
+        aria-label={title()}
+        onClick={(event: MouseEvent) =>
+          handleNavigationClick(event, () => props.onNavigateToChat(row().key))
+        }
+      >
+        <span class="session-row__title" title={title()}>
+          {title()}
+        </span>
+        <Show when={model()}>
+          <span class="session-row__facts">
+            <span class="session-row__fact">{model()}</span>
+          </span>
+        </Show>
+      </a>
+      <span class="session-row__end">
+        <SessionStateSlot
+          row={row()}
+          unread={isViewerUnread(row(), props.viewerProfileId)}
+          idle={duration()}
+        />
+      </span>
+    </div>
+  );
 }

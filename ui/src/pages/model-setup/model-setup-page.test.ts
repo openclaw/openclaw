@@ -1,13 +1,14 @@
 /* @vitest-environment jsdom */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
+import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
+  configuredDetection,
   waitForText,
   runningStep,
   pageButton,
@@ -16,10 +17,11 @@ import {
   authOption,
   mountDetection,
   createFirstRunContext,
-  configSnapshot,
   candidate,
   callsFor,
   mockRequests,
+  answerWizard,
+  requestParameters,
 } from "./model-setup-first-run.test-support.ts";
 import { createContext, detection, customIconUrl } from "./test-helpers/page.test-support.ts";
 import {
@@ -136,11 +138,7 @@ describe("ModelSetupPage catalog icons", () => {
         return { done: true, status: "done" };
       }
       if (method === "openclaw.setup.detect") {
-        return {
-          ...detection,
-          configuredModel: "llama-cpp/persisted-before-verification",
-          setupComplete: true,
-        };
+        return configuredDetection("llama-cpp/persisted-before-verification");
       }
       return {};
     });
@@ -150,11 +148,11 @@ describe("ModelSetupPage catalog icons", () => {
 
     await waitForFast(() => {
       expect(page.textContent).toContain(
-        "llama.cpp did not expose a usable local model. Review the setup result, then retry.",
+        "Couldn’t find a usable local model from llama.cpp. Close this dialog and choose Check again.",
       );
     });
     expect(page.textContent).not.toContain("llama-cpp/persisted-before-verification");
-    expect(page.textContent).not.toContain("Connection verified");
+    expect(page.textContent).not.toContain("Model verified");
     expect(request).not.toHaveBeenCalledWith(
       "openclaw.setup.activate.start",
       expect.anything(),
@@ -168,24 +166,23 @@ describe("ModelSetupPage catalog icons", () => {
     const order: string[] = [];
     let config: Record<string, unknown> = { pending: false };
     let hash = "hash-1";
-    request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        order.push(method);
-        return configSnapshot(config, hash);
-      }
-      if (method === "config.set") {
-        order.push(method);
+    mockRequests(request, {
+      "config.get": () => {
+        order.push("config.get");
+        return sourceConfigSnapshot(config, hash);
+      },
+      "config.set": (params) => {
+        order.push("config.set");
         config = JSON.parse((params as { raw: string }).raw) as Record<string, unknown>;
         hash = "hash-2";
         return { config, hash };
-      }
-      if (method === "openclaw.setup.activate.start") {
-        order.push(method);
+      },
+      "openclaw.setup.activate.start": () => {
+        order.push("openclaw.setup.activate.start");
         config = { ...config, configuredModel: "openai/gpt-5" };
         hash = "hash-3";
         return activated("openai/gpt-5");
-      }
-      throw new Error(`Unexpected method ${method}`);
+      },
     });
     await runtimeConfig.ensureLoaded();
     order.length = 0;
@@ -210,7 +207,7 @@ describe("ModelSetupPage catalog icons", () => {
     const { context, client, request, runtimeConfig, snapshot } = createContext();
     const configSet = createDeferred<{ hash: string }>();
     mockRequests(request, {
-      "config.get": () => configSnapshot(),
+      "config.get": () => sourceConfigSnapshot(),
       "config.set": () => configSet.promise,
     });
     await runtimeConfig.ensureLoaded();
@@ -224,7 +221,7 @@ describe("ModelSetupPage catalog icons", () => {
     snapshot.hello.auth.scopes = ["operator.read"];
     configSet.resolve({ hash: "hash-2" });
 
-    await waitForText(page, "Model setup request failed.");
+    await waitForText(page, "Couldn’t set up the model. Try again.");
     expect(request).not.toHaveBeenCalledWith(
       "openclaw.setup.auth.start",
       expect.anything(),
@@ -241,7 +238,7 @@ describe("ModelSetupPage catalog icons", () => {
     request.mockImplementation(async (method: string) => {
       if (method === "config.get") {
         order.push("config.get");
-        return configSnapshot();
+        return sourceConfigSnapshot();
       }
       order.push(method);
       if (method === "openclaw.setup.auth.start") {
@@ -261,10 +258,10 @@ describe("ModelSetupPage catalog icons", () => {
         });
       }
       if (method === "wizard.cancel") {
-        return {};
+        return { status: "running" };
       }
       if (method === "openclaw.setup.detect") {
-        return { ...detection, configuredModel: "provider/model", setupComplete: true };
+        return configuredDetection("provider/model");
       }
       throw new Error(`Unexpected method ${method}`);
     });
@@ -275,6 +272,7 @@ describe("ModelSetupPage catalog icons", () => {
     });
     authButton(page, "provider-auth")?.click();
     await vi.waitFor(() => expect(releaseProgress).toBeTypeOf("function"));
+    await waitForText(page, "Downloading");
 
     const competingMutation = runtimeConfig.runExternalMutation(async () => {
       order.push("competing-mutation");
@@ -282,8 +280,10 @@ describe("ModelSetupPage catalog icons", () => {
     await Promise.resolve();
     expect(order).not.toContain("competing-mutation");
 
-    pageButton(page, "openclaw-modal-dialog .btn")?.click();
+    pageButton(page, "openclaw-modal-dialog .oc-dialog__close")?.click();
     await page.updateComplete;
+    await waitForText(page, "finishing");
+    expect(page.querySelector(".wizard-step__progress")).not.toBeNull();
     await Promise.resolve();
     expect(order).not.toContain("competing-mutation");
 
@@ -291,6 +291,65 @@ describe("ModelSetupPage catalog icons", () => {
     await competingMutation;
     expect(order.indexOf("competing-mutation")).toBeGreaterThan(order.indexOf("config.get"));
     runtimeConfig.dispose();
+  });
+
+  it("keeps wizard input busy through reconciliation and retains a rejected draft", async () => {
+    const startEntered = createDeferred();
+    const releaseStart = createDeferred();
+    const initialRefresh = createDeferred();
+    const answerRefresh = createDeferred();
+    let refreshes = 0;
+    const { context, client, request } = createFirstRunContext(undefined, () =>
+      ++refreshes === 1 ? initialRefresh.promise : answerRefresh.promise,
+    );
+    const step = { id: "provider-key", type: "text" as const, message: "Provider key" };
+    mockRequests(request, {
+      "openclaw.setup.auth.start": async () => {
+        startEntered.resolve();
+        await releaseStart.promise;
+        return { sessionId: "wizard-session", done: false, status: "running" };
+      },
+      "wizard.next": (params) => ({
+        ...runningStep(step),
+        ...("answer" in requestParameters(params)
+          ? { error: "Try a different provider key." }
+          : {}),
+      }),
+    });
+    const { page } = await mountSettings(context, client, {
+      authOptions: [authOption("provider-auth")],
+    });
+    authButton(page, "provider-auth")!.click();
+    await startEntered.promise;
+    await waitForFast(() =>
+      expect(page.querySelector<HTMLDialogElement>("openclaw-modal-dialog dialog")?.open).toBe(
+        true,
+      ),
+    );
+    releaseStart.resolve();
+    await waitForText(page, "Provider key");
+    const input = page.querySelector<HTMLInputElement>("#model-setup-wizard-text-input")!;
+    await waitForFast(() => {
+      expect(input.disabled).toBe(true);
+      expect(page.querySelector<HTMLDialogElement>("openclaw-modal-dialog dialog")?.open).toBe(
+        true,
+      );
+    });
+    initialRefresh.resolve();
+    await waitForFast(() => expect(input.disabled).toBe(false));
+
+    await answerWizard(page, "draft-key");
+    await waitForText(page, "Try a different provider key.");
+    expect(page.querySelector("#model-setup-wizard-text-input")).toBe(input);
+    expect(input.value).toBe("draft-key");
+    expect(input.disabled).toBe(true);
+    page
+      .querySelector<HTMLFormElement>("openclaw-modal-dialog form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(callsFor(request, "wizard.next")).toHaveLength(2);
+    answerRefresh.resolve();
+    await waitForFast(() => expect(input.disabled).toBe(false));
+    expect(input.value).toBe("draft-key");
   });
 
   it("does not activate a stale candidate through a replacement connection", async () => {
@@ -313,6 +372,7 @@ describe("ModelSetupPage catalog icons", () => {
             return { ok: false as const, reason: "error" as const, error: String(error) };
           }
         }),
+        subscribe: () => () => {},
       } as unknown as ApplicationContext["runtimeConfig"],
     } as ApplicationContext;
     const { page } = await mountSettings(context, client, {
@@ -332,30 +392,29 @@ describe("ModelSetupPage catalog icons", () => {
     const { context, client, request } = createFirstRunContext(refreshError);
     const modelActivation = {
       modelRef: "provider/verified",
-      gatewayRestartRequired: true,
+      gatewayRestartRequired: true as const,
     };
-    request.mockImplementation(async (method) => {
-      if (method === "openclaw.setup.auth.start") {
-        return { sessionId: "warning-auth", done: false, status: "running" };
-      }
-      if (method === "wizard.next") {
-        return { done: true, status: "done", modelActivation };
-      }
-      throw new Error(`Unexpected method ${method}`);
+    mockRequests(request, {
+      "openclaw.setup.auth.start": () => ({
+        sessionId: "warning-auth",
+        done: false,
+        status: "running",
+      }),
+      "wizard.next": () => activated(modelActivation.modelRef, modelActivation),
     });
     const { page } = await mountSettings(context, client, {
       authOptions: [authOption("provider-auth")],
     });
     authButton(page, "provider-auth")?.click();
     await waitForFast(() => {
-      expect(page.textContent).toContain("Connection verified");
+      expect(page.textContent).toContain("Model verified");
       const warning = page.querySelector(".model-setup-success__warning")?.textContent;
       for (const expected of ["Gateway restart required.", refreshError]) {
         expect(warning).toContain(expected);
       }
       expect(page.textContent).not.toContain("You can start chatting now.");
       expect(page.querySelector(".model-setup-success .btn.primary")?.textContent?.trim()).toBe(
-        "Chat",
+        "Back to Models",
       );
     });
   });

@@ -1,9 +1,11 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import type {
-  WorkerHelloOk,
-  WorkerLiveEvent,
-  WorkerLiveEventErrorShape,
-  WorkerTranscriptMessage,
+import {
+  WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES,
+  type WorkerTranscriptCommitRequestFrame,
+  type WorkerHelloOk,
+  type WorkerLiveEvent,
+  type WorkerLiveEventErrorShape,
+  type WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type {
   WorkerInferenceEventFrame,
@@ -11,14 +13,23 @@ import type {
   WorkerInferenceTerminalFrame,
   WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
+  WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
+} from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import { WorkerConnectionStoppedError, WorkerFencedError } from "./worker-connection-contract.js";
 import type { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { WorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
+import { createWorkerToolAdmission } from "./worker-tool-admission.js";
 
 type TranscriptRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"transcript">;
 type LiveRequest = typeof WorkerConnectionFrameDispatcher.prototype.request<"live-event">;
@@ -186,34 +197,43 @@ const INFERENCE_REQUEST: WorkerInferenceStartParams = {
 const TERMINAL_OUTCOME: WorkerInferenceTerminalOutcome = {
   type: "done",
   message: {
-    role: "assistant",
-    content: [{ type: "text", text: "done" }],
-    api: "openai-responses",
-    provider: "provider-1",
-    model: "model-1",
+    ...makeAgentAssistantMessage({
+      content: [{ type: "text", text: "done" }],
+      provider: "provider-1",
+      model: "model-1",
+      usage: createUsageFixture(1, 1, 2),
+      timestamp: 2,
+    }),
     stopReason: "stop",
-    usage: { ...createZeroUsageFixture(), input: 1, output: 1, totalTokens: 2 },
-    timestamp: 2,
   },
 };
 
 it("rejects a message beyond the frame byte ceiling before submitting it", async () => {
   const { client, ...harness } = transcriptHarness();
 
-  await expect(client.commit([userMessage("a".repeat(80_000))])).rejects.toThrow(
-    "worker transcript message exceeds the protocol payload limit",
-  );
+  await expect(
+    client.commit([userMessage("a".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES))]),
+  ).rejects.toThrow("worker transcript message exceeds the protocol payload limit");
   expect(harness.commit).not.toHaveBeenCalled();
 });
 
 it("splits semantic batches at the gateway frame byte ceiling", async () => {
   const { client, ...harness } = transcriptHarness();
+  const submitted = createDeferred();
+  const acknowledged = createDeferred<Awaited<ReturnType<TranscriptRequest>>>();
   harness.commit
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-1"], newLeafId: "leaf-1" }))
-    .mockResolvedValueOnce(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
-  const messages = [userMessage("a".repeat(40_000)), userMessage("b".repeat(40_000))];
+    .mockImplementationOnce(() => acknowledged.promise);
+  const halfFrame = WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES / 2;
+  const messages = [userMessage("a".repeat(halfFrame)), userMessage("b".repeat(halfFrame))];
 
-  await expect(client.commit(messages)).resolves.toEqual({
+  const committed = client.commit(messages, () => submitted.resolve());
+  await submitted.promise;
+  // Inference may follow only the final submitted frame, before its ACK arrives.
+  expect(client.baseLeafId).toBe("leaf-1");
+  expect(harness.commit).toHaveBeenCalledTimes(2);
+  acknowledged.resolve(successResponse({ entryIds: ["entry-2"], newLeafId: "leaf-2" }));
+  await expect(committed).resolves.toEqual({
     entryIds: ["entry-1", "entry-2"],
     newLeafId: "leaf-2",
   });
@@ -224,24 +244,208 @@ it("splits semantic batches at the gateway frame byte ceiling", async () => {
   ]);
 });
 
+it("reads and serializes bounded transcript batches with linear work", async () => {
+  const { client, ...harness } = transcriptHarness();
+  const messages = Array.from({ length: 129 }, (_, index) => userMessage(String(index)));
+  let reads = 0;
+  const input = new Proxy(messages, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) {
+        reads += 1;
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  harness.commit.mockImplementation(async (_kind, request) =>
+    successResponse({ entryIds: [`entry-${request.seq}`], newLeafId: `leaf-${request.seq}` }),
+  );
+
+  const stringify = JSON.stringify;
+  let serializedBytes = 0;
+  const serialization = vi.spyOn(JSON, "stringify").mockImplementation((value) => {
+    const json = stringify(value);
+    serializedBytes += Buffer.byteLength(json, "utf8");
+    return json;
+  });
+  onTestFinished(() => serialization.mockRestore());
+  await client.commit(input);
+  serialization.mockRestore();
+
+  // Permit envelope and transport overhead, but never growing-prefix serialization.
+  expect(serializedBytes).toBeLessThan(2 * Buffer.byteLength(stringify(messages), "utf8"));
+  const requests = harness.commit.mock.calls.map(([, request]) => request);
+  expect(requests.map((request) => request.messages.length)).toEqual([64, 64, 1]);
+  expect(requests.flatMap((request) => request.messages)).toEqual(messages);
+  expect(reads).toBe(messages.length);
+  for (const request of requests) {
+    expect(request.messages).not.toBe(messages);
+  }
+});
+
+it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images", async () => {
+  const frame = (messages: WorkerTranscriptMessage[], seq: number, baseLeafId: string | null) =>
+    ({
+      type: "req",
+      id: "00000000-0000-4000-8000-000000000000",
+      method: "worker.transcript.commit",
+      params: { runEpoch: Number.MAX_SAFE_INTEGER, seq, baseLeafId, messages },
+    }) satisfies WorkerTranscriptCommitRequestFrame;
+  const leaf = 'leaf-🦞-"\\';
+  const fixtures: WorkerTranscriptMessage[][] = [];
+  let seed = 81;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const alphabet = ["a", "é", "🦞", '"', "\\", "\n", "\u0000", "\ud800"];
+  for (const character of alphabet) {
+    fixtures.push(
+      Array.from({ length: 70 }, (_, index) => {
+        const text = character.repeat(100 + (random() % 1400));
+        return index % 2 === 0
+          ? userMessage(text)
+          : {
+              role: "custom",
+              customType: "openclaw.system-update",
+              content: text,
+              display: false,
+              timestamp: index,
+              details: { kind: "runtime-context", turnScoped: true },
+            };
+      }),
+    );
+  }
+  // The second message takes the first frame to exactly the transport ceiling ±1 byte.
+  const prefix = userMessage('🦞"\\\n'.repeat(100));
+  const controlRoom =
+    WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
+    Buffer.byteLength(JSON.stringify(frame([prefix, userMessage("")], 9, null)), "utf8");
+  for (const delta of [-1, 0, 1]) {
+    fixtures.push([prefix, userMessage("x".repeat(controlRoom + delta)), userMessage("tail")]);
+  }
+  const imageMessage = (data: string): WorkerTranscriptMessage => ({
+    role: "user",
+    content: [{ type: "image", mimeType: "image/png", data }],
+    timestamp: 1,
+  });
+  const imageRoom =
+    WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
+    Buffer.byteLength(JSON.stringify(frame([prefix, imageMessage("")], 9, null)), "utf8");
+  for (const delta of [0, 1]) {
+    fixtures.push([prefix, imageMessage("a".repeat(imageRoom + delta))]);
+  }
+  fixtures.push([imageMessage('é🦞"\\\n'.repeat(500)), userMessage("x".repeat(65_000))]);
+  fixtures.push([userMessage("accepted"), userMessage("x".repeat(80_000))]);
+
+  for (const messages of fixtures) {
+    // Oracle: try whole frames, independently of incremental byte accounting.
+    const expected: WorkerTranscriptCommitRequestFrame["params"][] = [];
+    let offset = 0;
+    let seq = 9;
+    let baseLeafId: string | null = null;
+    while (offset < messages.length) {
+      let length = 0;
+      for (
+        let size = 1;
+        size <= Math.min(WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES, messages.length - offset);
+        size++
+      ) {
+        if (
+          !transcriptBudget.isWorkerTranscriptFrameWithinBudget(
+            frame(messages.slice(offset, offset + size), seq, baseLeafId),
+          )
+        ) {
+          break;
+        }
+        length = size;
+      }
+      if (length === 0) {
+        break;
+      }
+      expected.push(frame(messages.slice(offset, offset + length), seq, baseLeafId).params);
+      offset += length;
+      baseLeafId = leaf;
+      seq++;
+    }
+    const harness = connectionHarness();
+    harness.commit.mockResolvedValue(successResponse({ entryIds: ["entry"], newLeafId: leaf }));
+    const client = new WorkerTranscriptCommitClient(harness.connection, {
+      runEpoch: Number.MAX_SAFE_INTEGER,
+      baseLeafId: null,
+      initialSeq: 9,
+    });
+    if (offset < messages.length) {
+      await expect(client.commit(messages)).rejects.toThrow("protocol payload limit");
+    } else {
+      await client.commit(messages);
+    }
+    expect(harness.commit.mock.calls.map(([, request]) => request)).toEqual(expected);
+  }
+});
+
 it("does not send retired previews after connection readiness returns", async () => {
-  const { client, ...harness } = liveHarness({ maxBufferedEvents: 1 });
+  const { client, ...harness } = liveHarness();
   const ready = createDeferred<WorkerHelloOk>();
   harness.waitForReady.mockReturnValue(ready.promise);
   harness.send.mockImplementation(async (_kind, request) =>
     request.lastAckedSeq > 0 ? resyncRequired() : successResponse({ ackedSeq: request.seq }),
   );
   onTestFinished(() => ready.resolve(HELLO));
-  expect(client.enqueuePreview("run-1", LIVE_EVENT)).toBe(true);
-  expect(client.enqueuePreview("run-1", LIVE_EVENT)).toBe(false);
+  expect(Array.from({ length: 1_025 }, () => client.enqueuePreview("run-1", LIVE_EVENT))).toEqual(
+    Array<boolean>(1_024).fill(true).concat(false),
+  );
   const terminal = client.emitTerminal("run-1", TERMINAL_EVENT);
   ready.resolve(HELLO);
 
   await expect(terminal).resolves.toBeUndefined();
   expect(harness.send.mock.calls.map(([, r]) => [r.seq, r.lastAckedSeq, r.event])).toEqual([
-    [2, 1, TERMINAL_EVENT],
+    [1_025, 8, TERMINAL_EVENT],
     [1, 0, TERMINAL_EVENT],
   ]);
+});
+
+it("keeps chat previews deliverable when tool-attempt observations drop", async () => {
+  const { client, waitForReady, send } = liveHarness();
+  const ready = createDeferred<WorkerHelloOk>();
+  waitForReady.mockReturnValue(ready.promise);
+  send.mockImplementation(async (_kind, request) => successResponse({ ackedSeq: request.seq }));
+  onTestFinished(() => ready.resolve(HELLO));
+  const runtime = createWorkerLiveRuntime({
+    enqueuePreview: (event) => client.enqueuePreview("run-1", event),
+    emitTerminal: (event) => client.emitTerminal("run-1", event),
+  });
+
+  const attempt = {
+    phase: "attempt_started" as const,
+    name: "read",
+    toolCallId: "c",
+    attemptId: "a",
+  };
+  runtime.reportToolAttempt({ ...attempt, toolCallId: " invalid " });
+  const forged = { ...attempt, attemptId: "forged", sessionId: "worker-supplied" };
+  runtime.reportToolAttempt(forged);
+  for (let i = 0; i < 2_048; i++) {
+    runtime.reportToolAttempt(attempt);
+  }
+  runtime.handleSessionEvent({
+    type: "message_end",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text: "chat preview" }] }),
+  });
+  for (let i = 1; i < 1_024; i++) {
+    client.enqueuePreview("run-1", LIVE_EVENT);
+  }
+  const terminal = client.emitTerminal("run-1", TERMINAL_EVENT);
+  ready.resolve(HELLO);
+
+  await expect(terminal).resolves.toBeUndefined();
+  expect(send.mock.calls.map(([, { seq, event }]) => [seq, event])).toMatchObject(
+    [
+      ...Array.from({ length: 8 }, () => ({ kind: "exec_audit", payload: attempt })),
+      { kind: "assistant", payload: { text: "chat preview" } },
+      ...Array.from({ length: 1_023 }, () => LIVE_EVENT),
+      TERMINAL_EVENT,
+    ].map((event, i) => [i + 1, event]),
+  );
 });
 
 it("accepts out-of-order cumulative ACKs while a no-progress response has peers in flight", async () => {
@@ -373,34 +577,31 @@ it("reports stream gaps but accepts later events and the terminal outcome", asyn
   const harness = connectionHarness();
   harness.start.mockResolvedValueOnce(successResponse({ status: "accepted" as const }));
   const client = new WorkerInferenceProxyClient(harness.connection);
-  const onEvent = vi.fn();
-  const onStreamGap = vi.fn();
-  const terminal = TERMINAL_OUTCOME;
-
-  const outcome = client.start(INFERENCE_REQUEST, { onEvent, onStreamGap });
+  const deliveries: string[] = [];
+  const outcome = client.start(INFERENCE_REQUEST, {
+    onEvent: () => deliveries.push("event"),
+    onStreamGap: () => deliveries.push("gap"),
+  });
   await vi.waitFor(() => expect(harness.start).toHaveBeenCalledOnce());
   expect(harness.start.mock.calls[0]?.[1]).toEqual(INFERENCE_REQUEST);
   harness.emitInferenceEvent(1, { type: "text_start", contentIndex: 0 });
   harness.emitInferenceEvent(3, { type: "text_delta", contentIndex: 0, delta: "continued" });
-  harness.emitInferenceTerminal(4, terminal);
+  harness.emitInferenceTerminal(4, TERMINAL_OUTCOME);
 
-  await expect(outcome).resolves.toEqual(terminal);
-  expect(onStreamGap.mock.calls).toEqual([[{ expectedSeq: 2, receivedSeq: 3 }]]);
-  expect(onEvent).toHaveBeenCalledTimes(2);
+  await expect(outcome).resolves.toEqual(TERMINAL_OUTCOME);
+  expect(deliveries).toEqual(["event", "gap", "event"]);
   client.dispose();
 });
 
 it("reattaches an active turn and consumes its replayed terminal", async () => {
   const harness = connectionHarness();
-  const terminal = TERMINAL_OUTCOME;
-  harness.start
-    .mockResolvedValueOnce(successResponse({ status: "accepted" as const }))
-    .mockImplementationOnce(async (_kind, _params, beforeResolve) => {
-      const response = successResponse({ status: "replayed" as const });
-      beforeResolve?.(response);
-      harness.emitInferenceTerminal(1, terminal);
-      return response;
-    });
+  harness.start.mockResolvedValueOnce(successResponse({ status: "accepted" as const }));
+  harness.start.mockImplementationOnce(async (_kind, _params, beforeResolve) => {
+    const response = successResponse({ status: "replayed" as const });
+    beforeResolve?.(response);
+    harness.emitInferenceTerminal(1, TERMINAL_OUTCOME);
+    return response;
+  });
   const client = new WorkerInferenceProxyClient(harness.connection);
   const onStreamGap = vi.fn();
 
@@ -410,8 +611,77 @@ it("reattaches an active turn and consumes its replayed terminal", async () => {
   harness.emitReady();
   await vi.waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
 
-  await expect(outcome).resolves.toEqual(terminal);
+  await expect(outcome).resolves.toEqual(TERMINAL_OUTCOME);
   expect(harness.start.mock.calls[1]?.[1]).toEqual(harness.start.mock.calls[0]?.[1]);
   expect(onStreamGap).not.toHaveBeenCalled();
   client.dispose();
+});
+
+it("enforces fail-closed worker tool admission, matcher skipping, payload bounds, and authority checks", async () => {
+  const admitToolCall = vi.fn<WorkerConnection["admitToolCall"]>();
+  let authErr: Error | undefined;
+  const conn = {
+    captureToolAdmissionAuthority: () => () => {
+      if (authErr) {
+        throw authErr;
+      }
+    },
+    admitToolCall,
+  };
+  const scoped = createWorkerToolAdmission(conn, { runId: "r", toolNames: ["exec"] });
+  expect(await scoped({ toolName: "read", params: { p: 1 }, toolCallId: "c0" })).toEqual({
+    blocked: false,
+    params: { p: 1 },
+  });
+  const admit = createWorkerToolAdmission(conn, { runId: "r" });
+  const call = (toolCallId: string, signal?: AbortSignal) =>
+    admit({ toolName: "exec", params: {}, toolCallId, signal });
+  const fail = (disposition: string) => ({ blocked: true, kind: "failure", disposition });
+  let deep: unknown = "x";
+  for (let i = 0; i <= WORKER_TRANSCRIPT_MAX_JSON_DEPTH; i += 1) {
+    deep = { deep };
+  }
+  const big = "x".repeat(WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES);
+  for (const req of [
+    { toolName: "write", params: { big }, toolCallId: "b" },
+    { toolName: "write", params: { deep }, toolCallId: "d" },
+    { toolName: "exec", params: { env: new Map([["MODE", "value"]]) }, toolCallId: "map" },
+    { toolName: "exec", params: { timeoutSeconds: -0 }, toolCallId: "number" },
+    { toolName: "exec", params: [], toolCallId: "array" },
+    { toolName: "exec", params: {}, toolCallId: "" },
+  ]) {
+    expect(await admit(req)).toMatchObject(fail("blocked"));
+  }
+  expect(admitToolCall).not.toHaveBeenCalled();
+
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "veto", reason: "audit down" }));
+  const providerId = "x".repeat(458);
+  expect(await call(providerId)).toMatchObject({
+    blocked: true,
+    kind: "veto",
+    reason: "audit down",
+  });
+  expect(admitToolCall.mock.calls[0]?.[0].toolCallId).toBe(providerId);
+  const prepared = { command: "echo ok", env: { A: "a", B: "b" } };
+  const request = { toolName: "exec", params: prepared, toolCallId: "prepared" };
+  admitToolCall.mockResolvedValueOnce(successResponse({ outcome: "allow" }));
+  const allowed = await admit(request);
+  expect(allowed.blocked).toBe(false);
+  expect(allowed.params).toBe(prepared);
+  admitToolCall.mockImplementationOnce(async () => {
+    prepared.env = { B: "b", A: "a" };
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await admit(request)).toMatchObject(fail("blocked"));
+
+  admitToolCall.mockRejectedValueOnce(new Error("worker tool-admission response timed out"));
+  expect(await call("c2")).toMatchObject(fail("timed_out"));
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(await call("c3", aborted.signal)).toMatchObject(fail("cancelled"));
+  admitToolCall.mockImplementationOnce(async () => {
+    authErr = new Error("connection lost");
+    return successResponse({ outcome: "allow" });
+  });
+  expect(await call("c4")).toMatchObject(fail("failed"));
 });

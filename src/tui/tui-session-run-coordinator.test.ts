@@ -50,9 +50,11 @@ function expectFinalized(
 it("bounds run ID tracker FIFO membership and supports explicit cleanup", () => {
   const tracker = createTuiRunIdTracker();
   tracker.note("");
-  for (let index = 0; index <= 200; index += 1) {
+  for (let index = 0; index < 200; index += 1) {
     tracker.note(`run-${index}`);
   }
+  tracker.note("run-0");
+  tracker.note("run-200");
   expect(tracker.has("")).toBe(false);
   expect(tracker.has("run-0")).toBe(false);
   expect(tracker.has("run-200")).toBe(true);
@@ -62,6 +64,37 @@ it("bounds run ID tracker FIFO membership and supports explicit cleanup", () => 
   expect(tracker.has("run-100")).toBe(false);
 });
 describe("TuiSessionRunCoordinator", () => {
+  it.each([
+    "finalizedRuns",
+    "finalizedRunsWithDisplay",
+    "persistedTerminalRunIds",
+    "completedRuns",
+    "postFinalizingRuns",
+  ] as const)("bounds %s membership without refreshing duplicate IDs", (field) => {
+    const { coordinator } = createCoordinator();
+    const note = (runId: string) => {
+      if (field === "persistedTerminalRunIds") {
+        coordinator.notePersistedRun(runId);
+      } else if (field === "postFinalizingRuns") {
+        coordinator.notePostFinalizingRun(runId);
+      } else if (field === "completedRuns") {
+        coordinator.noteCompletedRun(runId);
+      } else {
+        coordinator.noteFinalizedRun(runId, { displayedFinal: true });
+      }
+    };
+    for (let index = 0; index < 200; index += 1) {
+      note(`run-${index}`);
+    }
+    note("run-0");
+    expect(coordinator[field].size).toBe(200);
+    note("run-200");
+    expect(coordinator[field].size).toBe(150);
+    expect(coordinator[field].has("run-0")).toBe(false);
+    expect(coordinator[field].has("run-200")).toBe(true);
+    coordinator.clear();
+    expect(coordinator[field].size).toBe(0);
+  });
   it("keeps the active session run while pruning hundreds of abandoned runs", () => {
     const { coordinator, state } = createCoordinator({
       state: { activeChatRunId: "run-live" },
@@ -74,6 +107,17 @@ describe("TuiSessionRunCoordinator", () => {
     expect(coordinator.sessionRuns.has("run-live")).toBe(true);
     expect(coordinator.sessionRuns.size).toBeLessThanOrEqual(200);
     expect(coordinator.sessionRuns.has("run-orphan-0")).toBe(false);
+  });
+  it("restores a retained terminal error after history reloads only until a newer run", async () => {
+    const { coordinator, restoreTerminalError } = createCoordinator();
+    coordinator.noteSessionRun("run-error");
+    coordinator.liveTerminalErrorMessages.set("run-error", "run error: rate limited");
+    coordinator.noteFinalizedRun("run-error", { displayedFinal: true });
+    await coordinator.queueHistoryReload();
+    expect(restoreTerminalError).toHaveBeenCalledExactlyOnceWith("run error: rate limited");
+    coordinator.noteSessionRun("run-newer");
+    await coordinator.queueHistoryReload();
+    expect(restoreTerminalError).toHaveBeenCalledOnce();
   });
   it("promotes a lifecycle-confirmed run instead of newer orphan deltas", () => {
     const { coordinator } = createCoordinator();

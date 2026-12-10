@@ -1,17 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as diagnosticsTimeline from "../../../infra/diagnostics-timeline.js";
-import { FailoverError } from "../../failover-error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { classifyFailoverSignalCore } from "../../failover/classify-core.js";
 
 const mocks = vi.hoisted(() => ({
   sleepWithAbort: vi.fn(async (_ms: number, _abortSignal?: AbortSignal): Promise<void> => {}),
-  warn: vi.fn((_message: string) => {}),
 }));
 
 vi.mock("../logger.js", async () => {
   const actual = await vi.importActual<typeof import("../logger.js")>("../logger.js");
-  return { ...actual, log: { ...actual.log, warn: mocks.warn } };
+  return { ...actual, log: { ...actual.log, warn: vi.fn(), error: vi.fn() } };
 });
 
 vi.mock("../../../infra/backoff.js", async () => {
@@ -21,591 +18,584 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
-import { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
+import { log } from "../logger.js";
+import {
+  createRetryController,
+  type RetryRunParams,
+} from "./failover-retry-controller.test-support.js";
 
-type ControllerInput = Parameters<typeof createEmbeddedRunFailoverRetryController>[0];
+const { sleepWithAbort: sleep } = mocks;
 
-function createController(
-  advanceAuthProfile: ControllerInput["preparedRuntime"]["advanceAttemptAuthProfile"],
-  fallbackConfigured = false,
-  abortSignal?: AbortSignal,
-  onRetryWait?: ControllerInput["runInput"]["runParams"]["onRetryWait"],
-  isFinalFallbackAttempt?: boolean,
-  retryTransientErrors?: boolean,
-) {
-  return createEmbeddedRunFailoverRetryController({
-    runInput: {
-      runParams: {
-        runId: "run:failover-retry-controller-test",
-        abortSignal,
-        onRetryWait,
-        isFinalFallbackAttempt,
-        retryTransientErrors,
-      } as ControllerInput["runInput"]["runParams"],
-      globalLane: "test",
-      agentDir: "/tmp/openclaw-failover-retry-controller-test",
-      fallbackConfigured,
-    },
-    preparedRuntime: {
-      provider: "openai",
-      modelId: "gpt-5.6-luna",
-      profileFailureStore: { version: 1, profiles: {} },
-      snapshot: () => ({
-        lastProfileId: "openai:p1",
-        pluginHarnessOwnsTransport: false,
-        agentHarness: { id: "embedded" },
-      }),
-      getApiKeyInfo: () => null,
-      advanceAttemptAuthProfile: advanceAuthProfile,
-    },
-    getSessionId: () => "session:failover-retry-controller-test",
-  });
-}
-
-const rateLimitContext = {
+const rotationContext = {
   failoverProvider: "openai",
   failoverModel: "gpt-5.6-luna",
-  logFallbackDecision: vi.fn(),
+  logFallbackDecision: () => {},
 };
 
-describe("createEmbeddedRunFailoverRetryController", () => {
-  beforeEach(() => {
-    mocks.sleepWithAbort.mockReset().mockResolvedValue(undefined);
-    mocks.warn.mockClear();
-    rateLimitContext.logFallbackDecision.mockClear();
-  });
+const nativeRuntime = {
+  snapshot: () => ({ pluginHarnessOwnsTransport: true, agentHarness: { id: "native" } }),
+};
 
-  it("reports the one output-limit continuation independently of transient attempts", async () => {
-    const controller = createController(vi.fn(async () => false));
-    await controller.maybeRetryTransient({ reason: "server_error" });
-    const onRetry = vi.fn();
-    expect(await controller.maybeRetryTransient({ reason: "output_limit", onRetry })).toBe(true);
-    expect(mocks.warn).toHaveBeenLastCalledWith(
-      expect.stringContaining("output-limit continuation 1/1"),
-    );
-    expect(onRetry).toHaveBeenCalledWith(
-      expect.objectContaining({ attempt: 1, maxRetries: 1, reason: "output_limit" }),
-    );
-    expect(await controller.maybeRetryTransient({ reason: "output_limit" })).toBe(false);
-  });
-
-  it("reports bounded retry-owner reasons without provider or credential metadata", async () => {
-    const emit = vi.spyOn(diagnosticsTimeline, "emitDiagnosticsTimelineEvent");
-    try {
-      const controller = createController(vi.fn(async () => false));
-      await expect(
-        controller.maybeRetryTransient({
-          reason: "auth",
-          message: "private-error",
-          retryAfterMs: 1000,
-        }),
-      ).resolves.toBe(false);
-      await expect(
-        controller.maybeRetryTransient({
-          reason: "rate_limit",
-          message: "weekly usage limit exhausted private-error",
-        }),
-      ).resolves.toBe(false);
-      const cappedController = createController(
-        vi.fn(async () => false),
-        true,
-      );
-      await expect(
-        cappedController.maybeRetryTransient({
-          reason: "rate_limit",
-          message: "private-error",
-          retryAfterMs: 200,
-          maxRetryDelayMs: 100,
-        }),
-      ).resolves.toBe(false);
-      controller.observeAttempt({ providerRetryMaxRetries: 1 });
-      await expect(controller.maybeRetryTransient({ reason: "timeout" })).resolves.toBe(true);
-      await expect(controller.maybeRetryTransient({ reason: "timeout" })).resolves.toBe(false);
-      const events = emit.mock.calls
-        .map(([event]) => event)
-        .filter((event) => event.name === "model.retry.decision");
-      expect(events.map((event) => event.attributes)).toEqual([
-        { decision: "rejected", reason: "non_transient", retryCount: 0 },
-        { decision: "rejected", reason: "long_window_rate_limit", retryCount: 0 },
-        { decision: "rejected", reason: "retry_delay_exceeds_cap", retryCount: 0 },
-        { decision: "accepted", reason: "backoff_completed", retryCount: 0 },
-        { decision: "rejected", reason: "retry_budget_exhausted", retryCount: 1 },
-      ]);
-      expect(events.every((event) => event.runId === "run:failover-retry-controller-test")).toBe(
-        true,
-      );
-      expect(JSON.stringify(events)).not.toMatch(
-        /private-error|openai:p1|modelId|provider|sessionId/,
-      );
-    } finally {
-      emit.mockRestore();
-    }
-  });
-
-  it.each([
-    { jitter: 0, delays: [500, 1000, 2000, 4000, 8000, 15000, 15000, 15000, 15000] },
-    { jitter: 0.999, delays: [1499, 2998, 5996, 11992, 23984, 30000, 30000, 30000, 30000] },
-  ])(
-    "retries rate limits for ten attempts with capped backoff (jitter=$jitter)",
-    async ({ jitter, delays }) => {
-      const random = vi.spyOn(Math, "random").mockReturnValue(jitter);
-      const events: Array<Record<string, unknown>> = [];
-      const onRetry = (status: Record<string, unknown>) => {
-        events.push(status);
-      };
-      try {
-        const controller = createController(vi.fn(async () => false));
-        for (let attempt = 2; attempt <= 10; attempt++) {
-          await expect(
-            controller.maybeRetryTransient({ reason: "rate_limit", onRetry }),
-          ).resolves.toBe(true);
-          expect(events.at(-1)).toEqual({
-            reason: "rate_limit",
-            attempt: attempt - 1,
-            maxRetries: 9,
-            delayMs: expect.any(Number),
-          });
-        }
-        await expect(controller.maybeRetryTransient({ reason: "rate_limit" })).resolves.toBe(false);
-        expect(mocks.sleepWithAbort.mock.calls.map(([delay]) => delay)).toEqual(delays);
-        expect(events).toHaveLength(9);
-      } finally {
-        random.mockRestore();
-      }
-    },
+function clock(initialMs = 1_000_000) {
+  let nowMs = initialMs;
+  let wallOffsetMs = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => nowMs + wallOffsetMs);
+  vi.spyOn(performance, "now").mockImplementation(() => nowMs - initialMs);
+  return (ms: number, wallStepMs = 0) => {
+    nowMs += ms;
+    wallOffsetMs += wallStepMs;
+  };
+}
+function expectNoRetry() {
+  expect(sleep).not.toHaveBeenCalled();
+  expect(onRetry).not.toHaveBeenCalled();
+}
+type Controller = ReturnType<typeof createRetryController>;
+type RetryInput = Parameters<Controller["maybeRetryTransient"]>[0];
+async function checkRetry(input: RetryInput, expected = true) {
+  await expect(controller.maybeRetryTransient(input)).resolves.toBe(expected);
+}
+async function useRealSleep() {
+  const actual = await vi.importActual<typeof import("../../../infra/backoff.js")>(
+    "../../../infra/backoff.js",
   );
+  sleep.mockImplementation(actual.sleepWithAbort);
+  vi.useFakeTimers();
+}
+const rotate = (reason: Parameters<Controller["advanceAuthProfile"]>[0] = "rate_limit") =>
+  controller.advanceAuthProfile(reason, rotationContext);
 
-  it.each([
-    { budget: undefined, earlierRetries: 3, expectedRetries: 9 },
-    { budget: 3, earlierRetries: 0, expectedRetries: 3 },
-    { budget: 12, earlierRetries: 0, expectedRetries: 9 },
-  ])(
-    "shares the retry ceiling across reasons ($budget, $earlierRetries)",
-    async ({ budget, earlierRetries, expectedRetries }) => {
-      const controller = createController(vi.fn(async () => false));
-      controller.observeAttempt({ providerRetryMaxRetries: budget });
-      for (let retry = 0; retry < expectedRetries; retry++) {
-        await expect(
-          controller.maybeRetryTransient({
-            reason: retry < earlierRetries ? "server_error" : "rate_limit",
-          }),
-        ).resolves.toBe(true);
-      }
-      await expect(controller.maybeRetryTransient({ reason: "rate_limit" })).resolves.toBe(false);
-      await expect(controller.maybeRetryTransient({ reason: "server_error" })).resolves.toBe(false);
-      expect(controller.transientRetryCount).toBe(expectedRetries);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledTimes(expectedRetries);
-    },
-  );
+let controller: Controller;
+const onRetry = vi.fn<NonNullable<RetryInput["onRetry"]>>();
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
-  it("retains the non-rate retry window after a long rate-limit wait", async () => {
-    let nowMs = 1_000_000;
-    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
-    try {
-      const controller = createController(vi.fn(async () => false));
-      await expect(
-        controller.maybeRetryTransient({ reason: "rate_limit", retryAfterMs: 120000 }),
-      ).resolves.toBe(true);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledWith(120000, undefined);
-      nowMs += 120000;
-      await expect(controller.maybeRetryTransient({ reason: "server_error" })).resolves.toBe(false);
-    } finally {
-      dateNow.mockRestore();
-    }
-  });
+beforeEach(() => {
+  controller = createRetryController();
+  onRetry.mockReset();
+  sleep.mockReset().mockResolvedValue(undefined);
+});
 
-  it("fails over immediately for Anthropic spend-cap usage-limit wording", async () => {
-    const controller = createController(
-      vi.fn(async () => false),
-      true,
-    );
-    controller.observeAttempt({ providerRetryMaxRetries: 3 });
-    const onRetry = vi.fn();
+it.each([
+  { delays: [2000, 4000] },
+  { delays: [2000, 4000, 8000, 15000, 30000] },
+  { delays: [60000] },
+])("uses exact scheduled waits and stops at the schedule length: $delays", async ({ delays }) => {
+  const random = vi.spyOn(Math, "random");
+  const retry = { reason: "server_error", retryDelaysMs: delays, retryAfterMs: 60000 } as const;
+  for (const delay of delays) {
+    await checkRetry(retry);
+    expect(sleep.mock.lastCall?.[0]).toBe(delay);
+  }
+  await checkRetry(retry, false);
+  expect(sleep).toHaveBeenCalledTimes(delays.length);
+  expect(random).not.toHaveBeenCalled();
+});
 
-    await expect(
-      controller.maybeRetryTransient({
-        reason: "rate_limit",
-        message:
-          'HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
-        onRetry,
-      }),
-    ).resolves.toBe(false);
+it.each([0, 1])("lets user retry budget %s lower the schedule cap", async (budget) => {
+  controller.observeAttempt({ providerRetryMaxRetries: budget });
+  const retry = { reason: "server_error", retryDelaysMs: [2000, 4000] } as const;
+  for (let count = 0; count < budget; count++) {
+    await checkRetry(retry);
+  }
+  await checkRetry(retry, false);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(budget ? [2000] : []);
+});
 
-    expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
-    expect(onRetry).not.toHaveBeenCalled();
-    expect(controller.transientRetryCount).toBe(0);
-  });
-
-  it.each([
-    [true, true, false],
-    [false, true, false],
-    [true, false, false],
-    [true, true, true],
-  ])(
-    "paces organization TPM recovery before failover (fallback=%s, replaySafe=%s, final=%s)",
-    async (fallback, replaySafe, isFinal) => {
-      const advanceAuthProfile = vi.fn(async () => true);
-      const controller = createController(
-        advanceAuthProfile,
-        fallback,
-        undefined,
-        undefined,
-        isFinal,
-      );
-      const message =
-        "429 Rate limit reached for mock-1 in organization org-example on tokens per min (TPM): Limit 10000, Used 9900, Requested 200. Please try again in 2s.";
-      controller.observeAttempt({ providerRetryMaxRetries: 1 });
-      const retry = {
-        reason: "rate_limit" as const,
-        message,
-        retryAfterMs: resolveRetryAfterMs(message),
-        failoverEligible: replaySafe,
-      };
-      await expect(controller.maybeRetryTransient(retry)).resolves.toBe(true);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2000, undefined);
-      await expect(controller.maybeRetryTransient(retry)).resolves.toBe(false);
-      expect(controller.rateLimitRetriesExhausted).toBe(1);
-      await expect(controller.advanceAuthProfile("rate_limit", rateLimitContext)).resolves.toBe(
-        true,
-      );
-      expect(advanceAuthProfile).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("leaves exhausted usage windows to profile failover", async () => {
-    const message = "429 daily request limit reached";
-    const controller = createController(vi.fn(async () => false));
-    const onRetry = vi.fn();
-    await expect(
-      controller.maybeRetryTransient({ reason: "rate_limit", message, onRetry }),
-    ).resolves.toBe(false);
-    expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
-    expect(onRetry).not.toHaveBeenCalled();
-    expect(controller.transientRetryCount).toBe(0);
-  });
-
-  it.each([
-    ["fallback", true, undefined, 30_000, "rate_limit", 9_897_000, false],
-    ["no fallback", false, undefined, 30_000, "rate_limit", 9_897_000, false],
-    ["replay-unsafe", true, false, 30_000, "rate_limit", 9_897_000, true],
-    ["replay-unsafe without fallback", false, false, 30_000, "rate_limit", 9_897_000, true],
-    ["disabled cap", true, undefined, 0, "rate_limit", 9_897_000, true],
-    ["absent cap", true, undefined, undefined, "rate_limit", 9_897_000, true],
-    ["inside cap", true, undefined, 30_000, "rate_limit", 20_000, true],
-    ["non-rate limit", true, undefined, 30_000, "server_error", 60_000, true],
-  ] as const)(
-    "handles provider retry floors: %s",
-    async (_name, fallback, failoverEligible, maxRetryDelayMs, reason, retryAfterMs, expected) => {
-      // Session-window 429s can carry hours of Retry-After without usage-window keywords.
-      const message =
-        'HTTP 429: {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."}}';
-      expect(resolveRetryAfterMs(message, Date.now(), { headers: { "retry-after": "9897" } })).toBe(
-        9_897_000,
-      );
-      const controller = createController(
-        vi.fn(async () => false),
-        fallback,
-      );
-      controller.observeAttempt({ providerRetryMaxRetries: 3 });
-      const onRetry = vi.fn();
-      await expect(
-        controller.maybeRetryTransient({
-          reason,
-          message,
-          retryAfterMs,
-          maxRetryDelayMs,
-          failoverEligible,
-          onRetry,
-        }),
-      ).resolves.toBe(expected);
-      expect(controller.transientRetryCount).toBe(expected ? 1 : 0);
-      if (expected) {
-        expect(mocks.sleepWithAbort).toHaveBeenCalledWith(retryAfterMs, undefined);
-      } else {
-        expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
-        expect(onRetry).not.toHaveBeenCalled();
-        const failoverLog = mocks.warn.mock.calls.at(-1)?.[0];
-        expect(failoverLog).toContain("rate-limit retry floor 9897000ms");
-        expect(failoverLog).toContain("retry.provider.maxRetryDelayMs=30000");
-        expect(failoverLog).toContain("failing over");
-      }
-    },
-  );
-
-  it.each([false, true])(
-    "declines an unrepresentable provider floor (projected=%s)",
-    async (projected) => {
-      const controller = createController(vi.fn(async () => false));
-      const onRetry = vi.fn();
-      const error = { headers: { "retry-after": "9".repeat(400) } };
-      const retryAfterMs = projected
-        ? resolveRetryAfterMs(projectProviderError(error).errorMessage)
-        : resolveRetryAfterMs(undefined, Date.now(), error);
-      await expect(
-        controller.maybeRetryTransient({ reason: "rate_limit", retryAfterMs, onRetry }),
-      ).resolves.toBe(false);
-      expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
-      expect(onRetry).not.toHaveBeenCalled();
-      expect(controller.transientRetryCount).toBe(0);
-    },
-  );
-
-  it.each([false, true])(
-    "honors a floor beyond the native timer limit (abort=%s)",
-    async (abort) => {
-      const { sleepWithAbort } = await vi.importActual<typeof import("../../../infra/backoff.js")>(
-        "../../../infra/backoff.js",
-      );
-      vi.useFakeTimers();
-      mocks.sleepWithAbort.mockImplementation(sleepWithAbort);
-      const cancellation = new AbortController();
-      const dayMs = 24 * 60 * 60 * 1000;
-      const retryAfterMs = 30 * dayMs;
-      try {
-        const controller = createController(
-          vi.fn(async () => false),
-          false,
-          cancellation.signal,
-        );
-        let retried = false;
-        const retry = controller
-          .maybeRetryTransient({ reason: "rate_limit", retryAfterMs })
-          .then((result) => {
-            retried = result;
-            return result;
-          });
-        await vi.advanceTimersByTimeAsync(dayMs + 1);
-        expect(retried).toBe(false);
-        if (abort) {
-          const rejected = expect(retry).rejects.toMatchObject({ name: "AbortError" });
-          cancellation.abort();
-          await rejected;
-          expect(controller.transientRetryCount).toBe(0);
-          expect(vi.getTimerCount()).toBe(0);
-        } else {
-          await vi.advanceTimersByTimeAsync(retryAfterMs - dayMs - 2);
-          expect(retried).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          await expect(retry).resolves.toBe(true);
-          expect(controller.transientRetryCount).toBe(1);
-          expect(vi.getTimerCount()).toBe(0);
-        }
-      } finally {
-        vi.useRealTimers();
-        mocks.sleepWithAbort.mockImplementation(async () => {});
-      }
-    },
-  );
-
-  it("records the truncation when the window ends a budget that still has attempts", async () => {
-    let nowMs = 1_000_000;
-    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
-    try {
-      const controller = createController(vi.fn(async () => false));
-      // A raised budget only delivers the attempts the 90s window fits; without this
-      // record an operator cannot tell why the configured retries never ran.
-      controller.observeAttempt({ providerRetryMaxRetries: 8 });
-      await expect(controller.maybeRetryTransient({ reason: "server_error" })).resolves.toBe(true);
-      nowMs += 90_000;
-      await expect(controller.maybeRetryTransient({ reason: "server_error" })).resolves.toBe(false);
-
-      expect(controller.transientRetryCount).toBe(1);
-      const truncationLog = mocks.warn.mock.calls.at(-1)?.[0];
-      expect(truncationLog).toContain("transient retry window elapsed");
-      expect(truncationLog).toContain("after 1/8 retries");
-    } finally {
-      dateNow.mockRestore();
-    }
-  });
-
-  it("does not truncate a provider wait to fit the remaining outage window", async () => {
-    let nowMs = Date.parse("2026-01-01T00:00:00.000Z");
-    const now = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
-    try {
-      const controller = createController(vi.fn(async () => false));
-      await expect(controller.maybeRetryTransient({ reason: "timeout" })).resolves.toBe(true);
-      nowMs += 89_000;
-      const retryAfterMs = resolveRetryAfterMs(
-        "HTTP 503: temporary failure; Retry-After: Thu, 01 Jan 2026 00:01:31 GMT",
-        nowMs,
-      );
-      expect(retryAfterMs).toBe(2000);
-      await expect(
-        controller.maybeRetryTransient({ reason: "timeout", retryAfterMs }),
-      ).resolves.toBe(false);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledOnce();
-    } finally {
-      now.mockRestore();
-    }
-  });
-
-  it("bounds transient retries across reasons and honors Retry-After", async () => {
-    // The 90s budget is wall-clock from the first consult, so the mocked sleep
-    // must advance the clock for the exhaustion branch to be reachable.
-    let nowMs = 1_000_000;
-    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
-    mocks.sleepWithAbort.mockImplementation(async (delayMs: number) => {
-      nowMs += delayMs;
-    });
-    try {
-      const controller = createController(vi.fn(async () => false));
-
-      await expect(
-        controller.maybeRetryTransient({ reason: "server_error", retryAfterMs: 60_000 }),
-      ).resolves.toBe(true);
-      await expect(
-        controller.maybeRetryTransient({ reason: "timeout", retryAfterMs: 30_000 }),
-      ).resolves.toBe(true);
-      await expect(controller.maybeRetryTransient({ reason: "overloaded" })).resolves.toBe(false);
-
-      expect(controller.transientRetryCount).toBe(2);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledTimes(2);
-      expect(mocks.sleepWithAbort.mock.calls[0]?.[0]).toBe(60_000);
-      expect(mocks.sleepWithAbort.mock.calls[1]?.[0]).toBe(30_000);
-    } finally {
-      dateNow.mockRestore();
-    }
-  });
-
-  it("keeps profile rotation separate from transient retry accounting", async () => {
-    const advanceAuthProfile = vi.fn(async () => true);
-    const controller = createController(advanceAuthProfile);
-
-    await expect(controller.advanceAuthProfile("rate_limit", rateLimitContext)).resolves.toBe(true);
-    await expect(controller.maybeRetryTransient({ reason: "rate_limit" })).resolves.toBe(true);
-
-    expect(advanceAuthProfile).toHaveBeenCalledTimes(1);
-    expect(controller.transientRetryCount).toBe(1);
-    expect(mocks.sleepWithAbort).toHaveBeenCalledTimes(1);
-  });
-
-  it("allows eight transient retries across failure reasons when the ceiling has room", async () => {
-    const controller = createController(vi.fn(async () => false));
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
-        await expect(controller.maybeRetryTransient({ reason })).resolves.toBe(true);
-      }
-    }
-    await expect(controller.maybeRetryTransient({ reason: "server_error" })).resolves.toBe(false);
-    expect(controller.transientRetryCount).toBe(8);
-  });
-
-  it("lets auxiliary runs defer provider failures without sleeping or replaying", async () => {
-    const advanceAuthProfile = vi.fn(async () => true);
-    const controller = createController(
-      advanceAuthProfile,
-      false,
-      undefined,
-      undefined,
-      undefined,
-      false,
-    );
-    controller.observeAttempt({ providerRetryMaxRetries: 9 });
-    const onRetry = vi.fn();
-    for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
-      await expect(controller.maybeRetryTransient({ reason, onRetry })).resolves.toBe(false);
-      await expect(controller.advanceAuthProfile(reason, rateLimitContext)).resolves.toBe(false);
-    }
-    expect(advanceAuthProfile).not.toHaveBeenCalled();
-    expect(mocks.sleepWithAbort).not.toHaveBeenCalled();
-    expect(onRetry).not.toHaveBeenCalled();
-    expect(controller.transientRetryCount).toBe(0);
-  });
-
-  it.each([
-    ["server_error", 0],
-    ["server_error", 1],
-    ["rate_limit", 0],
-    ["rate_limit", 1],
-  ] as const)("honors the saved %s retry budget of %i", async (reason, budget) => {
-    const controller = createController(vi.fn(async () => false));
-    controller.observeAttempt({ providerRetryMaxRetries: budget });
-    const onRetry = vi.fn();
-    for (let retry = 0; retry < budget; retry++) {
-      await expect(controller.maybeRetryTransient({ reason, onRetry })).resolves.toBe(true);
-      expect(onRetry).toHaveBeenLastCalledWith(expect.objectContaining({ maxRetries: budget }));
-    }
-    await expect(controller.maybeRetryTransient({ reason, onRetry })).resolves.toBe(false);
-    expect(controller.transientRetryCount).toBe(budget);
-    expect(onRetry).toHaveBeenCalledTimes(budget);
-    expect(mocks.sleepWithAbort).toHaveBeenCalledTimes(budget);
-  });
-
-  it("reports the scheduled recovery before waiting for backoff", async () => {
-    vi.useFakeTimers();
-    const random = vi.spyOn(Math, "random").mockReturnValue(0);
-    mocks.sleepWithAbort.mockImplementation(
-      (delayMs) =>
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, delayMs);
-        }),
-    );
-    try {
-      const controller = createController(vi.fn(async () => false));
-      const onRetry = vi.fn();
-      const retry = controller.maybeRetryTransient({ reason: "server_error", onRetry });
-      expect(onRetry).toHaveBeenCalledWith({
-        attempt: 1,
-        maxRetries: 8,
-        delayMs: 500,
-        reason: "server_error",
-      });
-      expect(controller.transientRetryCount).toBe(0);
-      await vi.advanceTimersByTimeAsync(500);
-      await expect(retry).resolves.toBe(true);
-      expect(mocks.sleepWithAbort).toHaveBeenCalledWith(500, undefined);
-    } finally {
-      random.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it("continues transient recovery when the retry status callback rejects", async () => {
-    const closeRetryWait = vi.fn();
-    const onRetryWait = vi.fn(() => closeRetryWait);
-    const controller = createController(
-      vi.fn(async () => false),
-      false,
-      undefined,
-      onRetryWait,
-    );
-    controller.observeAttempt({ providerRetryMaxRetries: 1 });
-    const onRetry = vi.fn(async () => {
-      throw new Error("event sink disconnected");
-    });
-
-    await expect(controller.maybeRetryTransient({ reason: "server_error", onRetry })).resolves.toBe(
-      true,
-    );
-
-    expect(onRetry).toHaveBeenCalledOnce();
-    expect(onRetryWait).toHaveBeenCalledOnce();
-    expect(mocks.sleepWithAbort).toHaveBeenCalledOnce();
-    expect(closeRetryWait).toHaveBeenCalledWith(true);
-    expect(controller.transientRetryCount).toBe(1);
-  });
-
-  it("escalates after one successful rate-limit rotation without advancing again", async () => {
-    const advanceAuthProfile = vi.fn(async () => true);
-    const controller = createController(advanceAuthProfile, true);
-
-    await expect(controller.advanceAuthProfile("rate_limit", rateLimitContext)).resolves.toBe(true);
-    await expect(
-      controller.advanceAuthProfile("rate_limit", rateLimitContext),
-    ).rejects.toMatchObject({
-      name: "FailoverError",
+it.each([
+  { cap: 2000, allowed: false },
+  { cap: 60000, allowed: true },
+  { cap: 0, allowed: true },
+])("keeps scheduled rate-limit waits within saved cap $cap", async ({ cap, allowed }) => {
+  await checkRetry(
+    {
       reason: "rate_limit",
-      status: 429,
-    } satisfies Partial<FailoverError>);
-    await expect(
-      controller.advanceAuthProfile("rate_limit", rateLimitContext),
-    ).rejects.toBeInstanceOf(FailoverError);
+      retryDelaysMs: [60000],
+      retryAfterMs: 60000,
+      maxRetryDelayMs: cap,
+    },
+    allowed,
+  );
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(allowed ? [60000] : []);
+});
 
-    expect(advanceAuthProfile).toHaveBeenCalledTimes(1);
-    expect(rateLimitContext.logFallbackDecision).toHaveBeenCalledTimes(2);
-    expect(rateLimitContext.logFallbackDecision).toHaveBeenNthCalledWith(1, "fallback_model", {
-      status: 429,
-    });
+it("honors disabled transient retries even when a provider supplies a schedule", async () => {
+  controller = createRetryController({ runParams: { retryTransientErrors: false } });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] }, false);
+  expectNoRetry();
+});
+
+it("shares the retry index between scheduled and ordinary transient failures", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  await checkRetry({ reason: "timeout" });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000, 8000] });
+  await checkRetry({ reason: "overloaded", retryDelaysMs: [2000, 4000, 8000] });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] }, false);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1000, 4000, 8000]);
+});
+
+it("keeps scheduled waits inside the existing outage window", async () => {
+  const advance = clock();
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] });
+  advance(88000);
+  await checkRetry(
+    { reason: "server_error", retryDelaysMs: [2000, 4000], retryAfterMs: 1000 },
+    false,
+  );
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([2000]);
+});
+
+it("does not announce or schedule a retry after the reply watchdog stops the operation", async () => {
+  const abort = new AbortController();
+  const error = Object.assign(new Error("Reply operation stalled"), {
+    name: "AbortError",
+    code: "OPENCLAW_SESSION_WATCHDOG",
   });
+  controller = createRetryController({ runParams: { abortSignal: abort.signal } });
+  abort.abort(error);
+  await expect(controller.maybeRetryTransient({ reason: "timeout", onRetry })).rejects.toBe(error);
+  expectNoRetry();
+});
+
+it("makes one model request for a classified memory failure without scheduling a retry", async () => {
+  let requests = 0;
+  const request = async () => {
+    requests += 1;
+    return classifyFailoverSignalCore({
+      status: 500,
+      message: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    });
+  };
+  for (;;) {
+    const classification = await request();
+    if (classification?.kind !== "reason") {
+      throw new Error("Expected a classified provider failure");
+    }
+    if (!(await controller.maybeRetryTransient({ reason: classification.reason, onRetry }))) {
+      break;
+    }
+  }
+  expect(requests).toBe(1);
+  expectNoRetry();
+});
+
+it("reports the one output-limit continuation independently of transient attempts", async () => {
+  const advanceTime = clock();
+  controller = createRetryController({ fallbackConfigured: true });
+  await controller.maybeRetryTransient({ reason: "server_error" });
+  advanceTime(60_000);
+  expect(await controller.maybeRetryTransient({ reason: "output_limit", onRetry })).toBe(true);
+  expect(onRetry).toHaveBeenCalledWith(
+    expect.objectContaining({ attempt: 1, maxRetries: 1, reason: "output_limit" }),
+  );
+  expect(await controller.maybeRetryTransient({ reason: "output_limit" })).toBe(false);
+});
+
+it("omits provider and credential metadata from retry decisions", async () => {
+  const emit = vi.spyOn(diagnosticsTimeline, "emitDiagnosticsTimelineEvent");
+  await checkRetry({ reason: "auth", message: "private-error", retryAfterMs: 1000 }, false);
+  const events = emit.mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.name === "model.retry.decision");
+  expect(events).toHaveLength(1);
+  expect(JSON.stringify(events)).not.toMatch(/private-error|openai:p1|modelId|provider|sessionId/);
+});
+
+it.each([
+  [0, [500, 1000, 2000, 4000, 8000, 16000], 30000],
+  [0.999, [1499, 2998, 5996, 11992, 23984, 47968], 60000],
+] as const)(
+  "caps sixteen-attempt rate-limit backoff (jitter=%s)",
+  async (jitter, initialDelays, cap) => {
+    vi.spyOn(Math, "random").mockReturnValue(jitter);
+    for (let attempt = 2; attempt <= 16; attempt++) {
+      await checkRetry({ reason: "rate_limit", retryAfterMs: 200 });
+    }
+    await checkRetry({ reason: "rate_limit" }, false);
+    expect(controller.rateLimitRetriesExhausted).toBe(15);
+    expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([
+      ...initialDelays,
+      ...Array.from({ length: 9 }, () => cap),
+    ]);
+  },
+);
+
+it.each([
+  [undefined, 3, 15],
+  [3, 0, 3],
+  [30, 0, 15],
+  [0, 0, 0],
+] as const)(
+  "shares retry ceilings (budget=%s, prior=%s, limit=%s)",
+  async (budget, prior, limit) => {
+    controller.observeAttempt({ providerRetryMaxRetries: budget });
+    for (let retry = 0; retry < limit; retry++) {
+      await checkRetry({ reason: retry < prior ? "server_error" : "rate_limit", onRetry });
+    }
+    await checkRetry({ reason: "rate_limit" }, false);
+    expect(controller.rateLimitRetriesExhausted).toBe(limit);
+    await checkRetry({ reason: "server_error" }, false);
+    if (limit) {
+      expect(onRetry).toHaveBeenLastCalledWith(expect.objectContaining({ maxRetries: limit }));
+    } else {
+      expectNoRetry();
+    }
+  },
+);
+
+it("retains the non-rate retry window after a long rate-limit wait", async () => {
+  const advanceTime = clock();
+  await checkRetry({ reason: "rate_limit", retryAfterMs: 120000 });
+  expect(sleep).toHaveBeenCalledWith(120000, undefined);
+  advanceTime(120000);
+  await checkRetry({ reason: "server_error" }, false);
+});
+
+it.each([
+  [
+    true,
+    3,
+    'HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+  ],
+  [false, undefined, "429 daily request limit reached"],
+] as const)("rejects exhausted usage windows (%s, %s, %s)", async (fallback, budget, message) => {
+  controller = createRetryController({ fallbackConfigured: fallback });
+  controller.observeAttempt({ providerRetryMaxRetries: budget });
+  await checkRetry({ reason: "rate_limit", message, onRetry }, false);
+  expectNoRetry();
+});
+
+it("waits for the provider floor before exhausting recovery and rotating credentials", async () => {
+  const advance = vi.fn(async () => true);
+  controller = createRetryController({
+    runtime: { advanceAttemptAuthProfile: advance },
+    fallbackConfigured: true,
+  });
+  controller.observeAttempt({ providerRetryMaxRetries: 1 });
+  const retry = { reason: "rate_limit" as const, retryAfterMs: 2000 };
+  await checkRetry(retry);
+  expect(sleep).toHaveBeenCalledExactlyOnceWith(2000, undefined);
+  await checkRetry(retry, false);
+  expect(controller.rateLimitRetriesExhausted).toBe(1);
+  await expect(rotate()).resolves.toBe(true);
+  await expect(rotate()).rejects.toMatchObject({
+    name: "FailoverError",
+    reason: "rate_limit",
+    status: 429,
+  });
+  expect(advance).toHaveBeenCalledTimes(1);
+});
+
+it.each([-90_000, 0, 90_000])(
+  "bounds shared TPM recovery across a %sms wall-clock step by retries and elapsed waiting",
+  async (wallStepMs) => {
+    const advanceTime = clock();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+    const advance = vi.fn(async () => true);
+    controller = createRetryController({
+      fallbackConfigured: true,
+      runtime: { advanceAttemptAuthProfile: advance },
+    });
+    const retry = {
+      reason: "rate_limit" as const,
+      message: "429 Rate limit reached in organization org-example on tokens per min (TPM).",
+      retryAfterMs: 48,
+    };
+    await checkRetry(retry);
+    advanceTime(0, wallStepMs);
+    const queuedRetry = { ...retry, message: "429 Shared organization token rate limit budget." };
+    await checkRetry(queuedRetry);
+    await checkRetry(queuedRetry, false);
+    await expect(rotate()).resolves.toBe(false);
+    expect(advance).not.toHaveBeenCalled();
+    expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1_000, 2_000]);
+    // A later attempt that cannot safely switch models retains ordinary recovery.
+    await checkRetry({ ...retry, failoverEligible: false });
+    expect(sleep).toHaveBeenLastCalledWith(4_000, undefined);
+
+    controller.observeAttempt({ hasSuccessfulModelResponse: true });
+    await checkRetry({ ...retry, retryAfterMs: 10_000 });
+    await checkRetry({ ...retry, retryAfterMs: 10_000 }, false);
+    expect(sleep).toHaveBeenCalledTimes(4);
+  },
+);
+
+it.each([
+  ["fallback", undefined, 30_000, "rate_limit", 9_897_000, false],
+  ["replay-unsafe", false, 30_000, "rate_limit", 9_897_000, false],
+  ["disabled cap", undefined, 0, "rate_limit", 9_897_000, true],
+  ["absent cap", undefined, undefined, "rate_limit", 9_897_000, true],
+  ["inside cap", undefined, 30_000, "rate_limit", 20_000, true],
+  ["replay-unsafe at cap", false, 30_000, "rate_limit", 30_000, true],
+  ["non-rate limit", undefined, 30_000, "server_error", 60_000, true],
+  ["unrepresentable", undefined, undefined, "rate_limit", Infinity, false],
+] as const)(
+  "handles provider retry floors: %s",
+  async (_name, failoverEligible, maxRetryDelayMs, reason, retryAfterMs, expected) => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    controller = createRetryController({
+      fallbackConfigured: true,
+      runParams: { timeoutMs: 2_147_483_647 },
+    });
+    await checkRetry(
+      { reason, retryAfterMs, maxRetryDelayMs, failoverEligible, onRetry },
+      expected,
+    );
+    if (expected) {
+      expect(sleep).toHaveBeenCalledWith(Math.max(1_000, retryAfterMs), undefined);
+    } else {
+      expectNoRetry();
+    }
+  },
+);
+
+it.each([false, true])("honors a floor beyond the native timer limit (abort=%s)", async (abort) => {
+  await useRealSleep();
+  const cancellation = new AbortController();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const retryAfterMs = 30 * dayMs;
+  controller = createRetryController({ runParams: { abortSignal: cancellation.signal } });
+  const settled = vi.fn((result: boolean) => result);
+  const retry = controller
+    .maybeRetryTransient({ reason: "rate_limit", retryAfterMs })
+    .then(settled);
+  await vi.advanceTimersByTimeAsync(dayMs + 1);
+  expect(settled).not.toHaveBeenCalled();
+  if (abort) {
+    const rejected = expect(retry).rejects.toMatchObject({ name: "AbortError" });
+    cancellation.abort();
+    await rejected;
+  } else {
+    await vi.advanceTimersByTimeAsync(retryAfterMs - dayMs - 2);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(retry).resolves.toBe(true);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not truncate a provider wait to fit the remaining outage window", async () => {
+  const advanceTime = clock();
+  await checkRetry({ reason: "timeout" });
+  advanceTime(89_000);
+  await checkRetry({ reason: "timeout", retryAfterMs: 2000 }, false);
+  expect(sleep).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["default", true, {}, {}, {}, false],
+  ["larger budget", true, { timeoutMs: 360_000 }, {}, {}, true],
+  ["explicit retries", true, {}, { providerRetryMaxRetries: 8 }, {}, true],
+  ["explicit request timeout", true, {}, { providerRequestTimeoutExplicit: true }, {}, true],
+  ["no fallback", false, {}, {}, {}, true],
+  ["final fallback", true, { isFinalFallbackAttempt: true }, {}, {}, true],
+  ["unlimited", true, { timeoutMs: 2_147_483_647 }, {}, {}, true],
+  ["replay unsafe", true, {}, {}, { failoverEligible: false }, true],
+  ["native", true, {}, {}, {}, true, nativeRuntime],
+] as const)(
+  "reserves bounded recovery time for fallback across a wall-clock step: %s",
+  async (_name, fallback, params, settings, retryOptions, again, runtime?) => {
+    const advanceTime = clock();
+    controller = createRetryController({
+      fallbackConfigured: fallback,
+      runParams: { timeoutMs: 180_000, ...params },
+      runtime,
+    });
+    controller.observeAttempt(settings);
+    advanceTime(60_000);
+    await checkRetry({ reason: "timeout", ...retryOptions });
+    advanceTime(61_000, 90_000);
+    await checkRetry({ reason: "timeout", ...retryOptions }, again);
+    expect(sleep).toHaveBeenCalledTimes(again ? 2 : 1);
+  },
+);
+
+it("bounds transient retries across reasons and honors Retry-After", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  await checkRetry({ reason: "server_error", retryAfterMs: 60_000 });
+  await checkRetry({ reason: "timeout", retryAfterMs: 30_000 });
+  await checkRetry({ reason: "overloaded" }, false);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([60_000, 30_000]);
+});
+
+it("allows eight transient retries across failure reasons when the ceiling has room", async () => {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
+      await checkRetry({ reason });
+    }
+  }
+  await checkRetry({ reason: "server_error" }, false);
+});
+
+it("lets auxiliary runs defer provider failures without sleeping or replaying", async () => {
+  const advance = vi.fn(async () => true);
+  controller = createRetryController({
+    runtime: { advanceAttemptAuthProfile: advance },
+    runParams: { retryTransientErrors: false },
+  });
+  for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
+    await checkRetry({ reason, onRetry }, false);
+    await expect(rotate(reason)).resolves.toBe(false);
+  }
+  expect(advance).not.toHaveBeenCalled();
+  expectNoRetry();
+});
+
+it.each([false, true])(
+  "reports and closes the scheduled retry even when status rejects (%s)",
+  async (rejects) => {
+    await useRealSleep();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const closeRetryWait = vi.fn();
+    controller = createRetryController({ runParams: { onRetryWait: () => closeRetryWait } });
+    if (rejects) {
+      onRetry.mockRejectedValue(new Error("event sink disconnected"));
+    }
+    const retry = controller.maybeRetryTransient({ reason: "server_error", onRetry });
+    expect(onRetry).toHaveBeenCalledWith({
+      attempt: 1,
+      maxRetries: 8,
+      delayMs: 500,
+      reason: "server_error",
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(retry).resolves.toBe(true);
+    expect(sleep).toHaveBeenCalledWith(500, undefined);
+    expect(closeRetryWait).toHaveBeenCalledWith(true);
+  },
+);
+
+it("hands the watchdog rate-limit copy for the retries already completed", async () => {
+  const onRetryWait = vi.fn<NonNullable<RetryRunParams["onRetryWait"]>>(() => vi.fn());
+  controller = createRetryController({ runParams: { onRetryWait } });
+  await checkRetry({ reason: "rate_limit" });
+  await checkRetry({ reason: "rate_limit" });
+  await checkRetry({ reason: "server_error" });
+  expect(onRetryWait.mock.calls.map((call) => call[2]?.rateLimitStopMessage)).toEqual([
+    "Rate-limit recovery stopped without a completed model response. Check completed work before trying again.",
+    "Rate-limit recovery stopped after 1 automatic retry without a completed model response. Check completed work before trying again.",
+    undefined,
+  ]);
+});
+
+it("leaves no outage window behind when a provider-stated wait refuses the first retry", async () => {
+  const advanceTime = clock();
+  await checkRetry({ reason: "overloaded", retryAfterMs: 120_000 }, false);
+  advanceTime(95_000);
+  await checkRetry({ reason: "overloaded" });
+  expect(sleep).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["no fallback and no configured cap: stops", false, undefined, undefined, false],
+  ["no fallback, wait above default 60s cap: stops", false, undefined, 60_000, false],
+  ["no fallback, wait within configured cap: waits", false, undefined, 900_000, true],
+  ["no fallback, disabled cap (0): waits", false, undefined, 0, true],
+  ["replay-unsafe mid-turn, disabled cap (0): waits", true, false, 0, true],
+  ["a replay-safe fallback can take over: moves on", true, true, 900_000, false],
+  ["a replay-safe fallback with disabled cap (0): moves on", true, true, 0, false],
+] as const)(
+  "handles an overload whose provider-stated wait exceeds the retry window (%s)",
+  async (_label, fallbackConfigured, failoverEligible, maxRetryDelayMs, retried) => {
+    const advanceTime = clock();
+    sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+    controller = createRetryController({ fallbackConfigured });
+    const warn = vi.mocked(log.warn);
+    warn.mockClear();
+    await checkRetry(
+      { reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs, failoverEligible },
+      retried,
+    );
+    if (retried) {
+      expect(sleep).toHaveBeenCalledWith(344_000, undefined);
+    } else {
+      expect(sleep).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringContaining("provider-stated wait of 344s exceeds the retry window"),
+      );
+    }
+  },
+);
+
+it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+  controller.observeAttempt({ providerRetryMaxRetries: 4 });
+
+  // Two consecutive 344s stated waits within maxRetryDelayMs=900s both proceed.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  // A subsequent unstated overload still gets the 90s outage window instead of aborting at once.
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
+  // A fourth stated wait still honors the cap; a fifth hits the retry count budget.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 });
+  await checkRetry(
+    { reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 },
+    false,
+  );
+
+  expect(controller.transientRetryCount).toBe(4);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([
+    344_000,
+    344_000,
+    expect.any(Number),
+    180_000,
+  ]);
+});
+
+it("excludes honored provider-stated waits from an already-open outage window while still enforcing 90s on unstated failures", async () => {
+  const advanceTime = clock();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+
+  // Open the 90s outage window with an unstated server error and spend 20s in it.
+  await checkRetry({ reason: "server_error", maxRetryDelayMs: 900_000 });
+  advanceTime(19_000);
+  // Honor a 344s stated overload wait: its sleep must not burn the remaining 70s window.
+  await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
+  // Next unstated failure still fits inside the remaining 70s of the outage window.
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
+  // Advancing past the remaining 70s of unstated outage time closes the window.
+  advanceTime(71_000);
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 }, false);
+});
+
+it("still stops when a provider-stated wait exceeds a positive maxRetryDelayMs or is unrepresentable with cap disabled", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+  const warn = vi.mocked(log.warn);
+  warn.mockClear();
+
+  await checkRetry(
+    { reason: "overloaded", retryAfterMs: 1_000_000, maxRetryDelayMs: 900_000 },
+    false,
+  );
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining(
+      "provider-stated wait of 1000s exceeds retry.provider.maxRetryDelayMs=900000",
+    ),
+  );
+  await checkRetry({ reason: "overloaded", retryAfterMs: Infinity, maxRetryDelayMs: 0 }, false);
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining("floor exceeds representable time"),
+  );
+  expectNoRetry();
+});
+
+it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRetryDelayMs=0", async () => {
+  const advanceTime = clock();
+  sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
+  controller = createRetryController({ fallbackConfigured: false });
+
+  await checkRetry({ reason: "overloaded", maxRetryDelayMs: 0 });
+  advanceTime(91_000);
+  await checkRetry({ reason: "overloaded", retryAfterMs: 0, maxRetryDelayMs: 0 }, false);
+  expect(sleep).toHaveBeenCalledOnce();
 });
