@@ -420,7 +420,8 @@ Use `$$...$$` or `\[...\]` for display equations. Wide display equations
 scroll horizontally inside the message instead of widening the page. Focus a
 display equation to scroll it with the keyboard. To copy an equation as LaTeX,
 select it with any surrounding text, then press **Ctrl+C** (**Cmd+C** on macOS)
-or right-click and choose **Copy**.
+or right-click and choose **Copy**. When you paste a keyboard copy into a
+rich-text editor, links in the selection keep their destinations.
 
 Chat Find scrolls a matching label into view. You can still search for TeX
 commands that aren’t shown literally.

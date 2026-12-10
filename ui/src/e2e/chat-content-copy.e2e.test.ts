@@ -203,6 +203,24 @@ suite.define(() => {
       await page.evaluate(() => navigator.clipboard.writeText("Before keyboard copy."));
       await page.keyboard.press("ControlOrMeta+C");
       await polledClipboard(page).toBe(fractionSentence);
+      await page.evaluate(() => {
+        const editor = document.createElement("div");
+        editor.id = "rich-paste-target";
+        editor.contentEditable = "true";
+        document.body.append(editor);
+        editor.focus();
+      });
+      await page.keyboard.press("ControlOrMeta+V");
+      const richPaste = page.locator("#rich-paste-target");
+      await expect
+        .poll(() =>
+          richPaste.evaluate((element) => ({
+            text: element.textContent,
+            href: element.querySelector("a")?.href,
+          })),
+        )
+        .toEqual({ text: fractionSentence, href: "https://example.com/probability" });
+      await richPaste.evaluate((element) => element.remove());
       await sentence.evaluate((element) => {
         const label = document
           .createTreeWalker(element.querySelector("a")!, NodeFilter.SHOW_TEXT)

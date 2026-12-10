@@ -45,6 +45,33 @@ export function selectedMathParts(range: Range, readText = (part: Range) => part
   return undefined;
 }
 
+/** Copy selected markup, such as link destinations, with each equation as its original literal. */
+export function selectedMathHtml(range: Range) {
+  const container = document.createElement("div");
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const enclosingMath = getRenderedMarkdownMathSource(
+    root?.closest("openclaw-markdown-math") ?? null,
+  );
+  if (enclosingMath) {
+    container.textContent = enclosingMath.literal;
+    return container.innerHTML;
+  }
+  container.append(range.cloneContents());
+  // Clones keep document order, including leaves the range only partly covers.
+  const clones = [...container.getElementsByTagName("openclaw-markdown-math")];
+  const leaves = [...(root ?? document).getElementsByTagName("openclaw-markdown-math")].filter(
+    (leaf) => range.intersectsNode(leaf),
+  );
+  for (const [index, clone] of clones.entries()) {
+    const math = getRenderedMarkdownMathSource(leaves[index] ?? null);
+    if (math) {
+      clone.replaceWith(math.literal);
+    }
+  }
+  return container.innerHTML;
+}
+
 /** Read prose with the browser's rendered spacing and leave the selection in place. */
 export function selectedRenderedMathParts(selection: Selection) {
   if (selection.rangeCount !== 1) {
