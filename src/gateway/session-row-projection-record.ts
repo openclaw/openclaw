@@ -93,7 +93,6 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   agentId: string;
   storeTarget: SessionStoreTarget;
   storedEntry?: SessionEntry;
-  catalogOrder?: number;
   /** Committed archive metadata awaits the lineage registry before entry acquisition. */
   entryAcquisitionPending?: true;
   /** Accepted under retained database custody; presentation consumes the whole snapshot. */
@@ -396,6 +395,14 @@ export type MaterializedRow = EntryRow & Required<Pick<Row, "materialized">>;
 export function hasEntry(row: Row | undefined): row is EntryRow {
   return Boolean(row?.entry);
 }
+export function hasPendingSessionRowMetadata(row: Row) {
+  return (
+    row.unresolvedDatabaseFacts ||
+    row.entryAcquisitionPending ||
+    row.sharingEntry !== row.storedEntry
+  );
+}
+
 export function ready(row: Row | undefined): row is MaterializedRow {
   // Acquisition can advance metadata before rendering, including after pending facts expire.
   return Boolean(

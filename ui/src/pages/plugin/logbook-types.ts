@@ -49,6 +49,7 @@ export type LogbookUiState = {
   status: LogbookStatusPayload | null;
   timeline: LogbookTimelinePayload | null;
   loading: boolean;
+  todayPending: boolean;
   error: string | null;
   framePreviews: Map<number, string>;
   framePreviewFailed: Set<number>;
@@ -58,4 +59,5 @@ export type LogbookUiState = {
   askLoading: boolean;
   capturePending: boolean;
   analysisPending: boolean;
+  analysisError: string | null;
 };

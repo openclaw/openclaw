@@ -531,7 +531,7 @@ openclaw models image-fallbacks list|add|remove|clear
 openclaw models auth list|add|login|paste-api-key|paste-token|setup-token|order
 ```
 
-`openclaw models` with no subcommand is a shortcut for `models status`, which also surfaces OAuth expiry for auth-store profiles (warns within 24h by default). Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
+`openclaw models` with no subcommand is a shortcut for `models status`. Automatically renewable OAuth accounts stay healthy despite access-token expiry. A finite refresh grant warns within 24 hours of its end and requires you to sign in again by the displayed date. OAuth accounts without automatic refresh and static tokens still use their access-token expiry. Permanent refresh failures report `refresh_failed` and require you to sign in again. Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
 
 <AccordionGroup>
   <Accordion title="Scanning (OpenRouter free models)">
