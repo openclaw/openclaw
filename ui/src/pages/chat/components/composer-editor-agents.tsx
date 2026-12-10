@@ -31,7 +31,7 @@ export type ComposerAgentSource = {
 const agentSource = Facet.define<ComposerAgentSource, ComposerAgentSource | undefined>({
   combine: (values) => values[0],
 });
-const rosterChanged = StateEffect.define<null>();
+const rosterChanged = StateEffect.define();
 const chipDisposers = new WeakMap<HTMLElement, () => void>();
 
 /** The same chip a sent message shows. The raw `@agentId` text stays in the document. */
