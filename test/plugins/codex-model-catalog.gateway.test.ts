@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -24,6 +25,7 @@ import { WITHOUT_OPENAI_ENV_AUTH } from "../../src/gateway/test-helpers.env.js";
 import * as pluginModuleLoader from "../../src/plugins/plugin-module-loader-cache.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
+import { createDeferred, withinTest } from "../helpers/promise.js";
 
 afterEach(() => vi.restoreAllMocks());
 it("models.list selects a native user-home API-key catalog through the prepared Gateway owner", async (ctx) => {
@@ -73,6 +75,7 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           await rm(socketDir, { recursive: true, force: true });
         });
         let account: Record<string, unknown> | null = { type: "apiKey" };
+        let modelListRequested = createDeferred();
         server.on("connection", (socket) => {
           socket.on("message", (data) => {
             const request = JSON.parse(rawDataToString(data)) as {
@@ -80,6 +83,9 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               method: string;
             };
             requests.push(request.method);
+            if (request.method === "model/list") {
+              modelListRequested.resolve();
+            }
             if (request.id !== undefined) {
               const result =
                 request.method === "initialize"
@@ -93,8 +99,9 @@ it("models.list selects a native user-home API-key catalog through the prepared 
             }
           });
         });
+        const listening = once(server, "listening", { signal: ctx.signal });
         httpServer.listen(socketPath);
-        await once(server, "listening");
+        await listening;
         const token = "native-catalog-gateway-token";
         const pluginConfig = {
           appServer: {
@@ -140,9 +147,16 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           configPath: state.configPath,
           token,
           scopes: ["operator.admin"],
+          beforeConnect: async (gatewayServer) => {
+            await withinTest(gatewayServer.startupSettled, ctx.signal);
+            await withinTest(
+              import("../../src/gateway/server/ws-connection/message-handler.js"),
+              ctx.signal,
+            );
+          },
+          connectSignal: ctx.signal,
         });
         try {
-          await gateway.server.startupSettled;
           const registeredList = (refresh = false) =>
             gateway.client.request<ModelsListResult>(
               "models.list",
@@ -152,15 +166,17 @@ it("models.list selects a native user-home API-key catalog through the prepared 
                 refresh,
                 ...(refresh ? { provider: "openai" } : {}),
               },
-              // Cold native discovery and catalog publication share this RPC
-              // budget. The full case has exceeded 75s on hosted Node.
-              { timeoutMs: 90_000 },
+              { timeoutMs: null, signal: ctx.signal },
             );
           // Cold catalog preparation and native discovery are host-dependent; wake on owner
           // publications instead of timing the first demanded read.
-          const nativeCatalogSettled = (available: boolean) =>
+          const nativeCatalogSettled = (
+            available: boolean,
+            start?: () => Promise<ModelsListResult>,
+          ) =>
             waitForCatalogPublication({
               signal: ctx.signal,
+              start,
               read: () => registeredList(),
               ready: (result) =>
                 !result.pendingProviders?.includes("openai") &&
@@ -190,6 +206,11 @@ it("models.list selects a native user-home API-key catalog through the prepared 
               provider: "openai",
               modelId: model.id,
             });
+          const waitForReadinessRevocation = async () => {
+            while (readiness() !== undefined) {
+              await delay(25, undefined, { signal: ctx.signal });
+            }
+          };
           const rows =
             owner.readFullModelCatalog?.()?.entries.filter((row) => row.id === model.id) ?? [];
           const configured = (cfg = owner.observationConfig) =>
@@ -215,21 +236,19 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           for (const socket of server.clients) {
             socket.send(JSON.stringify({ method: "account/updated", params: { authMode: null } }));
           }
-          await expect.poll(() => readiness()).toBeUndefined();
+          await waitForReadinessRevocation();
           for (const [value, available] of [
             [{ type: "chatgpt", email: "synthetic@example.test", planType: "plus" }, true],
             [null, false],
             [{ type: "apiKey" }, true],
           ] as const) {
             account = value;
-            const beforeModels = requests.filter((method) => method === "model/list").length;
-            await registeredList(true);
-            await expect
-              .poll(() => requests.filter((method) => method === "model/list").length, {
-                timeout: 30_000,
-              })
-              .toBeGreaterThan(beforeModels);
-            await nativeCatalogSettled(available);
+            modelListRequested = createDeferred();
+            await nativeCatalogSettled(available, async () => {
+              await registeredList(true);
+              await withinTest(modelListRequested.promise, ctx.signal);
+              return await registeredList();
+            });
           }
           // Inline model routes and unresolved credentials each block native-account fallback.
           const hostRoutes: ModelProviderConfig[] = [
@@ -268,7 +287,7 @@ it("models.list selects a native user-home API-key catalog through the prepared 
           for (const socket of server.clients) {
             socket.close();
           }
-          await expect.poll(() => readiness()).toBeUndefined();
+          await waitForReadinessRevocation();
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close();
@@ -276,4 +295,4 @@ it("models.list selects a native user-home API-key catalog through the prepared 
       },
     ),
   );
-}, 120_000);
+}, 180_000);
