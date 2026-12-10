@@ -198,6 +198,53 @@ it("closes the turn's tools when it refuses a prompt-hook tool restriction", asy
   expect(toolsMock.close).toHaveBeenCalledWith(false);
 });
 
+async function runToolsTurn(input = makeInput()) {
+  return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+    runAcpHarnessAttempt({
+      input: prepared as AgentHarnessAttemptParamsV2,
+      runtime: makeRuntime(),
+      agent: "fixture",
+      harnessId: "acp-fixture",
+      label: "Fixture ACP",
+      command: ["fixture"],
+      generationSignal: new AbortController().signal,
+      antigravityTools: { enabled: true, includeShell: false },
+    }),
+  );
+}
+
+it("still explains a failed tool when the only send was a progress post", async () => {
+  toolsMock.close.mockReset().mockResolvedValue({ didSendViaMessagingTool: true });
+  streamMock.consume.mockImplementation(
+    async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+      await params.onOutputEvent({
+        type: "tool_call",
+        toolCallId: "t-1",
+        status: "failed",
+        text: "Send failed",
+      });
+      return { sawOutput: true, terminalStatus: "completed" };
+    },
+  );
+  await runToolsTurn();
+  const calls = transcriptMock.appendStrict.mock.calls as unknown as Array<
+    [{ message: { content: Array<{ text?: string }> } }]
+  >;
+  expect(calls[0]?.[0].message.content.at(-1)?.text).toContain("reported a failed tool operation");
+});
+
+it("commits nothing when a Stop lands while the tools drain", async () => {
+  const controller = new AbortController();
+  toolsMock.close.mockReset().mockImplementation(async () => {
+    controller.abort();
+    return undefined;
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }));
+  expect(result.terminal.kind).toBe("aborted");
+  expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+});
+
 it("gives Antigravity no tool server on a turn core serves no tools", async () => {
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });

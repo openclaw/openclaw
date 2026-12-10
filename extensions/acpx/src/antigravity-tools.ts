@@ -22,9 +22,11 @@ type AntigravityHttpMcpServer = {
 
 type Logger = { warn?: (message: string) => void };
 
-// Antigravity reads its tool servers once, at session start, so a session keeps one bearer
-// for its life and reconnects when the served catalog changes.
-const sessions = new Map<string, { bearer: string; catalog: string }>();
+// Antigravity reads its tool servers once, at session start. Per session: the servers its
+// running agy was given ("none" for an empty list, "" when unknown after an unclean end) and
+// the bearer the next turn may reuse. Any change restarts agy.
+const sessions = new Map<string, { bearer?: string; catalog: string }>();
+const NO_TOOLS = "none";
 // Binaries that passed the version check; a failing one is checked again, so updating agy works.
 const supportedBinaries = new Set<string>();
 
@@ -33,8 +35,12 @@ export function forgetAntigravityToolsSession(resourceKey: string): boolean {
   return sessions.delete(resourceKey);
 }
 
-/** Throws when the launched agy is too old to take HTTP tool servers. */
-async function assertAgySupportsHttpTools(binary: string, env: NodeJS.ProcessEnv, logger?: Logger) {
+/** Throws unless the launched agy reports a version that takes HTTP tool servers. */
+async function assertAgySupportsHttpTools(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+) {
   if (supportedBinaries.has(binary)) {
     return;
   }
@@ -42,19 +48,31 @@ async function assertAgySupportsHttpTools(binary: string, env: NodeJS.ProcessEnv
   const { stdout } = await promisify(execFile)(binary, ["--version"], {
     timeout: 10_000,
     env,
+    signal,
   }).catch(() => ({ stdout: "" }));
-  const [major = 0, minor = 0, patch = 0] =
-    /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number) ?? [];
-  if (!major) {
-    logger?.warn?.("acpx-antigravity: could not read the agy version");
-  } else if (major * 1e6 + minor * 1e3 + patch < MIN_AGY_VERSION) {
+  // agy prints a bare version; anything else (a wrapper such as node, an error) is unverified.
+  const match = /^\s*(\d+)\.(\d+)\.(\d+)\s*$/.exec(stdout.split("\n")[0] ?? "");
+  const [major = 0, minor = 0, patch = 0] = match?.slice(1).map(Number) ?? [];
+  if (!match || major * 1e6 + minor * 1e3 + patch < MIN_AGY_VERSION) {
     throw new Error(
-      `OpenClaw tools in Antigravity need agy 1.5.26 or newer (found ${major}.${minor}.${patch}). ` +
+      `OpenClaw tools in Antigravity need agy 1.5.26 or newer, and \`${binary} --version\` ` +
+        `${match ? `reports ${major}.${minor}.${patch}` : "did not report an agy version"}. ` +
         "Update agy, or turn off the acpx nativeToolsMcpBridge setting.",
     );
-  } else {
-    supportedBinaries.add(binary);
   }
+  supportedBinaries.add(binary);
+}
+
+/** Records the servers this turn gives agy; true when its running agy has others. */
+function install(resourceKey: string, catalog: string, bearer?: string): boolean {
+  const previous = sessions.get(resourceKey);
+  sessions.set(resourceKey, { catalog, ...(bearer ? { bearer } : {}) });
+  return previous?.catalog !== catalog || previous.bearer !== bearer;
+}
+
+/** After an unclean end agy's servers are unknown: the next turn restarts it on a new bearer. */
+function markUnknown(resourceKey: string) {
+  sessions.set(resourceKey, { catalog: "" });
 }
 
 export type AntigravityToolsTurn = {
@@ -77,6 +95,7 @@ export async function prepareAntigravityToolsTurn(params: {
   resourceKey: string;
   command: string[];
   assertActive: () => void;
+  signal?: AbortSignal;
   logger?: Logger;
 }): Promise<AntigravityToolsTurn> {
   const { resourceKey } = params;
@@ -88,7 +107,7 @@ export async function prepareAntigravityToolsTurn(params: {
     await assertAgySupportsHttpTools(
       params.command[0] ?? "",
       signInEnvironment(params.env ?? {}),
-      params.logger,
+      params.signal,
     );
     params.assertActive();
   }
@@ -104,11 +123,14 @@ export async function prepareAntigravityToolsTurn(params: {
     params.assertActive();
   } catch (error) {
     // The turn ended during the open: it never gets the handle, so revoke the grant here.
-    forgetAntigravityToolsSession(resourceKey);
-    await loopback?.close().catch(() => undefined);
+    if (loopback) {
+      markUnknown(resourceKey);
+      await loopback.close().catch(() => undefined);
+    }
     throw error;
   }
-  if (!loopback) {
+  if (!params.enabled) {
+    // Back to the configured servers: restart a session that had the bridge's.
     return {
       mcpServers: [],
       reconnect: forgetAntigravityToolsSession(resourceKey),
@@ -116,11 +138,26 @@ export async function prepareAntigravityToolsTurn(params: {
       close: async () => undefined,
     };
   }
-  const catalog = `${loopback.url} ${loopback.catalogFingerprint}`;
-  const previous = sessions.get(resourceKey);
+  if (!loopback) {
+    // A turn core serves no tools: agy must run with no servers, not an earlier list.
+    return {
+      mcpServers: [],
+      reconnect: install(resourceKey, NO_TOOLS),
+      toolNames: [],
+      close: async (clean = true) => {
+        if (!clean) {
+          markUnknown(resourceKey);
+        }
+        return undefined;
+      },
+    };
+  }
   // Core serves a fresh bearer when it retired the old one: agy must restart to use it.
-  const reconnect = previous?.catalog !== catalog || previous.bearer !== loopback.bearer;
-  sessions.set(resourceKey, { bearer: loopback.bearer, catalog });
+  const reconnect = install(
+    resourceKey,
+    `${loopback.url} ${loopback.catalogFingerprint}`,
+    loopback.bearer,
+  );
   return {
     mcpServers: [
       {
@@ -134,7 +171,7 @@ export async function prepareAntigravityToolsTurn(params: {
     toolNames: loopback.toolNames,
     close: async (clean = true) => {
       if (!clean) {
-        forgetAntigravityToolsSession(resourceKey);
+        markUnknown(resourceKey);
       }
       return await loopback.close();
     },

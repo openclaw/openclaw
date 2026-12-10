@@ -114,8 +114,33 @@ describe("prepareAntigravityToolsTurn", () => {
 
   it("refuses an agy too old for HTTP tool servers", async () => {
     const { openToolLoopback, turn } = setup("1.5.25");
-    await expect(turn()).rejects.toThrow("need agy 1.5.26 or newer (found 1.5.25)");
+    await expect(turn()).rejects.toThrow("reports 1.5.25");
     expect(openToolLoopback).not.toHaveBeenCalled();
+  });
+
+  it("refuses a launch whose version is not agy's", async () => {
+    // A wrapper such as `node agy.js` answers with Node's version.
+    const { openToolLoopback, turn } = setup("v26.14.0");
+    await expect(turn()).rejects.toThrow("did not report an agy version");
+    expect(openToolLoopback).not.toHaveBeenCalled();
+  });
+
+  it("restarts agy without tools after an unclean tools turn", async () => {
+    const { resourceKey, openToolLoopback, turn } = setup();
+    await (await turn()).close(false);
+    openToolLoopback.mockResolvedValueOnce(undefined as never);
+    const denied = await turn();
+    expect(denied).toMatchObject({ reconnect: true, mcpServers: [] });
+    openToolLoopback.mockResolvedValueOnce(undefined as never);
+    expect((await turn()).reconnect).toBe(false);
+    forgetAntigravityToolsSession(resourceKey);
+  });
+
+  it("restarts agy without tools on a first turn core serves none", async () => {
+    const { resourceKey, openToolLoopback, turn } = setup();
+    openToolLoopback.mockResolvedValueOnce(undefined as never);
+    expect((await turn()).reconnect).toBe(true);
+    forgetAntigravityToolsSession(resourceKey);
   });
 
   it("checks a refused agy again, so updating it works without a Gateway restart", async () => {
