@@ -133,15 +133,28 @@ extension OpenClawChatViewModel {
             // A current caller may arrive after a newer, incompatible refresh has published.
             // Admit its wire read against the current request order and transcript, even when
             // that refresh left the visible rows unchanged. Session/route guards remain above.
-            if request.id < max(self.latestAppliedHistoryRequestID, self.latestAppliedHistoryCursorRequestID) ||
+            let latestApplied = max(self.latestAppliedHistoryRequestID, self.latestAppliedHistoryCursorRequestID)
+            var admittedOpeningPage = request.id == original.id ? openingPage : nil
+            if request.id < latestApplied ||
                 self.messages.count != request.visibleMessagesByID.count ||
                 self.messages.contains(where: { request.visibleMessagesByID[$0.id] != $0 })
             {
                 request = self.beginHistoryRequest(
                     for: original.session,
                     captureLatestUserTurn: original.latestUserTurn != nil)
+                if admittedOpeningPage != nil,
+                   !(original.id > latestApplied && original.visibleMessagesByID.isEmpty &&
+                       self.isShowingCachedTranscript && !self.hasAppliedLiveHistory &&
+                       original.deltaCursor == request.deltaCursor &&
+                       original.replacingCanonicalHistory == request.replacingCanonicalHistory &&
+                       original.pendingRunIDs == request.pendingRunIDs &&
+                       self.canShareHistoryRefresh(original, with: request))
+                {
+                    admittedOpeningPage = nil
+                }
             }
             let admitted = request
+            let admittedPage = admittedOpeningPage
             let task = Task { [weak self] in
                 guard let self else { return RunHistoryRefreshResult.failed }
                 defer {
@@ -153,7 +166,7 @@ extension OpenClawChatViewModel {
                     request: admitted,
                     policy: policy,
                     invalidationRequest: requireCurrentInvalidation ? original : nil,
-                    openingPage: admitted.id == original.id ? openingPage : nil,
+                    openingPage: admittedPage,
                     canonicalRead: canonicalRead)
                 if self.historyRefresh?.request.id == admitted.id {
                     self.completedHistoryRefresh = (admitted, policy, result)
