@@ -33,7 +33,7 @@ import {
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
-import { createFollowupRunner } from "./followup-runner.js";
+import { createFollowupAdmissionTyping, createFollowupRunner } from "./followup-runner.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
@@ -482,6 +482,82 @@ it.each([
     }
     clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
+  }
+});
+
+it("stops admission typing through the real reply-operation clear registry", async () => {
+  const queued = createQueueTestRun({ prompt: "queued typing cleared while held" });
+  queued.run.sessionKey = "agent:main:real-clear-registry";
+  const operation = createReplyOperation({
+    sessionKey: queued.run.sessionKey,
+    sessionId: queued.run.sessionId,
+    resetTriggered: false,
+  });
+  const events: string[] = [];
+  const typing = createTypingController({
+    onReplyStart: () => {
+      events.push("tick");
+    },
+    onCleanup: () => {
+      events.push("stopped");
+    },
+  });
+  const turn = admitted(queued, operation, "real-clear-registry").turn;
+
+  // The runner owns execution, so its own finally block has not run yet.
+  const releaseRunner = operation.retainExecution();
+  operation.registerTerminalProducerFence(async () => true);
+  try {
+    await createFollowupAdmissionTyping({
+      typing,
+      typingMode: "instant",
+      defaultModel: "gpt-test",
+    })(turn);
+    expect(events).toEqual(["tick"]);
+    expect(typing.isActive()).toBe(true);
+
+    expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+    // Cleared while execution is still retained: the operation's clear registry,
+    // not the runner's finally block, must stop the channel indicator.
+    expect(events).toEqual(["tick", "stopped"]);
+    expect(typing.isActive()).toBe(false);
+  } finally {
+    releaseRunner();
+    operation.complete();
+    typing.cleanup();
+  }
+});
+
+it("leaves typing running when admission never bound it to the operation", async () => {
+  const queued = createQueueTestRun({ prompt: "unbound queued typing" });
+  queued.run.sessionKey = "agent:main:unbound-typing";
+  const operation = createReplyOperation({
+    sessionKey: queued.run.sessionKey,
+    sessionId: queued.run.sessionId,
+    resetTriggered: false,
+  });
+  const events: string[] = [];
+  const typing = createTypingController({
+    onReplyStart: () => {
+      events.push("tick");
+    },
+    onCleanup: () => {
+      events.push("stopped");
+    },
+  });
+
+  // origin/main shape: typing starts with no operation binding.
+  const releaseRunner = operation.retainExecution();
+  operation.registerTerminalProducerFence(async () => true);
+  try {
+    await typing.startTypingLoop();
+    expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+    expect(events).toEqual(["tick"]);
+    expect(typing.isActive()).toBe(true);
+  } finally {
+    releaseRunner();
+    operation.complete();
+    typing.cleanup();
   }
 });
 
