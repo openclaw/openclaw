@@ -315,6 +315,15 @@ infer support from the protocol version or method list. Examples:
 Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
 unsupported capability declarations.
 
+Approval clients advertise `approval-explanations` only after implementing the
+optional `presentation.explanation` object. It contains `agentPurpose` (optional,
+unverified), a host-prepared `origin` label, an `actionClass` of `read`, `write`,
+`run`, `spawn`, or `unknown`, and `denyConsequence`. These are display fields,
+never authority or decision inputs. The Gateway omits them for older clients in
+approval RPC responses, session replay, and approval events. Legacy exec/plugin
+events expose the same projection under `request.explanation`; raw origin facts
+are not sent. See [Reading an approval card](/tools/exec-approvals#reading-an-approval-card).
+
 | Capability                 | Effect                                                                                                                                                                          |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hello-health-on-demand`   | Sends `snapshot.health: {}` instead of cached health; required snapshot fields, version counters, health RPCs, and events remain.                                               |
