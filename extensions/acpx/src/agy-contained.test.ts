@@ -104,6 +104,18 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
   });
 
+  it("checks the CLI version without the Gateway's environment", async () => {
+    await fs.writeFile(
+      cli,
+      '#!/bin/sh\nif [ -n "$OPENCLAW_GATEWAY_TOKEN" ]; then echo 0.0.1; else echo 1.5.25; fi\n',
+      { mode: 0o755 },
+    );
+    vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "secret");
+    await expect(
+      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
+    ).resolves.toMatchObject({ cwd: expect.any(String) });
+  });
+
   it("refuses a contained cwd inside a git repository", async () => {
     await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
     await expect(

@@ -886,7 +886,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
         label: "Google Antigravity",
         command: ["agy", "acp"],
         generationSignal: new AbortController().signal,
-        containedStateDir: "/state",
+        containment: { stateDir: "/state" },
       }),
     );
   }

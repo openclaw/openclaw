@@ -7,6 +7,7 @@ import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-ru
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
+import { nativeCliEnvironment } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const AUDITED_AGY_VERSION = [1, 5, 25] as const;
@@ -70,8 +71,8 @@ function containmentError(detail: string): AgentHarnessPreflightError {
 async function exists(target: string): Promise<boolean> {
   return await fs.lstat(target).then(
     () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") {
+    (error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
         return false;
       }
       throw error;
@@ -114,7 +115,7 @@ async function assertOutsideWorkspace(cwd: string): Promise<void> {
 
 const versionChecks = new Map<string, Promise<string>>();
 
-async function readAgyVersion(cli: string): Promise<string> {
+async function readAgyVersion(cli: string, env: NodeJS.ProcessEnv): Promise<string> {
   const stat = await fs.stat(cli);
   const key = `${cli}\0${stat.mtimeMs}\0${stat.size}`;
   let version = versionChecks.get(key);
@@ -144,6 +145,8 @@ function isAuditedVersion(version: string): boolean {
 export async function prepareAgyContainedLaunch(params: {
   stateDir: string;
   command: readonly string[];
+  agentProcessEnvAllow?: readonly string[];
+  agentProcessEnvBlock?: readonly string[];
 }): Promise<{ command: string[]; cwd: string }> {
   const native = resolveNativeCliLaunch("antigravity");
   if (

@@ -56,7 +56,11 @@ export async function runAcpHarnessAttempt(params: {
   label: string;
   command: string[];
   generationSignal: AbortSignal;
-  containedStateDir?: string;
+  containment?: {
+    stateDir: string;
+    agentProcessEnvAllow?: readonly string[];
+    agentProcessEnvBlock?: readonly string[];
+  };
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   if (!input.agentId || !input.sessionKey) {
@@ -179,13 +183,10 @@ export async function runAcpHarnessAttempt(params: {
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
     const contained =
-      params.containedStateDir !== undefined &&
+      params.containment &&
       (input.pluginHarnessToolPolicyRestricted === true ||
         Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-        ? await prepareAgyContainedLaunch({
-            stateDir: params.containedStateDir,
-            command: params.command,
-          })
+        ? await prepareAgyContainedLaunch({ ...params.containment, command: params.command })
         : undefined;
     assertActive();
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;

@@ -340,6 +340,12 @@ export function createAcpAgentHarness(params: {
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
       const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const config = contained
+        ? resolveAcpxPluginConfig({
+            rawConfig: params.api.pluginConfig,
+            workspaceDir: input.workspaceDir,
+          })
+        : undefined;
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -348,7 +354,15 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
-        ...(contained ? { containedStateDir: params.api.runtime.state.resolveStateDir() } : {}),
+        ...(config
+          ? {
+              containment: {
+                stateDir: params.api.runtime.state.resolveStateDir(),
+                agentProcessEnvAllow: config.agentProcessEnvAllow,
+                agentProcessEnvBlock: config.agentProcessEnvBlock,
+              },
+            }
+          : {}),
       });
     },
     async reset(input) {
