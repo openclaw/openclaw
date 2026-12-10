@@ -255,15 +255,10 @@ vi.mock("../../daemon/diagnostics.js", () => ({
   readLastGatewayErrorLine: (env: NodeJS.ProcessEnv) => readLastGatewayErrorLine(env),
 }));
 
-vi.mock("../../daemon/inspect.js", async () => {
-  const hints = await import("../../daemon/inspect-cleanup-hints.js");
-  return {
-    findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
-    formatGatewayServiceInspectionErrors: hints.formatGatewayServiceInspectionErrors,
-    gatewayServiceCleanupHintLabel: hints.gatewayServiceCleanupHintLabel,
-    renderGatewayServiceCleanupHints: hints.renderGatewayServiceCleanupHints,
-  };
-});
+vi.mock("../../daemon/inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/inspect.js")>()),
+  findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
+}));
 
 vi.mock("../../state/openclaw-database-preflight.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/openclaw-database-preflight.js")>()),

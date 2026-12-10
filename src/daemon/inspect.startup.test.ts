@@ -825,7 +825,7 @@ describe("inventory projections", () => {
     expect(managed.services.map((service) => service.label)).toEqual(["\\OpenClaw Gateway"]);
   });
 
-  it("keeps a mixed recovery task inspection-only", async () => {
+  it("reports a mixed-action recovery task with its missing launcher", async () => {
     const missing =
       "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
     const label = "\\OpenClaw Gateway OpenClawFoundation.OpenClawGateway_example";
@@ -847,7 +847,7 @@ describe("inventory projections", () => {
     ]);
   });
 
-  it("does not offer removal when the recovery launcher cannot be read", async () => {
+  it("reports an unreadable recovery launcher as an inspection error", async () => {
     const launcher =
       "C:\\WindowsApps\\OpenClawFoundation.OpenClawGateway_example\\openclaw-gateway-recovery.exe";
     const label = "\\OpenClaw Gateway OpenClawFoundation.OpenClawGateway_unreadable";
@@ -869,7 +869,7 @@ describe("inventory projections", () => {
     "%TEMP%\\openclaw-gateway-recovery.exe",
     "%LOCALAPPDATA%\\..\\openclaw-gateway-recovery.exe",
     "\\\\server\\share\\openclaw-gateway-recovery.exe",
-  ])("does not confirm %s missing without a resolved local path", async (launcher) => {
+  ])("reports %s as unresolved instead of missing", async (launcher) => {
     const label = "\\OpenClaw Gateway Recovery Unresolved";
     const access = vi
       .spyOn(fs, "access")

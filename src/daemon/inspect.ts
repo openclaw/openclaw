@@ -12,7 +12,6 @@ import {
   normalizeWindowsTaskIdentity,
   resolveGatewayLaunchAgentLabel,
 } from "./constants.js";
-import { classifyWindowsRecoveryTask } from "./inspect-cleanup-hints.js";
 import {
   collectServiceFiles,
   isLegacyLabel,
@@ -30,6 +29,7 @@ import {
   isOpenClawGatewayTaskName,
   detectWindowsServiceExecutionMarker,
   detectLauncherGatewayMarker,
+  classifyWindowsRecoveryTask,
   EXTRA_MARKERS,
   type Marker,
 } from "./inspect-markers.js";
@@ -53,12 +53,7 @@ import {
 } from "./systemd-unit-load-paths.js";
 
 export type { ExtraGatewayService } from "./inspect-files.js";
-export {
-  formatGatewayServiceInspectionErrors,
-  gatewayServiceCleanupHintLabel,
-  isGatewayRemovalHint,
-  renderGatewayServiceCleanupHints,
-} from "./inspect-cleanup-hints.js";
+export { renderGatewayServiceCleanupHints } from "./inspect-cleanup-hints.js";
 
 export type FindExtraGatewayServicesOptions = {
   deep?: boolean;

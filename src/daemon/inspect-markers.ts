@@ -1,4 +1,5 @@
 /** Classify captured service commands without treating display names as execution evidence. */
+import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -7,12 +8,14 @@ import {
   getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
 import { isEnvAssignmentToken, resolveCarrierCommandArgv } from "../infra/command-carriers.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { parseCmdSetAssignment } from "./cmd-set.js";
 import {
@@ -173,6 +176,70 @@ const WINDOWS_GATEWAY_RECOVERY_ALIAS =
 export function isWindowsGatewayRecoveryExecutable(command: string): boolean {
   const executable = command.trim().replace(/^"+|"+$/g, "");
   return WINDOWS_GATEWAY_RECOVERY_ALIAS.test(path.win32.basename(executable));
+}
+
+export type WindowsRecoveryTaskInspection =
+  | { status: "missing"; path: string }
+  | { status: "present" }
+  | { status: "unreadable" }
+  | { status: "unresolved" }
+  | { status: "deadline" }
+  | { status: "none" };
+
+// Drive paths and root-relative paths only; UNC hosts and env/relative forms stay unresolved.
+function isLocalAbsolutePath(executable: string): boolean {
+  if (/[%\r\n"]/.test(executable) || executable.startsWith("\\\\") || executable.startsWith("//")) {
+    return false;
+  }
+  return /^[a-z]:[\\/]/i.test(executable) || path.posix.isAbsolute(executable);
+}
+
+/**
+ * A present recovery executable still belongs to the Windows package.
+ * Without the task account, environment variables cannot be resolved reliably.
+ */
+export async function classifyWindowsRecoveryTask(
+  actions: readonly { path: string }[] | undefined,
+  options: { deadline?: number } = {},
+): Promise<WindowsRecoveryTaskInspection> {
+  const recoveryPaths = (actions ?? [])
+    .map((action) => action.path.trim().replace(/^"+|"+$/g, ""))
+    .filter(isWindowsGatewayRecoveryExecutable);
+  if (recoveryPaths.length === 0) {
+    return { status: "none" };
+  }
+  let missingPath: string | undefined;
+  let unresolved = false;
+  for (const recoveryPath of recoveryPaths) {
+    if (!isLocalAbsolutePath(recoveryPath)) {
+      unresolved = true;
+      continue;
+    }
+    if (options.deadline !== undefined && performance.now() >= options.deadline) {
+      return { status: "deadline" };
+    }
+    try {
+      const accessed = await awaitWithinDeadline(
+        () => fs.access(recoveryPath),
+        options.deadline,
+        () => performance.now(),
+      );
+      if (accessed === ABSOLUTE_DEADLINE_EXPIRED) {
+        return { status: "deadline" };
+      }
+      return { status: "present" };
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+        missingPath ??= recoveryPath;
+        continue;
+      }
+      return { status: "unreadable" };
+    }
+  }
+  if (unresolved || !missingPath) {
+    return unresolved ? { status: "unresolved" } : { status: "present" };
+  }
+  return { status: "missing", path: missingPath };
 }
 
 export function detectWindowsServiceExecutionMarker(args: string[], cwd?: string): Marker | null {
