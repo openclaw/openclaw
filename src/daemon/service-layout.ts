@@ -8,6 +8,7 @@ import { pathExists } from "../infra/fs-safe.js";
 import {
   resolveGitReleaseEntrypointForForwardingTree,
   resolveGitReleaseEntrypointForLauncher,
+  resolveGitReleaseEntrypointVariantsForLauncher,
 } from "../infra/git-release-paths.js";
 import { readPackageName, readPackageVersion } from "../infra/package-json.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
@@ -195,6 +196,23 @@ export function resolveServiceEntrypoint(
     return path.win32.resolve(workingDirectory, entrypoint);
   }
   return undefined;
+}
+
+export function resolveGatewayServiceRuntimeArgumentVariants(
+  programArguments: string[],
+): string[][] {
+  const index = resolveServiceEntrypointIndex(programArguments);
+  if (index === undefined) {
+    return [programArguments];
+  }
+  const installed = programArguments[index];
+  if (!installed || !(path.isAbsolute(installed) || path.win32.isAbsolute(installed))) {
+    return [programArguments];
+  }
+  const entries = resolveGitReleaseEntrypointVariantsForLauncher(installed);
+  return entries.length > 0
+    ? entries.map((entrypoint) => programArguments.with(index, entrypoint))
+    : [programArguments];
 }
 
 /** The physical program a service starts, not the release a resident launcher would select. */

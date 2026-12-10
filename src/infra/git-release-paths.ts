@@ -86,9 +86,18 @@ export function gitReleaseSlot(prefix: string): string {
  * rebuilds the serving release outside it.
  */
 export function servingGitReleaseSlot(prefix: string): string {
-  const slot = gitReleaseSlot(prefix);
-  const legacy = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
+  const [slot, legacy] = gitReleaseSlots(prefix);
   return !readPackageReleaseSlotSync(slot) && readPackageReleaseSlotSync(legacy) ? legacy : slot;
+}
+
+function gitReleaseSlots(prefix: string): [string, string] {
+  return [gitReleaseSlot(prefix), path.join(packageReleaseGlobalRoot(prefix), "openclaw")];
+}
+
+export function resolveGitReleaseEntrypointVariantsForLauncher(entrypoint: string): string[] {
+  return path.basename(entrypoint) === GIT_RELEASE_LAUNCHER
+    ? gitReleaseSlots(path.dirname(entrypoint)).map((slot) => path.join(slot, "dist", "index.js"))
+    : [];
 }
 
 /** The installation that selects this physical Git release, independent of the active profile. */
