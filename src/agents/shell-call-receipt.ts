@@ -5,16 +5,22 @@ import {
 } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   bindShellResultObservation,
+  shellCallResultKey,
   type ShellCallReceipt,
 } from "../config/sessions/transcript-shell-receipt.js";
-import { processSessionInstanceId, type ProcessSession } from "./bash-process-registry.js";
+import {
+  processSessionInstanceId,
+  processSessionStartOrder,
+  type ProcessSession,
+} from "./bash-process-registry.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { isMutatingToolCall } from "./tool-mutation.js";
 
 export type SearchPoll = {
   kind: "partial" | "timeout" | "completed";
   key: string;
-  at: number;
+  startedAt: number;
+  startOrder: number;
   process: string;
 };
 const launchKeys = new WeakMap<ProcessSession, string>();
@@ -66,14 +72,22 @@ export function markShellPollResult<T extends object>(
     return result;
   }
   const receipt = processReceipts.get(session);
+  const existingToken = getInternalToolResultProvenance(result);
+  if (
+    existingToken &&
+    (searchPolls.has(existingToken) ||
+      !receipt ||
+      !shellCallResultKey(result, receipt.runId, pollCallId)?.startsWith(`${receipt.key}/`))
+  ) {
+    return result;
+  }
   const exited = hasObservedExit(session);
-  if (receipt && exited) {
+  if (receipt && exited && !existingToken) {
     bindShellResultObservation(result, { ...receipt, callId: pollCallId });
   }
   const completed = exited && session.terminalStatus === "completed" && session.exitCode === 0;
   const timedOut =
     session.exitReason === "overall-timeout" &&
-    !getInternalToolResultProvenance(result) &&
     !isMutatingToolCall("exec", { command: session.command });
   if (!timedOut && !(completed && launchKeys.has(session))) {
     return result;
@@ -93,7 +107,8 @@ export function markShellPollResult<T extends object>(
     process,
     kind: completed ? "completed" : partialStdout ? "partial" : "timeout",
     key,
-    at: completed ? session.startedAt : (session.endedAt ?? Date.now()),
+    startedAt: session.startedAt,
+    startOrder: processSessionStartOrder(session),
   });
 }
 

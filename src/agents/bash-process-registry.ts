@@ -338,6 +338,10 @@ export function addSession(session: ProcessSession) {
   }
 }
 
+export function processSessionStartOrder(session: { startedAt: number }): number {
+  return processSessionStartOrders.get(session)!;
+}
+
 /** Sorts registered process records newest-first, including same-millisecond starts. */
 export function compareProcessSessionStartOrder(
   left: { startedAt: number },
@@ -345,7 +349,7 @@ export function compareProcessSessionStartOrder(
 ): number {
   return (
     right.startedAt - left.startedAt ||
-    processSessionStartOrders.get(right)! - processSessionStartOrders.get(left)!
+    processSessionStartOrder(right) - processSessionStartOrder(left)
   );
 }
 

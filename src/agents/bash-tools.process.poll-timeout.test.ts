@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
+import {
+  bindShellResultObservation,
+  shellCallReceipt,
+  shellCallResultKey,
+} from "../config/sessions/transcript-shell-receipt.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
@@ -23,7 +27,13 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createProcessTool } from "./bash-tools.process.js";
 import { buildPayloads } from "./embedded-agent-runner/run/payloads.test-helpers.js";
 import { createWriteTool } from "./sessions/tools/index.js";
-import { bindSearchLaunch, bindShellProcess, readSearchPoll } from "./shell-call-receipt.js";
+import {
+  bindSearchLaunch,
+  bindShellProcess,
+  hasObservedExit,
+  markShellPollResult,
+  readSearchPoll,
+} from "./shell-call-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import {
   createToolSearchCatalogRef,
@@ -472,8 +482,30 @@ test.each([
   },
 );
 
+test.each(["exit", "overall-timeout"] as const)(
+  "preserves a bound shell receipt when marking %s",
+  (reason) => {
+    const { session } = harness({ command: "rg needle reports" });
+    const receipt = shellCallReceipt("scheduled-report", "exec");
+    bindShellProcess(session, receipt);
+    markExited(session, 0, null, reason === "exit" ? "completed" : "failed", reason);
+    expect(hasObservedExit(session)).toBe(reason === "exit");
+    const result = bindShellResultObservation({}, { ...receipt, callId: "poll" });
+    const key = shellCallResultKey(result, receipt.runId, "poll");
+    expect(key).toBeDefined();
+    markShellPollResult(result, session, "poll", true);
+    expect(shellCallResultKey(result, receipt.runId, "poll")).toBe(key);
+    expect(readSearchPoll(result, "poll")?.kind).toBe(reason === "exit" ? "completed" : "partial");
+    const otherLaunch = bindShellResultObservation({}, shellCallReceipt(receipt.runId, "poll"));
+    markShellPollResult(otherLaunch, session, "poll", true);
+    expect(readSearchPoll(otherLaunch, "poll")).toBeUndefined();
+  },
+);
+
 test.each([
   ["rg needle reports", "/reports", 1, "match", false],
+  ["rg needle reports", "/reports", -25, "match", false],
+  ["rg needle reports", "/reports", -50, "match", false],
   ["rg needle reports", "/reports", 1, "", false],
   ["rg other reports", "/reports", 1, "", true],
   ["  rg needle reports  ", "/reports", 1, "match", false],

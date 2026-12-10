@@ -69,6 +69,14 @@ function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagn
   };
 }
 
+function launchedAfter(retry: SearchPoll, prior: SearchPoll): boolean {
+  return (
+    retry.process !== prior.process &&
+    (retry.startedAt > prior.startedAt ||
+      (retry.startedAt === prior.startedAt && retry.startOrder > prior.startOrder))
+  );
+}
+
 /** Build one attempt-scoped facts-in/state-out terminal observer for every harness. */
 export function createToolTerminalObserver(
   runId: string,
@@ -76,7 +84,7 @@ export function createToolTerminalObserver(
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
   const timedOutReads = new Map<string, { failure: ToolErrorSummary; poll: SearchPoll }>();
-  const retryStarts = new Map<string, number>();
+  const latestRetries = new Map<string, SearchPoll>();
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
   const unresolvedReads = new Map<string, ToolErrorSummary>();
@@ -146,7 +154,10 @@ export function createToolTerminalObserver(
         ? readSearchPoll(observation.result, observation.toolCallId)
         : undefined;
     if (poll?.kind === "completed" && observation.outcome === "success") {
-      retryStarts.set(poll.key, Math.max(retryStarts.get(poll.key) ?? -Infinity, poll.at));
+      const previous = latestRetries.get(poll.key);
+      if (!previous || launchedAfter(poll, previous)) {
+        latestRetries.set(poll.key, poll);
+      }
     }
     const dispatchCall = isDispatch && cronCwd ? readDispatchCall(executedArguments) : undefined;
     const fileArgs =
@@ -263,7 +274,8 @@ export function createToolTerminalObserver(
       savedCheckpoint(executedToolName, filePath, targetResult, cronCwd);
     let partialRead: ToolErrorSummary | undefined;
     for (const [process, read] of timedOutReads) {
-      if ((retryStarts.get(read.poll.key) ?? -Infinity) >= read.poll.at) {
+      const retry = latestRetries.get(read.poll.key);
+      if (retry && launchedAfter(retry, read.poll)) {
         timedOutReads.delete(process);
         continue;
       }
