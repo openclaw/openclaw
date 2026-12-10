@@ -1418,9 +1418,11 @@ describe("handleSendChat", () => {
     admitHostQueueItems(host);
     const retry = retryQueuedChatMessage(host, "retry-send");
     expect(await raceWithMacrotask(retry)).toBe("pending");
+    await waitForFast(() =>
+      expect(host.chatQueue[0]).toMatchObject({ sendState: "waiting-model", text }),
+    );
     expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-    expect(host.chatQueue[0]).toMatchObject({ sendState: "waiting-model", text });
 
     settingsPatch.resolve(false);
     await retry;

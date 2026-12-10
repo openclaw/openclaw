@@ -7,10 +7,8 @@ import type {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
-import {
-  storedChatOutboxScopeKey,
-  type StoredChatOutboxScope,
-} from "../../lib/chat/outbox-store.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { UserFacingError } from "../../lib/format-error.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
