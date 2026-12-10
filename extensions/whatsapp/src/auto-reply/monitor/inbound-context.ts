@@ -3,7 +3,6 @@ import {
   formatMediaPlaceholderText,
   resolveInboundSupplementalSenderAllowed,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -12,15 +11,13 @@ import {
   identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage, WhatsAppGroupText } from "../../inbound/types.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupHistoryEntry,
+  WhatsAppGroupText,
+} from "../../inbound/types.js";
 
-export type GroupHistoryEntry = WhatsAppGroupText & {
-  sender: string;
-  batchedMessages?: WhatsAppGroupText[];
-  senderJid?: string;
-  senderE164?: string;
-  media?: HistoryMediaEntry[];
-};
+export type GroupHistoryEntry = WhatsAppGroupHistoryEntry;
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, symbol>();

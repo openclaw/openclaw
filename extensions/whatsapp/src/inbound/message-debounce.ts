@@ -145,8 +145,12 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                         context.type === "external_ad_reply",
                     ) ?? [],
                 );
+              const restoredHistory = orderedEntries.find(
+                (entry) => entry.admittedGroupHistory?.length,
+              )?.admittedGroupHistory;
               message = {
                 ...last,
+                ...(restoredHistory ? { admittedGroupHistory: restoredHistory } : {}),
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,

@@ -432,6 +432,19 @@ export function completeChannelIngressInDatabase(
   );
 }
 
+export function updateChannelIngressMetadataInDatabase(
+  db: EngineConnection,
+  input: ChannelIngressMutation & { metadataJson: string | null },
+): boolean {
+  return executeMutation(
+    db,
+    selectedMutation(db, input).set({
+      metadata_json: input.metadataJson,
+      updated_at: input.now,
+    }),
+  );
+}
+
 export function releaseChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressMutation & { recordAttempt?: boolean; lastError?: string },

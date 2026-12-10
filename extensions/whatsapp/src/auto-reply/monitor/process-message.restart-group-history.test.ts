@@ -1,0 +1,417 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
+import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
+import { describe, expect, it, vi } from "vitest";
+import { createWhatsAppDurableInboundQueue } from "../../inbound/durable-receive.js";
+import {
+  buildNotifyMessageUpsert,
+  DEFAULT_ACCOUNT_ID,
+  installWebMonitorInboxUnitTestHooks,
+  mockLoadConfig,
+  startInboxMonitor,
+  waitForInboundWorkDrained,
+} from "../../monitor-inbox.test-harness.js";
+import type { GroupHistoryEntry } from "./inbound-context.js";
+import { createWebOnMessageHandler } from "./on-message.js";
+
+installWebMonitorInboxUnitTestHooks();
+
+const GROUP_JID = "501@g.us";
+const SENDER_JID = "222@s.whatsapp.net";
+const OTHER_SENDER_JID = "111@s.whatsapp.net";
+const SELF_JID = "123@s.whatsapp.net";
+
+function makeGroupConfig(
+  overrides: {
+    groupHistoryLimit?: number;
+    contextVisibility?: "all" | "allowlist" | "allowlist_quote";
+    groupAllowFrom?: string[];
+  } = {},
+): OpenClawConfig {
+  return {
+    channels: {
+      whatsapp: {
+        groupPolicy: "allowlist",
+        groupAllowFrom: overrides.groupAllowFrom ?? ["+123", "+111", "+222"],
+        historyLimit: overrides.groupHistoryLimit ?? 10,
+        ...(overrides.contextVisibility ? { contextVisibility: overrides.contextVisibility } : {}),
+        groups: {
+          "*": {
+            requireMention: true,
+          },
+        },
+      },
+    },
+  };
+}
+
+function makeMentionedQuestion(id: string, text: string, timestamp: number) {
+  return {
+    ...buildNotifyMessageUpsert({
+      id,
+      remoteJid: GROUP_JID,
+      participant: SENDER_JID,
+      text: "",
+      timestamp,
+    }).messages[0]!,
+    message: {
+      extendedTextMessage: {
+        text,
+        contextInfo: { mentionedJid: [SELF_JID] },
+      },
+    },
+  };
+}
+
+async function releasePendingForImmediateReplay(
+  queue: ReturnType<typeof createWhatsAppDurableInboundQueue>,
+) {
+  const pending = await queue.listPending({ limit: "all" });
+  for (const row of pending) {
+    const claimed = await queue.claim(row.id);
+    if (claimed) {
+      await queue.release(claimed, { recordAttempt: false });
+    }
+  }
+  return pending;
+}
+
+describe("WhatsApp queued followup group context across restart", () => {
+  it("retains admitted group context for a deferred mentioned question after monitor restart", async () => {
+    const cfg = makeGroupConfig({ groupHistoryLimit: 10 });
+    mockLoadConfig.mockReturnValue(cfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+
+    const firstMonitorHistories = new Map<string, GroupHistoryEntry[]>();
+    const firstSeenHistory: Array<string[] | undefined> = [];
+
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-1" }),
+      verbose: false,
+      connectionId: "conn-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: firstMonitorHistories,
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        firstSeenHistory.push(ctx.InboundHistory?.map((entry) => entry.body));
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.onDeferred();
+        lifecycle?.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            void lifecycle.onAbandoned();
+          },
+          { once: true },
+        );
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      // 1. Unmentioned delivery note ("Thursday").
+      const noteMsg = buildNotifyMessageUpsert({
+        id: "msg-note-1",
+        remoteJid: GROUP_JID,
+        participant: SENDER_JID,
+        text: "Delivery note: Thursday",
+        timestamp: 1_700_000_001,
+      }).messages[0]!;
+      first.sock.ev.emit("messages.upsert", { type: "notify", messages: [noteMsg] });
+      await waitForInboundWorkDrained();
+      expect(firstMonitorHistories.size).toBe(1);
+
+      // 2. Mentioned question while a turn is open -> deferred (not adopted).
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          makeMentionedQuestion("msg-question-1", "@123 When is the delivery?", 1_700_000_002),
+        ],
+      });
+      await vi.waitFor(() => expect(firstSeenHistory).toHaveLength(1), { timeout: 5_000 });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+
+      // 3. Edit to the earlier unmentioned note arrives before restart -> starts no turn.
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            ...noteMsg,
+            key: { ...noteMsg.key, id: "msg-note-1-edit" },
+            messageTimestamp: 1_700_000_003,
+            message: {
+              editedMessage: {
+                message: {
+                  protocolMessage: {
+                    type: 14,
+                    key: noteMsg.key,
+                    editedMessage: { conversation: "Delivery note: Friday" },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+
+      expect(firstSeenHistory).toEqual([["Delivery note: Thursday"]]);
+    } finally {
+      await first.listener.close();
+    }
+
+    const pendingAfterRestart = await releasePendingForImmediateReplay(queue);
+    expect(pendingAfterRestart).toHaveLength(1);
+    expect(pendingAfterRestart[0]?.metadata?.admittedGroupHistory?.map((e) => e.body)).toEqual([
+      "Delivery note: Thursday",
+    ]);
+
+    const secondMonitorHistories = new Map<string, GroupHistoryEntry[]>();
+    const recoveredBodies: string[] = [];
+    const recoveredHistories: Array<string[] | undefined> = [];
+
+    const secondOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-2" }),
+      verbose: false,
+      connectionId: "conn-2",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: secondMonitorHistories,
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        recoveredBodies.push(ctx.Body ?? "");
+        recoveredHistories.push(ctx.InboundHistory?.map((entry) => entry.body));
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const second = await startInboxMonitor(secondOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      await vi.waitFor(() => expect(recoveredHistories).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+
+      expect(recoveredHistories).toEqual([["Delivery note: Thursday"]]);
+      expect(recoveredBodies[0]).toContain("Delivery note: Thursday");
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    } finally {
+      await second.listener.close();
+    }
+  });
+
+  it("enforces history limits and context visibility when restoring admitted group context", async () => {
+    const initialCfg = makeGroupConfig({ groupHistoryLimit: 10, contextVisibility: "all" });
+    mockLoadConfig.mockReturnValue(initialCfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+
+    const firstSeenHistory: Array<string[] | undefined> = [];
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg: initialCfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-vis-1" }),
+      verbose: false,
+      connectionId: "conn-vis-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        firstSeenHistory.push(ctx.InboundHistory?.map((entry) => entry.body));
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.onDeferred();
+        lifecycle?.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            void lifecycle.onAbandoned();
+          },
+          { once: true },
+        );
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg: initialCfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-vis-note-1",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Older allowed note",
+          timestamp: 1_700_000_010,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-vis-note-2",
+          remoteJid: GROUP_JID,
+          participant: OTHER_SENDER_JID,
+          text: "Revoked sender note",
+          timestamp: 1_700_000_011,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-vis-note-3",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Latest allowed note",
+          timestamp: 1_700_000_012,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-vis-q-1", "@123 Summarize?", 1_700_000_013)],
+      });
+      await vi.waitFor(() => expect(firstSeenHistory).toHaveLength(1), { timeout: 5_000 });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 25);
+      });
+      expect(firstSeenHistory).toEqual([
+        ["Older allowed note", "Revoked sender note", "Latest allowed note"],
+      ]);
+    } finally {
+      await first.listener.close();
+    }
+
+    await releasePendingForImmediateReplay(queue);
+
+    // After restart: tighten historyLimit to 2 and revoke +111 under allowlist visibility.
+    const tightenedCfg = makeGroupConfig({
+      groupHistoryLimit: 2,
+      contextVisibility: "allowlist",
+      groupAllowFrom: ["+123", "+222"],
+    });
+    mockLoadConfig.mockReturnValue(tightenedCfg);
+
+    const recoveredHistories: Array<string[] | undefined> = [];
+    const secondOnMessage = createWebOnMessageHandler({
+      cfg: tightenedCfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-vis-2" }),
+      verbose: false,
+      connectionId: "conn-vis-2",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 2,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ ctx, replyOptions }) => {
+        await replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        recoveredHistories.push(ctx.InboundHistory?.map((entry) => entry.body));
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const second = await startInboxMonitor(secondOnMessage, {
+      cfg: tightenedCfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      await vi.waitFor(() => expect(recoveredHistories).toHaveLength(1), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+
+      // Limit=2 drops "Older allowed note"; allowlist drops "+111"'s "Revoked sender note".
+      expect(recoveredHistories).toEqual([["Latest allowed note"]]);
+    } finally {
+      await second.listener.close();
+    }
+  });
+
+  it("does not replay a dropped deferred question after restart", async () => {
+    const cfg = makeGroupConfig({ groupHistoryLimit: 10 });
+    mockLoadConfig.mockReturnValue(cfg);
+    const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
+
+    let droppedDone = false;
+    const firstOnMessage = createWebOnMessageHandler({
+      cfg,
+      buildContext: buildChannelInboundEventContext,
+      replyLogger: getChildLogger({ module: "restart-group-history-drop-1" }),
+      verbose: false,
+      connectionId: "conn-drop-1",
+      maxMediaBytes: 1024 * 1024,
+      groupHistoryLimit: 10,
+      groupHistories: new Map(),
+      groupMemberNames: new Map(),
+      backgroundTasks: new Set(),
+      replyResolver: vi.fn(async () => undefined),
+      dispatchReplyFromConfig: vi.fn(async ({ replyOptions }) => {
+        const lifecycle = replyOptions?.turnAdoptionLifecycle;
+        lifecycle?.onDeferred();
+        await lifecycle?.onDropped?.("queue-cap-old");
+        droppedDone = true;
+        return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+      }),
+    });
+
+    const first = await startInboxMonitor(firstOnMessage, {
+      cfg,
+      debounceMs: 0,
+      durableInboundQueue: queue,
+    });
+    try {
+      first.sock.ev.emit(
+        "messages.upsert",
+        buildNotifyMessageUpsert({
+          id: "msg-drop-note-1",
+          remoteJid: GROUP_JID,
+          participant: SENDER_JID,
+          text: "Dropped context note",
+          timestamp: 1_700_000_020,
+        }),
+      );
+      await waitForInboundWorkDrained();
+
+      first.sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [makeMentionedQuestion("msg-drop-q-1", "@123 Dropped?", 1_700_000_021)],
+      });
+      await vi.waitFor(() => expect(droppedDone).toBe(true), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+    } finally {
+      await first.listener.close();
+    }
+
+    expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    expect(await queue.listFailed?.({ limit: "all" })).toHaveLength(1);
+  });
+});

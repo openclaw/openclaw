@@ -205,6 +205,11 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     claim: ChannelIngressQueueClaimRef,
     options?: { refreshedAt?: number },
   ): Promise<boolean>;
+  /** Claim-fenced metadata update for a held durable row before adoption. */
+  updateMetadata?(
+    claim: ChannelIngressQueueClaimRef,
+    options: { metadata?: TMetadata; updatedAt?: number },
+  ): Promise<boolean>;
   complete(
     idOrClaim: string | ChannelIngressQueueClaimRef,
     options?: { metadata?: TCompletedMetadata; completedAt?: number },

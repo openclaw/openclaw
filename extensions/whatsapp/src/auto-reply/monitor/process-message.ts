@@ -207,8 +207,19 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const restoredGroupHistory =
+    conversationKind === "group" &&
+    params.groupHistory === undefined &&
+    params.msg.admittedGroupHistory?.length
+      ? historyLimit > 0
+        ? params.msg.admittedGroupHistory.slice(-historyLimit)
+        : []
+      : undefined;
   using snapshot =
-    conversationKind === "group" && params.groupHistory === undefined
+    conversationKind === "group" &&
+    params.groupHistory === undefined &&
+    restoredGroupHistory === undefined
       ? snapshotGroupHistory(
           params.groupHistories,
           params.groupHistoryKey,
@@ -216,7 +227,7 @@ export async function processMessage(params: {
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;
-  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyEntries = restoredGroupHistory ?? historySnapshot?.entries ?? [];
   const historyVisibility = {
     mode: contextVisibilityMode,
     groupPolicy: inboundPolicy.groupPolicy,
@@ -226,7 +237,7 @@ export async function processMessage(params: {
   const visibleRows =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: historySnapshot?.entries ?? [],
+          history: historyEntries,
           ...historyVisibility,
         })
       : undefined;
@@ -375,8 +386,23 @@ export async function processMessage(params: {
   );
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
-  const turnAdoptionLifecycle = ingressLifecycle
+  let turnDeferred = false;
+  let turnAdopted = false;
+  const baseTurnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
+    : undefined;
+  const turnAdoptionLifecycle = baseTurnAdoptionLifecycle
+    ? {
+        ...baseTurnAdoptionLifecycle,
+        onDeferred: () => {
+          turnDeferred = true;
+          return baseTurnAdoptionLifecycle.onDeferred();
+        },
+        onAdopted: async () => {
+          turnAdopted = true;
+          return await baseTurnAdoptionLifecycle.onAdopted();
+        },
+      }
     : undefined;
   const hookConfig = params.cfg;
   const hookAccountId = params.route.accountId;
@@ -531,6 +557,21 @@ export async function processMessage(params: {
   });
   if (!turnResult.dispatched) {
     return false;
+  }
+  if (
+    turnDeferred &&
+    !turnAdopted &&
+    turnAdmission.kind === "dispatch" &&
+    visibleGroupHistory &&
+    visibleGroupHistory.length > 0 &&
+    !turnResult.dispatchResult.commandReply &&
+    !turnResult.dispatchResult.queueCapRejected &&
+    !turnResult.dispatchResult.collaborativeSteeringRefused &&
+    !turnResult.dispatchResult.beforeAgentRunBlocked
+  ) {
+    await ingressLifecycle?.updateMetadata?.({
+      admittedGroupHistory: visibleGroupHistory,
+    });
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
     params.onDirectDispatch?.();

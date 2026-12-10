@@ -1034,4 +1034,42 @@ describe("ingress listing access", () => {
       },
     );
   });
+
+  it("updates claim-fenced metadata across release and clears it on complete", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "openclaw-ingress-update-meta-", applyEnv: false },
+      async ({ stateDir }) => {
+        const queue = createChannelIngressQueue<{ text: string }, { notes: string[] }>({
+          channelId: "whatsapp",
+          accountId: "default",
+          stateDir,
+        });
+        await queue.enqueue("evt-meta", { text: "question" }, { receivedAt: 100 });
+        const claim = await queue.claim("evt-meta");
+        expect(claim).not.toBeNull();
+
+        // Stale token is rejected; active claim token persists metadata.
+        expect(
+          await queue.updateMetadata?.(
+            { id: claim!.id, claim: { token: "stale-token" } },
+            { metadata: { notes: ["ignored"] } },
+          ),
+        ).toBe(false);
+        expect(await queue.updateMetadata?.(claim!, { metadata: { notes: ["Thursday"] } })).toBe(
+          true,
+        );
+
+        // Release preserves metadata for restart recovery.
+        expect(await queue.release(claim!, { recordAttempt: false })).toBe(true);
+        const replayed = await queue.claim("evt-meta");
+        expect(replayed?.metadata).toEqual({ notes: ["Thursday"] });
+
+        // Completion clears active metadata.
+        expect(await queue.complete(replayed!)).toBe(true);
+        expect(await queue.updateMetadata?.(replayed!, { metadata: { notes: ["late"] } })).toBe(
+          false,
+        );
+      },
+    );
+  });
 });

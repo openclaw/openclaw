@@ -503,6 +503,12 @@ export function createChannelIngressQueue<
         "channelIngress.refresh",
         mutation(claim, refreshOptions?.refreshedAt ?? now()),
       ),
+    updateMetadata: async (claim, updateOptions) =>
+      await execute("channelIngress.updateMetadata", {
+        ...mutation(claim, updateOptions.updatedAt ?? now()),
+        metadataJson:
+          updateOptions.metadata === undefined ? null : JSON.stringify(updateOptions.metadata),
+      }),
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
