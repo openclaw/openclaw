@@ -1,8 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { admitReplyTurn } from "../../../auto-reply/reply/reply-turn-admission.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -121,6 +123,58 @@ it("settles with one interruption after a second unreadable transcript read", ()
       outcome: { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
       terminalReply: { disposition: "empty" },
     });
+  }));
+
+it("keeps an accepted restart resume open until its reply admission settles", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+    const scope = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:recovering-child",
+      sessionId: "recovering-child-session",
+    };
+    const storePath = resolveSessionStorePathForScope(scope);
+    const entry = restoredRunningRow({
+      childSessionKey: scope.sessionKey,
+      childAgentId: scope.agentId,
+      childSessionIdentity: { sessionId: scope.sessionId, lifecycleRevision: "rev-1" },
+      execution: { status: "running", lifecycleGeneration: "previous-gateway" },
+    });
+    await upsertSessionEntryCore(
+      { ...scope, storePath },
+      {
+        sessionId: scope.sessionId,
+        lifecycleRevision: "rev-1",
+        lifecycleRunId: "resumed-child-run",
+        updatedAt: NOW,
+      },
+    );
+    const admission = await admitReplyTurn({
+      ...scope,
+      storePath,
+      kind: "visible",
+      resetTriggered: false,
+    });
+    if (admission.status !== "owned") {
+      throw new Error("Expected owned restart-resume admission");
+    }
+    const { complete, settled } = settle(entry);
+    try {
+      expect(await settled).toBe(false);
+      expect(complete).not.toHaveBeenCalled();
+    } finally {
+      admission.operation.complete();
+      await admission.operation.ownerSettlement;
+    }
+    expect(
+      await settleRestartInterruptedSubagentRun({
+        runId: entry.runId,
+        entry,
+        complete,
+        processStartedAt: PROCESS_STARTED_AT,
+      }),
+    ).toBe(true);
+    expect(complete).toHaveBeenCalledOnce();
   }));
 
 it("leaves the saved answer owed when the read admission closes", async () => {

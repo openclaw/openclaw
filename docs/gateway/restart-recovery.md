@@ -730,8 +730,10 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 Graceful shutdown marks each running child, then cancels it through the ordinary
 abort path. Its run record stays open. At startup the child resumes under its saved
 requester's current authority, and the resumed run takes over the record, so its parent
-receives one completion. A refused resume (for example, no saved requester source) or a
-failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
+receives one completion. Restart settlement keeps the child record open while its
+session controller owns active or queued resume work. A refused resume (for example,
+no saved requester source) or a failed one settles the record once as interrupted.
+After a crash (`SIGKILL`) a running
 child whose open record still names its orphaned run resumes the same way, under the
 requester source saved at spawn. A child with a pending stop request is not resumed.
 A child waiting in `sessions_yield` on a durable background command that survives the
