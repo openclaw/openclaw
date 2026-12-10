@@ -66,4 +66,42 @@ describe("github_identity_status tool", () => {
     expect(JSON.stringify(result)).toContain("Settings → Profile → GitHub accounts");
     expect(JSON.stringify(result)).not.toContain("github_identity_settings");
   });
+
+  it.each([
+    ["expired", "expired", "expired — reconnect needed"],
+    ["failed", "refresh_failed", "refresh failed"],
+  ] as const)(
+    "distinguishes refreshState %s from a failed refresh attempt",
+    async (refreshState, expectedOutcome, expectedGuidance) => {
+      vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
+        agentId: "main",
+        selectedScope: "agent" as const,
+        selected: { scope: "agent" as const, configured: false, identity: null },
+        effective: {
+          source: "system-configured" as const,
+          credentialKind: "managed-oauth" as const,
+          credentialState: "configured_unavailable" as const,
+          account: null,
+          gitAuthor: null,
+          evidence: "none" as const,
+          accessExpiresAtMs: null,
+          refreshState,
+          oauthScopes: [],
+          repositoryGrants: "unknown" as const,
+        },
+      });
+      const tool = createGitHubIdentityStatusTool();
+
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:status" },
+        async () => await tool.execute("status-3", {}),
+      );
+
+      const details = (result as { details: { refreshOutcome?: string; nextAction?: string } })
+        .details;
+      expect(details.refreshOutcome).toBe(expectedOutcome);
+      expect(details.nextAction).toContain(expectedGuidance);
+      expect(details.nextAction).toContain("Settings → Profile → GitHub accounts");
+    },
+  );
 });

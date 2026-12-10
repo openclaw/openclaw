@@ -137,6 +137,25 @@ export function createGitHubOAuthLifecycle(params: {
   const warnMaintenanceError = (error: unknown) =>
     params.warn(`GitHub OAuth maintenance failed; will retry: ${formatErrorMessage(error)}`);
 
+  // Maintenance revisits every configured identity each interval, so a durable
+  // unusable state warns once per state instead of once per pass.
+  const warnedRefreshStates = new Map<string, string>();
+  const warnRefreshStateOnce = (
+    configured: ConfiguredOAuthIdentity,
+    state: string,
+    message: string,
+  ) => {
+    if (warnedRefreshStates.get(configured.identity.profileId) === state) {
+      return;
+    }
+    warnedRefreshStates.set(configured.identity.profileId, state);
+    params.warn(message);
+  };
+  const describeConfigured = (configured: ConfiguredOAuthIdentity) =>
+    configured.scope === "agent"
+      ? `agent ${configured.agentId}`
+      : `system (agent ${configured.agentId})`;
+
   const queueDeviceCleanup = async (requestId: string) => {
     try {
       await deleteGitHubDeviceAuthorizationRecord(requestId);
@@ -148,6 +167,7 @@ export function createGitHubOAuthLifecycle(params: {
 
   const queueOAuthCleanup = async (profileId: string) => {
     clearNativeGitHubTokenCache();
+    warnedRefreshStates.delete(profileId);
     try {
       await deleteGitHubOAuthRecord(profileId);
     } catch {
@@ -347,11 +367,28 @@ export function createGitHubOAuthLifecycle(params: {
       return;
     }
     const currentRecord = inspected.record;
-    if (currentRecord.pendingInitial || currentRecord.refreshClaim) {
+    if (currentRecord.pendingInitial) {
       return;
     }
     const now = Date.now();
+    if (currentRecord.refreshClaim) {
+      // A retained claim fences an exchange whose outcome is unknown, so no later
+      // attempt may replay the grant. Only operator re-authentication clears it.
+      if (currentRecord.refreshFailure !== undefined || currentRecord.refreshExpiresAtMs > now) {
+        warnRefreshStateOnce(
+          configured,
+          "claim-retained",
+          `GitHub OAuth refresh for ${describeConfigured(configured)} is stuck: a refresh attempt left an unresolved claim, so automatic retry stays disabled. Reconnect in Settings → Profile → GitHub accounts.`,
+        );
+      }
+      return;
+    }
     if (currentRecord.refreshFailure === "expired" || currentRecord.refreshExpiresAtMs <= now) {
+      warnRefreshStateOnce(
+        configured,
+        "expired",
+        `GitHub OAuth credentials for ${describeConfigured(configured)} expired and cannot be refreshed. Reconnect in Settings → Profile → GitHub accounts.`,
+      );
       return;
     }
     if (!currentRecord.pendingRefresh && currentRecord.accessExpiresAtMs > now + REFRESH_SKEW_MS) {
@@ -379,29 +416,49 @@ export function createGitHubOAuthLifecycle(params: {
         },
       });
     } catch (error) {
+      const recoverable = isRecoverableOAuthRefreshFailure(error);
       await settleGitHubOAuthRefreshRecord(
         {
           ...claimedRecord,
           pendingRefresh: undefined,
           refreshFailure: "failed",
-          ...(isRecoverableOAuthRefreshFailure(error) ? { refreshClaim: undefined } : {}),
+          ...(recoverable ? { refreshClaim: undefined } : {}),
         },
         claimedRecord,
+      );
+      warnRefreshStateOnce(
+        configured,
+        recoverable ? "failed-recoverable" : "failed-unrecoverable",
+        recoverable
+          ? `GitHub OAuth refresh for ${describeConfigured(configured)} failed; will retry: ${formatErrorMessage(error)}`
+          : `GitHub OAuth refresh for ${describeConfigured(configured)} failed and cannot be retried safely. Reconnect in Settings → Profile → GitHub accounts.`,
       );
       return;
     }
     if (refreshed.status === "error") {
       const refreshFailure = refreshed.code === "bad_refresh_token" ? "expired" : "failed";
+      const recoverable = isRecoverableOAuthRefreshFailure(refreshed.failure);
       await settleGitHubOAuthRefreshRecord(
         {
           ...claimedRecord,
           pendingRefresh: undefined,
           refreshFailure,
-          ...(isRecoverableOAuthRefreshFailure(refreshed.failure)
-            ? { refreshClaim: undefined }
-            : {}),
+          ...(recoverable ? { refreshClaim: undefined } : {}),
         },
         claimedRecord,
+      );
+      warnRefreshStateOnce(
+        configured,
+        refreshFailure === "expired"
+          ? "expired"
+          : recoverable
+            ? "failed-recoverable"
+            : "failed-unrecoverable",
+        refreshFailure === "expired"
+          ? `GitHub OAuth credentials for ${describeConfigured(configured)} expired and cannot be refreshed. Reconnect in Settings → Profile → GitHub accounts.`
+          : recoverable
+            ? `GitHub OAuth refresh for ${describeConfigured(configured)} failed; will retry.`
+            : `GitHub OAuth refresh for ${describeConfigured(configured)} failed and cannot be retried safely. Reconnect in Settings → Profile → GitHub accounts.`,
       );
       return;
     }
@@ -425,6 +482,7 @@ export function createGitHubOAuthLifecycle(params: {
     } catch {
       return;
     }
+    warnedRefreshStates.delete(profileId);
     pendingRefreshes.delete(profileId);
     await applyPendingGitHubOAuthRefresh(
       params.getConfig,

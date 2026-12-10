@@ -25,6 +25,7 @@ import * as processExec from "../process/exec.js";
 import * as hiddenSecrets from "../secrets/store/secret-store-hidden-github.js";
 import { writeHiddenGitHubSecretRecord } from "../secrets/store/secret-store.js";
 import { createDeferredCore as deferred } from "../shared/deferred.js";
+import { createOAuthRefreshError } from "../shared/oauth-refresh-outcome.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -160,6 +161,7 @@ let stateDir: string;
 let installedTokens: string[];
 let refreshedTokens: string[];
 let lifecycleInstances: GitHubOAuthLifecycle[];
+let warnings: string[];
 let time: ReturnType<typeof createGatewaySchedulerClock>;
 
 function selectedIdentity(
@@ -183,7 +185,9 @@ function createLifecycle(
   const lifecycle = createGitHubOAuthLifecycle({
     getConfig: () => currentConfig,
     getPersistedConfig: options.getPersistedConfig ?? (async () => currentConfig),
-    warn: vi.fn(),
+    warn: (message: string) => {
+      warnings.push(message);
+    },
     scheduler: createTestGatewayScheduler(time.clock),
   });
   lifecycleInstances.push(lifecycle);
@@ -226,6 +230,7 @@ beforeEach(() => {
   installedTokens = [];
   refreshedTokens = [];
   lifecycleInstances = [];
+  warnings = [];
 
   for (const mock of Object.values(mocks)) {
     mock.mockReset();
@@ -918,6 +923,89 @@ describe("GitHub OAuth refresh and maintenance", () => {
     mocks.refreshToken.mockResolvedValueOnce({ status: "error", code: "bad_refresh_token" });
     await lifecycle.refreshEffectiveIdentity("main");
     await expectStoredOAuth(OLD_PROFILE, { refreshFailure: "expired" });
+  });
+
+  it("warns with the re-auth path when a refresh failure cannot be retried safely", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
+    const lifecycle = createLifecycle();
+    mocks.refreshToken.mockRejectedValueOnce(
+      createOAuthRefreshError("GitHub OAuth token refresh failed", {
+        version: 1,
+        phase: "token-response",
+        outcome: "unknown",
+      }),
+    );
+
+    await lifecycle.refreshEffectiveIdentity("main");
+
+    expect(warnings).toEqual([
+      expect.stringContaining("Reconnect in Settings → Profile → GitHub accounts"),
+    ]);
+  });
+
+  it("warns once for a refresh claim that stays unresolved across maintenance passes", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(
+      oauthRecord(OLD_PROFILE, {
+        refreshClaim: "6f1a4f2c-2f3e-4a5b-8c7d-9e0f1a2b3c4d",
+        refreshFailure: "failed",
+      }),
+    );
+    const lifecycle = createLifecycle();
+
+    await lifecycle.maintain();
+    await lifecycle.maintain();
+
+    expect(mocks.refreshToken).not.toHaveBeenCalled();
+    expect(warnings).toEqual([
+      expect.stringContaining("Reconnect in Settings → Profile → GitHub accounts"),
+    ]);
+  });
+
+  it("warns and stays retryable when a refresh failure is provably safe to retry", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
+    const lifecycle = createLifecycle();
+    mocks.refreshToken.mockRejectedValueOnce(
+      createOAuthRefreshError("GitHub OAuth token refresh failed", {
+        version: 1,
+        phase: "before-dispatch",
+        outcome: "not-attempted",
+        recovery: { kind: "later", evidence: "dispatch-not-started" },
+      }),
+    );
+
+    await lifecycle.refreshEffectiveIdentity("main");
+    expect(warnings).toEqual([expect.stringContaining("will retry")]);
+    await expectStoredOAuth(OLD_PROFILE, { refreshFailure: "failed" });
+    const retryable = await inspectGitHubOAuthRecord(OLD_PROFILE);
+    if (retryable.state !== "valid") {
+      throw new Error("expected a valid OAuth record after a safe refresh failure");
+    }
+    expect(retryable.record.refreshClaim).toBeUndefined();
+
+    mocks.refreshToken.mockResolvedValueOnce({ status: "refreshed", tokens: TOKENS });
+    await lifecycle.refreshEffectiveIdentity("main");
+    expect(mocks.refreshToken).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns with the re-auth path when GitHub rejects the refresh grant", async () => {
+    const configured = identity(OLD_PROFILE, { oauth: true, author: true });
+    currentConfig = configForScope("system", configured);
+    await writeGitHubOAuthRecord(oauthRecord(OLD_PROFILE));
+    const lifecycle = createLifecycle();
+    mocks.refreshToken.mockResolvedValueOnce({ status: "error", code: "bad_refresh_token" });
+
+    await lifecycle.refreshEffectiveIdentity("main");
+
+    await expectStoredOAuth(OLD_PROFILE, { refreshFailure: "expired" });
+    expect(warnings).toEqual([
+      expect.stringContaining("Reconnect in Settings → Profile → GitHub accounts"),
+    ]);
   });
 
   it("preserves an accepted rotation without publishing a superseded profile after config changes", async () => {
