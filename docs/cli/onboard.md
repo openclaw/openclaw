@@ -301,9 +301,9 @@ Interactive onboarding uses the CLI wizard locale for fixed setup copy. It uses 
 Supported wizard locales are `en`, `pt-PT`, `zh-CN`, and `zh-TW`. Locale values may use underscores and POSIX suffixes, such as `pt_PT.UTF-8`. Bare `pt` and Brazilian Portuguese (`pt-BR`) still fall back to English in the setup wizard. Product names, command names, config keys, URLs, provider IDs, model IDs, and plugin/channel labels remain literal.
 
 The Control UI's fixed onboarding welcome and setup choices use the UI language
-reported when it connects to the Gateway. European Portuguese and Chinese UI
-locales use the same setup translations. Command replies such as `yes` and
-`talk to agent` remain unchanged.
+reported when it connects to the Gateway. Chinese UI locales use the same setup
+translations; European Portuguese currently applies to the CLI wizard. Command
+replies such as `yes` and `talk to agent` remain unchanged.
 
 ```bash
 OPENCLAW_LOCALE=zh-CN openclaw onboard
