@@ -353,6 +353,7 @@ async function exchangeCode(
         : email !== undefined && credential.email === email),
   );
   const dpop = {
+    // SAFETY: Node exports this generated P-256 private key as an EC JWK with x, y, and d.
     jwk: privateKey.export({ format: "jwk" }) as DpopJwk,
     ...(refreshed.nonce ? { nonce: refreshed.nonce } : {}),
   };

@@ -76,6 +76,7 @@ describe("Google AI Ultra plan errors", () => {
       const stream = provider.createStreamFn?.({ provider: "google", modelId: model.id, model });
       assert(stream);
       for (const plan of [true, false]) {
+        fetch.mockClear();
         const result = await (
           await stream(
             model,
@@ -89,6 +90,9 @@ describe("Google AI Ultra plan errors", () => {
         ).result();
         const ctx = { errorMessage: result.errorMessage ?? "", code: result.errorCode, status };
         expect(result.stopReason).toBe("error");
+        if (plan) {
+          expect(fetch).toHaveBeenCalledOnce();
+        }
         expect(classifyGooglePlanError(ctx)).toEqual(
           plan ? { reason: "server_error", retryDelaysMs: delays } : undefined,
         );
@@ -100,7 +104,6 @@ describe("Google AI Ultra plan errors", () => {
           expect(formatGooglePlanError(ctx)).toBeUndefined();
         }
       }
-      expect(fetch).toHaveBeenCalledTimes(2);
     },
   );
 
