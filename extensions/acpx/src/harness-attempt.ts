@@ -585,6 +585,7 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     toolFacts = await toolsTurn?.drain();
+    assertActive();
     cancelled = outcome.terminalStatus === "cancelled";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
@@ -646,9 +647,10 @@ export async function runAcpHarnessAttempt(params: {
     failure = error;
   } finally {
     settled = true;
+    // Disarmed before cleanup awaits, so a slow drain can't turn a failure into a timeout.
+    clearTimeout(timer);
     const clean = !timedOut && !signal.aborted && !cancelled && !failure;
     toolFacts = (await toolsTurn?.close(clean).catch(() => undefined)) ?? toolFacts;
-    clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);
     if (activeRegistered) {
       clearActiveEmbeddedRun(

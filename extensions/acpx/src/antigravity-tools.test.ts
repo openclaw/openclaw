@@ -37,7 +37,8 @@ function setup(version = "1.5.26", name = "agy") {
   return { agy, resourceKey, openToolLoopback, turn };
 }
 
-describe("prepareAntigravityToolsTurn", () => {
+// The fixture agy is a POSIX shell script, which Windows cannot execute without a shell.
+describe.skipIf(process.platform === "win32")("prepareAntigravityToolsTurn", () => {
   it("serves the turn's loopback as the session's HTTP tool server", async () => {
     const { resourceKey, openToolLoopback, turn } = setup();
     const first = await turn();

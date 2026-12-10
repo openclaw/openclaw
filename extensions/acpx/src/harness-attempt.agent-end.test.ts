@@ -275,6 +275,19 @@ it("commits nothing when a Stop lands during the final status lookup", async () 
   expect(toolsMock.close.mock.calls).toEqual([[false]]);
 });
 
+it("keeps a failure a failure while the tools drain past the deadline", async () => {
+  const onAttemptTimeout = vi.fn();
+  streamMock.consume.mockRejectedValue(new Error("stream broke"));
+  toolsMock.close.mockReset().mockImplementation(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
+    return undefined;
+  });
+  await runToolsTurn(makeInput({ timeoutMs: 50, onAttemptTimeout })).catch(() => undefined);
+  expect(onAttemptTimeout).not.toHaveBeenCalled();
+});
+
 it("commits nothing when a Stop lands while the tools drain", async () => {
   const controller = new AbortController();
   toolsMock.drain.mockReset().mockImplementation(async () => {
