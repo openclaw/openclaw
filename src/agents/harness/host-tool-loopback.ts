@@ -1,11 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   activateMcpLoopbackClientGrantCapture,
   bindMcpLoopbackClientGrantAdmission,
-  deactivateMcpLoopbackClientGrantCapture,
-  transferMcpLoopbackClientGrant,
 } from "../../gateway/mcp-grant-store.js";
 import {
   beginMcpLoopbackToolCallCapture,
@@ -67,8 +65,6 @@ const NULLABLE_RUN_FIELDS = [
   "groupChannel",
   "groupSpace",
 ] as const;
-const idleBearers = new Map<string, string>();
-const MAX_IDLE_BEARERS = 512;
 
 type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   AgentHarnessToolMediaFacts & {
@@ -82,7 +78,6 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
   };
 
 export type HarnessToolLoopbackOptions = Readonly<{
-  bearer?: string;
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
 }>;
@@ -90,9 +85,7 @@ export type HarnessToolLoopbackOptions = Readonly<{
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
-  bearer: string;
   toolNames: readonly string[];
-  catalogFingerprint: string;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -107,7 +100,7 @@ export async function openHarnessToolLoopback(params: {
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
-  const { bearer: issuedBearer, hostOwnedTools, excludedTools } = params.options ?? {};
+  const { hostOwnedTools, excludedTools } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
   if (attempt.disableTools === true || !agentId || !attempt.sessionKey || !params.config) {
     return undefined;
@@ -134,7 +127,6 @@ export async function openHarnessToolLoopback(params: {
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
-  const bearerSession = `${agentId}\0${context.sessionKey}`;
   const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
   if (excluded.length) {
     context.excludedToolNames = excluded;
@@ -212,21 +204,7 @@ export async function openHarnessToolLoopback(params: {
     ) {
       throw new Error("Harness MCP grant is no longer valid for this admitted run");
     }
-    const reuse = issuedBearer !== undefined && idleBearers.get(bearerSession) === issuedBearer;
-    const bearer = reuse ? issuedBearer : randomBytes(32).toString("hex");
-    if (reuse) {
-      idleBearers.delete(bearerSession);
-    }
-    if (
-      !transferMcpLoopbackClientGrant({
-        sourceToken: minted.grant.token,
-        targetToken: bearer,
-        runtimeOwnerToken: runtime.ownerToken,
-      })
-    ) {
-      throw new Error("Harness MCP grant could not move onto the session bearer");
-    }
-    const toolSchema = buildMcpToolSchema(tools);
+    const bearer = minted.grant.token;
     const contentSources = new Map(
       tools.flatMap((tool) =>
         tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
@@ -273,14 +251,12 @@ export async function openHarnessToolLoopback(params: {
             ? undefined
             : (getInternalToolResultContentSource(result) ??
               (settled ? contentSources.get(toolName) : undefined));
-        if (resultContentSource === "network" || resultContentSource === "untrusted-memory") {
-          observeToolOutcome({
-            ctx: { onToolOutcome: attempt.onToolOutcome },
-            toolName,
-            resultContentSource,
-            toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
-          });
-        }
+        observeToolOutcome({
+          ctx: { onToolOutcome: attempt.onToolOutcome },
+          toolName,
+          resultContentSource,
+          toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
+        });
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, args)) {
           recordMessagingResult(facts, messagingContext, attempt, call, result, isError);
@@ -321,18 +297,11 @@ export async function openHarnessToolLoopback(params: {
         Authorization: `Bearer ${bearer}`,
         "x-openclaw-cli-capture-key": captureKey,
       }),
-      bearer,
-      toolNames: toolSchema.map((tool) => tool.name),
-      catalogFingerprint: createHash("sha256").update(JSON.stringify(toolSchema)).digest("hex"),
-      close: () => {
-        if (closed) {
-          return closed;
-        }
-        closed = (async () => {
-          let idle = false;
-          let fenced = false;
+      toolNames: buildMcpToolSchema(tools).map((tool) => tool.name),
+      close: () =>
+        (closed ??= (async () => {
           try {
-            idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
+            const idle = await waitForMcpLoopbackToolCallCaptureIdle(captureKey, {
               timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
             });
             if (!idle && possibleSends > 0) {
@@ -340,35 +309,14 @@ export async function openHarnessToolLoopback(params: {
             }
           } finally {
             try {
-              try {
-                fenced = deactivateMcpLoopbackClientGrantCapture({
-                  token: bearer,
-                  runtimeOwnerToken: runtime.ownerToken,
-                  captureKey,
-                });
-              } finally {
-                clearMcpLoopbackToolCallCapture(captureKey);
-              }
+              await turnCleanup();
             } finally {
-              try {
-                await turnCleanup();
-              } finally {
-                releaseAll();
-              }
-            }
-          }
-          if (idle && fenced && !params.signal?.aborted) {
-            idleBearers.delete(bearerSession);
-            idleBearers.set(bearerSession, bearer);
-            const [oldest] = idleBearers.keys();
-            if (idleBearers.size > MAX_IDLE_BEARERS && oldest !== undefined) {
-              idleBearers.delete(oldest);
+              clearMcpLoopbackToolCallCapture(captureKey);
+              releaseAll();
             }
           }
           return facts;
-        })();
-        return closed;
-      },
+        })()),
     });
     params.signal?.addEventListener("abort", () => void loopback.close().catch(() => {}), {
       once: true,

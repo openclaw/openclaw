@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   capture: undefined as
@@ -9,20 +9,12 @@ const state = vi.hoisted(() => ({
         onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
         onToolCallResult: (call: Record<string, unknown>) => void;
       },
-  transfers: [] as Array<{ sourceToken: string; targetToken: string }>,
-  revoked: 0,
+  admittedRunContext: undefined as unknown,
   runPolicyDenied: [] as string[],
   idle: true,
-  deactivateThrows: false,
-  fenced: true,
-  duringDrain: undefined as undefined | (() => Promise<unknown>),
   cleared: 0,
-  deactivated: 0,
   grantToolsAllow: undefined as string[] | undefined,
   contextRun: undefined as Record<string, unknown> | undefined,
-  mintOptions: undefined as
-    | { bindQuestionAnswerAuthority?: () => unknown; toolAuth?: unknown }
-    | undefined,
 }));
 
 // mock-isolation: the real module starts a Gateway MCP loopback server.
@@ -32,7 +24,7 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     params: object,
     { context }: { context: { excludedToolNames?: string[] } },
   ) => ({
-    params: { ...params, admittedRunContext: { runId: "run-1" } },
+    params: { ...params, admittedRunContext: state.admittedRunContext },
     tools: [
       { name: "message", description: "send", parameters: { type: "object", properties: {} } },
       { name: "exec", description: "shell", parameters: { type: "object", properties: {} } },
@@ -58,7 +50,12 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
   }),
   prepareCliMcpGrant: (_run: unknown, options: { tools: { name: string }[] }) => {
     state.grantToolsAllow = options.tools.map((tool) => tool.name);
-    return { mcpGrant: { context: { sessionKey: "agent:main:main" } } };
+    return {
+      mcpGrant: {
+        context: { sessionKey: "agent:main:main", senderIsOwner: true },
+        toolPolicyConfig: {},
+      },
+    };
   },
 }));
 // mock-isolation: records the run the grant context is built for.
@@ -73,48 +70,20 @@ vi.mock("../cli-runner/mcp-grant-context.js", () => ({
 vi.mock("../cli-runner/mcp-memory-audience.js", () => ({
   resolveCliMcpMemoryAudience: async () => ({ memoryAudience: undefined, release: () => {} }),
 }));
-// mock-isolation: the real module mints grants in the Gateway's process-wide store.
-vi.mock("../cli-runner/mcp-client-grant.js", () => ({
-  mintCliMcpClientGrant: async (_run: unknown, _agentId: string, options: object) => {
-    state.mintOptions = options;
-    return {
-      grant: { token: "minted" },
-      cleanup: async () => {
-        state.revoked += 1;
-      },
-    };
-  },
-}));
-// mock-isolation: the real store is process-wide Gateway state.
-vi.mock("../../gateway/mcp-grant-store.js", () => ({
-  bindMcpLoopbackClientGrantAdmission: () => true,
-  transferMcpLoopbackClientGrant: (params: { sourceToken: string; targetToken: string }) => {
-    state.transfers.push(params);
-    return true;
-  },
-  activateMcpLoopbackClientGrantCapture: () => ({}),
-  deactivateMcpLoopbackClientGrantCapture: () => {
-    state.deactivated += 1;
-    if (state.deactivateThrows) {
-      throw new Error("deactivate failed");
-    }
-    return state.fenced;
-  },
-}));
 // mock-isolation: the real module registers captures on the running loopback server.
 vi.mock("../../gateway/mcp-http.loopback-runtime.js", () => ({
   beginMcpLoopbackToolCallCapture: (capture: NonNullable<typeof state.capture>) => {
     state.capture = capture;
   },
-  waitForMcpLoopbackToolCallCaptureIdle: async () => {
-    await state.duringDrain?.();
-    return state.idle;
-  },
+  waitForMcpLoopbackToolCallCaptureIdle: async () => state.idle,
   clearMcpLoopbackToolCallCapture: () => {
     state.cleared += 1;
   },
 }));
 
+const { createOperationalRunInstanceRef, prepareAgentRunAdmission } =
+  await import("../admitted-run-context.js");
+const { resolveMcpLoopbackClientGrant } = await import("../../gateway/mcp-grant-store.js");
 const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availability.js");
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
 const { attachInternalToolResultContentSource } =
@@ -125,6 +94,14 @@ const untrustedMemoryResult = () =>
   attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
+
+type Loopback = { headers: Readonly<Record<string, string>> };
+const grantOf = ({ headers }: Loopback) => ({
+  token: headers.Authorization?.replace(/^Bearer /u, "") ?? "",
+  captureKey: headers["x-openclaw-cli-capture-key"] ?? "",
+  runtimeOwnerToken: "owner",
+});
+const resolveGrant = (loopback: Loopback) => resolveMcpLoopbackClientGrant(grantOf(loopback));
 
 async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
   const loopback = await openHarnessToolLoopback({
@@ -150,67 +127,52 @@ async function open(options = {}, attemptOverrides = {}, signal?: AbortSignal) {
 }
 
 describe("openHarnessToolLoopback", () => {
-  beforeEach(() => {
+  let admission: ReturnType<typeof prepareAgentRunAdmission>;
+  beforeEach(async () => {
     state.capture = undefined;
-    state.transfers = [];
-    state.revoked = 0;
     state.runPolicyDenied = [];
     state.idle = true;
-    state.deactivateThrows = false;
-    state.fenced = true;
-    state.duringDrain = undefined;
     state.cleared = 0;
-    state.deactivated = 0;
-  });
-
-  it("serves each turn's grant on the session's stable bearer", async () => {
-    const { loopback } = await open({ excludedTools: ["sessions_yield"] });
-    const { bearer } = loopback;
-    expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
-    expect(loopback.url).toBe("http://127.0.0.1:4321/mcp");
-    expect(loopback.headers.Authorization).toBe(`Bearer ${bearer}`);
-    expect(loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(loopback.toolNames).toEqual(["message", "web_fetch"]);
-    expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
-    await loopback.close();
-    const next = await open({
-      bearer,
-      hostOwnedTools: ["exec"],
-      excludedTools: ["sessions_yield"],
+    admission = prepareAgentRunAdmission({
+      cfg: {},
+      operationalRunInstance: createOperationalRunInstanceRef("run-1"),
+      facts: {
+        runId: "run-1",
+        agentId: "main",
+        ingress: { kind: "system", boundary: "harness-loopback", state: "present" },
+      },
     });
-    expect(next.loopback.bearer).toBe(bearer);
+    state.admittedRunContext = await admission.admit("gateway", "gateway-harness-loopback");
+  });
+  afterEach(() => admission.close());
+
+  it("serves each turn on its own bearer and retires it at close", async () => {
+    const first = await open({ excludedTools: ["sessions_yield"] });
+    const bearer = grantOf(first.loopback).token;
+    expect(bearer).toMatch(/^[0-9a-f]{64}$/u);
+    expect(first.loopback.url).toBe("http://127.0.0.1:4321/mcp");
+    expect(first.loopback.headers["x-openclaw-cli-capture-key"]).toMatch(/^[0-9a-f]{64}$/u);
+    expect(first.loopback.toolNames).toEqual(["message", "web_fetch"]);
+    expect(state.grantToolsAllow).toEqual(["message", "web_fetch"]);
+    expect(resolveGrant(first.loopback)).toBeDefined();
+    await first.loopback.close();
+    expect(resolveGrant(first.loopback)).toBeUndefined();
+    const next = await open({ hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] });
+    expect(grantOf(next.loopback).token).not.toBe(bearer);
     expect(state.grantToolsAllow).toEqual(["message", "exec", "web_fetch"]);
-    expect(state.transfers).toEqual([
-      expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
-      expect.objectContaining({ sourceToken: "minted", targetToken: bearer }),
-    ]);
+    expect(resolveGrant(next.loopback)).toBeDefined();
+    expect(resolveGrant(first.loopback)).toBeUndefined();
   });
 
-  it("serves a fresh bearer for one core did not issue to this session", async () => {
-    const { loopback } = await open();
-    await loopback.close();
-    const other = await open({ bearer: loopback.bearer }, { sessionKey: "agent:main:other" });
-    expect(other.loopback.bearer).not.toBe(loopback.bearer);
-    const alias = await open({ bearer: loopback.bearer }, { sessionKey: "main" });
-    expect(alias.loopback.bearer).toBe(loopback.bearer);
-    expect((await open({ bearer: "short" })).loopback.bearer).toMatch(/^[0-9a-f]{64}$/u);
-  });
-
-  it("gives a turn that overlaps an open or closing one its own bearer", async () => {
+  it("rejects a request held across close and replayed after the next turn opens", async () => {
     const first = await open();
-    const overlapping = await open({ bearer: first.loopback.bearer });
-    expect(overlapping.loopback.bearer).not.toBe(first.loopback.bearer);
-    let drained!: () => void;
-    state.duringDrain = () =>
-      new Promise<void>((resolve) => {
-        drained = resolve;
-      });
-    const closing = first.loopback.close();
-    await vi.waitFor(() => expect(drained).toBeDefined());
-    const next = await open({ bearer: first.loopback.bearer });
-    expect(next.loopback.bearer).not.toBe(first.loopback.bearer);
-    drained();
-    await closing;
+    const held = resolveGrant(first.loopback);
+    expect(held?.isCurrent()).toBe(true);
+    await first.loopback.close();
+    const next = await open();
+    expect(held?.isCurrent()).toBe(false);
+    expect(resolveGrant(first.loopback)).toBeUndefined();
+    expect(resolveGrant(next.loopback)?.isCurrent()).toBe(true);
   });
 
   it("serves no message tool to a run whose own delivery owns the reply", async () => {
@@ -225,8 +187,11 @@ describe("openHarnessToolLoopback", () => {
 
   it("gives the grant the attempt's tool auth profiles", async () => {
     const store = { profiles: {} };
-    await open({}, { authProfileStore: { profiles: { model: {} } }, toolAuthProfileStore: store });
-    expect(state.mintOptions?.toolAuth).toEqual(expect.objectContaining({ store }));
+    const { loopback } = await open(
+      {},
+      { authProfileStore: { profiles: { model: {} } }, toolAuthProfileStore: store },
+    );
+    expect(resolveGrant(loopback)?.toolAuth).toEqual(expect.objectContaining({ store }));
   });
 
   it("leaves tools the run policy denies out of the grant", async () => {
@@ -240,13 +205,13 @@ describe("openHarnessToolLoopback", () => {
   });
 
   it("builds tools for the attempt's policy session and question authority", async () => {
-    await open();
+    const { loopback } = await open();
     expect(state.contextRun).toMatchObject({
       runtimePolicySessionKey: "agent:main:telegram:direct:1001",
       model: "m",
       senderId: undefined,
     });
-    expect(state.mintOptions?.bindQuestionAnswerAuthority?.()).toBe(QUESTION_AUTHORITY);
+    expect(resolveGrant(loopback)?.questionAnswerAuthority).toBe(QUESTION_AUTHORITY);
   });
 
   it("returns message, spawn and cron facts from the captured calls, then revokes", async () => {
@@ -294,9 +259,8 @@ describe("openHarnessToolLoopback", () => {
       successfulCronAdds: 1,
       acceptedSessionSpawns: [expect.objectContaining({ runId: "r2" })],
     });
-    expect(state.revoked).toBe(1);
-    await loopback.close();
-    expect(state.revoked).toBe(1);
+    expect(resolveGrant(loopback)).toBeUndefined();
+    expect(await loopback.close()).toBe(facts);
   });
 
   it("counts a confirmed send on the turn's own route as its final reply", async () => {
@@ -355,13 +319,26 @@ describe("openHarnessToolLoopback", () => {
     ["a network tool's result", true, "web_fetch", { content: [] }],
     ["an untrusted-memory result", true, "memory_get", untrustedMemoryResult()],
     ["a local tool's result", false, "message", { content: [] }],
-  ])("%s taints the turn: %s", async (_case, tainted, toolName, result) => {
-    const taint = createAgentTurnTaintState();
-    const { loopback, capture } = await open({}, { onToolOutcome: taint.observe });
-    capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result });
-    await loopback.close();
-    expect(taint.isTainted()).toBe(tainted);
-  });
+  ])(
+    "%s reaches the turn's outcome observer, tainted: %s",
+    async (_case, tainted, toolName, result) => {
+      const taint = createAgentTurnTaintState();
+      const observed: string[] = [];
+      const { loopback, capture } = await open(
+        {},
+        {
+          onToolOutcome: (observation: { toolName: string }) => {
+            observed.push(observation.toolName);
+            taint.observe(observation as never);
+          },
+        },
+      );
+      capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result });
+      await loopback.close();
+      expect(observed).toEqual([toolName]);
+      expect(taint.isTainted()).toBe(tainted);
+    },
+  );
 
   it("returns media a tool produced", async () => {
     const { loopback, capture } = await open();
@@ -384,35 +361,14 @@ describe("openHarnessToolLoopback", () => {
     capture.onToolCallStart?.({ toolName: "message", args: { action: "send", message: "hi" } });
     state.idle = false;
     expect((await loopback.close()).didSendViaMessagingTool).toBe(true);
-  });
-
-  it("retires the bearer when a call outlives the drain", async () => {
-    const { loopback } = await open();
-    state.idle = false;
-    await loopback.close();
-    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
-  });
-
-  it("retires the bearer when the Gateway no longer had its grant to fence", async () => {
-    const { loopback } = await open();
-    state.fenced = false;
-    await loopback.close();
-    expect(state.revoked).toBe(1);
-    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
-  });
-
-  it("still revokes the grant when fencing the capture fails", async () => {
-    const { loopback } = await open();
-    state.deactivateThrows = true;
-    await expect(loopback.close()).rejects.toThrow("deactivate failed");
-    expect(state.revoked).toBe(1);
+    expect(resolveGrant(loopback)).toBeUndefined();
   });
 
   it("revokes the grant at once when the host aborted during the open", async () => {
     const abort = new AbortController();
     abort.abort();
-    await open({}, {}, abort.signal);
-    await vi.waitFor(() => expect(state.revoked).toBe(1));
+    const { loopback } = await open({}, {}, abort.signal);
+    await vi.waitFor(() => expect(resolveGrant(loopback)).toBeUndefined());
   });
 
   it("counts a request still unparsed at close as a possible send", async () => {
@@ -426,9 +382,8 @@ describe("openHarnessToolLoopback", () => {
     const abort = new AbortController();
     const { loopback } = await open({}, {}, abort.signal);
     abort.abort();
-    await vi.waitFor(() => expect(state.revoked).toBe(1));
-    expect(state.cleared).toBe(1);
-    expect((await open({ bearer: loopback.bearer })).loopback.bearer).not.toBe(loopback.bearer);
+    await vi.waitFor(() => expect(state.cleared).toBe(1));
+    expect(resolveGrant(loopback)).toBeUndefined();
   });
 
   it("keeps a sign-in action from a failed call for the reply", async () => {

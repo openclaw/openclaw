@@ -567,9 +567,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     openToolLoopback: async (requested) => {
       assertActive();
-      const { bearer, hostOwnedTools, excludedTools } = requested ?? {};
+      const { hostOwnedTools, excludedTools } = requested ?? {};
       const options = {
-        bearer,
         hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
         excludedTools: excludedTools && [...excludedTools],
       };

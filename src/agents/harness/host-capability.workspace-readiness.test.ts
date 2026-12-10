@@ -302,18 +302,15 @@ describe("agent harness workspace readiness and boundaries", () => {
       attempt.userTurnTranscriptRecorder = {
         getAdmissionReceipt: () => ({ entryId: "swapped" }),
       } as never;
-      const options = { bearer: "a".repeat(64), excludedTools: ["sessions_yield"] };
+      const options = { hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] };
       const opening = host.capabilities.openToolLoopback?.(options);
-      options.bearer = "b".repeat(64);
+      options.hostOwnedTools.push("process");
       options.excludedTools.push("message");
       await opening;
       expect(openLoopback).toHaveBeenCalledWith(
         expect.objectContaining({
           attempt: expect.objectContaining({ sessionKey, toolsAllow: ["exec"] }),
-          options: expect.objectContaining({
-            bearer: "a".repeat(64),
-            excludedTools: ["sessions_yield"],
-          }),
+          options: { hostOwnedTools: ["exec"], excludedTools: ["sessions_yield"] },
         }),
       );
       const [call] = openLoopback.mock.calls as unknown as Array<[{ userTurnEntryId?: string }]>;
