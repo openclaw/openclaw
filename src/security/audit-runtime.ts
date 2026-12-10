@@ -1,7 +1,50 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { formatNodeSecurityWarning } from "../../node-version.mjs";
+import { listAgentIds, resolveAgentConfig } from "../agents/agent-scope-config.js";
+import { resolveConfiguredToolPolicies } from "../agents/agent-tools.policy.js";
+import { resolveExecDefaults } from "../agents/exec-defaults.js";
+import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import type { OpenClawConfig } from "../config/config.js";
+import type { ExecApprovalsFile, ExecSecurity, ExecTarget } from "../infra/exec-approvals.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
+
+export type AuditExecScope = {
+  id: string;
+  security: ExecSecurity;
+  host: ExecTarget;
+  configured: boolean;
+  reachable: boolean;
+};
+
+export function resolveAuditExecScopes(
+  cfg: OpenClawConfig,
+  execApprovals: ExecApprovalsFile,
+): AuditExecScope[] {
+  const defaultsExec = cfg.tools?.exec;
+  return listAgentIds(cfg).map((agentId) => {
+    const agentTools = resolveAgentConfig(cfg, agentId)?.tools;
+    const sandboxMode = resolveSandboxConfigForAgent(cfg, agentId).mode;
+    const { security, host } = resolveExecDefaults({
+      cfg,
+      agentId,
+      sandboxAvailable: sandboxMode === "all",
+      execApprovals,
+    });
+    const exec = agentTools?.exec;
+    const configured =
+      (exec?.security ?? defaultsExec?.security) === "full" ||
+      (exec?.mode ?? defaultsExec?.mode) === "full" ||
+      (exec?.ask ?? defaultsExec?.ask) === "off";
+    const reachable =
+      security !== "deny" &&
+      isToolAllowedByPolicies(
+        "exec",
+        resolveConfiguredToolPolicies({ cfg, agentTools, sandboxMode, agentId }),
+      );
+    return { id: agentId, security, host, configured, reachable };
+  });
+}
 
 export function collectNodeRuntimeSecurityFindings(): SecurityAuditFinding[] {
   const nodeSecurityWarning = process.versions.bun

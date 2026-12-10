@@ -12,6 +12,7 @@ import {
 } from "./audit-extra.sync.js";
 import { collectGatewayConfigFindings } from "./audit-gateway-config.js";
 import { collectAuditModelRefs } from "./audit-model-refs.js";
+import { resolveAuditExecScopes } from "./audit-runtime.js";
 import { runSecurityAuditCore } from "./audit.js";
 
 const audit = (cfg: OpenClawConfig) => collectGatewayConfigFindings(cfg, cfg, {});
@@ -188,7 +189,11 @@ const critical = { severity: "critical" };
 const warn = { severity: "warn" };
 const disabled = { elevated: { enabled: false } };
 function trustAudit(cfg: OpenClawConfig) {
-  return [...collectExposureMatrixFindings(cfg), ...collectLikelyMultiUserSetupFindings(cfg)];
+  const execScopes = resolveAuditExecScopes(cfg, { version: 1, agents: {} });
+  return [
+    ...collectExposureMatrixFindings(cfg, execScopes),
+    ...collectLikelyMultiUserSetupFindings(cfg, execScopes),
+  ];
 }
 function channel(
   channels: OpenClawConfig["channels"],
@@ -262,7 +267,7 @@ describe("security audit trust model findings", () => {
     { name: "inherited", groupPolicy: undefined, expected: true },
     { name: "explicitly disabled", groupPolicy: "disabled", expected: false },
   ] as const)("audits account group targets with $name policy", ({ groupPolicy, expected }) => {
-    const findings = collectLikelyMultiUserSetupFindings({
+    const findings = trustAudit({
       channels: {
         discord: {
           groupPolicy: "allowlist",

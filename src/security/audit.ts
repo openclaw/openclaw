@@ -3,11 +3,7 @@ import type { PermissionExec as ExecFn } from "@openclaw/fs-safe/advanced";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import {
-  listAgentEntries,
-  listAgentIds,
-  resolveAgentConfig,
-} from "../agents/agent-scope-config.js";
+import { listAgentEntries } from "../agents/agent-scope-config.js";
 import { resolveExecDefaults } from "../agents/exec-defaults.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -45,7 +41,12 @@ import {
   type McporterRegistryRejectReason,
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
-import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import {
+  type AuditExecScope,
+  collectElevatedFindings,
+  collectNodeRuntimeSecurityFindings,
+  resolveAuditExecScopes,
+} from "./audit-runtime.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -436,13 +437,14 @@ async function collectPluginSecurityAuditFindings(
 function collectExecRuntimeFindings(
   cfg: OpenClawConfig,
   openExecSurfacePaths: string[],
+  approvals: ExecApprovalsFile,
+  execScopes: AuditExecScope[],
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const globalExecHost = cfg.tools?.exec?.host;
   const globalStrictInlineEval = cfg.tools?.exec?.strictInlineEval === true;
   const defaultSandboxMode = resolveSandboxConfigForAgent(cfg).mode;
   const defaultHostIsExplicitSandbox = globalExecHost === "sandbox";
-  const approvals = loadExecApprovals();
 
   if (defaultHostIsExplicitSandbox && defaultSandboxMode === "off") {
     findings.push({
@@ -480,30 +482,10 @@ function collectExecRuntimeFindings(
     });
   }
 
-  // Judge host exec the way the runtime runs it: an unsandboxed scope with no
-  // exec settings runs security=full, ask=off (prepareExecDefaults), not deny.
-  const defaultsExec = cfg.tools?.exec;
-  const effectiveExecScopes = listAgentIds(cfg).map((agentId) => {
-    const exec = resolveAgentConfig(cfg, agentId)?.tools?.exec;
-    const resolved = resolveExecDefaults({
-      cfg,
-      agentId,
-      // Non-main mode leaves each agent's main session on the host.
-      sandboxAvailable: resolveSandboxConfigForAgent(cfg, agentId).mode === "all",
-      execApprovals: approvals,
-    });
-    // Explicit full trust or switched-off approvals is an operator choice worth a
-    // finding on its own; a bare default only counts once open channels reach it.
-    const configured =
-      (exec?.security ?? defaultsExec?.security) === "full" ||
-      (exec?.mode ?? defaultsExec?.mode) === "full" ||
-      (exec?.ask ?? defaultsExec?.ask) === "off";
-    return { id: agentId, security: resolved.security, host: resolved.host, configured };
-  });
-  const fullExecScopes = effectiveExecScopes.filter((entry) => entry.security === "full");
-  const execEnabledScopes = effectiveExecScopes.filter((entry) => entry.security !== "deny");
-
-  const configuredFullScopes = fullExecScopes.filter((entry) => entry.configured);
+  const execEnabledScopes = execScopes.filter((entry) => entry.reachable);
+  const configuredFullScopes = execScopes.filter(
+    (entry) => entry.security === "full" && entry.configured,
+  );
 
   if (configuredFullScopes.length > 0) {
     findings.push({
@@ -523,13 +505,13 @@ function collectExecRuntimeFindings(
   if (openExecSurfacePaths.length > 0 && execEnabledScopes.length > 0) {
     findings.push({
       checkId: "security.exposure.open_channels_with_exec",
-      severity: fullExecScopes.length > 0 ? "critical" : "warn",
+      severity: execEnabledScopes.some((entry) => entry.security === "full") ? "critical" : "warn",
       title: "Open channels can reach exec-enabled agents",
       detail:
         `Open DM/group access detected at:\n${openExecSurfacePaths.map((entry) => `- ${entry}`).join("\n")}\n` +
         `Exec-enabled scopes:\n${execEnabledScopes.map((entry) => `- ${entry.id}: security=${entry.security}, host=${entry.host}`).join("\n")}`,
       remediation:
-        "Tighten dmPolicy/groupPolicy to pairing or allowlist, or disable exec for agents reachable from shared/public channels.",
+        'Tighten dmPolicy/groupPolicy to pairing or allowlist, or disable exec for exposed agents with `tools.deny: ["exec"]` or a restrictive profile such as `tools.profile: "messaging"`.',
     });
   }
 
@@ -1026,7 +1008,9 @@ export async function runSecurityAuditCore(
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
   findings.push(...collectElevatedFindings(cfg));
-  findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
+  const execApprovals = loadExecApprovals();
+  const execScopes = resolveAuditExecScopes(cfg, execApprovals);
+  findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies, execApprovals, execScopes));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)
     ? await materializeAuditGatewayAuthRefs({
@@ -1052,8 +1036,12 @@ export async function runSecurityAuditCore(
   findings.push(...auditNonDeep.collectMinimalProfileOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSecretsInConfigFindings(context.sourceConfig));
   findings.push(...auditNonDeep.collectSmallModelRiskFindings({ cfg, env }));
-  findings.push(...auditNonDeep.collectExposureMatrixFindings(cfg, openInboundPolicies));
-  findings.push(...auditNonDeep.collectLikelyMultiUserSetupFindings(cfg, openInboundPolicies));
+  findings.push(
+    ...auditNonDeep.collectExposureMatrixFindings(cfg, execScopes, openInboundPolicies),
+  );
+  findings.push(
+    ...auditNonDeep.collectLikelyMultiUserSetupFindings(cfg, execScopes, openInboundPolicies),
+  );
   findings.push(...auditNonDeep.collectCrossAgentSessionAccessFindings(cfg, openInboundPolicies));
 
   if (context.includeFilesystem) {
