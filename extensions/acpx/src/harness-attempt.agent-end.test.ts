@@ -51,6 +51,12 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
+const containedMock = vi.hoisted(() => ({ prepare: vi.fn() }));
+vi.mock("./agy-contained.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./agy-contained.js")>();
+  return { ...actual, prepareAgyContainedLaunch: containedMock.prepare };
+});
+
 const toolsMock = { open: vi.fn(), close: vi.fn() };
 const loopback = (bearer = "b1") => ({
   url: "http://127.0.0.1:1/mcp",
@@ -66,6 +72,10 @@ beforeEach(async () => {
   testState = await createOpenClawTestState({ prefix: "acpx-agent-end-", applyEnv: true });
   resetGlobalHookRunner();
   streamMock.consume.mockReset();
+  containedMock.prepare.mockReset().mockResolvedValue({
+    command: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
+    cwd: "/contained/cwd",
+  });
   toolsMock.open.mockReset().mockImplementation(async () => loopback());
   toolsMock.close.mockReset().mockResolvedValue(undefined);
   sessionMock.openModelContext.mockReset();
@@ -821,6 +831,133 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     });
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+});
+
+describe("runAcpHarnessAttempt contained turns", () => {
+  const nativeRequest = {
+    sessionId: "native-session-1",
+    inferredKind: "execute",
+    raw: {
+      sessionId: "native-session-1",
+      toolCall: { toolCallId: "tool-1", title: "run_command" },
+      options: [
+        { optionId: "allow", kind: "allow_once", name: "Allow" },
+        { optionId: "reject", kind: "reject_once", name: "Reject" },
+      ],
+    },
+  };
+  const openclawRequest = {
+    ...nativeRequest,
+    raw: {
+      ...nativeRequest.raw,
+      toolCall: { toolCallId: "tool-2", title: "mcp_openclaw_message" },
+    },
+  };
+
+  function containedRuntime(modes: string[]) {
+    const mode = (currentValue = "default") => ({
+      configOptions: [
+        {
+          id: "mode",
+          category: "mode",
+          type: "select",
+          currentValue,
+          options: [{ value: "default" }, { value: "auto" }],
+        },
+      ],
+    });
+    return Object.assign(toolsRuntime(), {
+      getStatus: vi.fn(async () => ({
+        models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        details: mode(modes[0]),
+      })),
+      setConfigOption: vi.fn(async () => mode(modes[1])),
+    });
+  }
+
+  async function runContained(input: AgentHarnessAttemptParamsV2, runtime: CompleteAcpRuntime) {
+    return await runInHarnessToolAuthorityForTest(withTools(input), "acpx", async (prepared) =>
+      runAcpHarnessAttempt({
+        input: prepared as AgentHarnessAttemptParamsV2,
+        runtime,
+        agent: "antigravity",
+        harnessId: "acp-antigravity",
+        label: "Google Antigravity",
+        command: ["agy", "acp"],
+        generationSignal: new AbortController().signal,
+        containedStateDir: "/state",
+      }),
+    );
+  }
+
+  it.each([
+    ["a restricted turn", { pluginHarnessToolPolicyRestricted: true }],
+    ["a turn with safe-denied tools", { pluginHarnessToolPolicySafeDeniedTools: ["exec"] }],
+  ])("runs %s in the contained twin and refuses native tools", async (_label, overrides) => {
+    const input = makeInput(overrides);
+    const requestApproval = vi.fn();
+    input.hostCapabilities = { ...input.hostCapabilities, requestApproval };
+    const decisions: unknown[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+      }) => {
+        for (const request of [nativeRequest, openclawRequest]) {
+          decisions.push(
+            await params.turn.onPermissionRequest(request, {
+              signal: new AbortController().signal,
+            }),
+          );
+        }
+        return { sawOutput: false, terminalStatus: "completed" };
+      },
+    );
+    const runtime = containedRuntime(["default"]);
+    await runContained(input, runtime);
+    expect(containedMock.prepare).toHaveBeenCalledWith({
+      stateDir: "/state",
+      command: ["agy", "acp"],
+    });
+    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionKey: "agent:agent-1:harness:acp-antigravity:session-1:contained",
+      agentCommand: ["agy", "acp", "--gemini-dir", "/contained/gemini"],
+      cwd: "/contained/cwd",
+    });
+    expect(toolsMock.open).toHaveBeenCalledWith({
+      hostOwnedTools: ["read", "write", "edit", "apply_patch", "exec", "process"],
+      excludedTools: ["sessions_yield"],
+    });
+    expect(decisions).toEqual([{ outcome: "reject_once" }, { outcome: "allow_once" }]);
+    expect(requestApproval).not.toHaveBeenCalled();
+  });
+
+  it("fails before the prompt when Antigravity will not leave auto mode", async () => {
+    const runtime = containedRuntime(["auto", "auto"]);
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      runtime,
+    );
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "mode", value: "default" }),
+    );
+    assert.ok(result.terminal.kind === "failed");
+    expect(result.terminal.error).toMatchObject({
+      userMessage: expect.stringContaining('stayed in permission mode "auto"'),
+    });
+    expect(streamMock.consume).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unrestricted turn in its normal session", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = containedRuntime(["auto"]);
+    await runContained(makeInput(), runtime);
+    expect(containedMock.prepare).not.toHaveBeenCalled();
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
+    expect(vi.mocked(runtime.ensureSession).mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionKey: "agent:agent-1:harness:acp-antigravity:session-1",
+      agentCommand: ["agy", "acp"],
+    });
   });
 });
 

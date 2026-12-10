@@ -151,6 +151,7 @@ export function createAcpAgentHarness(params: {
 }): AgentHarnessV2 {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
+  const contained = params.agent === "antigravity";
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
   const inspectAgent = () =>
     (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
@@ -187,18 +188,21 @@ export function createAcpAgentHarness(params: {
   ) => {
     const runtime = await runtimeFor();
     assertCurrent();
-    const handle = await runtime.findSession({
-      sessionKey: resource(input.agentId, input.sessionId),
-      agent: params.agent,
-      agentId: input.agentId,
-    });
-    assertCurrent();
-    if (handle) {
-      const ownedHandle = {
-        ...handle,
-        bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
-      };
-      await runtime.prepareFreshSession({ handle: ownedHandle });
+    const base = resource(input.agentId, input.sessionId);
+    for (const sessionKey of contained ? [base, `${base}:contained`] : [base]) {
+      const handle = await runtime.findSession({
+        sessionKey,
+        agent: params.agent,
+        agentId: input.agentId,
+      });
+      assertCurrent();
+      if (handle) {
+        const ownedHandle = {
+          ...handle,
+          bridgeSession: { sessionKey: input.sessionKey, agentId: input.agentId, native: true },
+        };
+        await runtime.prepareFreshSession({ handle: ownedHandle });
+      }
     }
   };
   return {
@@ -209,6 +213,12 @@ export function createAcpAgentHarness(params: {
     authBootstrap: "harness",
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+    ...(contained
+      ? {
+          conversationToolPolicySupport: "exact" as const,
+          conversationToolPolicySafeDenyTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
+        }
+      : {}),
     supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
@@ -338,6 +348,7 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        ...(contained ? { containedStateDir: params.api.runtime.state.resolveStateDir() } : {}),
       });
     },
     async reset(input) {
