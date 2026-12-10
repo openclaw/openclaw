@@ -102,9 +102,10 @@ describe("cron source delivery policy", () => {
   });
 
   it.each([
-    ["openclaw", "openclaw"],
-    ["acp-antigravity", undefined],
-  ] as const)("runs on OpenAI with session override %s", async (override, expected) => {
+    ["codex", "openclaw", "openclaw"],
+    ["acp-antigravity", "openclaw", "openclaw"],
+    ["acp-antigravity", "acp-antigravity", undefined],
+  ] as const)("routes %s on OpenAI with override %s", async (pin, override, expected) => {
     harness.resolveConfiguredModelRefMock.mockReturnValue({
       provider: "openai",
       model: "gpt-5.6-luna",
@@ -113,7 +114,7 @@ describe("cron source delivery policy", () => {
       harness.makeCronSession({
         sessionEntry: harness.makeCronSessionEntry({
           agentRuntimeOverride: override,
-          agentHarnessId: "acp-antigravity",
+          agentHarnessId: pin,
         }),
       }),
     );

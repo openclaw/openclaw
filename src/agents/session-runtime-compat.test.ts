@@ -58,9 +58,11 @@ it.each([
 });
 
 it.each([
+  [undefined, undefined],
+  ["   ", undefined],
   ["anthropic", undefined],
   ["acp-antigravity", "acp-antigravity"],
-])("routes an ACP picker override for %s", (provider, expected) => {
+] as const)("routes an ACP picker override for %s", (provider, expected) => {
   expect(
     resolveSessionRuntimeOverrideForProvider({
       provider,
@@ -100,28 +102,28 @@ describe("resolveManualCompactionCliTarget", () => {
     expect(compact(entry, explicit ? "anthropic" : "claude-cli", cfg)).toEqual(nativeTarget);
   });
 
-  it("compacts on the selected provider without reusing a historical ACP runtime", () => {
+  it("uses registered provider support for manual compaction regardless of plugin owner", () => {
     const snapshot = captureActivePluginRegistrySnapshot();
     onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
     setActivePluginRegistry(createEmptyPluginRegistry());
-    const runtime = "acp-antigravity";
+    const runtime = "fixture-harness";
     registerAgentHarness(
       {
         id: runtime,
         label: runtime,
         supports: ({ provider }) =>
-          provider === runtime
+          provider === "fixture-provider"
             ? { supported: true }
             : { supported: false, reason: "other provider" },
         runAttempt: async () => {
           throw new Error("not dispatched");
         },
       },
-      { ownerPluginId: "acpx" },
+      { ownerPluginId: "fixture-plugin" },
     );
     const entry = { agentHarnessId: runtime };
     expect(compact(entry, "anthropic").agentHarnessId).toBeUndefined();
-    expect(compact(entry, runtime).agentHarnessId).toBe(runtime);
+    expect(compact(entry, "fixture-provider").agentHarnessId).toBe(runtime);
   });
 
   it("does not choose between multiple compatible native bindings", () => {

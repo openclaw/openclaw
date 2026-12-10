@@ -13,6 +13,7 @@ import {
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "./agent-runtime-id.js";
 import { getRegisteredAgentHarness } from "./harness/registry.js";
+import { buildAgentHarnessSupportContext } from "./harness/support.js";
 import { isCliRuntimeAliasForProvider } from "./model-runtime-aliases.js";
 
 /** Persisted runtime fields used to recover session runtime compatibility. */
@@ -57,21 +58,22 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   cfg?: OpenClawConfig;
 }): string | undefined {
   const runtime = normalizeOptionalAgentRuntimeId(params.runtime);
-  if (!runtime || isDefaultAgentRuntimeId(runtime)) {
+  const provider = params.provider?.trim().toLowerCase();
+  if (!provider || !runtime || isDefaultAgentRuntimeId(runtime)) {
     return undefined;
   }
   if (runtime === "openclaw") {
     return runtime;
   }
-  const provider = params.provider?.trim().toLowerCase() ?? "";
-  if (runtime === "codex") {
-    return provider === "codex" || provider === "openai" ? runtime : undefined;
-  }
-  const runtimeForOwner = (owner?: string) =>
-    owner === "acpx" && provider && provider !== runtime ? undefined : runtime;
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
-    return runtimeForOwner(registered.ownerPluginId);
+    const support = registered.harness.supports(
+      buildAgentHarnessSupportContext({ provider, requestedRuntime: runtime, config: params.cfg }),
+    );
+    return support.supported ? runtime : undefined;
+  }
+  if (runtime === "codex") {
+    return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
@@ -82,7 +84,9 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
       isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
   );
   if (owner) {
-    return runtimeForOwner(owner.id);
+    return owner.activation?.agentHarnessesUseProviderId && provider !== runtime
+      ? undefined
+      : runtime;
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }

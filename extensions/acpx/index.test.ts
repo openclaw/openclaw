@@ -242,6 +242,17 @@ describe("acpx plugin", () => {
     const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
     expect(opencode.supports(defaultRuntime).supported).toBe(true);
     expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
+    expect(opencode.supports({ ...selection, provider: "other" }).supported).toBe(false);
+    expect(
+      opencode.supports({
+        ...selection,
+        provider: "other",
+        modelProvider: {
+          ...selection.modelProvider,
+          runtimePolicy: { compatibleIds: ["acp-opencode"] },
+        },
+      }).supported,
+    ).toBe(true);
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],

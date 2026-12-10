@@ -6,7 +6,10 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
+import {
+  resolveCompatibleAgentRuntimeForProvider,
+  resolveSessionRuntimeOverrideForProvider,
+} from "../../agents/session-runtime-compat.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -314,11 +317,12 @@ export async function runMemoryFlushIfNeeded(
         workspaceDir: params.followupRun.run.workspaceDir,
         sessionKey: sourcePolicySessionKey,
         preparation: { kind: "direct" },
-        resolveRuntimeOverride: (provider) => {
-          const compatible = (runtime?: string) =>
-            resolveCompatibleAgentRuntimeForProvider({ provider, runtime, cfg: params.cfg });
-          return compatible(pinnedHarnessId) ?? compatible(entry.agentRuntimeOverride);
-        },
+        resolveRuntimeOverride: (provider) =>
+          resolveSessionRuntimeOverrideForProvider({
+            provider,
+            entry: { agentRuntimeOverride: entry?.agentRuntimeOverride },
+            cfg: params.cfg,
+          }),
       },
       behavior: { kind: "maintenance" },
       sessionOverride: { kind: "preserve" },
@@ -326,6 +330,9 @@ export async function runMemoryFlushIfNeeded(
       runCandidate: async (provider, model, runOptions) => {
         stallGuard?.setModel(provider, model);
         const sessionRuntimeOverride = runOptions.agentHarnessRuntimeOverride;
+        const keepPin =
+          !sessionRuntimeOverride ||
+          (sessionRuntimeOverride === pinnedHarnessId && sessionRuntimeOverride !== "openclaw");
         const candidateThinking = resolveRunThinkingForFallbackCandidate({
           sessionThinkLevel: entry?.thinkingLevel,
           cfg: params.cfg,
@@ -359,7 +366,13 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
-          agentHarnessId: sessionRuntimeOverride === pinnedHarnessId ? pinnedHarnessId : undefined,
+          agentHarnessId: keepPin
+            ? resolveCompatibleAgentRuntimeForProvider({
+                provider,
+                runtime: pinnedHarnessId,
+                cfg: params.cfg,
+              })
+            : undefined,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,
           memoryAudience: flushMemoryAudience,

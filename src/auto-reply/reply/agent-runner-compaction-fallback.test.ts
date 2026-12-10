@@ -141,6 +141,7 @@ it("answers after compaction without repeating it next turn", async () => {
     const storePath = path.join(state.sessionsDir(), "sessions.json");
     const scope = { agentId: "main", sessionKey, sessionId, storePath };
     const cfg: OpenClawConfig = {
+      plugins: { entries: { acpx: { enabled: true } } },
       agents: {
         entries: { main: { workspace: state.workspaceDir } },
         defaults: {

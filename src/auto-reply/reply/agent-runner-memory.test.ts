@@ -23,6 +23,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -233,21 +234,46 @@ describe("runMemoryFlushIfNeeded", () => {
     clearMemoryPluginState();
   });
 
-  it.each([undefined, "openclaw"])(
-    "does not send the parent ACP pin to a private flush (override: %s)",
-    async (override) => {
+  it.each([
+    ["anthropic", undefined, undefined],
+    ["anthropic", "openclaw", undefined],
+    ["acp-antigravity", undefined, "acp-antigravity"],
+    ["acp-antigravity", "openclaw", undefined],
+    ["acp-antigravity", "acp-antigravity", "acp-antigravity"],
+  ] as const)(
+    "selects a private flush on %s with explicit override %s and pin %s",
+    async (provider, override, expectedPin) => {
+      const id = "acp-antigravity";
+      registerAgentHarness(
+        {
+          id,
+          label: id,
+          supports: (candidate) => ({ supported: candidate.provider === id }),
+          runAttempt: async () => {
+            throw new Error("unexpected provider dispatch");
+          },
+        },
+        { ownerPluginId: "acpx" },
+      );
       const entry = createFlushSessionEntry({
         agentHarnessId: "acp-antigravity",
         modelSelectionLocked: true,
         agentRuntimeOverride: override,
       });
       await writeTestSessionStore(path.join(rootDir, "sessions.json"), "main", entry);
-      const result = await runDefaultMemoryFlush(entry, { compactionPending: true });
+      const result = await runDefaultMemoryFlush(entry, {
+        compactionPending: true,
+        cfg: {
+          ...compactionConfig({ memoryFlush: {} }),
+          plugins: { entries: { acpx: { enabled: true } } },
+        },
+        followupRun: createTestFollowupRun({ provider }),
+      });
       expect(result.outcome).toBe("completed");
       expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          provider: "anthropic",
-          agentHarnessId: undefined,
+          provider,
+          agentHarnessId: expectedPin,
           agentHarnessRuntimeOverride: override,
         }),
       );

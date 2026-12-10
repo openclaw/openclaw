@@ -213,6 +213,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds.includes(id)) {
+        return { supported: false, reason: `${params.label} does not own the ${provider} route` };
+      }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
       }
