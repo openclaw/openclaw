@@ -228,6 +228,20 @@ Each configured `agentId` is a distinct persona boundary for core agent state:
 
 This lets multiple people share one Gateway while keeping core agent state separate.
 
+## Mentioning agents in chat
+
+In a Control UI chat, type `@` and pick an agent from the **Agents** group to address it in your message, for example `@designer make the icon more purple`. A message can address up to four agents, anywhere in the text.
+
+The chat's own agent still runs the turn. OpenClaw tells it which agents you addressed, and it delegates the matching part of your request with a visible `sessions_send` tool call, then relays the reply. Delegation follows the normal rules:
+
+- Only agents your operator role can use (the same list `agents.list` returns) can be mentioned. The Gateway rejects a crafted request that names any other agent, a system agent, or the chat's own agent.
+- `tools.agentToAgent` must allow the pair, and `sessions_send` must be in the agent's tool set. When it is not, the agent is told the addressed agent is unreachable and says so instead of delegating, and the `chat.send` acknowledgment reports `agentMentionsDelivery: "unavailable"` so the client can flag the mention.
+- Agent mentions are unavailable in incognito sessions, and for slash commands or system input.
+
+Agent mentions are stored on the message as `__openclaw.agentMentions`, separate from person mentions. They never notify anyone, never add an item to a mention inbox, and never stop the agent's own turn the way a message addressed only to people does. Typing `@name` without selecting an agent sends ordinary text.
+
+A leading `@pluginId ` still opens that plugin's prompt instead; when a plugin and an agent share an id, the plugin wins at the start of the message.
+
 ## Per-agent Memory Wiki vaults
 
 Memory Wiki uses one global vault by default. To keep a support agent's
