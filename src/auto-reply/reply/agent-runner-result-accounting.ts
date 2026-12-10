@@ -6,6 +6,7 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
@@ -204,13 +205,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     winnerProvider,
     winnerModel,
     reasoningEffort: followupRun.run.thinkLevel,
-    fastMode: resolveFastModeState({
-      cfg,
-      provider: providerUsed ?? "",
-      model: modelUsed ?? "",
-      agentId: followupRun.run.agentId,
-      sessionEntry: activeSessionEntry,
-    }).enabled,
+    fastMode:
+      runResult.meta.agentMeta?.requestedFastMode !== undefined
+        ? runResult.meta.agentMeta.requestedFastMode !== false
+        : resolveFastModeState({
+            cfg,
+            provider: providerUsed ?? "",
+            model: modelUsed ?? "",
+            agentId: followupRun.run.agentId,
+            sessionEntry: activeSessionEntry,
+            sessionModel: resolveSessionSpeedModelRef(
+              cfg,
+              activeSessionEntry,
+              followupRun.run.agentId,
+            ),
+          }).enabled,
     fallbackUsed: runResult.meta?.executionTrace?.fallbackUsed === true,
     agentId: followupRun.run.agentId,
     sessionId: followupRun.run.sessionId,
@@ -338,6 +347,9 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
               runId,
               fromModel,
               toModel,
+              ...(agentMeta.requestedFastMode !== undefined
+                ? { requestedFastMode: agentMeta.requestedFastMode }
+                : {}),
             },
           });
           recorded = result.ok;

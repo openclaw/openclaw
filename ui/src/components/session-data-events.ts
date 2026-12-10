@@ -141,7 +141,7 @@ export function publishSidebarSessionList(
   );
   owner.sessionsResult = result;
   owner.sessionsAgentId = snapshot.agentId;
-  owner.sessionsLoading = snapshot.loading;
+  owner.sessionsLoading = snapshot.loading || continuation?.loading === true;
   owner.sessionsStartupPending = snapshot.startupPending === true;
   if (result && snapshot.agentId) {
     const agentId = normalizeAgentId(snapshot.agentId);

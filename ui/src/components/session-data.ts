@@ -92,11 +92,11 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return this.continuation?.snapshot;
   }
 
-  async loadMoreSidebarSessions(): Promise<boolean> {
+  async loadMoreSidebarSessions(): Promise<boolean | undefined> {
     const sessions = this.context.sessions;
     const connection = sessions.captureConnectionScope();
     if (!connection) {
-      return false;
+      return undefined;
     }
     const held = !this.continuation && new Set(this.sessionsResult?.sessions.map((row) => row.key));
     const entry =
@@ -108,13 +108,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       if (
         this.continuation !== entry ||
         !sessions.isConnectionScopeCurrent(connection) ||
-        snapshot.error ||
-        !more
+        snapshot.error
       ) {
-        return false;
+        return undefined;
       }
-      if (!held || snapshot.result?.sessions.some((row) => !held.has(row.key))) {
-        return true;
+      if (!more || !held || snapshot.result?.sessions.some((row) => !held.has(row.key))) {
+        return more;
       }
     }
   }
