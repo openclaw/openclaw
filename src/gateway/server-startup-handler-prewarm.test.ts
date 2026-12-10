@@ -32,6 +32,17 @@ const mocks = vi.hoisted(() => ({
     return { plugins: [] };
   }),
   prewarmConfigDrivenReplyRuntime: vi.fn(async () => {}),
+  loadGetReplyFromConfigRuntime: vi.fn(async () => ({
+    prewarmConfigDrivenReplyRuntime: mocks.prewarmConfigDrivenReplyRuntime,
+  })),
+  replyLoaderImport: undefined as
+    | { started: { resolve: () => void }; release: { promise: Promise<void> } }
+    | undefined,
+  replyLoaderModule: async () => {
+    mocks.replyLoaderImport?.started.resolve();
+    await mocks.replyLoaderImport?.release.promise;
+    return { loadGetReplyFromConfigRuntime: mocks.loadGetReplyFromConfigRuntime };
+  },
   prewarmCodingToolAssembly: vi.fn(async () => {}),
   runGitReadOperation: vi.fn(async () => undefined),
 }));
@@ -70,12 +81,10 @@ vi.mock("./server-methods/core-handlers.js", async () => {
     }),
   };
 });
-// mock-isolation: Count reply pipeline warmups without loading the agent runtimes.
-vi.mock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () => ({
-  loadGetReplyFromConfigRuntime: async () => ({
-    prewarmConfigDrivenReplyRuntime: mocks.prewarmConfigDrivenReplyRuntime,
-  }),
-}));
+// mock-isolation: Hold and count reply pipeline loads without loading the agent runtimes.
+vi.mock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () =>
+  mocks.replyLoaderModule(),
+);
 // mock-isolation: Count tool assembly warmups without compiling the tool graph.
 vi.mock("../agents/agent-tools.preparation.js", () => ({
   prewarmCodingToolAssembly: mocks.prewarmCodingToolAssembly,
@@ -170,10 +179,46 @@ it("prepares the reply pipeline and coding tools without reading an agent worksp
   schedule({ getConfig: () => cfg });
   await drainPrewarm();
 
+  expect(mocks.loadGetReplyFromConfigRuntime).toHaveBeenCalledOnce();
   expect(mocks.prewarmConfigDrivenReplyRuntime).toHaveBeenCalledOnce();
   expect(mocks.prewarmCodingToolAssembly).toHaveBeenCalledOnce();
   expect(mocks.runGitReadOperation).not.toHaveBeenCalled();
   expect(mocks.executeRequest).not.toHaveBeenCalled();
+});
+
+it("does not load the reply resolver when stopped during the reply loader import", async () => {
+  const started = createDeferred();
+  const release = createDeferred();
+  mocks.replyLoaderImport = { started, release };
+  // mock-isolation: Reevaluate the held reply loader module for this import.
+  vi.doMock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () =>
+    mocks.replyLoaderModule(),
+  );
+  try {
+    const sidecar = schedule();
+    let importStarted = false;
+    void started.promise.then(() => {
+      importStarted = true;
+    });
+    await vi.waitFor(
+      async () => {
+        await vi.advanceTimersToNextTimerAsync();
+        expect(importStarted).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+
+    const stopping = sidecar.stop();
+    release.resolve();
+    await stopping;
+    await drainPrewarm();
+  } finally {
+    mocks.replyLoaderImport = undefined;
+    release.resolve();
+  }
+
+  expect(mocks.loadGetReplyFromConfigRuntime).not.toHaveBeenCalled();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).not.toHaveBeenCalled();
 });
 
 it("leaves browser handlers cold when Control UI is explicitly disabled", async () => {

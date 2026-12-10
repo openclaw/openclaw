@@ -54,6 +54,9 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
       load: async (isCancelled) => {
         const { loadGetReplyFromConfigRuntime } =
           await import("../auto-reply/reply/dispatch-from-config.runtime-loaders.js");
+        if (isCancelled()) {
+          return;
+        }
         const { prewarmConfigDrivenReplyRuntime } = await loadGetReplyFromConfigRuntime();
         if (!isCancelled()) {
           await prewarmConfigDrivenReplyRuntime();
