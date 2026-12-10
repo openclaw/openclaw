@@ -28,9 +28,10 @@ async function redeem(claw: LinkedClaw, invite: Awaited<ReturnType<typeof ownerI
 
 it("requests an opaque comparison only for a registered email invitation", async () => {
   const claw = await linkedClaw();
+  const issuerUrl = "https://id.example.test:443/api/auth";
   const { service } = serviceFor(claw.authority, {
     enabled: true,
-    issuerUrl: "https://id.example.test:443/api/auth",
+    issuerUrl,
   });
   const invite = await ownerInvite(claw, { email: "bob@example.com" });
   const endpoint = "https://id.example.test/api/auth/invite-comparison";
@@ -38,7 +39,7 @@ it("requests an opaque comparison only for a registered email invitation", async
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
       Response.json({
-        issuer: "https://id.example.test:443/api/auth/",
+        issuer: `${issuerUrl}/`,
         openclaw_invite_comparison_endpoint: endpoint,
       }),
     )
@@ -68,7 +69,7 @@ it("requests an opaque comparison only for a registered email invitation", async
       email: "bob@example.com",
       expiresAt: invite.cap.body.expires_at,
     });
-    issuer.mockResolvedValueOnce(Response.json({ issuer: "https://id.example.test/api/auth" }));
+    issuer.mockResolvedValueOnce(Response.json({ issuer: issuerUrl }));
     const retry = await ownerInvite(claw, { email: "another@example.test" });
     expect(
       await service.registerInvite("local_operator", {
