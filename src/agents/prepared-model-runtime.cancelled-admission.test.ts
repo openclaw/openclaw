@@ -555,7 +555,7 @@ describe("borrowed preparation cancellation", () => {
       },
       undefined,
       metadata(config),
-      () => registry,
+      async () => registry,
     );
     const outcome = preparation.catch((error: unknown) => error);
     try {
