@@ -28,12 +28,15 @@ export function admitRelayProtocol(protocols: string[], socket: Duplex) {
     : protocols.includes(BROWSER_RELAY_EXTENSION_SUBPROTOCOL)
       ? 3
       : undefined;
-  if (!version) return "legacy";
+  if (!version) {
+    return "legacy";
+  }
   if (
     protocols.length === 1 &&
     (version === 3 || admitBrowserRelayV2(socket, () => socket.destroy()))
-  )
+  ) {
     return version;
+  }
   rejectWebSocketUpgrade(socket, { status: version === 2 ? 426 : 400 });
   return "rejected";
 }

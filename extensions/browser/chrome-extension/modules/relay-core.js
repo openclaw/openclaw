@@ -358,7 +358,9 @@ export function createPairingConfigStore() {
           throw new Error(OUTDATED_PAIRING);
         }
         const pinned = await pairingMinimum(pairing, saved[MINIMUM_KEY]);
-        if (!pinned) throw new Error(OUTDATED_PAIRING);
+        if (!pinned) {
+          throw new Error(OUTDATED_PAIRING);
+        }
         await storage.set({
           relayUrl: pairing.relayUrl,
           token: pairing.token,

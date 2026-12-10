@@ -485,7 +485,9 @@ export async function startExtensionRelayServer(params: {
       const authority = currentAuthority();
       const protocols = requestProtocols(req);
       const version = protocols.length === 1 ? admitRelayProtocol(protocols, socket) : "legacy";
-      if (version === "rejected") return;
+      if (version === "rejected") {
+        return;
+      }
       if (
         !resource ||
         req.url !== resource ||
@@ -540,7 +542,9 @@ export async function startExtensionRelayServer(params: {
       }
       const protocols = requestProtocols(req);
       const version = admitRelayProtocol(protocols, socket);
-      if (version === "rejected") return;
+      if (version === "rejected") {
+        return;
+      }
       const resource = parseExtensionRelayResource(req.url ?? "/", "/extension");
       if (version !== "legacy" && resource) {
         const authority = currentAuthority();

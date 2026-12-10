@@ -149,8 +149,9 @@ export function isRelayHttpChallengeRequest(
     (version === 3 && !isRelayListenerAudience(record.audience, "relay")) ||
     record.role !== "cdp" ||
     record.transport !== "connection"
-  )
+  ) {
     return false;
+  }
   return (
     (record.flow === "cdp" &&
       record.method === "SEQUENCE" &&

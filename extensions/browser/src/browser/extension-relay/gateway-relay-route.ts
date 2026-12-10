@@ -136,7 +136,9 @@ export async function handleGatewayExtensionUpgrade(
 
   const protocols = requestProtocols(req);
   const version = admitRelayProtocol(protocols, socket);
-  if (version === "rejected") return true;
+  if (version === "rejected") {
+    return true;
+  }
   // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
   // outside the Gateway fall back to the raw peer.
   const source = resolveRequestClientIp(req) ?? "unknown";
