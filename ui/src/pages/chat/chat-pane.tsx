@@ -21,6 +21,7 @@ type PaneMethods = Pick<
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
+  | "stageSelectionComment"
 > & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
@@ -127,6 +128,8 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
+      stageSelectionComment: (host, annotation) =>
+        runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
       startRealtimeTalk: (host, playback) => {
         const pane = runtimes.get(host);

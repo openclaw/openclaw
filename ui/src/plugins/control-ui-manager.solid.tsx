@@ -7,7 +7,6 @@ import {
   createMemo,
   createOptimistic,
   createSignal,
-  isPending,
   onSettled,
 } from "solid-js";
 import { SettingsRow, SettingsSection } from "../components/solid/settings-ui.tsx";
@@ -16,7 +15,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import type { PluginCatalogItem } from "../lib/plugins/index.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
-import { projectOwner } from "../lib/reactive/projection.ts";
+import { projectMutableSource, projectOwner } from "../lib/reactive/projection.ts";
 import { CustomPluginUiDisabled } from "./control-ui-disabled.solid.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -27,7 +26,6 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
   const [operationRead, setOperationRead] = createSignal<{
     result: Promise<void>;
     revision: number;
-    kind: "reload" | "refresh";
   } | null>(null);
   const source = projectOwner(context.plugins, (runtime) => runtime);
   const connection = projectOwner(
@@ -36,6 +34,9 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
     Object.is,
   );
   let reloadLifetime = Promise.withResolvers<void>();
+  const retry: { revision: number | null } = { revision: null };
+  const retryRevision = projectMutableSource(retry, (state) => state.revision);
+  const refreshing = () => retryRevision.read() === connection.read();
   onSettled(() => {
     const stop = connection.subscribe(() => {
       // Retire at the synchronous owner; reactive cleanup waits for the action.
@@ -51,11 +52,28 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
     const read = operationRead();
     return read?.revision === connection.read() ? read.result.then(() => null) : null;
   });
-  const refreshing = () => isPending(completion) && operationRead()?.kind === "refresh";
-  const observe = (result: Promise<void>, kind: "reload" | "refresh") => {
+  const observe = (result: Promise<void>) => {
     // The surface can disappear before the admitted operation settles.
     void result.catch(() => undefined);
-    setOperationRead({ result, kind, revision: context.gateway.connectionRevision });
+    setOperationRead({ result, revision: context.gateway.connectionRevision });
+  };
+  const retryCatalog = () => {
+    const revision = context.gateway.connectionRevision;
+    // Admit before dispatch: Solid's disabled projection commits on a later flush.
+    if (retry.revision === revision) {
+      return;
+    }
+    retry.revision = revision;
+    retryRevision.publish();
+    const result = source.read().refresh();
+    observe(result);
+    const settle = () => {
+      if (retry.revision === revision) {
+        retry.revision = null;
+        retryRevision.publish();
+      }
+    };
+    void result.then(settle, settle);
   };
   const reload = action(function* (result: Promise<void>, retired: Promise<void>) {
     setReloading(true);
@@ -88,7 +106,7 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
                     disabled={reloading()}
                     onClick={() => {
                       const retired = reloadLifetime.promise;
-                      observe(reload(source.read().reload(), retired), "reload");
+                      observe(reload(source.read().reload(), retired));
                     }}
                   >
                     {t("pluginUi.reload")}
@@ -97,12 +115,15 @@ export function PluginManager(props: { inventory?: readonly PluginCatalogItem[] 
                 <button
                   class="btn btn--sm oc-action oc-action-secondary"
                   type="button"
+                  disabled={refreshing()}
                   aria-busy={refreshing() ? "true" : "false"}
-                  onClick={() => observe(source.read().refresh(), "refresh")}
+                  onClick={retryCatalog}
                 >
-                  <Show when={refreshing()}>
-                    <span class="btn__spinner" aria-hidden="true" />
-                  </Show>
+                  <span
+                    class="btn__spinner"
+                    aria-hidden="true"
+                    style={refreshing() ? undefined : { visibility: "hidden", animation: "none" }}
+                  />
                   {t("common.retry")}
                 </button>
               </>

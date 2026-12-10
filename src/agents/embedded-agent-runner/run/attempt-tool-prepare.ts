@@ -154,7 +154,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       trigger: attempt.trigger,
       // Only restore discovery for a pinned plugin plan. Its catalog is built after the
       // ordinary flush policy projection, from that plan's writers and lookup tools alone.
-      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
+      memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
