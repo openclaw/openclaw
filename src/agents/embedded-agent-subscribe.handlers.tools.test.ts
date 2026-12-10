@@ -1343,7 +1343,8 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         host: "gateway",
         command: "npm view diver name version description",
         cwd: "/tmp/work",
-        warningText: "Warning: heredoc execution requires explicit approval in allowlist mode.",
+        warningText:
+          "Always allow here is unavailable because OpenClaw couldn’t fully analyze this command.\nWarning: heredoc execution requires explicit approval in allowlist mode.",
       }),
     });
 
@@ -1374,6 +1375,7 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
       },
     ]);
     expect(ctx.state.deterministicApprovalPromptSent).toBe(true);
+    expect(result.text).toContain("OpenClaw couldn’t fully analyze this command");
     expect(result.text).not.toContain("allow-always");
     expect(onAgentEvent).toHaveBeenCalledWith({
       stream: "approval",

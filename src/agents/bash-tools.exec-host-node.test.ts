@@ -1173,7 +1173,10 @@ describe("executeNodeHostCommand", () => {
       expect(requireRegisteredApprovalRequest().unavailableDecisions).toEqual(["allow-always"]);
       if (detached) {
         expect(registerApprovalMock).toHaveBeenCalledTimes(1);
-        expectCall(pendingResultMock, { allowedDecisions: ["allow-once", "deny"] });
+        expectCall(pendingResultMock, {
+          allowedDecisions: ["allow-once", "deny"],
+          warningText: expect.stringContaining("your approval policy requires approval every time"),
+        });
       }
     },
   );
@@ -1548,6 +1551,7 @@ describe("executeNodeHostCommand", () => {
 
   it("denies timed-out inline-eval requests instead of invoking the node", async () => {
     inlineEvalMock.mockReturnValue(INLINE_EVAL_HIT);
+    persistenceMock.mockReturnValue({ kind: "one-shot", reasons: ["runtime-payload"] });
     approvalDecisionMock.mockResolvedValue(null);
     setHostPolicy("full", "off", "full");
 
@@ -1557,6 +1561,10 @@ describe("executeNodeHostCommand", () => {
     });
 
     await expect(result).rejects.toThrow("exec denied: approval-timeout");
+    expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ runtimePayload: true }));
+    expect(requireRegisteredApprovalRequest().warningText).toContain(
+      "this command includes code or shell values evaluated when it runs",
+    );
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });

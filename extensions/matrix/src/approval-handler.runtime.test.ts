@@ -115,6 +115,20 @@ async function deliverPending(view: MatrixPendingApprovalView) {
 }
 
 describe("matrixApprovalNativeRuntime", () => {
+  it("preserves the producer’s unavailable reason in native approvals", async () => {
+    const pendingPayload = await matrixApprovalNativeRuntime.presentation.buildPendingPayload({
+      ...handlerContext,
+      approvalKind: "exec",
+      view: {
+        ...execView,
+        warningText:
+          "Always allow here is unavailable because OpenClaw couldn’t fully analyze this command.",
+      },
+      nowMs: 100,
+    });
+    expect(pendingPayload.text).toContain("OpenClaw couldn’t fully analyze this command");
+  });
+
   beforeEach(async () => {
     for (const mock of [sendSingleTextMessage, sendMessage, reactMessage, repairDirectRooms]) {
       mock.mockReset();

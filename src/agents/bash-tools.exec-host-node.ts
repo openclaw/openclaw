@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
+import { formatExecApprovalAllowAlwaysUnavailableReason } from "../infra/exec-approval-copy.js";
 import {
   type ExecSecurity,
   maxAsk,
@@ -154,6 +155,7 @@ export async function executeNodeHostCommand(
       toolCallId: params.toolCallId,
       security: hostSecurity,
       ask: hostAsk,
+      warningText: params.warnings.join("\n").trim() || undefined,
       ...unavailableDecisionRequestParams,
       commandHighlighting: params.commandHighlighting,
       agentId: prepared.agentId,
@@ -341,6 +343,13 @@ export async function executeNodeHostCommand(
     }
 
     if (!inlineApprovedByAsk) {
+      const allowAlwaysWarning = formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: effectiveAsk,
+        persistence: allowAlwaysPersistence,
+      });
+      if (allowAlwaysWarning) {
+        params.warnings.unshift(allowAlwaysWarning);
+      }
       const approvalDecisionPolicy = {
         askFallback,
         resolveTimedOut: async () => {

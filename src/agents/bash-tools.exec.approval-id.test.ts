@@ -386,8 +386,15 @@ it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   ]);
   expect(gatewayParams(requestApproval)).toHaveLength(1);
   expect(getResultText(result)).not.toMatch(/process|background|yieldMs|poll/i);
-  expect(gatewayParams(requestApproval)[0]?.warningText).toBeUndefined();
-  expectText(result, "Reply with: /approve ", "allow-once|deny", "Allow Always is unavailable");
+  expect(gatewayParams(requestApproval)[0]?.warningText).toContain(
+    "OpenClaw can’t save a reusable allowlist rule for this command",
+  );
+  expectText(
+    result,
+    "Reply with: /approve ",
+    "allow-once|deny",
+    "Always allow here is unavailable",
+  );
   expect(getResultText(result)).not.toContain("allow-once|allow-always|deny");
 });
 

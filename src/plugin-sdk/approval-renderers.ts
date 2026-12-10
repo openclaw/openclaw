@@ -45,6 +45,7 @@ export function buildApprovalPendingReplyPayload(
     text: params.text,
     presentation: buildApprovalButtonPresentation({
       approvalId: params.approvalId,
+      approvalKind: params.approvalKind,
       allowedDecisions,
     }),
     channelData: {

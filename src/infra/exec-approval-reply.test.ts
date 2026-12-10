@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatExecApprovalAllowAlwaysUnavailableReason } from "./exec-approval-copy.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
@@ -47,12 +48,60 @@ function approvalButtons(approvalId: string, decisions: string[]) {
 }
 
 describe("exec approval reply helpers", () => {
+  it("explains why inline code cannot be allowed permanently", () => {
+    const payload = typedPending({
+      command: "python3 -c 'print(1)'",
+      allowedDecisions: ["allow-once", "deny"],
+      warningText: formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: "on-miss",
+        persistence: { kind: "one-shot", reasons: ["runtime-payload"] },
+      }),
+    });
+    expect(payload.text).toContain(
+      "Always allow here is unavailable because this command includes code or shell values evaluated when it runs.",
+    );
+  });
+
   beforeEach(() => {
     vi.mocked(describeNativeExecApprovalClientSetup).mockReset().mockReturnValue(null);
     vi.mocked(listNativeExecApprovalClientLabels)
       .mockReset()
       .mockReturnValue(["Discord", "Matrix", "Slack", "Telegram"]);
     vi.mocked(supportsNativeExecApprovalClient).mockReset().mockReturnValue(true);
+  });
+
+  it.each([
+    ["no-reusable-pattern", "OpenClaw can’t save a reusable allowlist rule for this command"],
+    ["prompt-only", "this command needs approval each time it runs"],
+    ["unplanned", "OpenClaw couldn’t fully analyze this command"],
+  ] as const)("explains the producer’s %s reason without blaming policy", (reason, copy) => {
+    const { text } = typedPending({
+      ask: "on-miss",
+      allowedDecisions: ["allow-once", "deny"],
+      warningText: formatExecApprovalAllowAlwaysUnavailableReason({
+        ask: "on-miss",
+        persistence: { kind: "one-shot", reasons: [reason] },
+      }),
+    });
+    expect(text).toContain(`Always allow here is unavailable because ${copy}.`);
+    expect(text).not.toContain("your approval policy");
+  });
+
+  it("keeps unknown exclusions neutral instead of inferring a cause from ask", () => {
+    const { text } = typedPending({ ask: "on-miss", allowedDecisions: ["allow-once", "deny"] });
+    expect(text).not.toContain("Always allow here");
+    expect(text).not.toContain("because");
+  });
+
+  it.each([
+    undefined,
+    { kind: "standing-grant", automation: "Backup", command: "git status" },
+  ] as const)("describes exact-command scope once for %j", (scope) => {
+    const { text } = typedPending({ command: "git status", cwd: "/project", scope });
+    expect(text?.match(/in this folder/g)).toHaveLength(1);
+    expect(text).toContain(
+      scope ? "for this automation only." : "only this exact command in this folder.",
+    );
   });
 
   it("only suggests exec-capable recovery surfaces without native clients", () => {
@@ -203,7 +252,6 @@ describe("exec approval reply helpers", () => {
     });
     expect(payload.text).toContain("```txt\n/approve slug-always allow-once\n```");
     expect(payload.text).not.toContain("allow-always");
-    expect(payload.text).toContain("Allow Always is unavailable for this command.");
     expect(payload.presentation).toMatchObject(
       approvalButtons("req-ask-always", ["allow-once", "deny"]),
     );
