@@ -63,8 +63,6 @@ export function createFailedChatModelSwitch(
     if (
       !current.model ||
       current.model === defaultModel ||
-      entry?.available !== true ||
-      entry.manualSelectionAllowed === false ||
       runtime?.available !== true ||
       runtime.manualSelectionAllowed === false
     ) {

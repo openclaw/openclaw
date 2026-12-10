@@ -34,7 +34,7 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { renderControls } from "./chat-pane-session-controls.test-support.ts";
-import { createRenderTestChatPane } from "./chat-pane.test-support.ts";
+import { createRenderTestChatPane, createTestChatPane } from "./chat-pane.test-support.ts";
 import { steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -692,6 +692,72 @@ describe("chat pane composer controls", () => {
 });
 
 describe("chat pane model controls", () => {
+  it("uses the retained runtime's availability to switch a failed chat to its default", async () => {
+    const request = createGatewayRequestMock((method) =>
+      method === "sessions.patch"
+        ? { ok: true, key: "agent:main:current", entry: { sessionId: "current-session" } }
+        : {},
+    );
+    const { state } = createTestChatPane({ client: createTestGatewayClient(request) });
+    const failure = {
+      runId: "failed-reply",
+      summary: "Model not found",
+      cause: { provider: "example" },
+    };
+    state.sessionsResult = {
+      ...createSessionsListResult({ defaultsModel: "primary", defaultsProvider: "example" }),
+      sessions: [
+        {
+          key: state.sessionKey,
+          kind: "direct",
+          sessionId: "current-session",
+          model: "alternate",
+          modelProvider: "example",
+          modelOverrideSource: "user",
+          status: "failed",
+          lastRunId: failure.runId,
+          agentRuntime: { id: "openclaw", source: "session" },
+        },
+      ],
+    };
+    state.chatModelCatalogInitialized = true;
+    const readAction = (pinnedAvailable: boolean) => {
+      state.chatModelCatalog = [
+        {
+          id: "primary",
+          name: "Primary",
+          provider: "example",
+          available: !pinnedAvailable,
+          agentRuntime: { id: "codex", source: "model" },
+          runtimeChoices: [
+            {
+              available: pinnedAvailable,
+              local: true,
+              agentRuntime: { id: "openclaw", source: "model" },
+            },
+          ],
+        },
+      ];
+      return renderControls(state).readFailedChatModelSwitch?.(failure);
+    };
+    expect(readAction(false)).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+    const switchToDefault = readAction(true);
+    expect(switchToDefault).toBeTypeOf("function");
+    expect(await switchToDefault?.()).toBe(true);
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "sessions.patch")
+        .map(([, params]) => params),
+    ).toEqual([
+      {
+        key: state.sessionKey,
+        expectedSessionId: "current-session",
+        model: "example/primary",
+      },
+    ]);
+  });
+
   it("keeps the preference visible while admitted events update execution metadata", async () => {
     const row: GatewaySessionRow = {
       key: "agent:main:current",
