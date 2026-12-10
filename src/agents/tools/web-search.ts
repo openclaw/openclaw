@@ -22,7 +22,8 @@ const WebSearchSchema = {
     query: { type: "string", description: "Search query." },
     objective: {
       type: "string",
-      description: "Search goal, preferred sources, and facts to find.",
+      description:
+        "Search goal, preferred sources, and facts to find (Exa Search and Parallel providers).",
     },
     count: {
       type: "number",
