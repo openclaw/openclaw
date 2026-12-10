@@ -1202,9 +1202,12 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return }
-        defer { self.activeChatOfflineRemovals.remove(gatewayKey) }
+        let wasStaged = self.activeChatOfflineRemovals.remove(gatewayKey) != nil
         do {
             try clientDatabases.cancelGatewayRemoval(gatewayID: gatewayID)
+            if wasStaged, let coordinator = self.watchReplyCoordinator {
+                Task { await coordinator.resume(gatewayStableID: gatewayID) }
+            }
         } catch {
             clientDatabaseLogger.error(
                 "gateway removal cancellation failed: \(error.localizedDescription, privacy: .public)")

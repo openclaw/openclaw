@@ -7408,7 +7408,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let journal = try await model.watchMessageJournal()
             _ = try await journal.entries()
             #expect(defaults.object(forKey: queueKey) == nil)
-            #expect(defaults.data(forKey: metadataKey) == Data(#"{"recentMessageIDs":[]}"#.utf8))
+            #expect(defaults.object(forKey: metadataKey) == nil)
             #expect(model.watchChatDeliveryWarning == admissionWarning)
         } catch {
             await stopModel()
@@ -7633,7 +7633,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(imported.first?.phase == .needsReview)
         #expect(imported.first?.command == nil)
         #expect(defaults.object(forKey: queueKey) == nil)
-        #expect(defaults.data(forKey: metadataKey) == Data(#"{"recentMessageIDs":[]}"#.utf8))
+        #expect(defaults.object(forKey: metadataKey) == nil)
     }
 
     @Test(arguments: ["reply", "accepted-failure", "not-dispatched"])
@@ -8317,7 +8317,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(row.phase == .queued)
     }
 
-    @Test(arguments: ["reachable", "refresh", "refresh-command"])
+    @Test(arguments: ["reachable", "refresh", "refresh-command", "canceled-forget"])
     @MainActor func `Watch recovery retries a retained terminal receipt without a Gateway reconnect`(
         trigger: String) async throws
     {
@@ -8368,6 +8368,9 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         case "reachable":
             messaging.emitStatus(.init(
                 supported: true, paired: true, appInstalled: true, reachable: true, activationState: "activated"))
+        case "canceled-forget":
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: gatewayID))
+            model.cancelChatOfflineDataRemoval(gatewayID: gatewayID)
         case "refresh":
             messaging.emitAppSnapshotRequest(.init(
                 requestId: UUID().uuidString, sentAtMs: WatchMessagingPayloadCodec.nowMs(), transport: "sendMessage"))
