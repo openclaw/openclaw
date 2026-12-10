@@ -16,18 +16,41 @@ import {
   getFeedEntryInstallCandidateRecords,
   parseOfficialExternalPluginCatalogEntries,
 } from "../plugins/official-external-plugin-catalog-source.js";
+import { loadConfiguredHostedOfficialExternalPluginCatalogEntries } from "../plugins/official-external-plugin-catalog.js";
 import {
-  getOfficialExternalPluginCatalogManifest,
-  loadConfiguredHostedOfficialExternalPluginCatalogEntries,
-} from "../plugins/official-external-plugin-catalog.js";
-import type { ClawHubRecommendation } from "../shared/clawhub-recommendations.js";
+  CLAWHUB_RECOMMENDATION_LIMIT,
+  type ClawHubRecommendation,
+} from "../shared/clawhub-recommendations.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-const reviewedApps = [
-  { bundleId: "com.granola.app", packageName: "@openclaw/granola", name: "Granola" },
-  { bundleId: "notion.id", packageName: "@openclaw/notion", name: "Notion" },
-  { bundleId: "com.linear", packageName: "@openclaw/linear", name: "Linear" },
-] as const;
+// Apps a person connects for their own work. Channels, models, voice, developer tools and the
+// rest never get a welcome card, whatever is installed.
+const welcomeCategories = new Set([
+  "documents-files",
+  "productivity",
+  "inbox-collaboration",
+  "scheduling",
+]);
+const trailingAppWords = new Set(["us", "app", "desktop"]);
+const genericLeadingWords = new Set(["google", "microsoft", "apple", "amazon"]);
+
+function nameWords(name: string): string[] {
+  const words = name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  while (words.length > 1 && trailingAppWords.has(words.at(-1)!)) {
+    words.pop();
+  }
+  return words;
+}
+
+/** "Notion Calendar" matches Notion; "Google Chrome" does not match a plugin named Google. */
+function namesMatch(left: readonly string[], right: readonly string[]): boolean {
+  const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+  return (
+    short.length > 0 &&
+    short.every((word, index) => word === long[index]) &&
+    (short.length === long.length || short.length > 1 || !genericLeadingWords.has(short[0]!))
+  );
+}
 
 export async function buildWelcomePluginRecommendations(params: {
   config: OpenClawConfig;
@@ -62,51 +85,64 @@ export async function buildWelcomePluginRecommendations(params: {
     if (inventory.status !== "ok" || catalog.source !== "hosted") {
       return [];
     }
-    const bundleIds = new Set(inventory.apps.map((app) => app.bundleId));
+    const apps = inventory.apps.map((app) => nameWords(app.label));
     const entries = parseOfficialExternalPluginCatalogEntries(catalog.feed);
-    const matches = reviewedApps.flatMap(({ bundleId, packageName, name }) => {
-      if (!bundleIds.has(bundleId)) {
-        return [];
-      }
-      const claims = entries.filter(
-        (entry) =>
-          entry.id === packageName ||
-          getFeedEntryInstallCandidateRecords(entry).some(
-            (candidate) => candidate.package === packageName,
-          ),
+    const matches = entries
+      .flatMap((entry) => {
+        const packageName = entry.id;
+        const title = entry.title?.trim();
+        if (
+          !packageName ||
+          !title ||
+          entry.type !== "plugin" ||
+          (entry.kind !== undefined && entry.kind !== "plugin") ||
+          entry.state !== "available" ||
+          entry.publisher?.id !== "openclaw" ||
+          entry.publisher.trust !== "official" ||
+          // A feed without categories cannot say what is a channel, so it offers no cards.
+          !entry.category ||
+          !welcomeCategories.has(entry.category)
+        ) {
+          return [];
+        }
+        const candidates = getFeedEntryInstallCandidateRecords(entry);
+        const words = nameWords(title);
+        if (
+          candidates.length !== 1 ||
+          candidates[0]?.sourceRef !== "public-clawhub" ||
+          candidates[0].package !== packageName ||
+          !apps.some((app) => namesMatch(app, words)) ||
+          entries.some(
+            (other) =>
+              other !== entry &&
+              (other.id === packageName ||
+                getFeedEntryInstallCandidateRecords(other).some(
+                  (candidate) => candidate.package === packageName,
+                )),
+          )
+        ) {
+          return [];
+        }
+        return [
+          {
+            packageName,
+            name: title,
+            description: entry.description,
+            popularity: typeof entry.downloads === "number" ? entry.downloads : 0,
+          },
+        ];
+      })
+      .toSorted(
+        (left, right) =>
+          right.popularity - left.popularity ||
+          left.name.localeCompare(right.name, "en", { sensitivity: "base" }),
       );
-      const entry = claims[0];
-      if (
-        !entry ||
-        claims.length !== 1 ||
-        entry.type !== "plugin" ||
-        entry.id !== packageName ||
-        entry.state !== "available" ||
-        entry.publisher?.id !== "openclaw" ||
-        entry.publisher.trust !== "official"
-      ) {
-        return [];
-      }
-      const candidates = getFeedEntryInstallCandidateRecords(entry);
-      const manifest = getOfficialExternalPluginCatalogManifest(entry);
-      if (
-        (entry.kind !== undefined && entry.kind !== "plugin") ||
-        manifest?.channel ||
-        Object.keys(manifest?.channelConfigs ?? {}).length ||
-        candidates.length !== 1 ||
-        candidates[0]?.sourceRef !== "public-clawhub" ||
-        candidates[0].package !== packageName
-      ) {
-        return [];
-      }
-      return [{ packageName, name, description: entry.description }];
-    });
     if (!matches.length) {
       return [];
     }
     const { index } = resolveManagedPluginMetadata(params.config, process.env);
     const ownership = createInstalledPluginOwnershipResolver(index);
-    return matches.flatMap(({ packageName, name, description }): ClawHubRecommendation[] => {
+    const cards = matches.flatMap(({ packageName, name, description }): ClawHubRecommendation[] => {
       const localRows = index.plugins.filter((row) => {
         const owner = resolveInstalledPluginIndexInstallOwner(row);
         return (
@@ -140,6 +176,7 @@ export async function buildWelcomePluginRecommendations(params: {
         },
       ];
     });
+    return cards.slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
   } catch {
     return [];
   }

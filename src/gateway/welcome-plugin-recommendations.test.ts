@@ -23,15 +23,58 @@ const client: GatewayClient = {
 };
 const build = (overrides: Partial<Parameters<typeof buildWelcomePluginRecommendations>[0]> = {}) =>
   buildWelcomePluginRecommendations({ client, config: {}, localMacCards: true, ...overrides });
-const official = (id: string): OfficialExternalPluginCatalogEntry => ({
-  ...installableEntry(id),
+const plugin = (
+  title: string,
+  category: string | undefined,
+  downloads?: number,
+  overrides: Partial<OfficialExternalPluginCatalogEntry> = {},
+): OfficialExternalPluginCatalogEntry => ({
+  ...installableEntry(`@openclaw/${title.toLowerCase().replaceAll(" ", "-")}`),
   publisher: { id: "openclaw", trust: "official" },
-  title: "Not a match key",
+  title,
+  ...(category ? { category } : {}),
+  ...(downloads === undefined ? {} : { downloads }),
+  ...overrides,
 });
-const notion = official("@openclaw/notion");
-const granola = official("@openclaw/granola");
-const linear = official("@openclaw/linear");
-const feed = [linear, official("@openclaw/slack"), notion, granola];
+const notion = plugin("Notion", "productivity", 4885);
+const linear = plugin("Linear", "productivity", 814);
+const granola = plugin("Granola", "productivity", 414);
+const feed = [
+  granola,
+  plugin("Slack", "channels", 90_000),
+  plugin("Discord", "channels", 80_000),
+  plugin("WhatsApp", "channels", 70_000),
+  plugin("Signal", "channels", 60_000),
+  plugin("FaceTime", "voice", 50_000),
+  plugin("Zoom", "voice", 40_000),
+  plugin("Postman", "developer-tools", 30_000),
+  plugin("GitHub", "developer-tools", 20_000),
+  plugin("Figma", "productivity", 10_000, { publisher: { id: "figma", trust: "verified" } }),
+  plugin("Google", "productivity", 9000),
+  plugin("Google Drive", "documents-files", 300),
+  linear,
+  notion,
+  plugin("Todoist", "productivity", 200),
+  plugin("Dropbox", "documents-files", 200),
+  plugin("Calendly", "scheduling", 100),
+  plugin("Gmail", "inbox-collaboration", 50),
+];
+const workApps = [
+  "Notion",
+  "Linear",
+  "Granola",
+  "Slack",
+  "Discord",
+  "WhatsApp",
+  "Signal",
+  "Postman",
+  "Figma",
+  "FaceTime",
+  "zoom.us",
+  "GitHub Desktop",
+  "Notion Calendar",
+  "Google Chrome",
+];
 const feedUrl = "https://clawhub.ai/v1/feeds/plugins";
 function catalog(entries: readonly OfficialExternalPluginCatalogEntry[]) {
   const requests: unknown[] = [];
@@ -56,17 +99,18 @@ function catalog(entries: readonly OfficialExternalPluginCatalogEntry[]) {
   );
   return requests;
 }
-function apps(...bundleIds: string[]) {
+function apps(...labels: string[]) {
   return vi.spyOn(installedApps, "scanInstalledApps").mockResolvedValue({
     status: "ok",
-    apps: bundleIds.map((bundleId) => ({
-      bundleId,
-      label: "Notion",
-      path: "/synthetic/private-name.app",
+    apps: labels.map((label) => ({
+      label,
+      bundleId: "example.unrelated",
+      path: `/Applications/${label}.app`,
       system: false,
     })),
   });
 }
+const names = async () => (await build()).map((card) => card.name);
 beforeEach(() => {
   mockProcessPlatform("darwin");
   vi.spyOn(
@@ -85,20 +129,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 it.each([
-  { bundles: ["com.tinyspeck.slackmacgap", "Notion", "Com.Linear"], names: [] },
-  {
-    bundles: ["com.tinyspeck.slackmacgap", "com.granola.app", "com.granola.app"],
-    names: ["Granola"],
-  },
-  {
-    bundles: ["com.linear", "notion.id", "com.granola.app", "notion.id"],
-    names: ["Granola", "Notion", "Linear"],
-  },
+  { installed: ["Slack", "GitHub Desktop", "Google Chrome"], names: [] },
+  { installed: ["Slack", "Granola", "Granola"], names: ["Granola"] },
+  { installed: workApps, names: ["Notion", "Linear", "Granola"] },
 ])(
   "sends the same anonymous feed request for $names and stores no app inventory or artwork",
-  async ({ bundles, names }) => {
+  async ({ installed, names }) => {
     const requests = catalog(feed);
-    apps(...bundles);
+    apps(...installed);
     const cards = await build();
     expect(requests).toEqual([["GET", feedUrl, [], ""]]);
     expect(cards).toEqual(
@@ -114,8 +152,35 @@ it.each([
     );
   },
 );
-it("excludes unavailable, ambiguous, non-plugin, channel and third-party candidates", async () => {
-  apps("com.granola.app", "notion.id", "com.linear");
+it("matches app names to plugin titles by whole leading words", async () => {
+  catalog(feed);
+  for (const [installed, expected] of [
+    [["Notion Calendar"], ["Notion"]],
+    [["zoom.us", "FaceTime", "Postman", "Figma", "GitHub Desktop"], []],
+    [["Google Chrome"], []],
+    [["Google Drive"], ["Google Drive"]],
+    [
+      ["Dropbox", "Todoist", "Calendly", "Gmail"],
+      ["Dropbox", "Todoist", "Calendly"],
+    ],
+    [["Notional", "Line", "Granola Bar Finder"], ["Granola"]],
+  ] as const) {
+    apps(...installed);
+    expect(await names(), installed.join()).toEqual(expected);
+  }
+});
+it("shows the three most downloaded matches, with ties in title order", async () => {
+  catalog(feed);
+  apps("Calendly", "Dropbox", "Todoist", "Granola", "Gmail");
+  expect(await names()).toEqual(["Granola", "Dropbox", "Todoist"]);
+});
+it("offers no cards from a feed without categories", async () => {
+  apps(...workApps);
+  catalog(feed.map(({ category: _category, ...entry }) => entry));
+  expect(await names()).toEqual([]);
+});
+it("excludes unavailable, ambiguous, non-plugin and third-party candidates", async () => {
+  apps("Granola", "Notion", "Linear");
   for (const entries of [
     [
       granola,
@@ -143,7 +208,7 @@ it("excludes unavailable, ambiguous, non-plugin, channel and third-party candida
   }
 });
 it("joins the installed package to its local runtime ID without listing enrichment", async () => {
-  apps("notion.id");
+  apps("Notion");
   const requests = catalog(feed);
   const metadata = createPluginMetadataSnapshotFixture({
     plugins: [{ id: "local-runtime-id", origin: "global" }],
@@ -175,7 +240,7 @@ it("joins the installed package to its local runtime ID without listing enrichme
   ]);
 });
 it("refuses unsupported surfaces, remote setup, network ingress and alternate registries before inventory", async () => {
-  const scan = apps("notion.id");
+  const scan = apps("Notion");
   const requests = catalog(feed);
   for (const options of [
     { localMacCards: undefined },
@@ -204,7 +269,7 @@ it("refuses unsupported surfaces, remote setup, network ingress and alternate re
   expect(requests).toEqual([]);
 });
 it("falls back before a stalled feed finishes, without publishing any later cards", async () => {
-  apps("notion.id");
+  apps("Notion");
   const response = Promise.withResolvers<Response>();
   const fetch = vi.fn(() => response.promise);
   vi.stubGlobal("fetch", fetch);

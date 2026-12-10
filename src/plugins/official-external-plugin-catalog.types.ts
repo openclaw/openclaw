@@ -136,6 +136,10 @@ export type OfficialExternalPluginCatalogEntry = {
   kind?: string;
   featured?: boolean;
   featuredAt?: number;
+  /** ClawHub category slug, such as "productivity". */
+  category?: string;
+  /** ClawHub download count, used only to order suggestions. */
+  downloads?: number;
   install?: {
     candidates?: readonly OfficialExternalPluginCatalogInstallCandidate[];
   };
