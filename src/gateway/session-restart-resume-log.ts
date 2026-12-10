@@ -46,7 +46,7 @@ export function createRestartResumeSummary(phase: "shutdown" | "startup") {
         return {
           agentId,
           [success]: completed,
-          ...(phase === "startup" ? { parked } : {}),
+          parked: phase === "startup" ? parked : undefined,
           skipped: sessions.size - completed - parked,
           reasons,
         };
