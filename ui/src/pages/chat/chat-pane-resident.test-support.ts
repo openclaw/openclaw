@@ -1,8 +1,9 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { CHAT_HISTORY_REQUEST_LIMIT } from "./chat-history-request-params.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import {
   appendChatThread,
   createTestChatPane,
@@ -129,4 +130,22 @@ export function residentPane(
       };
     },
   };
+}
+
+export async function olderPages(pane: ReturnType<typeof residentPane>["pane"], count: number) {
+  for (let page = 0; page < count; page++) {
+    expect(await pane.loadOlderMessages(false)).toBe(true);
+  }
+}
+
+export async function residentAt(pages = 0) {
+  const fixture = residentPane();
+  await loadChatHistory(fixture.state, { deferBranches: true });
+  await olderPages(fixture.pane, pages);
+  return fixture;
+}
+
+export function isAlive(reference: WeakRef<object>): boolean {
+  // Do not carry a dereferenced target through a suspended test frame.
+  return reference.deref() !== undefined;
 }
