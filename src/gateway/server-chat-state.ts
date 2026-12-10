@@ -117,7 +117,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   releaseBufferAuthority?: () => void;
   /** Retire queued connection snapshots when this buffering generation is cleared. */
   liveTextGroup?: AbortController;
-  liveTextEpoch?: object;
+  liveTextEpoch?: { transcriptHandoff?: true };
   planSnapshot?: ChatRunPlanSnapshot;
   progressSnapshot?: ChatRunProgressSnapshot;
   canvasBlocks?: ChatCanvasBlock[];
@@ -254,6 +254,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     delete record.deltaSentAt;
     delete record.assistantScope;
     delete record.assistantScopeOffset;
+    delete record.assistantSnapshot;
     delete record.assistantOccurrenceId;
     delete record.managedMediaUrls;
     clearPendingLiveTextFlushes(record);
@@ -320,6 +321,8 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       display = record.display = {
         projector,
         current: projectTail(projector.replace(rawText)),
+        textScope: record.assistantScope,
+        toolTextAfterSeq: record.progressSnapshot?.lastSeq ?? 0,
         unsentDelta: null,
       };
     } else if (display.reset || display.pendingRawDelta !== undefined) {
@@ -350,6 +353,11 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         visible.startsWith(previous)
           ? next.delta
           : null;
+      // A tool offset belongs to this visible occurrence, not to a later buffer of equal length.
+      if (next.delta === null || display.textScope !== record.assistantScope) {
+        display.toolTextAfterSeq = record.progressSnapshot?.lastSeq ?? 0;
+        display.textScope = record.assistantScope;
+      }
       display.current = next;
       display.unsentDelta =
         display.unsentDelta !== null && display.current.delta !== null
@@ -413,7 +421,8 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       runId: string,
       input: Parameters<typeof assistantText.updateBuffer>[1],
       source?: AgentAssistantSourceReceipt,
-    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source),
+      appendBase?: string,
+    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source, appendBase),
     retireBuffer: (runId: string, itemIds: readonly string[]) =>
       assistantText.retireBuffer(store.getOrCreate(runId), itemIds),
     retireSource: (runId: string, source: AgentAssistantSourceReceipt) =>

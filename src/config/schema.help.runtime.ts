@@ -91,11 +91,11 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.openclaw":
     "Approval policy for persistent changes delegated to the OpenClaw system agent.",
   "tools.openclaw.autoApproveChanges":
-    "Standing authorization for permitted delegated administration, including configuration that can execute code on the Gateway host. True authorizes changes without individual approval, even when direct execution tools are denied; false always requires approval. Omitted uses explicit Full Access or independently proven unrestricted Gateway execution. Filesystem, sandbox, operation, and current-run restrictions still apply.",
+    "Standing authorization for permitted delegated administration, including configuration that can execute code on the Gateway host. True authorizes changes without individual approval, even when direct execution tools are denied; false requires approval unless the operator selects Full access for the session. Omitted uses explicit Full Access or independently proven unrestricted Gateway execution. Filesystem, sandbox, operation, and current-run restrictions still apply.",
   "agents.entries.*.tools.openclaw":
     "Per-agent approval policy for changes delegated to the OpenClaw system agent.",
   "agents.entries.*.tools.openclaw.autoApproveChanges":
-    "Overrides tools.openclaw.autoApproveChanges for this agent. True is a standing delegated-administration grant that can enable Gateway-host code execution; false requires individual approval, including in Full Access. Omitted inherits the global setting, then the requesting run's effective authority. Filesystem, sandbox, and operation restrictions still apply.",
+    "Overrides tools.openclaw.autoApproveChanges for this agent. True is a standing delegated-administration grant that can enable Gateway-host code execution; false requires individual approval unless the operator selects Full access for the session. Omitted inherits the global setting, then the requesting run's effective authority. Filesystem, sandbox, and operation restrictions still apply.",
   "tools.github":
     "Managed local GitHub CLI profile and optional Git author for agent tools. Omit this object to preserve the Gateway runtime user's native account and author; repository remote credentials are never overridden.",
   "tools.github.profileId":
@@ -270,6 +270,15 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Bare DNS domain for random portal subdomains (for example previews.example.net). Configure wildcard DNS and HTTPS privately; do not share the Gateway or web app hostname namespace.",
   "gateway.portals.ingress.port":
     "Dedicated loopback HTTP port receiving the private wildcard HTTPS proxy. Must differ from the Gateway port. This is the backend port, not the public HTTPS port.",
+  "gateway.portals.permanent":
+    "Apps on the Gateway host that the Gateway opens as permanent portals at startup and keeps open across restarts, keyed by a stable name (lowercase letters, digits, - and _). Each permanent portal still gets a fresh bearer link and hostname per Gateway lifetime. Changes restart the Gateway.",
+  "gateway.portals.permanent.*.port":
+    "Loopback TCP port of the app on the Gateway host. Must differ from the Gateway port, the portal ingress port, and other permanent portals.",
+  "gateway.portals.permanent.*.title": "Title shown on the Portals page. Defaults to the port.",
+  "gateway.portals.permanent.*.description": "Operator guidance shown beside the portal.",
+  "gateway.portals.permanent.*.path": "Initial URL path. It must begin with /.",
+  "gateway.portals.permanent.*.icon":
+    "Base64 data URI (SVG, PNG or WebP, up to 32 KB) shown on the portal's rail pin and in the Pages menu instead of its first letter; usually the app's favicon.",
   "gateway.publicOrigin":
     "Externally reachable HTTPS origin of the Gateway. Also the default browser origin when gateway.controlUi.allowedOrigins is omitted. HTTP is allowed only for localhost, 127.0.0.1, or [::1]. Per-requester MCP OAuth uses it to build the callback URL at /oauth/mcp/callback; channel session links and plugin-generated viewer links use it to reach the web app and Gateway routes.",
   "mcp.apps":
@@ -345,7 +354,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.workerRuns.capacity":
     "Maximum concurrent worker sessions hosted by this node (default: the number of available CPU cores). Must be an integer from 1 through 1024.",
   "nodeHost.workerRuns.isolation":
-    'Select the worker-session process boundary: "none" runs directly on the node host (default); "container" requires a working Docker-compatible engine and never falls back to host execution.',
+    'Select the worker-session process boundary: "none" runs directly on the node host (default); "container" requires a working Docker-compatible engine; "filesystem" restricts Linux workers to their workspace, model HOME, and temporary directory using Landlock ABI 3+. Isolation setup failures never fall back to unrestricted execution.',
   "nodeHost.workerRuns.containerImage":
     'Optional Node 24.22.1+ or 26.12.1+ image for container-isolated workers (default: "node:24.22.1-slim"). Use a digest-pinned, private-registry, or preloaded image when needed; missing images are pulled on first use.',
   "nodeHost.browserProxy":

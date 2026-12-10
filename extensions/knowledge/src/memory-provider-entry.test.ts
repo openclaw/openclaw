@@ -1,13 +1,15 @@
-import { randomUUID } from "node:crypto";
-import { writeFile, readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
+import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
+import { selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
-import { deriveMemoryFlushRequestId } from "./service.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
   sessionActions,
@@ -21,27 +23,50 @@ const tempDirs = useTestTempDirs();
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const names: any = [],
-    services = [];
+  const factories = new Map<string, OpenClawPluginToolFactory>();
   plugin.register(
     hostApi(base, {
       extra: {
         registerMemoryCapability(c: any) {
           capability = c;
         },
-        registerService(s: any) {
-          services.push(s);
-        },
         ...sessionActions(),
-        registerTool(_f: any, options: any) {
-          names.push(options!.name);
+        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
+          factories.set(options.name, factory);
         },
       },
     }).api,
   );
-  expect(names.length).toBe(
+  expect(factories.size).toBe(
     Object.values<FeatureOperation>(contract.operations).filter((o) => o.tool).length,
   );
+  // Exercise the factories the host calls, not just the names in the manifest. Even
+  // the old UI's exact run-ID format cannot select a Scribe on its own.
+  const sessionKey = "agent:main:dock:scribe";
+  const listed = (scope?: unknown) =>
+    [...factories.values()]
+      .flatMap(
+        (factory) =>
+          factory({
+            sessionKey,
+            runId: `knowledge:scribe:conversations:${sessionKey}:attempt`,
+            toolBindings: scope ? { knowledge_scribe: scope } : undefined,
+          }) ?? [],
+      )
+      .map((tool) => tool.name);
+  const names = listed();
+  const conversationTools = ["knowledge_finish_conversation", "knowledge_plan_conversations"];
+  const memoryTool = "knowledge_memory_import_progress";
+  expect(names).not.toContain(memoryTool);
+  for (const tool of conversationTools) {
+    expect(names).not.toContain(tool);
+  }
+  expect(listed("conversations").toSorted()).toEqual([...names, ...conversationTools].toSorted());
+  expect(listed("memory").toSorted()).toEqual([...names, memoryTool].toSorted());
+  expect(listed({ kind: "memory", sources: ["memory-md"] })).toEqual(
+    listed("memory").filter((name) => name !== "knowledge_remember"),
+  );
+  expect(listed("slack")).toEqual(names);
   expect(capability!.recallToolNames).toStrictEqual([
     "knowledge_grep",
     "knowledge_lookup",
@@ -56,13 +81,10 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   const tools = ["knowledge_grep", "knowledge_remember", "knowledge_record", "knowledge_save_page"];
   const prompt = (t: string[]) =>
     capability!.promptBuilder({ availableTools: new Set(t) }).join("\n");
-  const stateRule = /changes where the subject stands .*rewrite that State in place/;
-  expect(prompt(tools.slice(0, 2))).not.toMatch(stateRule);
-  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toMatch(stateRule);
-  // Saving targets outcomes and the user's words, never progress toward an outcome.
-  expect(prompt(tools.slice(0, 2))).toMatch(/Do not save progress toward an outcome/);
-  expect(prompt(tools.slice(0, 2))).toMatch(/Prefer what the user said over what you observed/);
-  expect(prompt(tools.slice(0, 2))).not.toMatch(/project-state changes/);
+  expect(prompt(tools.slice(0, 2))).not.toContain("knowledge-capture");
+  expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toContain(
+    "knowledge-capture",
+  );
   // The capture rule applies to page edits even without knowledge_remember.
   const pageOnly = prompt([
     "knowledge_grep",
@@ -71,7 +93,7 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     "knowledge_status",
     "knowledge_ontology",
   ]);
-  expect(pageOnly).toMatch(/Do not save progress toward an outcome/);
+  expect(pageOnly).toContain("knowledge-capture");
   expect(pageOnly).not.toMatch(/knowledge_remember/);
   // Writes are on by default, so the provider owns the pre-compaction flush.
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
@@ -327,4 +349,77 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(invalid.coverage).toBe("partial");
   expect(withinBudget(invalid)).toBeTruthy();
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
+});
+
+it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
+  const f = await memoryFixture(tempDirs);
+  const workspace = tempDirs.make("knowledge-daily-notes-");
+  const text = "Orchidglass release notes require two signatures.";
+  const file = {
+    path: "memory/2026-12-07.md",
+    sha256: createHash("sha256").update(text).digest("hex"),
+  };
+  await mkdir(path.join(workspace, "memory"));
+  await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
+  const checkpoints = new Map<string, string>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: checkpoints.set.bind(checkpoints),
+    }),
+  });
+  Object.assign(f.tool.tool, {
+    workspaceDir: workspace,
+    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
+  });
+  const check = { operation: "check" } as const;
+  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "check", files: [{ path: "MEMORY.md" }] },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not selected/);
+  const complete = { operation: "complete" as const, file };
+  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /without a source outcome/,
+  );
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { ...result, excerpt: "From a different file." } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/does not occur/);
+  expect(checkpoints.size).toBe(0);
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
+  expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
+    1,
+  );
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
+});
+
+it("continues a selected directory after the last returned filename", async () => {
+  const notes = Array.from(
+    { length: 101 },
+    (_, i) => `memory/${new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10)}.md`,
+  );
+  const page = (cursor?: string) =>
+    selectedMemoryFilePage({ kind: "memory", sources: ["daily-notes"] }, cursor, async () =>
+      notes.toReversed(),
+    );
+  const first = await page();
+  expect(first.paths).toHaveLength(100);
+  expect(await page(first.nextCursor)).toEqual({ paths: [notes[100]], nextCursor: undefined });
 });

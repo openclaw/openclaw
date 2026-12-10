@@ -751,6 +751,21 @@ it("records the update's own Gateway stop so repair can restore it after the upd
     await closeStateDatabaseForTest();
   }));
 
+it("leaves an enabled idle LaunchAgent registered during Doctor repair", () =>
+  withServiceHome(async (home) => {
+    mockProcessPlatform("darwin");
+    const service = mockMaintenanceService(home, {
+      isEnabled: async () => true,
+      readRuntime: async () => ({ status: "stopped", subState: "idle" }),
+    });
+    const result = await maybeStopManagedServiceBeforeMutableUpdate({
+      ...maintenanceDefaults,
+      retainNativeIdentity: true,
+    });
+    expect(result.stopped).toBe(false);
+    expect(service.stop).not.toHaveBeenCalled();
+  }));
+
 it.each(["respawning", "unloaded", "disabled"] as const)(
   "candidate Doctor preserves native stop/recovery ownership with no Gateway lease: %s",
   (state) =>

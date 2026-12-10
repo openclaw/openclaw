@@ -8,6 +8,7 @@ import {
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -35,6 +36,7 @@ import {
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { settleEmbeddedAttemptStream } from "./attempt-stream-settle.js";
 import { buildPromptImageFailureNotice } from "./images.js";
+import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 
 const FAILED_PROMPT_MEDIA_NOTE_TYPE = "openclaw.system-note";
 const FAILED_PROMPT_MEDIA_NOTE_SOURCE = "prompt-image-hydration";
@@ -57,7 +59,6 @@ export async function runEmbeddedAttemptSettledPhase(
   const { nestedToolActivityState } = toolBase;
   const promptState: EmbeddedAttemptPromptState = {
     contextBudgetStatus: undefined,
-    preflightRecovery: undefined,
     yieldAborted: false,
   };
   const preparedStreamRuntime = input.preparedStreamRuntime;
@@ -127,6 +128,7 @@ export async function runEmbeddedAttemptSettledPhase(
           );
         },
       });
+    markReplyRunStep(attempt.replyOperation, "drain-events");
     if (!runBudgetTimeoutTerminal) {
       await drainPendingEventsBounded(false);
     }
@@ -143,6 +145,7 @@ export async function runEmbeddedAttemptSettledPhase(
     const beforeAgentFinalizeRevisionEntryId = getBeforeAgentFinalizeRevisionEntryId();
     let rewoundBeforeAgentFinalizeRevision = false;
     if (beforeAgentFinalizeRevisionReason && beforeAgentFinalizeRevisionEntryId) {
+      markReplyRunStep(attempt.replyOperation, "finalize-rewind");
       await input.sessionLock.withOwnedTranscriptWrite(() =>
         withSessionManagerAppend(sessionManager, async () => {
           const rejectedEntry = sessionManager.getEntry(beforeAgentFinalizeRevisionEntryId);
@@ -162,6 +165,9 @@ export async function runEmbeddedAttemptSettledPhase(
         }),
       );
     }
+    if (attempt.completionCheck?.conversationScribe?.failure) {
+      setFailure(new Error(attempt.completionCheck.conversationScribe.failure), "prompt");
+    }
     try {
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {
         activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
@@ -174,6 +180,9 @@ export async function runEmbeddedAttemptSettledPhase(
         promptErrorSource: settleTerminal.promptErrorSource,
         yieldAborted: promptState.yieldAborted,
       };
+      // Its bounded flush and compaction waits log their own timeouts; a long stall here
+      // without one is the transcript capture.
+      markReplyRunStep(attempt.replyOperation, "stream-settle");
       try {
         settledStream = await settleEmbeddedAttemptStream({
           attempt,
@@ -228,10 +237,24 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionIdUsed = settledStream.sessionIdUsed;
     sessionRuntimeState.promptCache = settledStream.promptCache;
 
+    const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
+      attempt,
+      terminal: state.terminal,
+      currentAttemptAssistant: settledStream.currentAttemptAssistant,
+      currentAttemptCompletedAssistant: settledStream.currentAttemptCompletedAssistant,
+      messagesSnapshot,
+      subscription,
+      yieldDetected: input.lifecycle.readYieldState().yieldDetected,
+      hasClientToolCalls: sessionRuntime.agentSession.clientToolCallSlots.some(
+        (slot) => slot.completed && Boolean(slot.params),
+      ),
+    });
+    markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,
       transcriptLeafId,
       promptStartedAt,
+      ...(deferCompletionHooksForSupersededRuntime ? { deferCompletionHooks: true } : {}),
       ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
     });
 
@@ -276,6 +299,7 @@ export async function runEmbeddedAttemptSettledPhase(
       };
       let committedMessageId: string | undefined;
       try {
+        markReplyRunStep(attempt.replyOperation, "image-failure-note");
         await input.sessionLock.withOwnedTranscriptWrite(async () => {
           assertBinding();
           if (target) {

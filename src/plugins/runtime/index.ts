@@ -7,6 +7,7 @@ import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import { onApprovalDecision } from "../../infra/approval-decision-events.js";
 import {
   listImageGenerationProviders,
   listMusicGenerationProviders,
@@ -360,7 +361,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
         ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
         : undefined,
     ),
-    events: { onAgentEvent, onSessionTranscriptUpdate },
+    events: { onAgentEvent, onApprovalDecision, onSessionTranscriptUpdate },
     logging: createRuntimeLogging(),
     state: base.state,
 

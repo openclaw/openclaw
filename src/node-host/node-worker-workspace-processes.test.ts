@@ -74,7 +74,7 @@ async function withHeldLookup(
     await pending.catch(() => undefined);
   }
 }
-function fixture(ephemeral = false) {
+function fixture(ephemeral = false, env: NodeJS.ProcessEnv = {}) {
   const root = tempDirs.make("node-workspace-preview-");
   const workspace = new NodeWorkerWorkspaceRuntime({
     root,
@@ -84,6 +84,7 @@ function fixture(ephemeral = false) {
       HOME: root,
       DISPLAY: ":99",
       NODE_DISABLE_COMPILE_CACHE: "1",
+      ...env,
     },
   });
   workspaces.push(workspace);
@@ -162,6 +163,38 @@ it("rejects outside path operands after positional arguments, eval terminators, 
     ).rejects.toThrow("workspace command argv resolves outside its workspace");
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "runs inline shell source without exempting script paths",
+  async () => {
+    const { workspace } = fixture(true, { PATH: process.env.PATH });
+    const source = `: ${"x".repeat(260)}/y`;
+    const initial = await workspace.exec({ ...identity, argv: ["bash", "-lc", source] });
+    expect(initial).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    const outside = path.join(tempDirs.make("node-workspace-outside-"), "outside.sh");
+    fs.writeFileSync(outside, "exit 0\n");
+    for (const name of ["inside.sh", "-c", " -c"]) {
+      fs.writeFileSync(path.join(initial.workspaceDir, name), "exit 0\n");
+    }
+    for (const args of [
+      ["-c", source, "label", outside],
+      ["./inside.sh", "-c", outside],
+      ["--", "-c", outside],
+      ["--rcfile", outside, "-c", source],
+      ["-", "-c", outside],
+      [" -c", outside],
+    ]) {
+      await expect(workspace.exec({ ...identity, argv: ["bash", ...args] })).rejects.toThrow(
+        "workspace command argv resolves outside its workspace",
+      );
+    }
+    for (const end of ["+", "+-", "-b", "+b", "-xb"]) {
+      await expect(
+        workspace.exec({ ...identity, argv: ["zsh", end, "-c", outside] }),
+      ).rejects.toThrow("workspace command argv resolves outside its workspace");
+    }
+  },
+);
 
 it("keeps identical logical process ids isolated across node workspace runtimes", async ({
   signal,

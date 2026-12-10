@@ -153,6 +153,14 @@ Unscoped launches use fixed classifications such as `unscoped.shell-command`,
 and paths never become labels. Linux OOM-protection exec wrappers report the
 logical target command, since the spawn broker can omit the wrapper shell.
 Counts represent successful admitted launches, not a census of grandchildren.
+Shared command launches also report a bounded `transport` label: `broker`,
+`native.no-broker`, `native.ipc`, `native.independent`, `native.descriptor`,
+`native.inherit`, or `native.stdio`. These distinguish missing broker context
+from the option class requiring in-process spawning; native-process API stdio
+fallbacks use `native.stdio`. `thread` is `main` or `worker`. The Prometheus
+`openclaw_child_process_spawn_total` counter retains these labels alongside the
+operation and command family above, without recording arguments or paths.
+This diagnostic does not change spawn routing.
 
 Gateway RPC diagnostics retain exact core and registered plugin method names,
 including `node.invoke.result` and `workboard.cards.list`; unregistered request
@@ -203,9 +211,11 @@ known task segment from RPC handlers, scheduled jobs, diagnostic phases, timelin
 worker message handling, with elapsed and task milliseconds. Time awaiting I/O
 does not count as task execution. Prepared session-row reads carry the enclosing
 operation across waits and append `session-rows:select`, `session-rows:prepare`, or
-`session-rows:consume`; roster fact batches preserve their caller's task label. For example,
+`session-rows:consume`. Roster fact batches preserve their caller's task label. For example,
 `gateway:rpc:sessions.list:session-rows:select` identifies list selection, and
-scheduled work retains its `scheduler:<lane>:<task>` prefix. Labels contain only
+scheduled work retains its `scheduler:<lane>:<task>` prefix. Session event fan-out
+uses `gateway:session-event:publish`. Local workspace bootstrap evidence reads
+use `workspace:bootstrap:read-evidence`. Labels contain only
 code-owned operation names, never session keys or request content. Host exec
 preparation uses `exec:spawn-prepare`; detached terminal-upload expiration uses
 `terminal-upload:cleanup`. Labels cover the synchronous portion of explicit task
@@ -856,10 +866,15 @@ limit (`worker_heap_threshold`), including process-wide heap flag overrides. RSS
 includes every worker and native allocation, so `rss_threshold` uses the smaller of
 physical RAM and the process/cgroup memory constraint, independently of V8 heap
 limits. On Node/Linux with a positive process constraint below physical RAM,
-`process_memory_threshold` also checks the remaining constrained allowance using
-`process.availableMemory()`. Its `usedBytes` is the constraint minus that remaining
-allowance, not process RSS: cgroup charges can exhaust headroom before RSS reaches
-the same 80%/90% thresholds. This signal follows heap and RSS priority within each
+`process_memory_threshold` also checks the remaining constrained allowance. Its
+`usedBytes` is the constraint minus that remaining allowance, not process RSS: cgroup
+charges can exhaust headroom before RSS reaches the same 80%/90% thresholds. In a
+cgroup v2 hierarchy, the allowance respects visible ancestor limits and the remaining
+headroom in each ancestor's own working set, `memory.current` minus `inactive_file`.
+Sibling charges therefore reduce shared headroom; reclaimable file cache does not,
+while active file cache still does. The lowest limit and least headroom can come
+from different ancestors. Without a verified cgroup v2 view it is the constraint minus
+`process.availableMemory()`. This signal follows heap and RSS priority within each
 severity. Unknown limits are omitted; Bun's compatibility heap metadata is not
 treated as a V8 limit. RSS growth alone does not indicate pressure.
 

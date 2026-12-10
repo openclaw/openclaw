@@ -769,7 +769,6 @@ export function restoreAuthProfileStorePersistenceSnapshot(
     { env: owned.owner.env },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 export { preserveResolvedSecretBackedCredentials } from "./runtime-snapshot-owner.js";
 

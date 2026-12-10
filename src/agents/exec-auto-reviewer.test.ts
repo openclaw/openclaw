@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -132,6 +133,24 @@ describe("parseExecAutoReviewResponse", () => {
 });
 
 describe("createModelExecAutoReviewer", () => {
+  it("labels host-added names separately in the request the model sees", async () => {
+    const { reviewer, complete } = createReviewerHarness();
+    await reviewer({
+      ...input,
+      envKeys: ["CUSTOM_TOKEN", "GH_TOKEN"],
+      hostAddedEnvKeys: ["GH_TOKEN"],
+    });
+    const prompt = complete.mock.calls[0]?.[0].context.messages[0]?.content;
+    assert(typeof prompt === "string");
+    const packet = prompt
+      .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
+      ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];
+    expect(JSON.parse(packet ?? "null")).toMatchObject({
+      envKeys: ["CUSTOM_TOKEN"],
+      hostAddedEnvKeys: ["GH_TOKEN"],
+    });
+  });
+
   it("reviews dashboard widget capabilities as a widget request", async () => {
     const { reviewer, complete } = createReviewerHarness();
 
@@ -480,4 +499,18 @@ describe("createModelExecAutoReviewer", () => {
       }),
     );
   });
+});
+
+it("tells the reviewer that a participant cannot grant creator authority", async () => {
+  const complete = vi.fn(
+    async (
+      _request: Parameters<typeof completionRuntime.completeWithPreparedSimpleCompletionModel>[0],
+    ) => response(),
+  );
+  const reviewer = withCompletion(async () => preparedModel("reviewer"), complete, {
+    cfg: {},
+    participation: true,
+  });
+  await reviewer(input);
+  expect(complete.mock.calls[0]?.[0].context.systemPrompt).toContain("never the participant");
 });

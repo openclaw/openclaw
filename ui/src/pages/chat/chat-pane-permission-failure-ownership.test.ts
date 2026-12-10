@@ -152,7 +152,9 @@ describe("chat permission failure ownership", () => {
         recoveryUnavailable = recovery !== "immediate";
         pending.reject(new Error("saved mode could not be applied to the active run"));
         await selection;
-        expect(state.chatError).toBe(t("chat.permissionControls.updateFailed"));
+        expect(state.chatError).toBe(
+          "Couldn’t confirm the permissions change. Check the selection before trying again.",
+        );
         expect(state.lastErrorDetail).toEqual(
           new Error("saved mode could not be applied to the active run"),
         );

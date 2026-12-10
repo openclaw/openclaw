@@ -645,6 +645,41 @@ or filter to the old common `le` values before aggregation. Wait for a full
 query rate window after every target has upgraded before comparing quantiles
 using the new boundaries; do not mix old and new layouts in recording rules.
 
+### Model-call errors
+
+`openclaw_model_call_total{observation_unit="request",outcome="error"}` counts
+unsuccessful model requests, including requests interrupted by Stop. It is not
+a provider failure count: a stopped request and a rejected request can both have
+`error_category="Error"`. The same labels apply to
+`openclaw_model_call_duration_seconds`.
+
+To count classified aborts in OpenTelemetry, filter the
+[`openclaw.model_call.duration_ms` histogram](/gateway/opentelemetry/model-calls-and-metrics#model-usage)
+by `openclaw.model_call.observation_unit="request"` and
+`openclaw.failureKind="aborted"` and use its sample count. The direct Prometheus
+exporter does not expose the failure kind. An abort identifies how the request
+ended, not who stopped it.
+
+### Outbound HTTP bodies
+
+| Metric                                     | Type    | Labels   |
+| ------------------------------------------ | ------- | -------- |
+| `openclaw_outbound_http_requests_total`    | counter | `family` |
+| `openclaw_outbound_http_body_bytes_total`  | counter | `family` |
+| `openclaw_outbound_http_body_chunks_total` | counter | `family` |
+
+The exporter counts Undici requests in the Gateway process. Requests include
+redirect hops and attempts that fail after request creation. Body counters
+measure parser deliveries before content decoding, including bytes received
+before cancellation. Parser chunks can differ from SSE events or Web Stream
+chunks. HTTP proxy CONNECT tunnels are excluded.
+
+Guarded owners identify `provider`, `web-fetch`, `media`, and `mcp` requests.
+Remaining traffic uses `plugin` in a plugin execution scope and `other` outside
+it. Collection starts when the exporter runs with diagnostics enabled and
+covers requests created during collection. Other processes and transports that
+publish no Undici body events are outside these totals.
+
 ### HTTP cancellations
 
 `openclaw_gateway_http_cancelled_total` counts HTTP requests cancelled before
@@ -1458,6 +1493,7 @@ metrics?.histogram("recall_seconds").observe({}, 0.12);
 - The host prefixes every family with `openclaw_plugin_<plugin id>_`; non `[a-z0-9_]` characters in the id become `_`. The example above exports `openclaw_plugin_my_plugin_retain_total` for a plugin with id `my-plugin`. Two plugins cannot register the same exported name, and a histogram also reserves its `_bucket`, `_sum` and `_count` names, so no other family (from the same plugin or another) can use them.
 - Names match `[a-z][a-z0-9_]*`, counters end in `_total`, label names are declared up front, and histogram buckets are finite and strictly ascending. `register()` throws on an invalid declaration, so the error shows up when the plugin loads.
 - Every sample must carry exactly the declared labels. A sample with other labels is dropped and the plugin logger warns once per family. Label values that fail the low-cardinality policy (`[A-Za-z0-9_.:-]`, up to 120 characters) are exported as `other`.
+- A counter `inc(labels, 0)` exports that label set at 0 before its first event, so `rate()`, `increase()` and `absent()` can tell an idle label set from a missing one. On an existing label set it changes nothing. The label set counts against the family limit like any other.
 - Plugin families use the shared total capacity, each family keeps at most 128 label sets, and drops appear in `openclaw_prometheus_family_series_dropped_total{family="openclaw_plugin_..."}`. All families compete for actual retained entries; unused per-family capacity is not withheld.
 - Samples are recorded only while the exporter runs and reset when it stops, like core metrics. Record from runtime paths (routes, services, hooks): the exporter starts after plugins register.
 - Samples are accepted only while the recording plugin instance is the published one. During a reload the replacement instance can register the same families without disturbing the live one, but samples it records before the reload commits (from `register()` or a service start) are dropped, and the live instance keeps recording. If the reload fails and the previous instance is restored, its families and recorders keep working without registering again.
@@ -1551,8 +1587,8 @@ histogram_quantile(
   sum by (le, method) (rate(openclaw_gateway_rpc_queue_wait_seconds_bucket[5m]))
 )
 
-# Tokens per second, split by provider
-sum by (provider) (rate(openclaw_model_tokens_total[1m]))
+# Reported total tokens per second by provider (5-minute average, not engine throughput)
+sum by (provider) (rate(openclaw_model_tokens_total{token_type="total"}[5m]))
 
 # Spend (USD) over the last hour, by model
 sum by (model) (increase(openclaw_model_cost_usd_total[1h]))

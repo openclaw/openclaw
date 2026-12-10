@@ -131,7 +131,7 @@ it("discovers plugins.load.paths using the selected read-only config and honors 
   expect(existsSync(resolveOpenClawStateSqlitePath(state.env))).toBe(false);
 });
 
-it.for(["allowed", "non-admin"] as const)(
+it.for(["allowed", "non-admin", "shared"] as const)(
   "owner-bound login uses real credential/config writers: %s",
   async (mode, { signal }) => {
     await using state = await createState();
@@ -170,6 +170,24 @@ it.for(["allowed", "non-admin"] as const)(
       );
     try {
       const cfg = await writePlugin(state, listening.baseUrl);
+      if (mode === "shared") {
+        // `main` left the roster; inheritance still names its shared credential store.
+        cfg.agents = {
+          ...cfg.agents,
+          ownership: "explicit",
+          defaults: {
+            ...cfg.agents?.defaults,
+            authInheritance: { agentId: "main" },
+            systemAgent: { agentId: "primary" },
+          },
+          entries: { primary: {}, secondary: {} },
+        };
+        const privateKey = { type: "api_key", provider, key: "primary-private-key" } as const;
+        await state.writeAuthProfiles(
+          { version: 1, profiles: { [profileId]: privateKey } },
+          "primary",
+        );
+      }
       await state.writeConfig(cfg);
       await withGatewayOwner(state, async () => {
         await using gateway = await startModelsGateway(state, cfg, token);
@@ -206,7 +224,7 @@ it.for(["allowed", "non-admin"] as const)(
           await gateway.close();
           const profiles = loadPersistedAuthProfileStore()?.profiles;
           const afterConfig = await fs.readFile(state.configPath, "utf8");
-          if (mode === "allowed") {
+          if (mode !== "non-admin") {
             expect(profiles?.[profileId]).toMatchObject({
               type: "api_key",
               key: "synthetic-owner-key",
@@ -215,7 +233,16 @@ it.for(["allowed", "non-admin"] as const)(
               "fixture-model",
             );
             expect(JSON.parse(afterConfig).agents.defaults.model).toBeUndefined();
-          } else {
+          }
+          if (mode === "shared") {
+            expect(JSON.parse(afterConfig).agents).toEqual(JSON.parse(beforeConfig).agents);
+            expect(
+              loadPersistedAuthProfileStore(state.agentDir("primary"))?.profiles[profileId],
+            ).toMatchObject({ key: "primary-private-key" });
+            expect(
+              loadPersistedAuthProfileStore(state.agentDir("secondary"))?.profiles[profileId],
+            ).toBeUndefined();
+          } else if (mode === "non-admin") {
             expect(profiles?.[profileId]).toBeUndefined();
             expect(afterConfig).toBe(beforeConfig);
           }

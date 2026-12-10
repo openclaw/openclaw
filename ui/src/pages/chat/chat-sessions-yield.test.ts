@@ -1,4 +1,5 @@
 // @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import {
@@ -9,6 +10,7 @@ import { resetWorkingProgress } from "./chat-progress.ts";
 import { pendingSessionsYield, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { projectTranscriptActivity } from "./components/chat-transcript-activity.ts";
 
 const call = {
@@ -46,6 +48,24 @@ const nestedHistory = [
     ],
   },
 ];
+// Claude CLI import: the MCP-prefixed call and its result share one assistant message.
+const claudeImportedHistory = [
+  {
+    role: "assistant",
+    runId: "parent-run",
+    timestamp: 2_000,
+    content: [
+      { type: "toolcall", id: "yield-call", name: "mcp__openclaw__sessions_yield", arguments: {} },
+      {
+        type: "tool_result",
+        tool_use_id: "yield-call",
+        name: "mcp__openclaw__sessions_yield",
+        is_error: false,
+        content: result.content,
+      },
+    ],
+  },
+];
 const yieldRequest = (args: Record<string, unknown>, before: unknown[] = []) => ({
   ...separateHistory[0],
   content: [...before, { ...call, arguments: args }],
@@ -79,6 +99,7 @@ describe("sessions_yield transcript projection", () => {
   it.each([
     ["separate tool result", separateHistory],
     ["nested exec activity", nestedHistory],
+    ["imported Claude CLI call and result", claudeImportedHistory],
   ])("leaves no transcript row for %s and reports the pending handoff", (_name, messages) => {
     const original = structuredClone(messages);
     expect(projectHistory(messages, { showToolCalls: false })).toEqual([silentBoundary]);
@@ -228,7 +249,10 @@ describe("sessions_yield transcript projection", () => {
       });
       // Search hides rows, not what the run is answering.
       expect(
-        status([asked, ...separateHistory], { searchOpen: true, searchQuery: "no such text" }),
+        status([asked, ...separateHistory], {
+          searchOpen: true,
+          searchQuery: compileTranscriptSearch("no such text"),
+        }),
       ).toMatchObject({ startedAt: 1_000, request });
       // A second handoff in the same request extends the chain, oldest run first.
       const again = handoffRun("second-run", 500);
@@ -300,11 +324,12 @@ const groupTexts = (items: ReturnType<typeof buildChatItems>) =>
       : [],
   );
 
-it("keeps a runtime notice for a message wait that says nothing", () => {
+it("keeps the handoff boundary without making a silent message yield an assistant reply", () => {
   const messages = messageWait(undefined, "message");
   const items = projectHistory(messages);
   expect(items.filter((item) => item.kind === "group").map((item) => item.role)).toEqual(["user"]);
-  expect(items).toContainEqual(waitingNotice);
+  expect(items).toContainEqual(expect.objectContaining({ handoffBoundary: true }));
+  expect(items).not.toContainEqual(waitingNotice);
   expect(JSON.stringify(items)).not.toContain("PRIVATE_CONTINUATION");
   const resumed = projectHistory([...messages, resumedReply]);
   expect(resumed).not.toContainEqual(waitingNotice);
@@ -339,7 +364,7 @@ it.each([
   },
 );
 
-it("does not revive a completed message wait when search hides the resumed reply", () => {
+it("does not infer a current message wait from a yield tool argument", () => {
   const messages = [
     {
       ...separateHistory[0],
@@ -350,8 +375,11 @@ it("does not revive a completed message wait when search hides the resumed reply
       ],
     },
   ];
-  const search = { searchOpen: true, searchQuery: "Waiting for the parent" };
-  expect(projectHistory(messages, search)).toContainEqual(waitingNotice);
+  const search = {
+    searchOpen: true,
+    searchQuery: compileTranscriptSearch("Waiting for the parent"),
+  };
+  expect(projectHistory(messages, search)).not.toContainEqual(waitingNotice);
   expect(projectHistory([...messages, resumedReply], search)).not.toContainEqual(waitingNotice);
 });
 

@@ -30,10 +30,8 @@ import type {
   RequesterSettleWakeWait,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
-import { refreshFrozenResultFromSession } from "./subagent-registry-lifecycle-delivery.js";
 import {
   finalizeResumedAnnounceGiveUp,
-  finalizeResumedAnnounceGiveUpInBackground,
   resumeSubagentAfterDrain,
 } from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import {
@@ -60,6 +58,7 @@ import type {
   SubagentRunRecord,
   SubagentSessionEffects,
 } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,
@@ -81,7 +80,7 @@ const COMPLETION_SETTLING_ERROR = "Subagent completion is still settling; retry 
 /** Terminal rows still carrying session effects must revoke them before a reset. */
 const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.status === "terminal" &&
-  entry.pauseReason !== "sessions_yield" &&
+  !isSubagentPausedByYield(entry) &&
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
@@ -337,7 +336,7 @@ export class SubagentLifecycleController {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
     return (
       current !== undefined &&
-      current.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(current) &&
       this.isCleanupGeneration(entry, generation)
     );
   };
@@ -357,7 +356,7 @@ export class SubagentLifecycleController {
     const current = this.liveRow(entry);
     return (
       (current === undefined || isSameSubagentRunOwner(current, entry)) &&
-      (current ?? entry).pauseReason !== "sessions_yield"
+      !isSubagentPausedByYield(current ?? entry)
     );
   };
   isEndedHookOwnerCurrent = (entry: SubagentRunRecord): boolean =>
@@ -369,7 +368,7 @@ export class SubagentLifecycleController {
     return (
       current !== undefined &&
       current.execution.status === "terminal" &&
-      current.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(current) &&
       !current.killIntent &&
       current.endedReason === entry.endedReason &&
       current.execution.outcome?.status === entry.execution.outcome?.status &&
@@ -462,20 +461,11 @@ export class SubagentLifecycleController {
   finalizeResumedAnnounceGiveUp = (params: Parameters<typeof finalizeResumedAnnounceGiveUp>[1]) =>
     finalizeResumedAnnounceGiveUp(this, params);
 
-  finalizeResumedAnnounceGiveUpInBackground = (
-    runId: string,
-    entry: SubagentRunRecord,
-    reason: "expiry" | "permanent_failure",
-  ) => finalizeResumedAnnounceGiveUpInBackground(this, runId, entry, reason);
-
   resumeAfterDrain = (
     runId: string,
     entry: SubagentRunRecord,
     stateContext: OpenClawStateWorkerContext,
   ) => resumeSubagentAfterDrain(this, runId, entry, stateContext);
-
-  refreshFrozenResultFromSession = (sessionKey: string) =>
-    refreshFrozenResultFromSession(this, sessionKey);
 
   markRequesterSettleWakeRestored = (entry: SubagentRunRecord): void => {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);

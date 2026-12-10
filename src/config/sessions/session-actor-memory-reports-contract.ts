@@ -57,7 +57,7 @@ export type SessionActorMemoryReportsReads = {
     >;
   };
   "session.correction.prepare": {
-    input: Target & { afterSeq?: number };
+    input: Target & { afterSeq?: number; messageIdempotencyKey?: string };
     output: {
       rows: Array<{ seq: number; eventJson: string }>;
       version: SessionTranscriptContextVersion;

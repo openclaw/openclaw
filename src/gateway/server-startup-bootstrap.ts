@@ -178,12 +178,14 @@ async function prepareGatewayServerBootstrapSelected(input: {
       "state.runtime-imports",
       () => import("../state/openclaw-database-preflight.js"),
     );
-    const inspectDatabaseSchemas = (signal?: AbortSignal) =>
-      preflightOpenClawDatabaseSchemas(
+    const inspectDatabaseSchemas = async (signal?: AbortSignal) => {
+      await using stateSchemaReader = opts.stateSchemaReader;
+      return await preflightOpenClawDatabaseSchemas(
         {
           signal,
           env: process.env,
           reuseStartupSchemaPreparation: true,
+          takeStateSchemaReader: stateSchemaReader?.take,
           agentAdmissionConfig: captureConfigOverrideApplier()(
             startupConfigSnapshotRead.snapshot.config,
           ),
@@ -192,6 +194,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
         },
         "runtime",
       );
+    };
     const databaseSchemas = await startupTrace.measure("state.schema-preflight", () =>
       opts.startupOperation
         ? opts.startupOperation(inspectDatabaseSchemas)
@@ -252,7 +255,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const seededMemberRoles = await startupTrace.measure("openclaw-id.member-roles", () =>
     memberRolePresets.reconcile(
       isOpenClawIdEnabled(startupConfigLoad.snapshot.config.gateway?.openclawId),
-      startupConfigLoad.snapshot.config,
     ),
   );
   if (seededMemberRoles) {
@@ -307,6 +309,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   };
   const { createRuntimeSecretsActivator } = await startupConfigModulePromise;
   const activateRuntimeSecrets = createRuntimeSecretsActivator({
+    ambientEnvTriggers,
     logSecrets,
     emitStateEvent: emitSecretsStateEvent,
     beforeSnapshotPublication: async (config) => {
@@ -537,8 +540,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
         }
       });
       return startupTrace.measure("sessions.admission", async () => {
-        const { prepareGatewayStartupSessions } =
-          await import("./server-startup-session-migration.js");
+        const { prepareGatewayStartupSessions } = await startupTrace.measure(
+          "sessions.admission-import",
+          () => import("./server-startup-session-migration.js"),
+        );
         return prepareGatewayStartupSessions({ cfg: cfgAtStart, env: process.env, log });
       });
     })(),
@@ -561,13 +566,15 @@ async function prepareGatewayServerBootstrapSelected(input: {
   } = { current: undefined };
   const resolvePluginGatewayContext = () => pluginGatewayContext.current;
   publishSystemEventStoreConfig(cfgAtStart);
-  const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", async () => {
-    if (!opts.updateCanary) {
+  if (!opts.updateCanary) {
+    await startupTrace.measure("gateway.subagent-registry", async () => {
       const { initSubagentRegistry } =
         await import("../agents/subagents/registry/subagent-registry.js");
       await initSubagentRegistry();
-    }
-    return prepareGatewayPluginBootstrap({
+    });
+  }
+  const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", () =>
+    prepareGatewayPluginBootstrap({
       cfgAtStart,
       activationSourceConfig: startupActivationSourceConfig,
       pluginMetadataSnapshot: startupConfigLoad.pluginMetadataSnapshot,
@@ -575,8 +582,8 @@ async function prepareGatewayServerBootstrapSelected(input: {
       minimalTestGateway,
       ambientEnvTriggers,
       log,
-    });
-  });
+    }),
+  );
   const {
     gatewayPluginConfigAtStart,
     defaultWorkspaceDir,
@@ -592,7 +599,9 @@ async function prepareGatewayServerBootstrapSelected(input: {
   // prepared owners are created so request-time exact-owner lookups cannot see the pre-activation
   // snapshot and reject the Gateway's own model catalog.
   copyConfigResolutionFacts(cfgAtStart, gatewayPluginConfigAtStart);
-  await setAppliedRuntimeConfigSnapshot(gatewayPluginConfigAtStart, configSnapshot.sourceConfig);
+  await startupTrace.measure("plugins.config-publish", () =>
+    setAppliedRuntimeConfigSnapshot(gatewayPluginConfigAtStart, configSnapshot.sourceConfig),
+  );
   const coreGatewayMethodNames = listCoreGatewayMethodNames();
   const existingPluginMetadataSnapshot = getGatewayPluginMetadataSnapshot();
   const currentPluginMetadataSnapshot = existingPluginMetadataSnapshot ?? pluginMetadataSnapshot;

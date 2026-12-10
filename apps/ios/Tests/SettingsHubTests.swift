@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import Testing
@@ -8,7 +9,7 @@ import WebKit
 import XCTest
 @testable import OpenClaw
 
-/// The waits below have no deadline of their own; this limit bounds a lost signal (#161616).
+/// The waits below have no deadline of their own; this limit bounds a lost signal.
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
@@ -28,6 +29,62 @@ struct SettingsHubTests {
                 isDemoMode: testCase.demo,
                 isScreenshotMode: testCase.screenshot) == testCase.dashboard)
         }
+    }
+
+    @Test("Account header names the person and adds the email only when it is not the name")
+    func accountHeaderNamesPersonAndDistinctEmail() throws {
+        func profile(_ json: String) -> SettingsAccount.Answer {
+            SettingsAccount.Answer(selfProfile: Data(#"{"profile":\#(json)}"#.utf8))
+        }
+        let named = try #require(profile(#"""
+        {"id":"p1","displayName":" Avery Quinn ","emails":["avery@example.test"],
+         "githubIdentity":{"login":"avery","profileUrl":"u","avatarUrl":"a"},"hasAvatar":false}
+        """#).profile)
+        #expect(named.name == "Avery Quinn")
+        #expect(named.detail == "avery@example.test")
+        #expect(named.id == "p1")
+        let login = try #require(profile(
+            #"{"id":"p1","displayName":null,"emails":[],"githubIdentity":{"login":"avery"}}"#).profile)
+        #expect(login.name == "avery")
+        #expect(login.detail == nil)
+        let email = try #require(profile(#"{"id":"p1","displayName":"","emails":["avery@example.test"]}"#).profile)
+        #expect(email.name == "avery@example.test")
+        #expect(email.detail == nil)
+        // A token-only owner profile has nothing to show, so there is no header.
+        #expect(profile(#"{"id":"gateway-owner","displayName":null,"emails":[],"githubIdentity":null}"#) == .empty)
+        #expect(SettingsAccount.Answer(selfProfile: Data("{}".utf8)) == .unreadable)
+    }
+
+    @Test("External portrait revalidates even with a cached image")
+    func externalPortraitRevalidatesCachedImage() {
+        let external = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":false}}"#.utf8))
+        let uploaded = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":true}}"#.utf8))
+        let cached = Data([1])
+        #expect(external.profile?.avatarRevision == uploaded.profile?.avatarRevision)
+        #expect(external.shouldLoadAvatar(cached: cached))
+        #expect(!uploaded.shouldLoadAvatar(cached: cached))
+        #expect(uploaded.shouldLoadAvatar(cached: nil))
+    }
+
+    @Test("Account header shape hint follows readable answers per Gateway")
+    func accountHeaderShapeFollowsReadableAnswers() throws {
+        let suite = "SettingsHubTests.accountShape.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == nil)
+        SettingsAccount.remember(
+            .profile(.init(id: "p1", name: "Avery Quinn", detail: "avery@example.test", avatarRevision: nil)),
+            gatewayID: "gw-a",
+            defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
+        // A failed read keeps the last answer; an empty profile stops reserving space.
+        SettingsAccount.remember(.unreadable, gatewayID: "gw-a", defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
+        SettingsAccount.remember(.empty, gatewayID: "gw-a", defaults: defaults)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .empty)
+        #expect(SettingsAccount.lastShape(gatewayID: "gw-b", defaults: defaults) == nil)
     }
 
     @Test func `Access cookie resource rule admits only the Gateway authority`() async throws {
@@ -51,8 +108,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in entries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -82,8 +138,7 @@ struct SettingsHubTests {
             "https://gateway.example.test.evil.test/steal",
         ]
         for entry in customEntries.dropFirst() {
-            let trigger = try #require(entry["trigger"] as? [String: String])
-            let pattern = try #require(trigger["url-filter"])
+            let pattern = try #require((entry["trigger"] as? [String: Any])?["url-filter"] as? String)
             let expression = try NSRegularExpression(pattern: pattern)
             let matches: (String) -> Bool = { value in
                 expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -338,10 +393,20 @@ struct SettingsHubTests {
         let fixture = DashboardDocumentFixture()
         let navigation = try await fixture.load(hasEmbedMarker: false)
         let compatibility = DashboardEmbedCompatibility()
+        let cookie = try #require(HTTPCookie(properties: [
+            .originURL: fixture.url, .path: "/", .name: "CF_Authorization", .value: "fixture",
+        ]))
         let coordinator = AuthenticatedControlUIWebViewCoordinator(
-            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility)
+            url: fixture.url, tls: nil, usesNativeEmbed: true, embedCompatibility: compatibility, accessCookie: cookie)
         defer { AuthenticatedControlUIWebView.dismantleUIView(fixture.webView, coordinator: coordinator) }
 
+        coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
+        coordinator.webView(
+            fixture.webView,
+            didFailProvisionalNavigation: navigation,
+            withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == .navigation)
+        compatibility.reload()
         coordinator.webView(fixture.webView, didStartProvisionalNavigation: navigation)
         coordinator.webView(fixture.webView, didCommit: navigation)
         coordinator.webView(fixture.webView, didFinish: navigation)
@@ -356,7 +421,10 @@ struct SettingsHubTests {
             fixture.webView,
             didFailProvisionalNavigation: provisionalNavigation,
             withError: URLError(.cannotConnectToHost))
+        #expect(compatibility.loadError == nil)
         #expect(compatibility.needsGatewayUpgrade)
+        coordinator.webViewWebContentProcessDidTerminate(fixture.webView)
+        #expect(compatibility.loadError == .navigation)
     }
 
     @Test func `late embed support and status clear the current settings upgrade warning`() async throws {
@@ -396,7 +464,13 @@ struct SettingsHubTests {
         let fixture = try await DashboardResponseFixture(url: server.start())
         let text = try await fixture.load()
         let visibleText = response.mimeType == "text/html" ? "Sign in" : response.body
-        #expect(text.contains(visibleText) == response.renders)
+        if response.renders {
+            let body = try #require(text)
+            #expect(body.contains(visibleText))
+        } else {
+            #expect(text == nil)
+            #expect(fixture.compatibility.loadError == .http(response.statusCode))
+        }
     }
 }
 
@@ -409,7 +483,7 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
     private let url: URL
     private let webView: WKWebView
     private let coordinator: AuthenticatedControlUIWebViewCoordinator
-    private var loaded: CheckedContinuation<Void, Never>?
+    private let navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
 
     init(url: URL) {
         self.url = url
@@ -422,14 +496,14 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         self.webView.navigationDelegate = self
     }
 
-    /// Returns the page text once WebKit commits or cancels the response.
-    func load() async throws -> String {
-        await withCheckedContinuation { continuation in
-            self.loaded = continuation
-            self.webView.load(URLRequest(url: self.url))
-        }
+    /// A cancelled main-frame response has no new document to read.
+    func load() async throws -> String? {
+        self.webView.load(URLRequest(url: self.url))
+        var events = self.navigation.stream.makeAsyncIterator()
+        guard let policy = try await events.next() else { throw CancellationError() }
+        guard policy == .allow else { return nil }
         let text = try await self.webView.evaluateJavaScript("document.documentElement?.innerText ?? ''")
-        return text as? String ?? ""
+        return try #require(text as? String)
     }
 
     func webView(
@@ -437,28 +511,34 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
-        let delegate: any WKNavigationDelegate = self.coordinator
-        // WebKit allows every response when the delegate does not decide.
-        if delegate.webView?(webView, decidePolicyFor: navigationResponse, decisionHandler: decisionHandler) == nil {
-            decisionHandler(.allow)
+        let isMainFrame = navigationResponse.isForMainFrame
+        self.coordinator.webView(webView, decidePolicyFor: navigationResponse) { policy in
+            decisionHandler(policy)
+            if isMainFrame, policy == .cancel {
+                self.finishLoad(.cancel)
+            }
         }
     }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {
-        self.finishLoad()
+        self.finishLoad(.allow)
     }
 
-    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: any Error) {
-        self.finishLoad()
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) {
+        self.navigation.continuation.finish(throwing: error)
     }
 
-    func webView(_: WKWebView, didFail _: WKNavigation!, withError _: any Error) {
-        self.finishLoad()
+    func webView(_: WKWebView, didFail _: WKNavigation!, withError error: any Error) {
+        self.navigation.continuation.finish(throwing: error)
     }
 
-    private func finishLoad() {
-        self.loaded?.resume()
-        self.loaded = nil
+    func webViewWebContentProcessDidTerminate(_: WKWebView) {
+        self.navigation.continuation.finish(throwing: WKError(.webContentProcessTerminated))
+    }
+
+    private func finishLoad(_ policy: WKNavigationResponsePolicy) {
+        self.navigation.continuation.yield(policy)
+        self.navigation.continuation.finish()
     }
 }
 
@@ -555,7 +635,7 @@ private final class AccessCookieInstallFixture {
 
 /// Re-reads signal-less WebKit and fixture state until it holds. No per-wait deadline: a cold
 /// WebContent launch on a loaded simulator took 47.8 s, so a fixed 10 s deadline failed working
-/// loads. Swift Testing suites bound a lost signal with their time limit (#161616). The CI step does
+/// loads. Swift Testing suites bound a lost signal with their time limit. The CI step does
 /// not enable XCTest time limits, so XCTest callers pass their test's one shared `deadline`.
 @MainActor
 private func waitForDashboardCondition(
@@ -596,7 +676,9 @@ final class SettingsHubVisualProofTests: XCTestCase {
         let bodyMarker = "Clawsweeper ingress settings fixture"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-        <body><main>\(bodyMarker)</main></body></html>
+        <body><main class="openclaw-native-embed">\(bodyMarker)</main><script>
+        addEventListener('load', () => window.webkit.messageHandlers.openclawDeviceSettings?.postMessage({type: 'status'}));
+        </script></body></html>
         """
         gateway.httpResponse = { request in
             guard ["/settings", "/focus/dashboard/main/~key/native-proof", "/focus/desktop", "/focus/terminal"]
@@ -700,15 +782,13 @@ final class SettingsHubVisualProofTests: XCTestCase {
             let desktopURL = try XCTUnwrap(ControlUIHubPage.desktop(source: nil, session: nil).url(config: config))
             let terminalURL = try XCTUnwrap(ControlUIHubPage.terminal.url(config: config))
             let entryPoints: [(String, URL, AnyView)] = [
-                ("settings-hub", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([]))
+                ("settings-advanced", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([.advanced]))
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("dashboard-page", expectedURL, AnyView(DashboardPageScreen(path: "settings", title: "Settings")
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("session-dashboard", sessionURL, AnyView(SessionDashboardScreen(
                     sessionKey: "agent:main:native-proof", agentId: "main")
@@ -727,10 +807,11 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 proofStage = "loading \(name)"
                 do {
                     try await self.assertIngressDashboardLoaded(
-                        rootView: rootView,
+                        rootView: rootView.environment(gatewayController),
                         expectedURL: pageURL,
                         bodyMarker: bodyMarker,
                         gateway: gateway,
+                        checksSignInGuidance: name == "dashboard-page",
                         attachmentName: "settings-ingress-\(name)",
                         deadline: deadline)
                 } catch {
@@ -776,10 +857,11 @@ final class SettingsHubVisualProofTests: XCTestCase {
 
     @MainActor
     private func assertIngressDashboardLoaded(
-        rootView: AnyView,
+        rootView: some View,
         expectedURL: URL,
         bodyMarker: String,
         gateway: NativeGatewayWebSocketFixture,
+        checksSignInGuidance: Bool,
         attachmentName: String,
         deadline: ContinuousClock.Instant) async throws
     {
@@ -818,6 +900,14 @@ final class SettingsHubVisualProofTests: XCTestCase {
             else {
                 throw URLError(.userAuthenticationRequired)
             }
+            var signInGuidanceVisible: (() -> Bool)?
+            if checksSignInGuidance {
+                let bar = try XCTUnwrap(sequence(first: webView as UIResponder, next: { $0.next })
+                    .compactMap { ($0 as? UINavigationController)?.navigationBar }.first)
+                let displaced = { webView.convert(webView.bounds, to: bar).minY > bar.bounds.maxY + 1 }
+                try await waitForDashboardCondition(until: deadline, displaced)
+                signInGuidanceVisible = displaced
+            }
             let reply = try await webView.callAsyncJavaScript(
                 """
                 const reply = await window.webkit.messageHandlers.OpenClawNativeGatewayAuth.postMessage({
@@ -835,6 +925,16 @@ final class SettingsHubVisualProofTests: XCTestCase {
             XCTAssertEqual(device["nonce"] as? String, "settings-nonce")
             XCTAssertFalse(try XCTUnwrap(device["signature"] as? String).isEmpty)
             try await self.attach(controller.view, named: attachmentName, webView: webView)
+            if let signInGuidanceVisible {
+                XCTAssertFalse(
+                    signInGuidanceVisible(),
+                    "A page that requests native sign-in must regain the banner space")
+                webView.reload()
+                try await waitForDashboardCondition(until: deadline, signInGuidanceVisible)
+                _ = try await webView.evaluateJavaScript(
+                    "window.dispatchEvent(new Event('openclaw:native-gateway-auth-ready'))")
+                try await waitForDashboardCondition(until: deadline) { !signInGuidanceVisible() }
+            }
         } catch {
             try? await self.attach(
                 controller.view,
@@ -1061,8 +1161,16 @@ private final class DashboardDocumentFixture: NSObject, WKNavigationDelegate {
         self.webView.navigationDelegate = self
     }
 
+    isolated deinit { self.webView.removeFromSuperview() }
+
     func load(hasEmbedMarker: Bool) async throws -> WKNavigation {
-        try await withCheckedThrowingContinuation { continuation in
+        // A cold navigation can outlast WebKit's temporary foreground priority for an offscreen view.
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        let window = try #require(windows.first)
+        self.webView.frame = window.bounds
+        window.addSubview(self.webView)
+
+        return try await withCheckedThrowingContinuation { continuation in
             self.loaded = continuation
             let marker = hasEmbedMarker ? "openclaw-native-embed" : "legacy-dashboard"
             self.webView.loadHTMLString(

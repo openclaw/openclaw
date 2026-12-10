@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { dispatchChannelInboundTurn } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { dispatchReplyWithDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
@@ -8,6 +9,7 @@ export function nativeCommandContext(
   discordConfig = cfg.channels?.discord ?? {},
 ) {
   return {
+    buildContext: buildChannelInboundEventContext,
     cfg,
     discordConfig,
     accountId: "default",

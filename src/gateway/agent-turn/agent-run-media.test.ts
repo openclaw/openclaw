@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
@@ -110,7 +111,7 @@ type MediaFinal = {
   abortAfterCommit?: boolean;
   retargetBeforeNormalization?: boolean;
 };
-const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal = {}) =>
+const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
   runMediaTurn(state, assistantText(), {
     payloads: [{ text: "Completed", mediaUrls: [imagePath] }],
     ...final,
@@ -532,4 +533,40 @@ it("settles committed media ownership even when the run aborts before publicatio
     });
     expect(messageAtFinal?.openclawDisplayContent).toEqual(displayedImage());
     await storedImage(sessionKey, png);
+  }));
+
+it("publishes a Markdown file-link ZIP as a managed download and retains the authored transcript", () =>
+  withOpenClawTestState({ label: "agent-file-link" }, async (state) => {
+    const zipPath = path.join(state.workspaceDir, "report.zip");
+    const zip = Buffer.from("504b0506000000000000000000000000000000000000", "hex");
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(zipPath, zip);
+    const text = `[Download ZIP](${pathToFileURL(zipPath).href})`;
+    const authored = assistantText(text);
+    const turn = await runMediaTurn(state, authored, { payloads: [{ text }] });
+    expectSuccess(turn);
+    expect(turn.message?.content).toEqual(authored.content);
+    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
+    expect(records).toHaveLength(1);
+    const record = records[0]?.record;
+    assert(record);
+    expect(await fs.readFile(resolveManagedImageOriginalPath(record))).toEqual(zip);
+    await fs.unlink(zipPath);
+    assert(Array.isArray(turn.messageAtFinal?.openclawDisplayContent));
+    const block = turn.messageAtFinal.openclawDisplayContent
+      .map(asOptionalRecord)
+      .find((item) => item?.type === "attachment");
+    const attachment = asOptionalRecord(block?.attachment);
+    assert(typeof attachment?.artifactId === "string");
+    await expect(
+      resolveManagedOutgoingMediaArtifactDownload({
+        sessionKey: turn.sessionKey,
+        agentId: "main",
+        artifactId: attachment.artifactId,
+      }),
+    ).resolves.toMatchObject({ mimeType: "application/zip", sizeBytes: zip.length });
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).toContain(
+      "/api/chat/media/outgoing/",
+    );
+    expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("file://");
   }));

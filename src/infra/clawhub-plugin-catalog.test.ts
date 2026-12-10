@@ -209,21 +209,77 @@ it("uses plugin search with a publisher icon fallback and no invented pagination
   expect(result.items[0]?.iconUrl).toBe(remotePlugin.ownerImage);
 });
 
-it.each([
-  [
-    { intent: "featured", limit: 6 },
-    { featured: "true", limit: "6" },
-  ],
-  [
-    { intent: "all", category: "models", limit: 8 },
-    { category: "models", curated: "true", sort: "downloads", limit: "8" },
-  ],
-] as const)("preserves canonical ordering: %j", async (options, query) => {
-  const category = { ...remoteCategory, pinnedPackages: ["@vendor/model"] };
-  const { result, url } = await catalog(options, { items: [], categories: [category] });
-  expect(url.pathname).toBe("/api/v1/plugins");
-  expect(Object.fromEntries(url.searchParams)).toEqual(query);
-  expect(result).toEqual({ items: [], categories: [category] });
+it("preserves plugin search results when app connections are absent, ambiguous, or malformed", async () => {
+  const results = [{ package: remotePlugin }];
+  const app = { slug: "mail", name: "Mail" };
+  const { result: baseline } = await catalog({ query: "mail" }, { results });
+  for (const connections of [
+    false,
+    [{ app: {}, connectors: [] }],
+    [{ app, connectors: [{ id: "bridge" }] }],
+    [
+      { app, connectors: [] },
+      { app, connectors: [] },
+    ],
+  ]) {
+    const { result } = await catalog(
+      { query: "mail" },
+      { results, connections, connectionsIncomplete: "false" },
+    );
+    expect(result).toEqual(baseline);
+  }
+  const { result } = await catalog(
+    { query: "mail" },
+    { results, connections: [], connectionsIncomplete: true },
+  );
+  expect(result).toEqual({ ...baseline, connections: [], connectionsIncomplete: true });
+  const knownApp = { app, connectors: [] };
+  expect(
+    (await catalog({ query: "mail" }, { results, connections: [knownApp] })).result.connections,
+  ).toEqual([knownApp]);
+});
+
+it("reads only bounded, exact connector identities and public display fields from search", async () => {
+  const app = { slug: "mail", name: "Example Mail" };
+  const connector = {
+    id: "bridge",
+    name: "Bridge",
+    packageName: "@verified/bridge",
+    appId: "Mail_V2",
+  };
+  const iconUrl = "https://example.com/mail.png";
+  const read = async (icon: string, connectors: unknown[]) =>
+    (
+      await catalog(
+        { query: "mail" },
+        {
+          results: [{ package: remotePlugin }],
+          connections: [{ app: { ...app, name: "  Example\n Mail  ", iconUrl: icon }, connectors }],
+          connectionsIncomplete: false,
+        },
+      )
+    ).result;
+  const unscoped = { ...connector, packageName: "another-bridge", name: "b".repeat(119) };
+  const valid = await read(iconUrl, [
+    { ...connector, packageName: "bridge~variant" },
+    { ...connector, ignored: "not projected" },
+    { ...unscoped, name: `${unscoped.name}🦞` },
+  ]);
+  expect(valid.connections).toEqual([
+    { app: { ...app, iconUrl }, connectors: [connector, unscoped] },
+  ]);
+  expect(valid.connectionsIncomplete).toBe(false);
+
+  const mixed = await read("http://example.com/mail.png", [
+    { ...connector, packageName: "file:../bridge" },
+    { ...connector, packageName: "bridge@latest" },
+    { ...connector, packageName: " @verified/padded" },
+    connector,
+    { ...connector, appId: "Duplicate" },
+    { ...connector, packageName: "beyond-the-inspection-limit" },
+  ]);
+  expect(mixed.connections).toEqual([{ app, connectors: [connector] }]);
+  expect(mixed.connectionsIncomplete).toBe(true);
 });
 
 it("validates and restores canonical category ordering", async () => {
