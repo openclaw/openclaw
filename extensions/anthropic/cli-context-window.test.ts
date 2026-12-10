@@ -22,6 +22,7 @@ describe("Claude CLI context-window selection", () => {
           contextTokenBudget: 200_000,
         }),
       ).toEqual({
+        stopModelFallback: true,
         env: {
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
           CLAUDE_CODE_DISABLE_1M_CONTEXT: "1",
@@ -38,6 +39,7 @@ describe("Claude CLI context-window selection", () => {
           contextTokenBudget: 1_000_000,
         }),
       ).toEqual({
+        stopModelFallback: true,
         env: {
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
