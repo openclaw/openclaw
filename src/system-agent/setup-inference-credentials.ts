@@ -705,9 +705,7 @@ export async function stageProviderAuthCandidate(
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
         }
-        return {
-          error: `${loaded.provider.label} could not prepare this ${interactive ? "login" : "credential"} for app-guided setup: ${formatErrorMessage(error)}`,
-        };
+        return { error: formatErrorMessage(error) };
       }
     },
   );

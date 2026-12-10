@@ -24,7 +24,13 @@ export type AgyTurnResult = AgyInit & {
 type AgyFrame =
   | { kind: "init"; id: string; model: string; agent: unknown }
   | { kind: "step"; id: string; delta?: string; usage?: AgyUsage }
-  | { kind: "terminal"; id: string; successful: boolean; text: string };
+  | {
+      kind: "terminal";
+      id: string;
+      successful: boolean;
+      text: string;
+      accountAccessDenied: boolean;
+    };
 
 function record(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) {
@@ -115,6 +121,11 @@ function decodeFrame(line: Buffer): AgyFrame {
         id: conversationId(result.conversation_id),
         successful: result.status === "SUCCESS",
         text: typeof result.response === "string" ? result.response : "",
+        accountAccessDenied:
+          result.status === "ERROR" &&
+          typeof result.error === "string" &&
+          /\bthis service has been disabled in this account\b/iu.test(result.error) &&
+          /\bsubmit an appeal\b/iu.test(result.error),
       };
     }
     default:
@@ -225,7 +236,11 @@ export async function runAgyTurn(options: RunAgyTurnOptions): Promise<AgyTurnRes
       throw new Error("Antigravity exited before returning a complete native result.");
     }
     if (!successful || !terminal.successful) {
-      throw new Error("Antigravity did not complete the native turn successfully.");
+      throw new Error(
+        terminal.accountAccessDenied
+          ? "OpenClaw couldn’t access Antigravity with this account. Check whether you can start a chat directly in Antigravity."
+          : "Antigravity did not complete the native turn successfully.",
+      );
     }
     completed = true;
     return { ...init, text: terminal.text, turnUsage: usageSteps === 1 ? usage : undefined };

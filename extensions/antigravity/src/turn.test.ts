@@ -46,6 +46,17 @@ process.stdin.on("end", () => {
     }}));
     return;
   }
+  if (mode === "account-disabled" || mode === "unclassified-denial") {
+    const error = mode === "account-disabled"
+      ? "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product."
+      : "HTTP 403 PERMISSION_DENIED: This model is unavailable.";
+    write({event: "result", result: {
+      conversation_id: id, status: "ERROR", response: "",
+      error: error + " Request debug data: https://example.invalid/?token=fixture-secret",
+    }});
+    process.exitCode = 3;
+    return;
+  }
   write({event: "step_update", step_update: {conversation_id: exact, step_type: "agent_response", state: "ACTIVE", text_delta: "Pong"}});
   write({event: "step_update", step_update: {conversation_id: exact, step_type: "agent_response", state: "DONE", text_delta: "!", usage: {input_tokens: 3, output_tokens: 1, cache_read_tokens: 8}}});
   if (mode === "no-result") return;
@@ -201,6 +212,18 @@ describe("Antigravity native turn", () => {
   ])("fails closed on %s", async (mode, error) => {
     await withFixture(mode, async (options) => {
       await expect(runAgyTurn(options)).rejects.toThrow(error);
+    });
+  });
+
+  it.each([
+    [
+      "account-disabled",
+      "OpenClaw couldn’t access Antigravity with this account. Check whether you can start a chat directly in Antigravity.",
+    ],
+    ["unclassified-denial", "Antigravity did not complete the native turn successfully."],
+  ])("reports a safe message for %s", async (mode, message) => {
+    await withFixture(mode, async (options) => {
+      await expect(runAgyTurn(options)).rejects.toHaveProperty("message", message);
     });
   });
 

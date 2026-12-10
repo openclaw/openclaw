@@ -322,7 +322,10 @@ describe("setup activation credentials and configuration", () => {
     assert(method);
     const signIn = vi.spyOn(method, "run").mockRejectedValue(new Error("stop after auth ingress"));
     for (const agentId of ["main", "second"]) {
-      await setup.activate("provider-auth", undefined, { agentId });
+      expect(await setup.activate("provider-auth", undefined, { agentId })).toMatchObject({
+        ok: false,
+        error: "stop after auth ingress",
+      });
       expect(signIn).toHaveBeenLastCalledWith(
         expect.objectContaining({
           agentDir: resolveAgentDir(config, agentId),
