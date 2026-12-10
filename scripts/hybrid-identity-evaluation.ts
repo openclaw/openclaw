@@ -22,7 +22,7 @@ import {
 } from "../packages/gateway-protocol/src/connect-error-details.js";
 import type { HelloOk } from "../packages/gateway-protocol/src/index.js";
 import {
-  bridge87Signers,
+  hybridIdentitySigners,
   bytesToBase64url,
   canonicalize,
   decodeKit,
@@ -34,18 +34,18 @@ import {
   generateEd25519Signer,
   OWNER_CAPABILITIES,
   ROOT_EPOCH,
-  signBridge87Envelope,
+  signHybridIdentityEnvelope,
   signStatement,
-  type Bridge87Algorithm,
-  type Bridge87IdentityKeySet,
-  type Bridge87MembershipBody,
-  type Bridge87Signer,
-  type Bridge87Signature,
+  type HybridIdentityAlgorithm,
+  type HybridIdentityKeySet,
+  type HybridIdentityMembershipBody,
+  type HybridIdentitySigner,
+  type HybridIdentitySignature,
   type Ed25519PublicKey,
   type SignedStatement,
 } from "../packages/openclaw-id-protocol/src/index.js";
-import { createGatewayBridge87DeviceAuth } from "../src/gateway/bridge87-device-auth.js";
 import { GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
+import { createGatewayHybridIdentityDeviceAuth } from "../src/gateway/hybrid-identity-device-auth.js";
 import { openClientCredentialCustody } from "../src/infra/client-credential-store.js";
 import { loadDeviceAuthToken, storeDeviceAuthToken } from "../src/infra/device-auth-store.js";
 import { insertStoredDeviceIdentityIfAbsent } from "../src/infra/device-identity-store.js";
@@ -57,7 +57,7 @@ import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../src/infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../src/infra/sqlite-user-version.js";
 import { repairInvalidCanonicalIdentity } from "../src/infra/state-migrations.device-identity-repair.js";
-import { runBridge87AccessLoss } from "./pqc-bridge87-access-loss.js";
+import { runHybridIdentityAccessLoss } from "./hybrid-identity-access-loss.js";
 
 type Plan = {
   authorized: boolean;
@@ -77,9 +77,12 @@ type Status = {
   seq: number;
   storeId: string;
   admissionDigest: string;
-  binding: Bridge87IdentityKeySet | null;
+  binding: HybridIdentityKeySet | null;
 };
-type PreparedIdentityUpgrade = { signers: Bridge87Signer[]; body: Bridge87MembershipBody };
+type PreparedIdentityUpgrade = {
+  signers: HybridIdentitySigner[];
+  body: HybridIdentityMembershipBody;
+};
 const phase = process.argv[2];
 assert(
   phase &&
@@ -107,7 +110,7 @@ for (const value of [
   assert.match(value, /^[0-9a-f]{64}$/);
 }
 assert.equal(plan.syntheticRoot, "/work/state/synthetic");
-assert.equal(plan.outputRoot, "/work/state/bridge87-evaluation");
+assert.equal(plan.outputRoot, "/work/state/hybrid-identity-evaluation");
 assert.equal(plan.baselinePath, "/work/state/unchanged-baseline.json");
 const baseline = JSON.parse(await fs.readFile(plan.baselinePath, "utf8"));
 assert.equal(baseline.sourceHead, "e1baa96644ed3a77cdac3a67c3b1bda8df070935");
@@ -167,7 +170,7 @@ const producerSha256 = createHash("sha256")
 async function witness(caseId: string, observations: Record<string, unknown>) {
   const selected = runtime.staged_case_plan.cases.find((row: { id: string }) => row.id === caseId);
   assert(selected, `case ${caseId} absent from admitted matrix`);
-  assert.equal(selected.producer_source, "/opt/candidate/scripts/pqc-bridge87-evaluation.ts");
+  assert.equal(selected.producer_source, "/opt/candidate/scripts/hybrid-identity-evaluation.ts");
   assert.equal(selected.producer_source_sha256, producerSha256);
   assert.deepEqual(
     Object.keys(observations).toSorted((a, b) => a.localeCompare(b)),
@@ -224,10 +227,10 @@ async function requireRpcRefusal(
   }
   return assert.fail(`Gateway accepted ${action}`);
 }
-function corruptSignature(wire: string, algorithm: Bridge87Algorithm): string {
+function corruptSignature(wire: string, algorithm: HybridIdentityAlgorithm): string {
   const original = JSON.parse(wire) as {
-    signers: Bridge87Signer[];
-    signatures: Bridge87Signature[];
+    signers: HybridIdentitySigner[];
+    signatures: HybridIdentitySignature[];
   };
   const changed = JSON.parse(wire) as typeof original;
   const signers = changed.signers.filter((row) => row.alg === algorithm);
@@ -292,7 +295,7 @@ async function beforeBindingCases() {
       operationId: randomBytes(16).toString("hex"),
     };
     const prepare = () =>
-      rpc<{ signers: Bridge87Signer[]; body: Bridge87MembershipBody }>(
+      rpc<{ signers: HybridIdentitySigner[]; body: HybridIdentityMembershipBody }>(
         client,
         "identity_upgrade_prepare",
         input,
@@ -308,7 +311,7 @@ async function beforeBindingCases() {
     const second = await prepare();
     assert.equal(second.body.seq, advanced.seq + 1);
     assert.notEqual(second.body.target.plan_digest, first.body.target.plan_digest);
-    const stale = await signBridge87Envelope(
+    const stale = await signHybridIdentityEnvelope(
       "MembershipChange",
       first.body,
       first.signers,
@@ -340,8 +343,8 @@ async function beforeBindingCases() {
 
     const outsider = await generateEd25519Signer();
     const outsiderPub = formatEd25519PublicKey(outsider.publicKey);
-    const outsiderSigners = await bridge87Signers(outsider.publicKey, publicKey);
-    const outsiderWire = await signBridge87Envelope(
+    const outsiderSigners = await hybridIdentitySigners(outsider.publicKey, publicKey);
+    const outsiderWire = await signHybridIdentityEnvelope(
       "MembershipChange",
       { ...second.body, target: { ...second.body.target, device_pub: outsiderPub } },
       outsiderSigners,
@@ -368,7 +371,7 @@ async function beforeBindingCases() {
       },
     });
 
-    const wire = await signBridge87Envelope(
+    const wire = await signHybridIdentityEnvelope(
       "MembershipChange",
       second.body,
       second.signers,
@@ -386,7 +389,7 @@ async function beforeBindingCases() {
     } finally {
       await other.stopAndWait();
     }
-    const foreignStore = await signBridge87Envelope(
+    const foreignStore = await signHybridIdentityEnvelope(
       "MembershipChange",
       { ...second.body, target: { ...second.body.target, store_id: "0".repeat(96) } },
       second.signers,
@@ -502,7 +505,7 @@ async function beforeBindingCases() {
       foreignClaw: { ...second.body, claw_id: "claw_foreign" },
       foreignRoot: { ...second.body, target: { ...second.body.target, root_pub: outsiderPub } },
     })) {
-      const signed = await signBridge87Envelope(
+      const signed = await signHybridIdentityEnvelope(
         "MembershipChange",
         body,
         second.signers,
@@ -533,7 +536,7 @@ async function beforeBindingCases() {
 }
 
 type Bridge = {
-  signers: Bridge87Signer[];
+  signers: HybridIdentitySigner[];
   privateKey: ReturnType<typeof createPrivateKey>;
   wrongHost?: boolean;
   edSigner?: typeof ed;
@@ -553,7 +556,7 @@ async function connect(
   });
   const proof =
     bridge &&
-    createGatewayBridge87DeviceAuth({
+    createGatewayHybridIdentityDeviceAuth({
       clawId: baseline.clawId,
       host: bridge.wrongHost ? "redirected.invalid" : new URL(url).host,
       signers: bridge.signers,
@@ -574,7 +577,7 @@ async function connect(
     requestTimeoutMs: 30000,
     ...(proof
       ? {
-          bridge87DeviceAuth: async (params) => {
+          hybridIdentityDeviceAuth: async (params) => {
             const wire = await proof(params);
             return bridge?.mutateAuth ? bridge.mutateAuth(wire) : wire;
           },
@@ -696,10 +699,15 @@ async function competingOwners(client: GatewayClient) {
         },
       );
       assert.equal(prepared.body.seq, before.seq + 1);
-      const wire = await signBridge87Envelope("MembershipChange", prepared.body, prepared.signers, {
-        ed25519: (message) => owner.signer.sign(message),
-        "ml-dsa-87": async (message) => sign(null, message, owner.ml.privateKey),
-      });
+      const wire = await signHybridIdentityEnvelope(
+        "MembershipChange",
+        prepared.body,
+        prepared.signers,
+        {
+          ed25519: (message) => owner.signer.sign(message),
+          "ml-dsa-87": async (message) => sign(null, message, owner.ml.privateKey),
+        },
+      );
       proposals.push({ prepared, wire });
     }
     const results = await Promise.allSettled(
@@ -797,7 +805,7 @@ async function retainedOwner(name: string) {
     signer,
     identity: ownerIdentity,
     bridge: {
-      signers: row.signers as Bridge87Signer[],
+      signers: row.signers as HybridIdentitySigner[],
       privateKey: ml,
       edSigner: signer,
       identity: ownerIdentity,
@@ -809,7 +817,7 @@ async function afterFloorCases(bridge: Bridge) {
   const client = await connect(bridge);
   try {
     const before = await status(client);
-    assert.equal(before.binding?.floor, "bridge87");
+    assert.equal(before.binding?.floor, "ed25519-ml-dsa-87");
     const challenge: Record<string, unknown> = {};
     let captured = "";
     const capturing = await connect({
@@ -833,7 +841,7 @@ async function afterFloorCases(bridge: Bridge) {
         ...bridge,
         mutateAuth: async (wire) => {
           const p = JSON.parse(wire);
-          return signBridge87Envelope(
+          return signHybridIdentityEnvelope(
             "device-auth",
             { ...p.body, ...change },
             p.signers,
@@ -901,7 +909,7 @@ async function afterFloorCases(bridge: Bridge) {
       "no signer-derived privilege": { before, after: await status(client) },
     });
     const publicKey = createPublicKey(bridge.privateKey);
-    const message = Buffer.from("PQC-WU-0004 bridge87 maintained-provider negative");
+    const message = Buffer.from("hybrid identity maintained-provider negative");
     const signature = sign(null, message, bridge.privateKey);
     assert.equal(signature.length, 4627);
     assert.equal(publicKey.export({ type: "spki", format: "der" }).subarray(-2592).length, 2592);
@@ -981,7 +989,7 @@ async function afterFloorCases(bridge: Bridge) {
           url,
           token,
           sharedStateMode: "read-only",
-          bridge87DeviceAuth: createGatewayBridge87DeviceAuth({
+          hybridIdentityDeviceAuth: createGatewayHybridIdentityDeviceAuth({
             clawId: baseline.clawId,
             host: new URL(url).host,
             signers: selected.bridge.signers,
@@ -1093,7 +1101,7 @@ async function afterFloorCases(bridge: Bridge) {
       },
       "typed recovery": repair,
     });
-    await runBridge87AccessLoss({
+    await runHybridIdentityAccessLoss({
       baseline,
       outputRoot: plan.outputRoot,
       root,
@@ -1236,7 +1244,7 @@ if (phase === "staged-before-binding") {
     });
     const conflicting = JSON.parse(saved.wire);
     conflicting.body.issued_at += 1;
-    const conflictWire = await signBridge87Envelope(
+    const conflictWire = await signHybridIdentityEnvelope(
       "MembershipChange",
       conflicting.body,
       saved.signers,
@@ -1253,7 +1261,7 @@ if (phase === "staged-before-binding") {
       "no new key association": { conflict, binding: after.binding },
       "seq unchanged": { before: after.seq, after: (await status(client)).seq },
     });
-    const premature: Bridge87MembershipBody = {
+    const premature: HybridIdentityMembershipBody = {
       claw_id: baseline.clawId,
       seq: after.seq + 1,
       issued_at: Math.floor(Date.now() / 1000),
@@ -1272,7 +1280,7 @@ if (phase === "staged-before-binding") {
       client,
       "identity_upgrade_floor",
       {
-        statement: await signBridge87Envelope(
+        statement: await signHybridIdentityEnvelope(
           "MembershipChange",
           premature,
           saved.signers,
@@ -1304,7 +1312,7 @@ if (phase === "staged-before-binding") {
   assert.equal(saved.existingDeviceId, identity.deviceId);
   const ml = createPrivateKey({ key: await fs.readFile(keyPath), type: "pkcs8", format: "der" });
   assert.equal(ml.asymmetricKeyType, "ml-dsa-87");
-  const bridge = { signers: saved.signers as Bridge87Signer[], privateKey: ml };
+  const bridge = { signers: saved.signers as HybridIdentitySigner[], privateKey: ml };
   if (phase === "staged-after-floor") {
     await afterFloorCases(bridge);
   } else if (phase === "recover-floor") {
@@ -1366,7 +1374,7 @@ if (phase === "staged-before-binding") {
       assert(observed.binding?.recovery);
       assert.equal(observed.binding.recovery.membership_seq, observed.seq);
       assert.equal(observed.binding.recovery.store_id, observed.storeId);
-      const body: Bridge87MembershipBody = {
+      const body: HybridIdentityMembershipBody = {
         claw_id: baseline.clawId,
         seq: observed.seq + 1,
         issued_at: now,
@@ -1381,7 +1389,7 @@ if (phase === "staged-before-binding") {
           recovery_source_digest: observed.binding.recovery.source_digest,
         },
       };
-      const wire = await signBridge87Envelope(
+      const wire = await signHybridIdentityEnvelope(
         "MembershipChange",
         body,
         bridge.signers,
@@ -1395,7 +1403,7 @@ if (phase === "staged-before-binding") {
       const upgraded = await connect(bridge);
       try {
         const after = await status(upgraded);
-        assert.equal(after.binding?.floor, "bridge87");
+        assert.equal(after.binding?.floor, "ed25519-ml-dsa-87");
         assert.equal(after.seq, observed.seq + 1);
         await witness("S11", {
           "actual usable RPC/connect after reopen": {
@@ -1432,7 +1440,7 @@ if (phase === "staged-before-binding") {
     try {
       const current = await status(client);
       assertIdentity(current);
-      assert.equal(current.binding?.floor, "bridge87");
+      assert.equal(current.binding?.floor, "ed25519-ml-dsa-87");
       assert.equal(current.binding?.digest, saved.after.binding.digest);
       const race = JSON.parse(
         await fs.readFile(path.join(plan.outputRoot, "competing-owners.json"), "utf8"),

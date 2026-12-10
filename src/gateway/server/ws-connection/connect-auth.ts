@@ -22,7 +22,7 @@ import { resolveRuntimeServiceBuildId } from "../../../version.js";
 import { captureGatewayAuthPolicy } from "../../auth-policy.js";
 import { AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET } from "../../auth-rate-limit.js";
 import type { GatewayAuthResult } from "../../auth.js";
-import { prepareGatewayIdentityProfile } from "../../bridge87-device-auth.js";
+import { prepareGatewayIdentityProfile } from "../../hybrid-identity-device-auth.js";
 import { getRemoteControlUiIngressContext } from "../../ingress-attribution.js";
 import {
   checkDeviceTokenPeer,

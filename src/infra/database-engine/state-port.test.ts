@@ -227,7 +227,7 @@ it("retains the exact predecessor credential tables for PostgreSQL update recove
   expect(current.tables.some((entry) => entry.name === "exec_approvals_config")).toBe(true);
 });
 
-it("retains the schema 42 copy contract across the bridge87 reader-floor version", async () => {
+it("retains the schema 42 copy contract across the hybrid identity reader-floor version", async () => {
   const predecessor = await loadStatePortDescriptor(42);
   const current = await loadStatePortDescriptor();
   expect(predecessor.version).toBe(42);

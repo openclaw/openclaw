@@ -4,10 +4,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   AuthorityState,
-  Bridge87IdentityKeySet,
+  HybridIdentityKeySet,
   SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { bridge87Digest, utf8 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { hybridIdentityDigest, utf8 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
 import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
@@ -199,7 +199,7 @@ type ClawRows = {
   [key: `member-browser-requests:${number}`]: NonNullable<StoredClaw["member_browser_requests"]>;
   "token-bindings": StoredTokenBindings;
   [key: `member-recovery-use:${number}`]: MemberRecoveryUse;
-  [key: `identity-key-set:${string}`]: Bridge87IdentityKeySet;
+  [key: `identity-key-set:${string}`]: HybridIdentityKeySet;
 };
 type ClawRow = ClawRows[keyof ClawRows] | StoredClaw;
 
@@ -207,12 +207,12 @@ type ClawRow = ClawRows[keyof ClawRows] | StoredClaw;
 type StoredTokenBindings = { v: 1; bindings: DeviceTokenBinding[] };
 
 // The authority is the sole writer; this existing catalog owner binds every row to one store.
-function openStore(bridge87ReaderFence?: true) {
+function openStore(hybridIdentityReaderFence?: true) {
   return prepareCorePluginStateReplacement<ClawRow>({
     ownerId: "core:openclaw-id",
     namespace: "claw",
     retention: "retained",
-    ...(bridge87ReaderFence ? { bridge87ReaderFence } : {}),
+    ...(hybridIdentityReaderFence ? { hybridIdentityReaderFence } : {}),
   });
 }
 
@@ -223,10 +223,10 @@ export async function captureClawStoreIdentity(): Promise<{
 }> {
   const captured = captureOpenClawStateReadContext();
   if (captured.databaseEngineSelection?.effectiveEngines.state === "postgres") {
-    throw new Error("bridge87 evaluation requires the SQLite state owner");
+    throw new Error("hybrid identity evaluation requires the SQLite state owner");
   }
   const identity = captured.admission.identity;
-  const id = await bridge87Digest(
+  const id = await hybridIdentityDigest(
     utf8(`openclaw/claw-store/v1\0${identity.key}\0${identity.birthtime ?? ""}`),
   );
   captured.admission.assertCurrent();

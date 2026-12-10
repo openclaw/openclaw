@@ -16,13 +16,13 @@ export function replacePluginStateNamespace(
   store: PluginStateDatabase,
   input: PluginStateNamespaceReplacement,
 ): void {
-  if (input.bridge87ReaderFence) {
+  if (input.hybridIdentityReaderFence) {
     if (
       input.pluginId !== "core:openclaw-id" ||
       input.namespace !== `${RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX}claw` ||
       isPostgresSqlConnection(store.db)
     ) {
-      throw new Error("bridge87 reader fence requires the OpenClaw ID SQLite owner");
+      throw new Error("hybrid identity reader fence requires the OpenClaw ID SQLite owner");
     }
     // Do not publish a cached admission before the surrounding transaction commits.
     writeStateSchemaContentVersion(store.db, 43);

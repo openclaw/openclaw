@@ -2,23 +2,23 @@ import { normalizeDeviceMetadataForAuth } from "../../packages/gateway-client/sr
 import type { ConnectParams } from "../../packages/gateway-protocol/src/index.js";
 import {
   base64urlToBytes,
-  bridge87Digest,
-  bridge87Ed25519Signer,
+  hybridIdentityDigest,
+  hybridIdentityEd25519Signer,
   canonicalize,
   formatEd25519PublicKey,
-  parseBridge87Envelope,
-  signBridge87Envelope,
+  parseHybridIdentityEnvelope,
+  signHybridIdentityEnvelope,
   utf8,
-  verifyBridge87Envelope,
-  type Bridge87Signer,
-  type Bridge87SigningProviders,
+  verifyHybridIdentityEnvelope,
+  type HybridIdentitySigner,
+  type HybridIdentitySigningProviders,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { normalizeDevicePublicKeyBase64Url } from "../infra/device-identity.js";
 import { verifyMlDsa87 } from "../infra/ml-dsa-87.js";
 import { prepareIdentityKeySetLookup } from "./openclaw-id/device-token-binding.js";
 
 /** The same complete body is constructed by the explicit client signer and Gateway. */
-export async function buildGatewayBridge87Body(
+export async function buildGatewayHybridIdentityBody(
   connect: ConnectParams,
   facts: {
     clawId: string;
@@ -31,7 +31,7 @@ export async function buildGatewayBridge87Body(
   const device = connect.device;
   const publicKey = device && normalizeDevicePublicKeyBase64Url(device.publicKey);
   if (!device || !publicKey) {
-    throw new Error("bridge87 device identity is missing");
+    throw new Error("hybrid identity device identity is missing");
   }
   const auth = Object.fromEntries(
     Object.entries(connect.auth ?? {}).filter(([, value]) => typeof value === "string"),
@@ -51,24 +51,24 @@ export async function buildGatewayBridge87Body(
     scopes: facts.scopes ?? connect.scopes ?? [],
     signed_at: device.signedAt,
     nonce: device.nonce,
-    credential_digest: await bridge87Digest(
+    credential_digest: await hybridIdentityDigest(
       utf8(`openclaw/device-credentials/v4\0${canonicalize(auth)}`),
     ),
   };
 }
 
 /** Explicit central-client adapter; the selected platform owner supplies both signers. */
-export function createGatewayBridge87DeviceAuth(input: {
+export function createGatewayHybridIdentityDeviceAuth(input: {
   clawId: string;
   host: string;
   origin?: string;
-  signers: Bridge87Signer[];
-  providers: Bridge87SigningProviders;
+  signers: HybridIdentitySigner[];
+  providers: HybridIdentitySigningProviders;
 }) {
   return async (connect: ConnectParams): Promise<string> =>
-    signBridge87Envelope(
+    signHybridIdentityEnvelope(
       "device-auth",
-      await buildGatewayBridge87Body(connect, input),
+      await buildGatewayHybridIdentityBody(connect, input),
       input.signers,
       input.providers,
       4,
@@ -103,10 +103,10 @@ export async function prepareGatewayIdentityProfile(
     const devicePub = formatEd25519PublicKey(base64urlToBytes(publicKey));
     const lookup = await prepareIdentityKeySetLookup();
     const selected = lookup(devicePub);
-    if (device.bridge87 === undefined) {
+    if (device.hybridIdentity === undefined) {
       const assertCurrent = () => {
-        if (lookup(devicePub)?.binding?.floor === "bridge87") {
-          throw new Error("bridge87 device-auth is required");
+        if (lookup(devicePub)?.binding?.floor === "ed25519-ml-dsa-87") {
+          throw new Error("hybrid identity device-auth is required");
         }
       };
       assertCurrent();
@@ -115,17 +115,20 @@ export async function prepareGatewayIdentityProfile(
     if (!selected?.binding || !selected.active) {
       return null;
     }
-    const envelope = parseBridge87Envelope(device.bridge87, "device-auth", 4);
+    const envelope = parseHybridIdentityEnvelope(device.hybridIdentity, "device-auth", 4);
     if (
-      bridge87Ed25519Signer(envelope) !== devicePub ||
+      hybridIdentityEd25519Signer(envelope) !== devicePub ||
       canonicalize(envelope.signers) !== canonicalize(selected.binding.signers)
     ) {
       return null;
     }
-    const expected = await buildGatewayBridge87Body(connect, { ...facts, clawId: selected.clawId });
+    const expected = await buildGatewayHybridIdentityBody(connect, {
+      ...facts,
+      clawId: selected.clawId,
+    });
     if (
       canonicalize(envelope.body) !== canonicalize(expected) ||
-      !(await verifyBridge87Envelope(envelope, verifyMlDsa87))
+      !(await verifyHybridIdentityEnvelope(envelope, verifyMlDsa87))
     ) {
       return null;
     }
@@ -136,7 +139,7 @@ export async function prepareGatewayIdentityProfile(
         current.clawId !== selected.clawId ||
         current.binding?.digest !== selected.binding?.digest
       ) {
-        throw new Error("bridge87 identity binding changed");
+        throw new Error("hybrid identity binding changed");
       }
     };
     assertCurrent();

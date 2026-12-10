@@ -645,7 +645,10 @@ export type PreparedCorePluginStateReplacement = {
 };
 
 export function prepareCorePluginStateReplacement<T>(
-  options: OpenAsyncKeyedStoreOptions & { ownerId: `core:${string}`; bridge87ReaderFence?: true },
+  options: OpenAsyncKeyedStoreOptions & {
+    ownerId: `core:${string}`;
+    hybridIdentityReaderFence?: true;
+  },
 ) {
   const prepared = prepareKeyedStoreOptions(options.ownerId, options);
   const context = captureOpenClawStateWorkerContext({ env: prepared.env });
@@ -654,7 +657,7 @@ export function prepareCorePluginStateReplacement<T>(
     context,
     input: {
       pluginId: prepared.pluginId,
-      ...(options.bridge87ReaderFence ? { bridge87ReaderFence: true as const } : {}),
+      ...(options.hybridIdentityReaderFence ? { hybridIdentityReaderFence: true as const } : {}),
       namespace: prepared.namespace,
       maxEntries: prepared.maxEntries,
       overflowPolicy: prepared.overflowPolicy,

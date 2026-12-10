@@ -6,7 +6,7 @@ export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 /** Stable feature names advertised in Gateway hello responses. */
 export const GATEWAY_SERVER_CAPS = {
-  IDENTITY_BRIDGE87_EVALUATION: "identity-bridge87-evaluation-v1",
+  HYBRID_IDENTITY_EVALUATION: "hybrid-identity-authentication-v1",
   AGENT_SESSION_ID_CREATE: "agent-session-id-create-v1",
   BOARD_WIDGET_PUT_CANVAS_DOC,
   /** Queue modes and exact input receipts, not active-backend injection availability. */

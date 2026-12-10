@@ -20,9 +20,9 @@ import {
   bytesToBase64url,
   ed25519SignerFromSeed,
   formatEd25519PublicKey,
-  signBridge87Envelope,
-  type Bridge87MembershipBody,
-  type Bridge87Signer,
+  signHybridIdentityEnvelope,
+  type HybridIdentityMembershipBody,
+  type HybridIdentitySigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { GatewayClient } from "../client.js";
@@ -38,7 +38,7 @@ const fault = useSqliteWorkerFault([
   },
 ]);
 
-it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
+it.runIf(process.env.PQC_COMMAND_ID === "hybrid-identity-first-proof")(
   "reopens the admitted physical Gateway store after exact writer interruption before and after COMMIT",
   async () => {
     const raw = await fs.readFile("/inputs/runtime-admission.json");
@@ -53,7 +53,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
     );
     assert.equal(admission.sqlite_rpc_lease.rpc_endpoint, "ws://127.0.0.1:18789");
     assert(Date.now() / 1000 < admission.absolute_deadline_unix);
-    const output = "/work/state/bridge87-evaluation";
+    const output = "/work/state/hybrid-identity-evaluation";
     const baseline = JSON.parse(await fs.readFile("/work/state/unchanged-baseline.json", "utf8"));
     assert.equal(baseline.genuineGatewayRpc, true);
     const token = (await fs.readFile("/work/state/synthetic/gateway-a-token", "utf8")).trim();
@@ -87,7 +87,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
     vi.stubEnv("OPENCLAW_STATE_DIR", "/work/state/gateway-a");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/work/state/gateway-a/openclaw.json");
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", token);
-    vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
+    vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "1");
     vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
     let server: GatewayServer | undefined;
     let client: GatewayClient | undefined;
@@ -152,7 +152,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
       assert(selected);
       assert.equal(
         selected.producer_source,
-        "/opt/candidate/src/gateway/openclaw-id/bridge87.interruption.e2e.test.ts",
+        "/opt/candidate/src/gateway/openclaw-id/hybrid-identity.interruption.e2e.test.ts",
       );
       const sourceHash = sha(await fs.readFile(new URL(import.meta.url)));
       assert.equal(selected.producer_source_sha256, sourceHash);
@@ -182,7 +182,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
       const before = await status();
       assert.equal(before.binding, null);
       const prepare = () =>
-        rpc<{ signers: Bridge87Signer[]; body: Bridge87MembershipBody }>(
+        rpc<{ signers: HybridIdentitySigner[]; body: HybridIdentityMembershipBody }>(
           "identity_upgrade_prepare",
           {
             devicePub,
@@ -191,7 +191,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
           },
         );
       const first = await prepare();
-      const beforeWire = await signBridge87Envelope(
+      const beforeWire = await signHybridIdentityEnvelope(
         "MembershipChange",
         first.body,
         first.signers,
@@ -230,7 +230,7 @@ it.runIf(process.env.PQC_COMMAND_ID === "bridge87-first-proof")(
         },
       });
       const second = await prepare();
-      const wire = await signBridge87Envelope(
+      const wire = await signHybridIdentityEnvelope(
         "MembershipChange",
         second.body,
         second.signers,

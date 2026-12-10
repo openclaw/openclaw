@@ -88,7 +88,7 @@ export function createOpenClawIdRemovalEffects(params: {
     retireIdentityConnections(devicePub) {
       const deviceId = deriveDeviceIdFromPublicKey(bytesToBase64url(rawPublicKey(devicePub)));
       if (!deviceId) {
-        throw new Error("invalid committed bridge87 identity");
+        throw new Error("invalid committed hybrid identity");
       }
       // The existing device lifecycle owns WebSocket and HTTP node transports.
       // Retire this identity's old admissions once; a bridge client can reconnect.

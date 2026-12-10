@@ -51,7 +51,7 @@ export function agentReaderFloor(
   return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
 }
 
-// v43 protects opt-in bridge87 identity metadata with a per-store reader fence.
+// v43 protects opt-in hybrid identity metadata with a per-store reader fence.
 // v42 reserves confirmed worker-loss predecessor metadata on placements.
 // v41 retains the trusted approval requester profile without inferring historical identity.
 // v40 retains the original provisioning source before worker allocation and recovery.
@@ -91,7 +91,7 @@ export function agentReaderFloor(
 // v6 makes every committed shared-state table part of the canonical runtime schema.
 // v5 records durable cloud-worker result refs on pending workspace fences.
 export const OPENCLAW_STATE_SCHEMA_VERSION = 43;
-/** Ordinary v43 stores remain readable by v42 until bridge87 is durably installed. */
+/** Ordinary v43 stores remain readable by v42 until hybrid identity metadata is durably installed. */
 export const STATE_DEFAULT_READER_FLOOR = 42;
 
 export type OpenClawSchemaVersions = {

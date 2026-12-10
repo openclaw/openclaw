@@ -44,7 +44,7 @@ type Options = {
   writeWitness: (observations: Record<string, unknown>) => Promise<void>;
 };
 
-export async function runBridge87AccessLoss(options: Options) {
+export async function runHybridIdentityAccessLoss(options: Options) {
   const admission = JSON.parse(await fs.readFile("/inputs/runtime-admission.json", "utf8"));
   assert.equal(admission.complete_delivery.access_loss_fixture_authorized, true);
   const fixtureAdmission = (

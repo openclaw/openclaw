@@ -5,18 +5,18 @@ import {
   deriveRootSigner,
   formatEd25519PublicKey,
   signStatement,
-  type Bridge87MembershipBody,
+  type HybridIdentityMembershipBody,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { ephemeralMlDsa87, signedBridge87 } from "./bridge87.test-support.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import { ephemeralMlDsa87, signedHybridIdentity } from "./hybrid-identity.test-support.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
 
-const it = stateTest("bridge87-real-state-owner");
+const it = stateTest("hybrid-identity-real-state-owner");
 const admission = { connectionId: "owning-boundary-test", assertCurrent() {} };
 afterEach(() => vi.unstubAllEnvs());
 function physicalFloor() {
@@ -44,7 +44,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   state,
 }) => {
   state.applyEnv();
-  vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
+  vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "1");
   const store = { read: readStoredClaw, write: writeStoredClaw };
   const claw = await linkedClaw(store);
   const devicePub = formatEd25519PublicKey(claw.device.publicKey);
@@ -58,7 +58,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   expect(
     (await claw.authority.prepareIdentityUpgrade(input, admission)).body.target.plan_digest,
   ).toBe(prepared.body.target.plan_digest);
-  const wire = await signedBridge87({
+  const wire = await signedHybridIdentity({
     type: "MembershipChange",
     body: prepared.body,
     ed: claw.device,
@@ -125,7 +125,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
     membership_seq: 3,
     store_id: status.storeId,
   });
-  const floor: Bridge87MembershipBody = {
+  const floor: HybridIdentityMembershipBody = {
     claw_id: claw.clawId,
     seq: 4,
     issued_at: now,
@@ -137,7 +137,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
       recovery_source_digest: status.binding!.recovery!.source_digest,
     },
   };
-  const floorWire = await signedBridge87({
+  const floorWire = await signedHybridIdentity({
     type: "MembershipChange",
     body: floor,
     ed: claw.device,
@@ -148,7 +148,7 @@ it("atomically rolls back its fence, persists once, reopens and observes current
   await closeOpenClawStateDatabaseAsync();
   const current = createOpenClawIdAuthority(store);
   await current.load();
-  expect(current.identityKeySet(devicePub)?.binding?.floor).toBe("bridge87");
+  expect(current.identityKeySet(devicePub)?.binding?.floor).toBe("ed25519-ml-dsa-87");
   expect(await current.submit(floorWire, "local_operator", admission)).toMatchObject({
     ok: true,
     events: [],
@@ -161,7 +161,7 @@ it("serializes competing owner writes and requires a reopened binding for recove
   state,
 }) => {
   state.applyEnv();
-  vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
+  vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "1");
   const store = { read: readStoredClaw, write: writeStoredClaw };
   const claw = await linkedClaw(store);
   const devicePub = formatEd25519PublicKey(claw.device.publicKey);
@@ -183,7 +183,7 @@ it("serializes competing owner writes and requires a reopened binding for recove
     },
     liveAdmission,
   );
-  const wire = await signedBridge87({
+  const wire = await signedHybridIdentity({
     type: "MembershipChange",
     body: prepared.body,
     ed: claw.device,

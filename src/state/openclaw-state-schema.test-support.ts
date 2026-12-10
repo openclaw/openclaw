@@ -23,7 +23,7 @@ import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { createSqliteSchemaShapeFromSql } from "./sqlite-schema-shape.test-support.js";
 
 /** An explicitly constructed pre-v43 fixture must not retain the successor's content floor. */
-export function restorePreBridge87StateMetadataForTest(database: EngineConnection): void {
+export function restorePreHybridIdentityStateMetadataForTest(database: EngineConnection): void {
   if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'config_machine_state'").get()) {
     return;
   }
@@ -41,7 +41,7 @@ export function restorePreBridge87StateMetadataForTest(database: EngineConnectio
 
 /** Restore predecessor contracts without filling missing columns or changing unrelated row data. */
 export function restorePreTemplateStateIdentifiersForTest(database: EngineConnection): void {
-  restorePreBridge87StateMetadataForTest(database);
+  restorePreHybridIdentityStateMetadataForTest(database);
   for (const [previous, current] of TEMPLATE_STATE_TABLE_RENAMES) {
     if (!database.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(current)) {
       continue;

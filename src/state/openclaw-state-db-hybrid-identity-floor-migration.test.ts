@@ -14,7 +14,7 @@ import { assertSqliteMigrationScopePreserved } from "./sqlite-migration-scope.te
 const directories = useStateDatabaseTempDirs();
 
 it("upgrades ordinary v42 through the bounded metadata owner without creating unrelated features", async () => {
-  const options = { env: { OPENCLAW_STATE_DIR: directories.make("bridge87-floor-v42-") } };
+  const options = { env: { OPENCLAW_STATE_DIR: directories.make("hybrid-identity-floor-v42-") } };
   const pathname = resolveOpenClawStateSqlitePath(options.env);
   mkdirSync(path.dirname(pathname), { recursive: true });
   using source = new DatabaseSync(pathname);

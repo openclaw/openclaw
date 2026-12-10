@@ -1,25 +1,29 @@
 import { describe, expect, it } from "vitest";
 import {
-  bridge87PlanDigest,
-  bridge87Signers,
+  hybridIdentityPlanDigest,
+  hybridIdentitySigners,
   canonicalize,
-  parseBridge87Statement,
+  parseHybridIdentityStatement,
   submitStatement,
   type AuthorityState,
-  type Bridge87MembershipBody,
+  type HybridIdentityMembershipBody,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld, WORLD_NOW } from "../../../packages/openclaw-id-protocol/src/testing/world.js";
 import { verifyMlDsa87 } from "../../infra/ml-dsa-87.js";
-import { ephemeralMlDsa87, signedBridge87 } from "./bridge87.test-support.js";
+import { ephemeralMlDsa87, signedHybridIdentity } from "./hybrid-identity.test-support.js";
 
 async function fixture() {
   const world = await buildWorld();
   const ml = ephemeralMlDsa87();
-  const signers = await bridge87Signers(world.device1.signer.publicKey, ml.publicKey);
+  const signers = await hybridIdentitySigners(world.device1.signer.publicKey, ml.publicKey);
   const context = {
     channel: "tunnel" as const,
     now: WORLD_NOW,
-    bridge87: { verify: verifyMlDsa87, storeId: "a".repeat(96), admissionDigest: "b".repeat(96) },
+    hybridIdentity: {
+      verify: verifyMlDsa87,
+      storeId: "a".repeat(96),
+      admissionDigest: "b".repeat(96),
+    },
   };
   const fields = {
     claw_id: world.state.claw_id,
@@ -28,10 +32,10 @@ async function fixture() {
     device_pub: world.device1.pub,
     operation_id: "c".repeat(32),
     signers,
-    store_id: context.bridge87.storeId,
-    admission_digest: context.bridge87.admissionDigest,
+    store_id: context.hybridIdentity.storeId,
+    admission_digest: context.hybridIdentity.admissionDigest,
   };
-  const body: Bridge87MembershipBody = {
+  const body: HybridIdentityMembershipBody = {
     claw_id: fields.claw_id,
     seq: fields.seq,
     issued_at: WORLD_NOW,
@@ -42,11 +46,11 @@ async function fixture() {
       device_pub: fields.device_pub,
       store_id: fields.store_id,
       admission_digest: fields.admission_digest,
-      plan_digest: await bridge87PlanDigest(fields),
+      plan_digest: await hybridIdentityPlanDigest(fields),
     },
   };
   const wire = (next = body, ed = world.device1.signer) =>
-    signedBridge87({
+    signedHybridIdentity({
       type: "MembershipChange",
       body: next,
       ed,
@@ -56,10 +60,11 @@ async function fixture() {
   return { world, ml, body, context, wire };
 }
 
-describe("bridge87 membership envelope", () => {
+describe("hybrid identity membership envelope", () => {
   it("uses both real signatures, keeps authorization, and commits an operation once", async () => {
     const f = await fixture();
     const wire = await f.wire();
+    expect(JSON.parse(wire).profile).toBe("ed25519-ml-dsa-87");
     const result = await submitStatement(f.world.state, wire, f.context);
     expect(result.ok).toBe(true);
     if (!result.ok) {
@@ -71,7 +76,7 @@ describe("bridge87 membership envelope", () => {
     expect(
       await submitStatement(result.state, wire, {
         ...f.context,
-        bridge87: { ...f.context.bridge87, admissionDigest: "d".repeat(96) },
+        hybridIdentity: { ...f.context.hybridIdentity, admissionDigest: "d".repeat(96) },
       }),
     ).toMatchObject({ ok: true, state: result.state, events: [] });
     const changed = { ...f.body, issued_at: WORLD_NOW - 1 };
@@ -89,6 +94,8 @@ describe("bridge87 membership envelope", () => {
     const wire = await f.wire();
     const original = JSON.parse(wire);
     const variants = [
+      { ...original, profile: "legacy1" },
+      { ...original, profile: "ed25519-ml-dsa-65" },
       { ...original, signatures: original.signatures.slice(0, 1) },
       { ...original, signers: original.signers.toReversed() },
       { ...original, signatures: original.signatures.toReversed() },
@@ -104,13 +111,13 @@ describe("bridge87 membership envelope", () => {
     for (const value of variants) {
       expect((await submitStatement(f.world.state, canonicalize(value), f.context)).ok).toBe(false);
     }
-    expect(parseBridge87Statement(` ${wire}`).ok).toBe(false);
-    expect(parseBridge87Statement(wire.replace('"v":2', '"v":2,"v":2')).ok).toBe(false);
-    expect(parseBridge87Statement(" ".repeat(65537)).ok).toBe(false);
+    expect(parseHybridIdentityStatement(` ${wire}`).ok).toBe(false);
+    expect(parseHybridIdentityStatement(wire.replace('"v":2', '"v":2,"v":2')).ok).toBe(false);
+    expect(parseHybridIdentityStatement(" ".repeat(65537)).ok).toBe(false);
     expect(
       await submitStatement(f.world.state, wire, {
         ...f.context,
-        bridge87: { ...f.context.bridge87, storeId: "e".repeat(96) },
+        hybridIdentity: { ...f.context.hybridIdentity, storeId: "e".repeat(96) },
       }),
     ).toMatchObject({ ok: false, code: "target_mismatch" });
     expect(
@@ -124,7 +131,7 @@ describe("bridge87 membership envelope", () => {
     if (!bound.ok) {
       throw new Error(bound.detail);
     }
-    const floorBody: Bridge87MembershipBody = {
+    const floorBody: HybridIdentityMembershipBody = {
       ...f.body,
       seq: bound.state.seq + 1,
       target: {
@@ -147,7 +154,7 @@ describe("bridge87 membership envelope", () => {
       observed_at: WORLD_NOW,
       plan_digest: f.body.target.plan_digest,
       source_digest: "1".repeat(96),
-      store_id: f.context.bridge87.storeId,
+      store_id: f.context.hybridIdentity.storeId,
     };
     expect(await submitStatement(stale, await f.wire(floorBody), f.context)).toMatchObject({
       ok: false,

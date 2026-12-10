@@ -8,20 +8,26 @@ import {
   formatEd25519PublicKey,
   signStatement,
   utf8,
-  type Bridge87MembershipBody,
+  type HybridIdentityMembershipBody,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
-import { buildGatewayBridge87Body, prepareGatewayIdentityProfile } from "./bridge87-device-auth.js";
+import {
+  buildGatewayHybridIdentityBody,
+  prepareGatewayIdentityProfile,
+} from "./hybrid-identity-device-auth.js";
 import { createOpenClawIdAuthority } from "./openclaw-id/authority.js";
-import { ephemeralMlDsa87, signedBridge87 } from "./openclaw-id/bridge87.test-support.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { setDeviceTokenBindingOwner } from "./openclaw-id/device-token-binding.js";
+import {
+  ephemeralMlDsa87,
+  signedHybridIdentity,
+} from "./openclaw-id/hybrid-identity.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { createTokenBindingPublisher } from "./openclaw-id/service-token-bindings.js";
 import { resolveDeviceSignaturePayloadVersion } from "./server/ws-connection/handshake-auth-helpers.js";
 
-const it = stateTest("bridge87-connect-authority");
+const it = stateTest("hybrid-identity-connect-authority");
 afterEach(() => {
   setDeviceTokenBindingOwner(undefined);
   vi.unstubAllEnvs();
@@ -31,7 +37,7 @@ it("enforces the real reopened authority floor, both signatures and every connec
   state,
 }) => {
   state.applyEnv();
-  vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "1");
+  vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "1");
   const store = { read: readStoredClaw, write: writeStoredClaw };
   const claw = await linkedClaw(store);
   const ml = ephemeralMlDsa87();
@@ -41,8 +47,8 @@ it("enforces the real reopened authority floor, both signatures and every connec
     { devicePub, mlDsaPublicKey: bytesToBase64url(ml.publicKey), operationId: "a".repeat(32) },
     admission,
   );
-  const signed = (body: Bridge87MembershipBody) =>
-    signedBridge87({
+  const signed = (body: HybridIdentityMembershipBody) =>
+    signedHybridIdentity({
       type: "MembershipChange",
       body,
       ed: claw.device,
@@ -119,7 +125,7 @@ it("enforces the real reopened authority floor, both signatures and every connec
   );
   expect(await owner.submit(recovery, "local_operator", admission)).toMatchObject({ ok: true });
   const observed = await owner.identityUpgradeStatus(devicePub, admission);
-  const floor: Bridge87MembershipBody = {
+  const floor: HybridIdentityMembershipBody = {
     ...prepared.body,
     seq: 4,
     issued_at: now,
@@ -133,10 +139,10 @@ it("enforces the real reopened authority floor, both signatures and every connec
   expect(await owner.submit(await signed(floor), "local_operator", admission)).toMatchObject({
     ok: true,
   });
-  expect(() => legacy?.assertCurrent()).toThrow("bridge87");
+  expect(() => legacy?.assertCurrent()).toThrow("hybrid identity device-auth is required");
   expect(await prepareGatewayIdentityProfile(connect, facts)).toBeNull();
-  const body = await buildGatewayBridge87Body(connect, { ...facts, clawId: claw.clawId });
-  connect.device!.bridge87 = await signedBridge87({
+  const body = await buildGatewayHybridIdentityBody(connect, { ...facts, clawId: claw.clawId });
+  connect.device!.hybridIdentity = await signedHybridIdentity({
     type: "device-auth",
     version: 4,
     body,
@@ -163,10 +169,10 @@ it("enforces the real reopened authority floor, both signatures and every connec
       facts,
     ),
   ).toBeNull();
-  vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "0");
+  vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "0");
   expect(
     await prepareGatewayIdentityProfile(
-      { ...connect, device: { ...connect.device!, bridge87: undefined } },
+      { ...connect, device: { ...connect.device!, hybridIdentity: undefined } },
       facts,
     ),
   ).toBeNull();

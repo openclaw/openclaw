@@ -1,8 +1,8 @@
-import type { Bridge87IdentityKeySet } from "../bridge87.js";
 // Reference model of the Gateway's membership authority (owner-key spec section 7).
 // Pure and in-memory: the Gateway owns persistence, transport and side effects; it can
 // use these rules directly or must pass the same acceptance tests.
 import { bytesToHex } from "../bytes.js";
+import type { HybridIdentityKeySet } from "../hybrid-identity.js";
 import {
   rawPublicKey,
   type Ed25519PublicKey,
@@ -152,7 +152,7 @@ export type AuthorityState = {
   /** Monotonic membership seq; a MembershipChange must carry seq + 1. */
   seq: number;
   /** Opt-in identity upgrades. Removed keys retain their floor; these records grant no access. */
-  identity_key_sets?: Partial<Record<Ed25519PublicKey, Bridge87IdentityKeySet>>;
+  identity_key_sets?: Partial<Record<Ed25519PublicKey, HybridIdentityKeySet>>;
   /** The owner allowlist, by fingerprint of the device key D. */
   owner_devices: Record<KeyFingerprint, OwnerDeviceRecord>;
   members: Record<string, MemberRecord>;

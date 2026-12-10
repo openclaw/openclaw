@@ -150,7 +150,7 @@ function connect(
     | "token"
     | "password"
     | "assertConnectionCurrent"
-    | "bridge87DeviceAuth"
+    | "hybridIdentityDeviceAuth"
     | "tickWatchMinIntervalMs"
     | "tickWatchTimeoutMs"
   > = {},
@@ -202,27 +202,30 @@ describe("GatewayClient host token storage", () => {
     expect(socket.send).toHaveBeenCalledOnce();
     const sent = socket.send.mock.calls[0];
     assert(sent);
-    expect(JSON.parse(sent[0]).params.device.bridge87).toBeUndefined();
+    expect(JSON.parse(sent[0]).params.device.hybridIdentity).toBeUndefined();
   });
 
-  it("waits for the selected bridge87 proof before sending connect", async () => {
+  it("waits for the selected hybrid identity proof before sending connect", async () => {
     const proof = createDeferred<string>();
     const provider = vi.fn(() => proof.promise);
-    const { socket } = connect({}, { bridge87DeviceAuth: provider });
+    const { socket } = connect({}, { hybridIdentityDeviceAuth: provider });
     expect(provider).toHaveBeenCalledOnce();
     expect(socket.send).not.toHaveBeenCalled();
-    proof.resolve("selected-bridge87-proof");
+    proof.resolve("selected-hybrid-identity-proof");
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.send).toHaveBeenCalledOnce();
     const sent = socket.send.mock.calls[0];
     assert(sent);
-    expect(JSON.parse(sent[0]).params.device.bridge87).toBe("selected-bridge87-proof");
+    expect(JSON.parse(sent[0]).params.device.hybridIdentity).toBe("selected-hybrid-identity-proof");
   });
 
-  it("does not retry without bridge87 when its selected provider fails", async () => {
+  it("does not retry without hybrid identity when its selected provider fails", async () => {
     const proof = createDeferred<string>();
-    const failure = new Error("selected bridge87 provider failed");
-    const { socket, onConnectError } = connect({}, { bridge87DeviceAuth: () => proof.promise });
+    const failure = new Error("selected hybrid identity provider failed");
+    const { socket, onConnectError } = connect(
+      {},
+      { hybridIdentityDeviceAuth: () => proof.promise },
+    );
     proof.reject(failure);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(onConnectError).toHaveBeenCalledWith(failure);
@@ -230,13 +233,13 @@ describe("GatewayClient host token storage", () => {
     expect(MockWebSocket.instances).toHaveLength(1);
   });
 
-  it("refuses explicit bridge87 before consulting identity creation", () => {
+  it("refuses explicit hybrid identity before consulting identity creation", () => {
     const loadOrCreateDeviceIdentity = vi.fn();
     expect(
       () =>
         new GatewayClient({
           url: "ws://127.0.0.1:18789",
-          bridge87DeviceAuth: async () => "unused",
+          hybridIdentityDeviceAuth: async () => "unused",
           hostDeps: { loadOrCreateDeviceIdentity },
         }),
     ).toThrow("explicitly supplied existing device identity");

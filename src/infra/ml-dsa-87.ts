@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
-import type { MlDsa87Verifier } from "../../packages/openclaw-id-protocol/src/bridge87.js";
+import type { MlDsa87Verifier } from "../../packages/openclaw-id-protocol/src/hybrid-identity.js";
 
 // id-ml-dsa-87 (2.16.840.1.101.3.4.3.19), absent parameters, 2592-byte public key.
 const ML_DSA_87_SPKI_PREFIX = Buffer.from("30820a32300b060960864801650304031303820a2100", "hex");
@@ -22,5 +22,5 @@ export const verifyMlDsa87: MlDsa87Verifier = async (publicKey, message, signatu
 };
 
 /** Evaluation writes are explicit; persisted floors remain enforced when this is off. */
-export const isBridge87EvaluationEnabled = (): boolean =>
-  process.env.OPENCLAW_PQC_BRIDGE87_EVALUATION === "1";
+export const isHybridIdentityEvaluationEnabled = (): boolean =>
+  process.env.OPENCLAW_HYBRID_IDENTITY_EVALUATION === "1";

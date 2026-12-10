@@ -13,12 +13,12 @@ import {
   deriveRootSigner,
   ed25519SignerFromSeed,
   formatEd25519PublicKey,
-  signBridge87Envelope,
+  signHybridIdentityEnvelope,
   signStatement,
-  type Bridge87IdentityKeySet,
-  type Bridge87Algorithm,
-  type Bridge87MembershipBody,
-  type Bridge87Signer,
+  type HybridIdentityKeySet,
+  type HybridIdentityAlgorithm,
+  type HybridIdentityMembershipBody,
+  type HybridIdentitySigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { acquireGatewayTestClient } from "../../../test/helpers/gateway-client.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
@@ -26,12 +26,12 @@ import { loadOrCreateDeviceIdentity } from "../../infra/device-identity.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createGatewayBridge87DeviceAuth } from "../bridge87-device-auth.js";
 import { type GatewayClient, isGatewayProtocolResponseError } from "../client.js";
+import { createGatewayHybridIdentityDeviceAuth } from "../hybrid-identity-device-auth.js";
 import { startGatewayWithClient } from "../test-helpers.e2e.js";
 import { createAuthorityGatewayTestEnv } from "../test-helpers.env.js";
-import { ephemeralMlDsa87 } from "./bridge87.test-support.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import { ephemeralMlDsa87 } from "./hybrid-identity.test-support.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
 
 type Status = {
@@ -40,7 +40,7 @@ type Status = {
   seq: number;
   storeId: string;
   admissionDigest: string;
-  binding: Bridge87IdentityKeySet | null;
+  binding: HybridIdentityKeySet | null;
 };
 
 // A real Gateway and the retained SQLite owner suffice for this local identity
@@ -54,15 +54,15 @@ it(
   async () => {
     await withOpenClawTestState(
       {
-        label: "bridge87-gateway-upgrade",
+        label: "hybrid-identity-gateway-upgrade",
         env: {
           ...createAuthorityGatewayTestEnv(),
           OPENCLAW_SKIP_PROVIDERS: "1",
-          OPENCLAW_PQC_BRIDGE87_EVALUATION: "1",
+          OPENCLAW_HYBRID_IDENTITY_EVALUATION: "1",
         },
       },
       async (state) => {
-        const token = "bridge87-isolated-gateway-token";
+        const token = "hybrid-identity-isolated-gateway-token";
         const selectedIdentity = loadOrCreateDeviceIdentity({
           path: state.path("selected-client", "client", "credentials.sqlite"),
         });
@@ -123,13 +123,13 @@ it(
           await Promise.all([...clients].map((client) => client.stopAndWait()));
           clients.clear();
           if (gateway) {
-            await gateway.server.close({ reason: "bridge87 upgrade restart" });
+            await gateway.server.close({ reason: "hybrid identity upgrade restart" });
             gateway = undefined;
           }
         };
-        const corruptSignature = (wire: string, algorithm: Bridge87Algorithm) => {
+        const corruptSignature = (wire: string, algorithm: HybridIdentityAlgorithm) => {
           const envelope = JSON.parse(wire) as {
-            signers: Bridge87Signer[];
+            signers: HybridIdentitySigner[];
             signatures: Array<{ kid: string; sig: string }>;
           };
           const kid = envelope.signers.find((entry) => entry.alg === algorithm)!.kid;
@@ -140,8 +140,8 @@ it(
           return canonicalize(envelope);
         };
         const connect = async (
-          signers?: Bridge87Signer[],
-          invalidAlgorithm?: Bridge87Algorithm,
+          signers?: HybridIdentitySigner[],
+          invalidAlgorithm?: HybridIdentityAlgorithm,
         ) => {
           assert(gateway);
           const url = `ws://127.0.0.1:${gateway.port}`;
@@ -155,8 +155,8 @@ it(
               scopes: ["operator.admin"],
               ...(signers
                 ? {
-                    bridge87DeviceAuth: async (params) => {
-                      const wire = await createGatewayBridge87DeviceAuth({
+                    hybridIdentityDeviceAuth: async (params) => {
+                      const wire = await createGatewayHybridIdentityDeviceAuth({
                         clawId: claw.clawId,
                         host: new URL(url).host,
                         signers,
@@ -169,8 +169,8 @@ it(
             },
             {
               timeoutMs: 30_000,
-              timeoutMessage: "bridge87 connect timed out",
-              closeMessage: "bridge87 connect closed",
+              timeoutMessage: "hybrid identity connect timed out",
+              closeMessage: "hybrid identity connect closed",
             },
           );
           clients.add(client);
@@ -196,14 +196,14 @@ it(
             const before = await status(client);
             expect(before).toMatchObject({ clawId: claw.clawId, binding: null });
             const preparation = await rpc<{
-              signers: Bridge87Signer[];
-              body: Bridge87MembershipBody;
+              signers: HybridIdentitySigner[];
+              body: HybridIdentityMembershipBody;
             }>(client, "identity_upgrade_prepare", {
               devicePub,
               mlDsaPublicKey: bytesToBase64url(ml.publicKey),
               operationId: "a".repeat(32),
             });
-            const wire = await signBridge87Envelope(
+            const wire = await signHybridIdentityEnvelope(
               "MembershipChange",
               preparation.body,
               preparation.signers,
@@ -281,7 +281,7 @@ it(
               membership_seq: recovered.seq,
               store_id: recovered.storeId,
             });
-            const floor: Bridge87MembershipBody = {
+            const floor: HybridIdentityMembershipBody = {
               claw_id: claw.clawId,
               seq: recovered.seq + 1,
               issued_at: now(),
@@ -295,7 +295,7 @@ it(
             };
             expect(
               await rpc(client, "identity_upgrade_floor", {
-                statement: await signBridge87Envelope(
+                statement: await signHybridIdentityEnvelope(
                   "MembershipChange",
                   floor,
                   preparation.signers,
@@ -306,13 +306,13 @@ it(
             const upgraded = await connect(preparation.signers);
             expect(await status(upgraded)).toMatchObject({
               seq: floor.seq,
-              binding: { floor: "bridge87" },
+              binding: { floor: "ed25519-ml-dsa-87" },
             });
 
             await stop();
             // Turning evaluation writes off is a compatible rollback; it cannot
             // withdraw a persisted identity floor or recreate a legacy private key.
-            vi.stubEnv("OPENCLAW_PQC_BRIDGE87_EVALUATION", "0");
+            vi.stubEnv("OPENCLAW_HYBRID_IDENTITY_EVALUATION", "0");
             await start();
             expect(await databaseIdentity()).toEqual(physical);
             try {
@@ -342,7 +342,7 @@ it(
               rootPub: before.rootPub,
               seq: floor.seq,
               storeId: before.storeId,
-              binding: { floor: "bridge87" },
+              binding: { floor: "ed25519-ml-dsa-87" },
             });
             // An unselected legacy client still has the existing operator authority.
             expect(await status(gateway!.client)).toMatchObject({ seq: floor.seq });

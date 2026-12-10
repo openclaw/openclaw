@@ -53,7 +53,6 @@ import {
   buildRateLimitIdentityKey,
   type AuthRateLimiter,
 } from "./auth-rate-limit.js";
-import { prepareGatewayIdentityProfile } from "./bridge87-device-auth.js";
 import {
   broadcastSetupHandoffDeliveryUncertain,
   broadcastSetupHandoffCompletion,
@@ -69,6 +68,7 @@ import {
   sendRateLimited,
   sendUnauthorized,
 } from "./http-common.js";
+import { prepareGatewayIdentityProfile } from "./hybrid-identity-device-auth.js";
 import { readPreparedGatewayIngressAttribution } from "./ingress-attribution.js";
 import { ADMIN_SCOPE, PAIRING_SCOPE, WRITE_SCOPE } from "./method-scopes.js";
 import {

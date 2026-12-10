@@ -166,8 +166,8 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     pathEnv?: string;
     env?: NodeJS.ProcessEnv;
     deviceIdentity?: DeviceIdentity | null;
-    /** Explicit provider-owned bridge87 proof. A failure never removes this profile. */
-    bridge87DeviceAuth?: (params: ConnectParams) => string | Promise<string>;
+    /** Explicit provider-owned hybrid identity proof. A failure never removes this profile. */
+    hybridIdentityDeviceAuth?: (params: ConnectParams) => string | Promise<string>;
     hostDeps?: GatewayClientHostDeps;
     minProtocol?: number;
     maxProtocol?: number;
@@ -225,8 +225,8 @@ export class GatewayClient {
   private suppressedTransientPreHelloCleanCloses = 0;
 
   constructor(opts: GatewayClientOptions) {
-    if (opts.bridge87DeviceAuth && !opts.deviceIdentity) {
-      throw new Error("bridge87 requires an explicitly supplied existing device identity");
+    if (opts.hybridIdentityDeviceAuth && !opts.deviceIdentity) {
+      throw new Error("hybrid identity requires an explicitly supplied existing device identity");
     }
     // Defaults keep the package inert until device identity support is used.
     this.deps = resolveHostDeps(opts.hostDeps);
@@ -425,16 +425,18 @@ export class GatewayClient {
             this.connectionStoredToken = { generation, token: assembled.storedToken ?? null };
             return assembled;
           };
-          if (this.opts.bridge87DeviceAuth) {
+          if (this.opts.hybridIdentityDeviceAuth) {
             const device = connectParams.device;
             if (!device) {
-              throw new Error("bridge87 requires the existing device identity");
+              throw new Error("hybrid identity requires the existing device identity");
             }
-            return Promise.resolve(this.opts.bridge87DeviceAuth(connectParams)).then((proof) => {
-              authority.assertCurrent();
-              device.bridge87 = proof;
-              return complete();
-            });
+            return Promise.resolve(this.opts.hybridIdentityDeviceAuth(connectParams)).then(
+              (proof) => {
+                authority.assertCurrent();
+                device.hybridIdentity = proof;
+                return complete();
+              },
+            );
           }
           return complete();
         };

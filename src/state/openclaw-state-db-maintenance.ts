@@ -501,14 +501,14 @@ const stateAutomationPolicyMigration = {
   applied: "Fenced ordinary automation timing and delivery policies from older schedulers (v30)",
 };
 
-const stateBridge87ReaderFloorMigration = {
+const stateHybridIdentityReaderFloorMigration = {
   version: 43,
   tables: ["config_machine_state"],
   columns: [],
   // The existing publication owner records the ordinary floor atomically with metadata.
   // Opt-in identity commits raise that same physical floor through their owning transaction.
   migrate: () => false,
-  applied: "Recorded the per-store bridge87 identity reader floor (v43)",
+  applied: "Recorded the per-store hybrid identity reader floor (v43)",
 };
 
 /** Version-gated column and row migrations, oldest first; each runs inside the caller's schema transaction. */
@@ -549,7 +549,7 @@ export const versionedStateMigrations = [
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
-  stateBridge87ReaderFloorMigration,
+  stateHybridIdentityReaderFloorMigration,
 ] as const;
 
 /** Recent version migrations own only their tables; Doctor owns unrelated historical repair. */
@@ -579,7 +579,7 @@ export function migrateBoundedStateSchema(
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
-    stateBridge87ReaderFloorMigration,
+    stateHybridIdentityReaderFloorMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   // An undeclared destination keeps the legacy full runner and full-backup requirement.

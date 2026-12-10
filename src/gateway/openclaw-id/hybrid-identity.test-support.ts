@@ -1,10 +1,10 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import {
-  bridge87Signers,
-  bridge87SigningInput,
+  hybridIdentitySigners,
+  hybridIdentitySigningInput,
   bytesToBase64url,
   canonicalize,
-  type Bridge87Signer,
+  type HybridIdentitySigner,
   type JsonValue,
   type StatementSigner,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
@@ -18,19 +18,19 @@ export function ephemeralMlDsa87() {
   return { ...keys, publicKey };
 }
 
-export async function signedBridge87(params: {
+export async function signedHybridIdentity(params: {
   type: string;
   body: JsonValue;
   ed: StatementSigner;
   ml: KeyObject;
   mlPublicKey: Uint8Array;
-  signers?: Bridge87Signer[];
+  signers?: HybridIdentitySigner[];
   version?: 2 | 4;
 }) {
   const signers =
-    params.signers ?? (await bridge87Signers(params.ed.publicKey, params.mlPublicKey));
+    params.signers ?? (await hybridIdentitySigners(params.ed.publicKey, params.mlPublicKey));
   const v = params.version ?? 2;
-  const message = bridge87SigningInput(params.type, params.body, signers, v);
+  const message = hybridIdentitySigningInput(params.type, params.body, signers, v);
   const signatures = await Promise.all(
     signers.map(async (entry) => ({
       kid: entry.kid,
@@ -42,7 +42,7 @@ export async function signedBridge87(params: {
   return canonicalize({
     v,
     type: params.type,
-    profile: "bridge87",
+    profile: "ed25519-ml-dsa-87",
     signers,
     body: params.body,
     signatures,

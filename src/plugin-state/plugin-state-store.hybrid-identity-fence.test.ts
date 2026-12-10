@@ -7,7 +7,7 @@ import {
 import { stateTest } from "./plugin-state-fixtures.test-support.js";
 import { prepareCorePluginStateReplacement } from "./plugin-state-store.js";
 
-const it = stateTest("plugin-state-bridge87-fence");
+const it = stateTest("plugin-state-hybrid-identity-fence");
 const entries = (value: string) => new Map([["current", value]]);
 
 it("rejects other owners and physical namespaces before changing rows or the reader floor", async ({
@@ -37,11 +37,11 @@ it("rejects other owners and physical namespaces before changing rows or the rea
 
     const fenced = prepareCorePluginStateReplacement<string>({
       ...option,
-      bridge87ReaderFence: true,
+      hybridIdentityReaderFence: true,
     });
     await expect(fenced.replace(entries("forbidden"))).rejects.toMatchObject({
       message: "Failed to replace plugin state namespace.",
-      cause: { message: "bridge87 reader fence requires the OpenClaw ID SQLite owner" },
+      cause: { message: "hybrid identity reader fence requires the OpenClaw ID SQLite owner" },
     });
     expect(await owner.entries()).toEqual(before);
     expect(floor()).toMatchObject({ value_json: "43", min_reader: 42 });

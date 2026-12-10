@@ -1,8 +1,8 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
-  "src/gateway/bridge87-device-auth.test.ts",
-  "src/gateway/openclaw-id/bridge87.persistence.test.ts",
-  "src/plugin-state/plugin-state-store.bridge87-fence.test.ts",
+  "src/gateway/hybrid-identity-device-auth.test.ts",
+  "src/gateway/openclaw-id/hybrid-identity.persistence.test.ts",
+  "src/plugin-state/plugin-state-store.hybrid-identity-fence.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",

@@ -1,4 +1,4 @@
-import type { Bridge87IdentityKeySet } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { HybridIdentityKeySet } from "../../../packages/openclaw-id-protocol/src/index.js";
 // Device tokens bound to the authenticated endpoint key (spec section 5 step 6,
 // G5). A token issued over the tunnel records the device key W that obtained
 // it; presenting it from any other W, or relayed without the W it was issued
@@ -21,7 +21,7 @@ export type DeviceTokenBinding = {
 export type DeviceTokenBindingOwner = {
   identityKeySet?: (
     devicePub: string,
-  ) => { clawId: string; binding: Bridge87IdentityKeySet | undefined; active: boolean } | undefined;
+  ) => { clawId: string; binding: HybridIdentityKeySet | undefined; active: boolean } | undefined;
   /** The bound peer key of a device token, if any. Synchronous: served from memory. */
   lookup(deviceId: string, role: string): string | undefined;
   /** Records that a token was issued to `peerKey` (write-through to the claw record). */

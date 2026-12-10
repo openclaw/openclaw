@@ -1,14 +1,14 @@
-import {
-  bridge87Digest,
-  bridge87Ed25519Signer,
-  bridge87PlanDigest,
-  bridge87SigningInput,
-  parseBridge87Statement,
-  verifyBridge87Envelope,
-  type MlDsa87Verifier,
-} from "../bridge87.js";
 // Write rules of the reference membership authority: who may change what, over which channel.
 import { hexToBytes } from "../bytes.js";
+import {
+  hybridIdentityDigest,
+  hybridIdentityEd25519Signer,
+  hybridIdentityPlanDigest,
+  hybridIdentitySigningInput,
+  parseHybridIdentityStatement,
+  verifyHybridIdentityEnvelope,
+  type MlDsa87Verifier,
+} from "../hybrid-identity.js";
 import { inviteSecretHash, verifyInviteRedemption, type AssertedIdentity } from "../invites.js";
 import { canonicalize } from "../jcs.js";
 import {
@@ -67,7 +67,7 @@ import {
 export type WriteContext = {
   channel: Channel;
   now: UnixSeconds;
-  bridge87?: { verify: MlDsa87Verifier; storeId: string; admissionDigest: string };
+  hybridIdentity?: { verify: MlDsa87Verifier; storeId: string; admissionDigest: string };
 };
 
 function verifyOptions(state: AuthorityState, now: UnixSeconds): VerifyOptions {
@@ -97,7 +97,7 @@ export async function submitStatement(
   context: WriteContext,
 ): Promise<AuthorityResult> {
   if (typeof input === "string") {
-    return submitBridge87Statement(state, input, context);
+    return submitHybridIdentityStatement(state, input, context);
   }
   const parsed = parseStatement(input);
   if (!parsed.ok) {
@@ -122,23 +122,23 @@ export async function submitStatement(
   }
 }
 
-async function submitBridge87Statement(
+async function submitHybridIdentityStatement(
   state: AuthorityState,
   input: string,
   context: WriteContext,
 ): Promise<AuthorityResult> {
-  if (!context.bridge87) {
-    return refuse(state, "unsupported", "bridge87 evaluation is not enabled");
+  if (!context.hybridIdentity) {
+    return refuse(state, "unsupported", "hybrid identity evaluation is not enabled");
   }
-  const parsed = parseBridge87Statement(input);
+  const parsed = parseHybridIdentityStatement(input);
   if (!parsed.ok) {
     return refuse(state, parsed.code, parsed.detail);
   }
   const statement = parsed.statement;
-  if (!(await verifyBridge87Envelope(statement, context.bridge87.verify))) {
-    return refuse(state, "bad_signature", "bridge87 signatures do not verify");
+  if (!(await verifyHybridIdentityEnvelope(statement, context.hybridIdentity.verify))) {
+    return refuse(state, "bad_signature", "hybrid identity signatures do not verify");
   }
-  const signer = bridge87Ed25519Signer(statement);
+  const signer = hybridIdentityEd25519Signer(statement);
   const authorized = authorizeOwnerSigningKey(
     { signer, type: "MembershipChange", membershipOp: statement.body.target.op },
     state.anchor,
@@ -156,16 +156,16 @@ async function submitBridge87Statement(
     body.claw_id !== state.claw_id ||
     target.root_pub !== state.anchor.root_pub ||
     target.device_pub !== signer ||
-    target.store_id !== context.bridge87.storeId
+    target.store_id !== context.hybridIdentity.storeId
   ) {
     return refuse(
       state,
       "target_mismatch",
-      "bridge87 plan names another identity or physical store",
+      "hybrid identity plan names another identity or physical store",
     );
   }
-  const digest = await bridge87Digest(
-    bridge87SigningInput(statement.type, body, statement.signers),
+  const digest = await hybridIdentityDigest(
+    hybridIdentitySigningInput(statement.type, body, statement.signers),
   );
   if (
     Object.values(state.identity_key_sets ?? {}).some(
@@ -193,14 +193,14 @@ async function submitBridge87Statement(
     ) {
       return applied(state);
     }
-    if (target.admission_digest !== context.bridge87.admissionDigest) {
+    if (target.admission_digest !== context.hybridIdentity.admissionDigest) {
       return refuse(state, "not_direct", "owner admission changed");
     }
     if (Math.abs(context.now - body.issued_at) > 300) {
-      return refuse(state, "expired", "bridge87 approval expired");
+      return refuse(state, "expired", "hybrid identity approval expired");
     }
-    if (existing.floor === "bridge87") {
-      return refuse(state, "target_mismatch", "bridge87 floor already committed");
+    if (existing.floor === "ed25519-ml-dsa-87") {
+      return refuse(state, "target_mismatch", "hybrid identity floor already committed");
     }
     const recovery = existing.recovery;
     if (
@@ -225,7 +225,7 @@ async function submitBridge87Statement(
           ...state.identity_key_sets,
           [signer]: {
             ...existing,
-            floor: "bridge87",
+            floor: "ed25519-ml-dsa-87",
             floor_operation: { operation_id: target.operation_id, digest, seq: body.seq },
           },
         },
@@ -236,12 +236,16 @@ async function submitBridge87Statement(
   if (existing) {
     return existing.operation_id === target.operation_id && existing.digest === digest
       ? applied(state)
-      : refuse(state, "target_mismatch", "identity already has a different bridge87 binding");
+      : refuse(
+          state,
+          "target_mismatch",
+          "identity already has a different hybrid identity binding",
+        );
   }
   if (Math.abs(context.now - body.issued_at) > 300) {
-    return refuse(state, "expired", "bridge87 approval expired");
+    return refuse(state, "expired", "hybrid identity approval expired");
   }
-  if (target.admission_digest !== context.bridge87.admissionDigest) {
+  if (target.admission_digest !== context.hybridIdentity.admissionDigest) {
     return refuse(state, "not_direct", "owner admission changed");
   }
   if (body.seq !== state.seq + 1) {
@@ -250,7 +254,7 @@ async function submitBridge87Statement(
   if (Object.keys(state.identity_key_sets ?? {}).length >= 256) {
     return refuse(state, "limit_reached", "identity upgrade history is full");
   }
-  const planDigest = await bridge87PlanDigest({
+  const planDigest = await hybridIdentityPlanDigest({
     claw_id: state.claw_id,
     root_pub: state.anchor.root_pub,
     seq: body.seq,

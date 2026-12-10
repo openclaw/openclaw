@@ -3,10 +3,10 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import {
   isEd25519PublicKey,
-  parseBridge87Statement,
+  parseHybridIdentityStatement,
   parseStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { isBridge87EvaluationEnabled } from "../../infra/ml-dsa-87.js";
+import { isHybridIdentityEvaluationEnabled } from "../../infra/ml-dsa-87.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 // OpenClaw ID remote access methods. The root ceremony (the link ceremony "Make
 // reachable") runs for the direct-loopback operator or an admin with a verified personal
@@ -603,8 +603,11 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     }
     const channel = resolveOpenClawIdClientChannel(opts.client);
     if (typeof params.action === "string" && params.action.startsWith("identity_upgrade_")) {
-      if (params.action !== "identity_upgrade_status" && !isBridge87EvaluationEnabled()) {
-        return refuse(opts, { code: "unsupported", detail: "bridge87 evaluation is not enabled" });
+      if (params.action !== "identity_upgrade_status" && !isHybridIdentityEvaluationEnabled()) {
+        return refuse(opts, {
+          code: "unsupported",
+          detail: "hybrid identity evaluation is not enabled",
+        });
       }
       const connectionId = opts.client?.connId;
       if (!opts.client || !channel || !connectionId) {
@@ -678,7 +681,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
           const bridge =
             params.action === "identity_upgrade_recover"
               ? undefined
-              : parseBridge87Statement(params.statement);
+              : parseHybridIdentityStatement(params.statement);
           const recovery =
             params.action === "identity_upgrade_recover"
               ? parseStatement(params.statement, "MembershipChange")

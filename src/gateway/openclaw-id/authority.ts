@@ -18,15 +18,15 @@ import {
   randomBytes,
   bytesToHex,
   base64urlToBytes,
-  bridge87Digest,
-  bridge87PlanDigest,
-  bridge87Signers,
+  hybridIdentityDigest,
+  hybridIdentityPlanDigest,
+  hybridIdentitySigners,
   canonicalize,
   rawPublicKey,
   utf8,
   isEd25519PublicKey,
   isRandomId,
-  type Bridge87MembershipBody,
+  type HybridIdentityMembershipBody,
   submitRedemption,
   submitStatement,
   type Channel,
@@ -37,7 +37,7 @@ import {
   registerInvite,
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { isBridge87EvaluationEnabled, verifyMlDsa87 } from "../../infra/ml-dsa-87.js";
+import { isHybridIdentityEvaluationEnabled, verifyMlDsa87 } from "../../infra/ml-dsa-87.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import { verifyBinding } from "./binding-check.js";
@@ -155,7 +155,7 @@ export function createOpenClawIdAuthority(
   const reopenedBindings = new Map<string, string>();
   const captureIdentity = store.captureIdentity ?? captureClawStoreIdentity;
   const admissionDigest = (admission: IdentityUpgradeAdmission) =>
-    bridge87Digest(utf8(`openclaw/identity-upgrade-admission/v1\0${admission.connectionId}`));
+    hybridIdentityDigest(utf8(`openclaw/identity-upgrade-admission/v1\0${admission.connectionId}`));
   const peopleListeners = new Set<() => void>();
   // Writes run one at a time so each sees the state the previous one committed.
   let queue: Promise<unknown> = Promise.resolve();
@@ -393,8 +393,8 @@ export function createOpenClawIdAuthority(
     /** The existing owner prepares canonical bytes for an explicit dual-signed write. */
     prepareIdentityUpgrade(input: IdentityUpgradePreparation, admission: IdentityUpgradeAdmission) {
       return serialize(async () => {
-        if (!isBridge87EvaluationEnabled()) {
-          throw new Error("bridge87 evaluation is not enabled");
+        if (!isHybridIdentityEvaluationEnabled()) {
+          throw new Error("hybrid identity evaluation is not enabled");
         }
         admission.assertCurrent();
         const current = await load();
@@ -417,7 +417,7 @@ export function createOpenClawIdAuthority(
           throw new Error("identity is not a current owner device");
         }
         const physical = await captureIdentity();
-        const signers = await bridge87Signers(
+        const signers = await hybridIdentitySigners(
           rawPublicKey(input.devicePub),
           base64urlToBytes(input.mlDsaPublicKey),
         );
@@ -431,10 +431,10 @@ export function createOpenClawIdAuthority(
           store_id: physical.id,
           admission_digest: await admissionDigest(admission),
         };
-        const planDigest = await bridge87PlanDigest(prepared);
+        const planDigest = await hybridIdentityPlanDigest(prepared);
         admission.assertCurrent();
         physical.assertCurrent();
-        const body: Bridge87MembershipBody = {
+        const body: HybridIdentityMembershipBody = {
           claw_id: state.claw_id,
           seq: prepared.seq,
           issued_at: nowSeconds(),
@@ -448,7 +448,7 @@ export function createOpenClawIdAuthority(
             admission_digest: prepared.admission_digest,
           },
         };
-        return { profile: "bridge87" as const, signers, body };
+        return { profile: "ed25519-ml-dsa-87" as const, signers, body };
       });
     },
 
@@ -637,21 +637,21 @@ export function createOpenClawIdAuthority(
         const physical = admission ? await captureIdentity() : undefined;
         if (
           typeof input === "string" &&
-          (!admission || !physical || !isBridge87EvaluationEnabled())
+          (!admission || !physical || !isHybridIdentityEvaluationEnabled())
         ) {
           return {
             ok: false,
             code: "not_direct",
-            detail: "bridge87 needs an enabled current-owner admission",
+            detail: "hybrid identity needs an enabled current-owner admission",
           };
         }
         admission?.assertCurrent();
         const result = await submitStatement(current.authority, input, {
           channel,
           now,
-          ...(admission && physical && isBridge87EvaluationEnabled()
+          ...(admission && physical && isHybridIdentityEvaluationEnabled()
             ? {
-                bridge87: {
+                hybridIdentity: {
                   verify: verifyMlDsa87,
                   storeId: physical.id,
                   admissionDigest: await admissionDigest(admission),
@@ -690,7 +690,7 @@ export function createOpenClawIdAuthority(
               reopenedBindings.get(device) === binding.digest &&
               binding.store_id === physical.id
             ) {
-              const sourceDigest = await bridge87Digest(utf8(canonicalize(statement)));
+              const sourceDigest = await hybridIdentityDigest(utf8(canonicalize(statement)));
               nextAuthority = {
                 ...nextAuthority,
                 identity_key_sets: {
