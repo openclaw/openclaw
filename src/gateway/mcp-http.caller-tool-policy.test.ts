@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { markAgentToolExecutionUnavailable } from "../agents/agent-tool-availability.js";
@@ -8,7 +9,10 @@ import * as mcp from "./mcp-http.test-support.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const resolveTools = vi.hoisted(() => vi.fn<typeof resolveGatewayScopedTools>());
-vi.mock("./tool-resolution.js", () => ({ resolveGatewayScopedTools: resolveTools }));
+vi.mock("./tool-resolution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tool-resolution.js")>()),
+  resolveGatewayScopedTools: resolveTools,
+}));
 vi.mock("../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/io.js")>()),
   getRuntimeConfig: () => ({ session: { mainKey: "main" } }),
@@ -35,22 +39,25 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
           name: "github_read",
           label: "GitHub read",
           description: "read",
-          parameters: { type: "object", properties: {} },
+          parameters: Type.Object({}),
           execute: async () => {
             caller = getGatewayToolCallerIdentity();
-            return { content: [{ type: "text", text: "ok" }] };
+            return { content: [{ type: "text" as const, text: "ok" }], details: {} };
           },
         },
         markAgentToolExecutionUnavailable({
           name: "github_search",
           label: "GitHub search",
           description: "search",
-          parameters: { type: "object", properties: {} },
-          execute: async () => ({ content: [{ type: "text", text: "unavailable" }] }),
+          parameters: Type.Object({}),
+          execute: async () => ({
+            content: [{ type: "text" as const, text: "unavailable" }],
+            details: {},
+          }),
         }),
       ],
       "/tmp/caller-tool-policy",
-    ) as Awaited<ReturnType<typeof resolveGatewayScopedTools>>,
+    ),
   );
   try {
     const grant = mintMcpLoopbackClientGrant({
