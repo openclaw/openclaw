@@ -225,6 +225,10 @@
     flex: 0 0 auto;
     width: auto;
   }
+
+  .sidebar-shell__body .nav-item:where(:not(.nav-item--child)) {
+    padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);
+  }
 }
 
 .mobile-connection-status {

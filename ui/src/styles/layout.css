@@ -719,6 +719,10 @@ div.shell.shell--onboarding {
   gap: 2px;
 }
 
+.sidebar-shell__body .nav-item:where(:not(.nav-item--child)) {
+  padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);
+}
+
 .settings-sidebar__item,
 .nav-item {
   position: relative;
@@ -1050,6 +1054,7 @@ div.shell.shell--onboarding {
   /* Cancel the shell's horizontal padding so the thumb hugs its right edge;
      both values share --sidebar-pad-x so they cannot drift. */
   margin-right: calc(-1 * var(--sidebar-pad-x));
+  padding-top: var(--sidebar-session-link-padding-block);
   padding-right: var(--sidebar-pad-x);
 }
 
@@ -1105,7 +1110,7 @@ div.shell.shell--onboarding {
 
 .sidebar-sessions {
   position: relative;
-  margin-top: var(--sidebar-session-link-padding-block);
+  margin-top: 0;
 }
 
 .sidebar-session-root-drop {
