@@ -13,16 +13,8 @@ import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { requestSessionListParams } from "../../lib/sessions/session-requests.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import {
-  readCurrentWorkChange,
-  readCurrentWorkChanges,
-  currentWorkIdentity,
-  isOlderCurrentWorkChange,
-  CURRENT_WORK_CHANGE_LIMIT,
-  reconcileCurrentWork,
-  type CurrentWorkChange,
-} from "./current-work.ts";
-import {
   canonicalSessionActivityLocation,
+  readSessionActivityChange,
   reconcileSessionActivity,
   reconcileSessionActivityRead,
   sessionActivityLocation,
@@ -30,19 +22,8 @@ import {
   type SessionActivityFilters,
 } from "./session-activity.ts";
 
-type ActivityQuery = SessionActivityFilters | "current";
 export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
-
-function sameActiveSnapshot(change: CurrentWorkChange | undefined, identity: string): boolean {
-  return Boolean(
-    change?.snapshot &&
-    !change.isAncestorReference &&
-    change.reason !== "delete" &&
-    change.hasActiveRun === true &&
-    currentWorkIdentity(change) === identity,
-  );
-}
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
   return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
@@ -61,7 +42,6 @@ export function createSessionActivity(notify: () => void) {
   let currentResult: SessionsListResult | undefined;
   let currentError: string | undefined;
   let forbidden = false;
-  let incomplete = false;
   let requestState: "idle" | "deferred" | "loading" | "retrying" = "idle";
   let currentClient: GatewayBrowserClient | null = null;
   let connected = false;
@@ -78,9 +58,7 @@ export function createSessionActivity(notify: () => void) {
   const summaryAttempts = new Map<string, string>();
   const summaryRetries = new Set<string>();
   let summariesAllowed = false;
-  let currentFilters: ActivityQuery | null = null;
-  const pendingChanges: CurrentWorkChange[] = [];
-  let changesOverflowed = false;
+  let currentFilters: SessionActivityFilters | null = null;
   const historyRows = createSessionRowProvenance();
   let historyRevision = 0;
   let normalizedLocation = "";
@@ -126,14 +104,11 @@ export function createSessionActivity(notify: () => void) {
     resetSummaries();
     requestState = "idle";
     connected = false;
-    pendingChanges.length = 0;
-    changesOverflowed = false;
   }
 
   function resetQuery(): void {
     suspendRequests();
     read = undefined;
-    incomplete = false;
     currentError = undefined;
     forbidden = false;
     currentClient = null;
@@ -169,13 +144,7 @@ export function createSessionActivity(notify: () => void) {
   async function ensureSummaries(): Promise<void> {
     const client = currentClient;
     const queryKey = currentQueryKey;
-    if (
-      !client ||
-      !currentResult ||
-      !summariesAllowed ||
-      currentFilters === "current" ||
-      summaryPending
-    ) {
+    if (!client || !currentResult || !summariesAllowed || summaryPending) {
       return;
     }
     if (!pageActive) {
@@ -273,13 +242,7 @@ export function createSessionActivity(notify: () => void) {
     basePath: string,
     presence: readonly PresenceViewer[],
   ): RouteLocation | null {
-    if (
-      !currentFilters ||
-      currentFilters === "current" ||
-      !currentFilters.personId ||
-      !currentResult?.involvingProfileId ||
-      loading()
-    ) {
+    if (!currentFilters?.personId || !currentResult?.involvingProfileId || loading()) {
       return null;
     }
     const personId = currentResult.involvingProfileId;
@@ -312,9 +275,7 @@ export function createSessionActivity(notify: () => void) {
       basePath,
       filters.personId ? personLabel(filters.personId, presence) : undefined,
     );
-    const currentId =
-      currentResult?.involvingProfileId ??
-      (currentFilters === "current" ? undefined : currentFilters?.personId);
+    const currentId = currentResult?.involvingProfileId ?? currentFilters?.personId;
     if (filters.personId && filters.personId === currentId) {
       location.pathname = activityPersonFromPath(current.pathname, basePath)
         ? current.pathname
@@ -348,66 +309,18 @@ export function createSessionActivity(notify: () => void) {
       if (forbidden) {
         return;
       }
-      const changes =
-        currentFilters === "current"
-          ? readCurrentWorkChanges(payload)
-          : [readCurrentWorkChange(payload)].filter((change) => change !== null);
-      if (changes.length) {
-        let requiresRefresh = currentFilters !== "current" || !pendingRequest;
-        if (currentResult) {
-          const next =
-            currentFilters === "current"
-              ? reconcileCurrentWork(currentResult, changes, "event")
-              : !currentFilters.personId && !currentFilters.query
-                ? reconcileSessionActivity(currentResult, changes, historyRows, ++historyRevision)
-                : undefined;
-          if (next) {
-            requiresRefresh = next.requiresRefresh;
-            const nextIncomplete = incomplete || (currentFilters === "current" && requiresRefresh);
-            if (
-              currentFilters !== "current" ||
-              next.result !== currentResult ||
-              nextIncomplete !== incomplete
-            ) {
-              currentResult = next.result;
-              incomplete = nextIncomplete;
-              notify();
-            }
-          }
+      const change = readSessionActivityChange(payload);
+      if (change) {
+        const next =
+          currentResult && !currentFilters.personId && !currentFilters.query
+            ? reconcileSessionActivity(currentResult, [change], historyRows, ++historyRevision)
+            : undefined;
+        if (next) {
+          currentResult = next.result;
+          notify();
         }
-        if (pendingRequest && currentFilters === "current") {
-          for (const change of changes) {
-            if (change.snapshot) {
-              const identity = currentWorkIdentity(change);
-              if (
-                pendingChanges.some(
-                  (previous) =>
-                    currentWorkIdentity(previous) === identity &&
-                    isOlderCurrentWorkChange(change, previous),
-                )
-              ) {
-                continue;
-              }
-              if (
-                sameActiveSnapshot(change, identity) &&
-                sameActiveSnapshot(pendingChanges.at(-1), identity) &&
-                sameActiveSnapshot(pendingChanges.at(-2), identity)
-              ) {
-                pendingChanges[pendingChanges.length - 1] = change;
-                continue;
-              }
-            }
-            if (pendingChanges.length < CURRENT_WORK_CHANGE_LIMIT) {
-              pendingChanges.push(change);
-            } else {
-              changesOverflowed = true;
-            }
-          }
-        }
-        if (!requiresRefresh && !incomplete && !changesOverflowed) {
-          if (currentFilters !== "current") {
-            eventRefresh.scheduleFallback();
-          }
+        if (next && !next.requiresRefresh) {
+          eventRefresh.scheduleFallback();
           return;
         }
       }
@@ -417,7 +330,7 @@ export function createSessionActivity(notify: () => void) {
 
   function load(
     client: GatewayBrowserClient | null,
-    filters: ActivityQuery | null,
+    filters: SessionActivityFilters | null,
     reason: "query" | "refresh" | "retry" | "authority" = "query",
     canEnsureSummaries = summariesAllowed,
     available = true,
@@ -440,18 +353,14 @@ export function createSessionActivity(notify: () => void) {
       includeUnknown: true,
       includeDerivedTitles: true,
       limit: 100,
-      ...(filters === "current"
-        ? { activeOnly: true }
-        : {
-            includePeople: true,
-            excludeSubagents: true,
-            excludeSystem: true,
-            includeActivitySummary: true,
-            sortBy: "activity" as const,
-            ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
-            ...(filters.query ? { search: filters.query } : {}),
-            activeMinutes: timeFilterDays(filters.time) * 1440,
-          }),
+      includePeople: true,
+      excludeSubagents: true,
+      excludeSystem: true,
+      includeActivitySummary: true,
+      sortBy: "activity",
+      ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
+      ...(filters.query ? { search: filters.query } : {}),
+      activeMinutes: timeFilterDays(filters.time) * 1440,
     } as const;
     const queryKey = JSON.stringify(request);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
@@ -509,8 +418,6 @@ export function createSessionActivity(notify: () => void) {
     currentClient = client;
     currentQueryKey = queryKey;
     currentFilters = filters;
-    pendingChanges.length = 0;
-    changesOverflowed = false;
     requestState = reason === "retry" ? "retrying" : "loading";
     currentError = undefined;
     forbidden = false;
@@ -520,7 +427,6 @@ export function createSessionActivity(notify: () => void) {
       if (!sameFilters) {
         currentResult = undefined;
       }
-      incomplete = false;
     }
     const readRevision = ++historyRevision;
     notify();
@@ -529,24 +435,13 @@ export function createSessionActivity(notify: () => void) {
     })
       .then((result) => {
         if (result && pendingRequest === pending) {
-          if (filters === "current") {
-            const next = reconcileCurrentWork(result, pendingChanges, "list");
-            incomplete = changesOverflowed || next.requiresRefresh;
-            if (incomplete) {
-              eventRefresh.schedule();
-            }
-            if (!changesOverflowed && next.canPublish) {
-              currentResult = next.result;
-            }
-          } else {
-            currentResult = reconcileSessionActivityRead(
-              result,
-              currentResult,
-              historyRows,
-              readRevision,
-            );
-            void ensureSummaries();
-          }
+          currentResult = reconcileSessionActivityRead(
+            result,
+            currentResult,
+            historyRows,
+            readRevision,
+          );
+          void ensureSummaries();
         }
       })
       .catch((error: unknown) => {
@@ -558,9 +453,6 @@ export function createSessionActivity(notify: () => void) {
             historyRows.reset();
             resetSummaries();
           }
-          if (filters === "current") {
-            incomplete = false;
-          }
           currentError = formatUiError(error);
           pending.presentation.reject(error);
         }
@@ -568,7 +460,6 @@ export function createSessionActivity(notify: () => void) {
       .finally(() => {
         if (pendingRequest === pending) {
           pendingRequest = undefined;
-          pendingChanges.length = 0;
           requestState = "idle";
           notify();
         }
@@ -586,7 +477,7 @@ export function createSessionActivity(notify: () => void) {
       ]
     : [];
   function loading() {
-    return connected && (requestState !== "idle" || incomplete);
+    return connected && requestState !== "idle";
   }
   return {
     get read() {
@@ -597,9 +488,6 @@ export function createSessionActivity(notify: () => void) {
     },
     get error() {
       return currentError;
-    },
-    get incomplete() {
-      return incomplete;
     },
     get loading() {
       return loading();
