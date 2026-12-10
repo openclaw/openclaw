@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { getChannelPluginCatalogEntry } from "../../../channels/plugins/catalog.js";
 import { runPluginUpdateCommand } from "../../../cli/plugins-update-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
@@ -370,6 +371,12 @@ describe("retired source-checkout plugin path records", () => {
       runPostCorePluginConvergence({ cfg, env, compatibilityHostVersion: DISCORD_CORE_VERSION }),
     );
 
+  const discordInstallSpec = (env: NodeJS.ProcessEnv) =>
+    expectDefined(
+      getChannelPluginCatalogEntry("discord", { env, excludeWorkspace: true })?.install.npmSpec,
+      "official Discord catalog npm spec",
+    );
+
   it("installs the official package beside the checkout copy once", async () => {
     const { env, checkoutPluginDir, npmDir } = await seedRetiredCheckout();
     try {
@@ -381,7 +388,7 @@ describe("retired source-checkout plugin path records", () => {
           kind: "source-checkout-copy",
           pluginId: "discord",
           installPath: checkoutPluginDir,
-          installSpec: "@openclaw/discord",
+          installSpec: discordInstallSpec(env),
           installSource: "path",
         },
       ]);
@@ -468,7 +475,7 @@ describe("retired source-checkout plugin path records", () => {
         expect.stringContaining('Failed to replace source-checkout copy of plugin "discord"'),
       );
       expect(messages).toContain(
-        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install @openclaw/discord --force to replace it.`,
+        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install ${discordInstallSpec(env)} --force to replace it.`,
       );
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
