@@ -137,8 +137,6 @@ export function createGitHubOAuthLifecycle(params: {
   const warnMaintenanceError = (error: unknown) =>
     params.warn(`GitHub OAuth maintenance failed; will retry: ${formatErrorMessage(error)}`);
 
-  // Maintenance revisits every configured identity each interval, so a durable
-  // unusable state warns once per state instead of once per pass.
   const warnedRefreshStates = new Map<string, string>();
   const warnRefreshStateOnce = (
     configured: ConfiguredOAuthIdentity,
@@ -372,8 +370,6 @@ export function createGitHubOAuthLifecycle(params: {
     }
     const now = Date.now();
     if (currentRecord.refreshClaim) {
-      // A retained claim fences an exchange whose outcome is unknown, so no later
-      // attempt may replay the grant. Only operator re-authentication clears it.
       if (currentRecord.refreshFailure !== undefined || currentRecord.refreshExpiresAtMs > now) {
         warnRefreshStateOnce(
           configured,

@@ -33,19 +33,24 @@ export function createGitHubIdentityStatusTool(
         selectedScope: "agent",
       });
       const refreshState = status.effective.refreshState;
+      const managedOAuth = status.effective.credentialKind === "managed-oauth";
       const reconnect =
         status.effective.credentialState !== "available" ||
-        ["expired", "failed", "unavailable"].includes(refreshState);
+        (managedOAuth && ["expired", "failed", "unavailable"].includes(refreshState));
       const reconnectPath = githubIdentitySettingsAvailable
         ? "Use screen action github_identity_settings to open the masked operator reconnect flow, then check github_identity_status again."
         : "Ask the operator to open Settings → Profile → GitHub accounts, reconnect this agent’s GitHub account, then check github_identity_status again.";
       return jsonResult({
         ...status,
         ...(reconnect
-          ? {
-              refreshOutcome: refreshOutcomeFor(refreshState),
-              nextAction: `${refreshOutcomeGuidance(refreshState)} ${reconnectPath}`,
-            }
+          ? managedOAuth
+            ? {
+                refreshOutcome: refreshOutcomeFor(refreshState),
+                nextAction: `${refreshOutcomeGuidance(refreshState)} ${reconnectPath}`,
+              }
+            : {
+                nextAction: `GitHub credentials are unavailable. ${reconnectPath}`,
+              }
           : {}),
       });
     },
@@ -70,7 +75,6 @@ function githubIdentityStatusDescription(settingsAvailable: boolean): string {
   return `Inspect the secret-free effective GitHub account, credential health, Git author, expiry, and scopes for this agent.${settingsAvailable ? " If setup or reconnection is needed, open github_identity_settings so the operator can reconnect in the masked Control UI flow." : ""}`;
 }
 
-/** Separates a grant the provider refused from a refresh attempt that did not complete. */
 function refreshOutcomeFor(refreshState: string): "expired" | "refresh_failed" | "unavailable" {
   if (refreshState === "expired") {
     return "expired";
@@ -83,7 +87,7 @@ function refreshOutcomeGuidance(refreshState: string): string {
     case "expired":
       return "Managed GitHub credentials expired — reconnect needed; automatic refresh cannot recover them.";
     case "refresh_failed":
-      return "Managed GitHub credential refresh failed — the account stays unusable until it is reconnected.";
+      return "Managed GitHub credential refresh failed — automatic recovery may still succeed. Check the status again after maintenance retries, then reconnect in Settings → Profile → GitHub accounts if it does not recover.";
     default:
       return "Managed GitHub credentials are unavailable — reconnect needed.";
   }
