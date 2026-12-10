@@ -26,6 +26,8 @@ type TextCompletionTransport = (agentResult?: {
   payloads?: unknown;
 }) => Promise<SubagentAnnounceDeliveryResult | undefined>;
 
+type SentTargetRecord = SourceDeliveryMessageToolTarget & { sourceReplyFinal?: boolean };
+
 function toAbortError(reason: unknown): Error {
   return reason instanceof Error
     ? reason
@@ -40,21 +42,33 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Pro
     throw toAbortError(signal.reason);
   }
   return await new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      reject(toAbortError(signal.reason));
-    };
+    const onAbort = () => reject(toAbortError(signal.reason));
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (value) => {
+      (v) => {
         signal.removeEventListener("abort", onAbort);
-        resolve(value);
+        resolve(v);
       },
-      (error: unknown) => {
+      (err: unknown) => {
         signal.removeEventListener("abort", onAbort);
-        reject(toAbortError(error));
+        reject(toAbortError(err));
       },
     );
   });
+}
+
+function hasConfirmedFinalDelivery(decision: AnnounceResponseDecision): boolean {
+  return (
+    !("action" in decision) &&
+    decision.delivered &&
+    decision.requesterVisibleFinalDelivered === true
+  );
+}
+
+function exactDirectPeerId(route: OutboundSessionRoute | null): string | undefined {
+  return route?.recipientSessionExact === true && route.peer.kind === "direct" && route.peer.id
+    ? route.peer.id
+    : undefined;
 }
 
 async function resolveEquivalentSourceDeliveryTargets(params: {
@@ -63,28 +77,32 @@ async function resolveEquivalentSourceDeliveryTargets(params: {
   response: unknown;
   deliveryTarget: DirectAnnounceResponseContext["deliveryTarget"] | undefined;
   signal?: AbortSignal;
+  existingMatched?: ReadonlySet<unknown>;
+  isSatisfied?: (matched: ReadonlySet<unknown>) => boolean;
 }): Promise<{ matched?: ReadonlySet<unknown>; performedLookup: boolean }> {
   const { cfg, agentId, response, deliveryTarget, signal } = params;
-  if (!cfg || !agentId || !deliveryTarget?.channel || !deliveryTarget.to) {
-    return { performedLookup: false };
-  }
   const result = getGatewayAgentResult(response);
-  if (!result || !hasMessagingToolDeliveryEvidence(result)) {
-    return { performedLookup: false };
-  }
-  const targets = Array.isArray(result.messagingToolSentTargets)
-    ? result.messagingToolSentTargets
-    : [];
-  if (targets.length === 0) {
-    return { performedLookup: false };
-  }
-  const channel = deliveryTarget.channel.trim().toLowerCase();
-  const plugin = getChannelPlugin(channel);
-  if (!plugin?.messaging?.resolveOutboundSessionRoute) {
-    return { performedLookup: false };
-  }
-  const expectedChatType = inferDeliveryTargetChatType({ channel, to: deliveryTarget.to });
-  if (expectedChatType && expectedChatType !== "direct") {
+  const targets =
+    result &&
+    hasMessagingToolDeliveryEvidence(result) &&
+    Array.isArray(result.messagingToolSentTargets)
+      ? result.messagingToolSentTargets
+      : [];
+  const channel = deliveryTarget?.channel?.trim().toLowerCase();
+  const plugin = channel ? getChannelPlugin(channel) : undefined;
+  const expectedChatType =
+    channel && deliveryTarget?.to
+      ? inferDeliveryTargetChatType({ channel, to: deliveryTarget.to })
+      : undefined;
+  if (
+    !cfg ||
+    !agentId ||
+    !channel ||
+    !deliveryTarget?.to ||
+    targets.length === 0 ||
+    !plugin?.messaging?.resolveOutboundSessionRoute ||
+    (expectedChatType && expectedChatType !== "direct")
+  ) {
     return { performedLookup: false };
   }
   const expectedAccountId = normalizeAccountId(deliveryTarget.accountId);
@@ -108,63 +126,54 @@ async function resolveEquivalentSourceDeliveryTargets(params: {
     return await awaitWithAbort(pending, signal);
   };
 
+  const records = targets.filter(
+    (t): t is SentTargetRecord => Boolean(t) && typeof t === "object" && !Array.isArray(t),
+  );
+  const ordered = [
+    ...records.filter((r) => r.sourceReplyFinal !== false),
+    ...records.filter((r) => r.sourceReplyFinal === false),
+  ];
+
   let matched: Set<unknown> | undefined;
-  for (const target of targets) {
-    if (!target || typeof target !== "object" || Array.isArray(target)) {
-      continue;
-    }
-    const record = target as SourceDeliveryMessageToolTarget;
+  for (const record of ordered) {
     const rawTo = typeof record.to === "string" ? record.to.trim() : "";
-    if (!rawTo || sourceDeliveryTargetsMatch(record, deliveryTarget)) {
-      continue;
-    }
     const provider = record.provider?.trim().toLowerCase();
-    if (provider && provider !== "message" && provider !== channel) {
-      continue;
-    }
-    if (normalizeAccountId(record.accountId) !== expectedAccountId) {
-      continue;
-    }
-    const explicitReceiptThreadId = stringifyRouteThreadId(record.threadId);
-    const inheritsThread = record.threadImplicit === true && record.threadSuppressed !== true;
+    const explicitThread = stringifyRouteThreadId(record.threadId);
     const threadMatches =
-      !expectedThreadId && !explicitReceiptThreadId
+      !expectedThreadId && !explicitThread
         ? true
-        : expectedThreadId && !explicitReceiptThreadId
-          ? inheritsThread
-          : expectedThreadId === explicitReceiptThreadId;
-    if (!threadMatches) {
-      continue;
-    }
-    const resolved = await resolveRoute(rawTo);
+        : expectedThreadId && !explicitThread
+          ? record.threadImplicit === true && record.threadSuppressed !== true
+          : expectedThreadId === explicitThread;
     if (
-      !resolved ||
-      resolved.recipientSessionExact !== true ||
-      resolved.peer.kind !== "direct" ||
-      !resolved.peer.id
+      !rawTo ||
+      sourceDeliveryTargetsMatch(record, deliveryTarget) ||
+      (provider && provider !== "message" && provider !== channel) ||
+      normalizeAccountId(record.accountId) !== expectedAccountId ||
+      !threadMatches
     ) {
       continue;
     }
-    let matchesExpected = sourceDeliveryTargetsMatch(
-      { ...record, to: resolved.peer.id },
-      deliveryTarget,
-    );
+    const peerId = exactDirectPeerId(await resolveRoute(rawTo));
+    if (!peerId) {
+      continue;
+    }
+    let matchesExpected = sourceDeliveryTargetsMatch({ ...record, to: peerId }, deliveryTarget);
     if (!matchesExpected) {
-      const expectedRoute = await resolveRoute(deliveryTarget.to.trim());
-      if (
-        expectedRoute?.recipientSessionExact === true &&
-        expectedRoute.peer.kind === "direct" &&
-        expectedRoute.peer.id
-      ) {
+      const expectedPeerId = exactDirectPeerId(await resolveRoute(deliveryTarget.to.trim()));
+      if (expectedPeerId) {
         matchesExpected = sourceDeliveryTargetsMatch(
-          { ...record, to: resolved.peer.id },
-          { ...deliveryTarget, to: expectedRoute.peer.id },
+          { ...record, to: peerId },
+          { ...deliveryTarget, to: expectedPeerId },
         );
       }
     }
     if (matchesExpected) {
-      matched ??= new Set();
-      matched.add(target);
+      matched ??= new Set(params.existingMatched);
+      matched.add(record);
+      if (params.isSatisfied?.(matched)) {
+        break;
+      }
     }
   }
   return { matched, performedLookup };
@@ -196,49 +205,56 @@ export function createDirectAnnounceResponseClassifier(
   },
 ) {
   return async (response: unknown): Promise<SubagentAnnounceDeliveryResult> => {
-    let equivalentSourceTargets = context.equivalentSourceTargets;
-    if (!isGatewayAgentRunPending(response)) {
-      const expectedTarget = context.parentOnly
-        ? context.params.requesterIsSubagent
-          ? undefined
-          : context.effectiveDirectOrigin
-        : context.deliveryTarget;
-      let lookup: { matched?: ReadonlySet<unknown>; performedLookup: boolean };
-      try {
-        lookup = await resolveEquivalentSourceDeliveryTargets({
-          cfg: context.cfg,
-          agentId: context.requesterAgentId,
-          response,
-          deliveryTarget: expectedTarget,
-          signal: context.signal,
-        });
-      } catch {
-        if (context.signal?.aborted) {
-          return {
-            delivered: false,
-            path: "none",
-            error: summarizeDeliveryError(context.signal.reason),
-          };
-        }
-        lookup = { performedLookup: true };
-      }
-      if (lookup.performedLookup) {
-        if (context.signal?.aborted) {
-          return {
-            delivered: false,
-            path: "none",
-            error: summarizeDeliveryError(context.signal.reason),
-          };
-        }
-        if (context.isDeliveryAllowed?.() === false) {
-          return { delivered: false, path: "none", reason: "source_owner_changed" };
-        }
-      }
-      equivalentSourceTargets = lookup.matched ?? equivalentSourceTargets;
+    const initialDecision = resolveDirectAnnounceResponse(context, response);
+    if (isGatewayAgentRunPending(response) || hasConfirmedFinalDelivery(initialDecision)) {
+      return await executeAnnounceResponseDecision(
+        initialDecision,
+        context.tryTextCompletionDirectDelivery,
+      );
     }
-    return await executeAnnounceResponseDecision(
-      resolveDirectAnnounceResponse({ ...context, equivalentSourceTargets }, response),
-      context.tryTextCompletionDirectDelivery,
-    );
+    const expectedTarget = context.parentOnly
+      ? context.params.requesterIsSubagent
+        ? undefined
+        : context.effectiveDirectOrigin
+      : context.deliveryTarget;
+    let lookup: { matched?: ReadonlySet<unknown>; performedLookup: boolean };
+    try {
+      lookup = await resolveEquivalentSourceDeliveryTargets({
+        cfg: context.cfg,
+        agentId: context.requesterAgentId,
+        response,
+        deliveryTarget: expectedTarget,
+        signal: context.signal,
+        existingMatched: context.equivalentSourceTargets,
+        isSatisfied: (matched) =>
+          hasConfirmedFinalDelivery(
+            resolveDirectAnnounceResponse(
+              { ...context, equivalentSourceTargets: matched },
+              response,
+            ),
+          ),
+      });
+    } catch {
+      lookup = { performedLookup: true };
+    }
+    if (lookup.performedLookup) {
+      if (context.signal?.aborted) {
+        return {
+          delivered: false,
+          path: "none",
+          error: summarizeDeliveryError(context.signal.reason),
+        };
+      }
+      if (context.isDeliveryAllowed?.() === false) {
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
+    }
+    const decision = lookup.matched
+      ? resolveDirectAnnounceResponse(
+          { ...context, equivalentSourceTargets: lookup.matched },
+          response,
+        )
+      : initialDecision;
+    return await executeAnnounceResponseDecision(decision, context.tryTextCompletionDirectDelivery);
   };
 }
