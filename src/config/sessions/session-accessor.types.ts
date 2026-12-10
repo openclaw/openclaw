@@ -752,7 +752,6 @@ export type SessionMessageCutMutationResult =
 
 export type SessionMessageCutMutationParams = {
   agentId?: string;
-  /** Rewind before the latest active reset instead of before a user message. */
   undoReset?: boolean;
   /** Synchronous authority check run inside the transcript commit transaction. */
   commitGuard?: () => void;

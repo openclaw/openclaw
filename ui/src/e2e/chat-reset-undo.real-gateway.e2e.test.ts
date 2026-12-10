@@ -46,8 +46,6 @@ const suite = createControlUiE2eSuite({
     },
   },
   async startServer() {
-    // Only the inference endpoint is deterministic. Browser, agent execution,
-    // reset marker production, transcript storage, and rewind use product code.
     const provider = await reserveTestPortListener({
       offsets: [0],
       createListener: () =>
@@ -83,8 +81,6 @@ const suite = createControlUiE2eSuite({
       );
     try {
       if (upgradeBaseline) {
-        // A released install beneath this checkout still inherits Bun tsconfig aliases.
-        // Copy the complete npm prefix outside the source tree, including released dependencies.
         releasedRuntime = await mkdtemp(path.join(tmpdir(), "reset-undo-released-runtime-"));
         await cp(path.resolve(upgradeBaseline), releasedRuntime, { recursive: true });
         runtimeEntrypoint.splice(
@@ -155,7 +151,6 @@ const suite = createControlUiE2eSuite({
           path.join(process.cwd(), ".openclaw/tmp/reset-upgrade-baseline-"),
         );
         await cp(instance.stateDir, path.join(snapshot, "state"), { recursive: true });
-        // Replace only the executable after the released writer drains; retain the same state.
         runtimeEntrypoint.splice(0, runtimeEntrypoint.length, path.resolve("dist/index.js"));
         await instance.startGateway();
         expect(

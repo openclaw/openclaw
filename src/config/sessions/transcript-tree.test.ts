@@ -37,7 +37,6 @@ describe("session transcript tree helpers", () => {
     expect(
       scanSessionTranscriptTree([...entries, undo, leaf("escape", "undo", "before")]).leafId,
     ).toBe("kept");
-    // Selecting the retained post-reset branch reinstates that branch's reset fence.
     expect(
       scanSessionTranscriptTree([
         ...entries,

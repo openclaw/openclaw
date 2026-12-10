@@ -62,7 +62,6 @@ it("offers reset Undo only for the current explicit boundary and refreshes its a
     expect(currentUndo).toHaveBeenCalledTimes(2);
     expect(originalUndo).toHaveBeenCalledTimes(1);
 
-    // A legacy reset still retires the earlier receipt; its display ID is not an Undo receipt.
     props.messages = [...props.messages, reset("legacy-reset")];
     rerender();
     await waitForSolid(() => expect(undo()).toBeNull());

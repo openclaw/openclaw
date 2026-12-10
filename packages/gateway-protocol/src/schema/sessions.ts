@@ -530,7 +530,6 @@ export const SessionsRewindParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   entryId: NonEmptyString,
-  /** Restore the active history immediately before the latest reset boundary. */
   undoReset: Type.Optional(Type.Boolean()),
 });
 

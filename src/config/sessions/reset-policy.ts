@@ -2,12 +2,10 @@ import {
   asFiniteNumber,
   asFiniteNumberInRange,
 } from "@openclaw/normalization-core/number-coercion";
-// Session reset policy owns automatic freshness and manual reset recovery eligibility.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionConfig, SessionResetConfig } from "../types.base.js";
 
-/** Older clear boundaries omitted context; kept-tail and explicit automatic context never undo. */
 export function isManualSessionResetBoundary(record: unknown): boolean {
   return (
     isRecord(record) &&

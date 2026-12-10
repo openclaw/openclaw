@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Confirmation copy loads with its modal, not the chat boot catalog.
 const enChatResetConfirmation = {
   chat: {
     sessionReset: {
