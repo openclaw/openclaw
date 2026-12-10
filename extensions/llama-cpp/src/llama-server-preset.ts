@@ -4,7 +4,7 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
 } from "./defaults.js";
-import type { LlamaCppDraftRecipe } from "./model-catalog.js";
+import { LLAMA_CPP_MODEL_RECIPES, type LlamaCppDraftRecipe } from "./model-catalog.js";
 
 const CATALOG_DRAFT_MARKER = "; OpenClaw managed draft companion";
 
@@ -167,13 +167,13 @@ export function hasLlamaCppDraftOverride(
 ): boolean {
   const keys = new Set(readServiceSettingKeys(service));
   for (const [name, section] of readModelSections(existing ?? "").sections) {
-    if (
-      name === "*" ||
-      (normalizePresetName(name) === normalizePresetName(modelId) &&
-        !section.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER))
-    ) {
-      for (const key of readSettingKeys(section)) {
-        keys.add(key);
+    const own = normalizePresetName(name) === normalizePresetName(modelId);
+    if (name === "*" || own) {
+      const marked = own && section.split(/\r\n|\n|\r/u).includes(CATALOG_DRAFT_MARKER);
+      for (const [, key = "", , value = ""] of section.matchAll(PRESET_SETTING_PATTERN)) {
+        if (!marked || !isManagedDraftSetting(key, value)) {
+          keys.add(PRESET_KEY_ALIASES[key] ?? key);
+        }
       }
     }
   }
@@ -208,19 +208,26 @@ function resolveModelSectionName(sections: Map<string, string>, id: string): str
   );
 }
 
+function isManagedDraftSetting(key: string, value: string): boolean {
+  const setting = key === "spec-draft-model" ? path.basename(value.trim()) : value.trim();
+  return LLAMA_CPP_MODEL_RECIPES.some(
+    ({ draft }) =>
+      draft &&
+      Object.entries({
+        "spec-type": draft.type,
+        "spec-draft-model": draft.artifact.fileName,
+        "spec-draft-n-max": String(draft.maxTokens),
+        "spec-draft-ngl": "99",
+        "n-gpu-layers": "all",
+      }).some(([name, managed]) => name === key && managed === setting),
+  );
+}
+
 function removeManagedDraft(section: string): string {
   return section
     .replace(/^; OpenClaw managed draft companion(?:\r\n|\n|\r|$)/mu, "")
-    .replace(PRESET_SETTING_PATTERN, (line, key: string) =>
-      [
-        "spec-type",
-        "spec-draft-model",
-        "spec-draft-n-max",
-        "spec-draft-ngl",
-        "n-gpu-layers",
-      ].includes(key)
-        ? ""
-        : line,
+    .replace(PRESET_SETTING_PATTERN, (line, key: string, _separator: string, value: string) =>
+      isManagedDraftSetting(key, value) ? "" : line,
     );
 }
 

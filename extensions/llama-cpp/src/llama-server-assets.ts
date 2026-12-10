@@ -261,23 +261,19 @@ export function selectLlamaServerAsset(
     | { kind: "cpu" | "metal" }
     | {
         kind: "cuda";
-        devices: readonly { name?: string; driverVersion: string; computeCapability?: number }[];
+        devices: readonly { driverVersion: string; computeCapability?: number }[];
+        speedUp?: boolean;
       },
 ): LlamaServerAsset {
   const backend =
     acceleration?.kind ?? (platform === "darwin" && arch === "arm64" ? "metal" : "cpu");
   if (backend === "cuda" && acceleration?.kind === "cuda") {
-    if ((platform !== "win32" && platform !== "linux") || arch !== "x64") {
-      throw new Error(
-        `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Choose CPU setup or configure a CUDA-enabled server yourself: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
-      );
-    }
     if (
-      platform === "linux" &&
-      (acceleration.devices.length !== 1 || acceleration.devices[0]?.name !== "NVIDIA L40S")
+      (platform !== "win32" && !(platform === "linux" && acceleration.speedUp)) ||
+      arch !== "x64"
     ) {
       throw new Error(
-        `The managed Linux CUDA build is qualified for a single NVIDIA L40S. Choose CPU setup or configure your own GPU server: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
+        `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Choose CPU setup or configure a CUDA-enabled server yourself: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
     const driverMajor = platform === "linux" ? 570 : 551;

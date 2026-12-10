@@ -191,16 +191,12 @@ warning without stopping setup.
 | ---------------------------------------------------- | ------------------------- |
 | macOS on Apple silicon                               | Metal with unified memory |
 | macOS on Intel                                       | CPU                       |
-| Linux x64 with a single qualified NVIDIA L40S        | CUDA 12.8                 |
-| Other Linux x64 or arm64 hosts                       | CPU                       |
+| Linux x64 or arm64                                   | CPU                       |
 | Windows x64 with a supported NVIDIA GPU              | CUDA 12.4                 |
 | Windows x64 without supported CUDA, or Windows arm64 | CPU                       |
 
 The verified Windows CUDA build requires NVIDIA driver 551.78 or newer and
-compute capability 5.0 or newer. The verified Linux CUDA build requires NVIDIA
-driver 570.26 or newer
-([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
-checked December 7, 2026). Setup checks the driver and installed runtime's
+compute capability 5.0 or newer. Setup checks the driver and installed runtime's
 device discovery. When an NVIDIA GPU has no compatible managed CUDA build,
 setup explains the limitation and names CPU execution in the confirmation.
 For other acceleration backends, run a compatible server yourself and choose
@@ -384,29 +380,37 @@ answers faster. When the selected model and this machine qualify, managed setup
 first asks to install the model, then offers the speed-up model as a separate,
 optional step: a checkbox ("Also add the speed-up model") in the Control UI and
 a yes/no question ("Also install the speed-up model?") in the CLI. Both show
-the download size and the extra graphics card memory. Answers can be worded
-slightly differently from the model running alone.
+what it still needs to download and how much graphics card memory the model and
+helper use together. Answers can be worded slightly differently from the model
+running alone.
 
 This is the only place to turn it on or off: run managed setup again and change
-the answer. It starts at the current choice. Turning it on downloads
-the helper model if needed; turning it off starts the model without it. Both
-take effect when setup finishes, without a manual restart, and the previous
-server, with its memory, stops by itself after 10 idle minutes. Turning it off
-keeps the downloaded file, so turning it back on does not download it again. If
-the download fails, setup says so and continues without the helper.
+the answer. In the Control UI, choose **Set up model** for the managed local
+server, which stays available while a llama.cpp model is the current model. The
+question starts at the current choice. Both answers take effect when setup
+finishes, without a manual restart, and the previous server, with its memory,
+stops by itself after 10 idle minutes. Turning it off keeps the downloaded
+files, so turning it back on does not download them again. If the download
+fails, setup says so and continues without the helper.
 
 The initial combination is Muse Glimmer 30B Q4_K_M with its DFlash2 Q4_K_M
-helper, on Linux x64 with a single NVIDIA L40S and the managed CUDA 12.8
-runtime. The helper adds a 1.65 GB download and reserves
-3 GiB of extra memory. CPU, Metal, Windows, other GPUs, larger contexts, and
-custom model files do not offer it. The selected model and context are never
-reduced to make the helper fit. A fresh setup on an empty cache recommends a
-model without a helper; choose Muse Glimmer 30B to get the question.
+helper, on Linux x64 with a single NVIDIA L40S. Turning the helper on also moves
+the model to the graphics card with the managed CUDA 12.8 runtime, which needs
+NVIDIA driver 570.26 or newer
+([CUDA 12.8 release notes](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-toolkit-release-notes/index.html),
+checked December 7, 2026). The helper is a 1.65 GB download and the runtime
+about 0.81 GB; together, the model and helper use up to 23 GiB of graphics card
+memory. With the helper off, the runtime is the same as without this feature:
+CPU on Linux. CPU, Metal, Windows, other GPUs, larger contexts, and custom model
+files do not offer it. The selected model and context are never reduced to make
+the helper fit. Fresh setup recommends a model for the CPU runtime; to get the
+question, configure Muse Glimmer 30B as the managed model and run setup again.
 
 With the helper on, the whole model must stay on the graphics card. If it no
-longer fits there (for example, the card is busy or the installation moved to
-another machine), OpenClaw turns the helper off, logs a warning, and answers
-with the model alone. It stays off until you turn it back on in setup.
+longer fits there (for example, the card is busy), OpenClaw turns the helper
+off, logs a warning, and answers with the model alone. It stays off until you
+turn it back on in setup. Running setup again on a machine that no longer
+qualifies says that the helper is now off.
 
 Custom pairs remain available through a separately configured
 [existing llama-server](/plugins/llama-cpp#existing-llama-server). OpenClaw does

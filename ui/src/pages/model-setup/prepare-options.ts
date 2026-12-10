@@ -33,6 +33,7 @@ export function listModelSetupPrepareOptions(
       !result.candidates.some(
         (candidate) =>
           candidate.credentials !== false &&
+          candidate.modelRef !== result.configuredModel &&
           (candidate.kind === providerAutoSetupKind(choice.id) ||
             candidate.modelRef.startsWith(`${choice.brandId ?? choice.id}/`)),
       ),

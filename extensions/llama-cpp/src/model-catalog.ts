@@ -223,7 +223,6 @@ export function findLlamaCppModelRecipe(source: string): LlamaCppModelRecipe | u
 export function resolveLlamaCppDraftRecipe(
   model: Pick<ModelDefinitionConfig, "id" | "params" | "contextTokens">,
   hardware: LlamaCppHardware,
-  backend: "cpu" | "metal" | "cuda",
 ): LlamaCppDraftRecipe | undefined {
   const recipe = findLlamaCppModelRecipe(resolveLlamaCppModelSource(model));
   const draft = recipe?.draft;
@@ -233,14 +232,12 @@ export function resolveLlamaCppDraftRecipe(
     !draft ||
     hardware.platform !== draft.platform ||
     hardware.arch !== draft.arch ||
-    backend !== draft.backend ||
     hardware.accelerator.kind !== "cuda" ||
     hardware.accelerator.devices.length !== 1 ||
     !draft.devices.includes(hardware.accelerator.devices[0]!.name) ||
     typeof contextSize !== "number" ||
     contextSize > draft.contextSize ||
-    hardware.totalMemoryBytes < recipe.minimumSystemMemoryBytes ||
-    resolveLlamaCppMemoryBudget(hardware, backend) < recipe.memoryBytes + draft.memoryBytes
+    hardware.totalMemoryBytes < recipe.minimumSystemMemoryBytes
   ) {
     return undefined;
   }

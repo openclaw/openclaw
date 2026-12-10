@@ -62,6 +62,7 @@ import {
   findLlamaCppModelRecipe,
   recommendLlamaCppModel,
   resolveLlamaCppDiskBudget,
+  resolveLlamaCppMemoryBudget,
   resolveLlamaCppDraftRecipe,
   resolveLlamaCppModelCandidates,
   type LlamaCppDraftRecipe,
@@ -81,7 +82,13 @@ type LlamaCppSetupPlan =
       kind: "chat";
       candidate: LlamaCppChatCandidate;
       cachedPath?: string;
-      draft?: { recipe: LlamaCppDraftRecipe; cachedPath?: string; enabled: boolean };
+      draft?: {
+        recipe: LlamaCppDraftRecipe;
+        cachedPath?: string;
+        enabled: boolean;
+        asset: LlamaServerAsset;
+        cost: string;
+      };
     }
   | { kind: "embedding-only" };
 
@@ -357,13 +364,40 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       cachedPath,
     };
     const target = findLlamaCppModelRecipe(resolveLlamaCppModelSource(candidate.model));
-    const draft = resolveLlamaCppDraftRecipe(candidate.model, hardware, asset.backend);
-    if (!target || !draft) {
+    if (!target?.draft) {
       return plan;
     }
-    const configuredPresetPath = mediaModels
-      ? resolveLlamaCppPresetPath(managedExisting?.localService)
+    const activePresetPath = resolveLlamaCppPresetPath(managedExisting?.localService);
+    const activePreset = activePresetPath
+      ? await fs
+          .readFile(
+            path.resolve(managedExisting?.localService?.cwd ?? process.cwd(), activePresetPath),
+            { encoding: "utf8", signal: ctx.signal },
+          )
+          .catch(() => undefined)
       : undefined;
+    const enabled = hasManagedLlamaCppDraft(activePreset, candidate.model.id);
+    let speedUpAsset: LlamaServerAsset | undefined;
+    try {
+      speedUpAsset =
+        hardware.accelerator.kind === "cuda"
+          ? selectLlamaServerAsset(hardware.platform, hardware.arch, {
+              ...hardware.accelerator,
+              speedUp: true,
+            })
+          : undefined;
+    } catch {}
+    const draft = speedUpAsset && resolveLlamaCppDraftRecipe(candidate.model, hardware);
+    if (!speedUpAsset || !draft) {
+      if (enabled) {
+        await ctx.prompter.note(
+          `This computer no longer meets the needs of the speed-up model, so ${candidate.model.name} will run without it.`,
+          "Local model speed-up unavailable",
+        );
+      }
+      return plan;
+    }
+    const configuredPresetPath = mediaModels ? activePresetPath : undefined;
     const inheritedPresetPath = mediaModels
       ? (configuredPresetPath ?? resolveManagedLlamaServerPaths(asset).presetPath)
       : undefined;
@@ -389,32 +423,47 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       return plan;
     }
     const draftPath = await resolveCachedArtifact(draft.source, cacheDir, ctx.signal);
-    const embeddingPath = await resolveCachedArtifact(embeddingModel.source, cacheDir, ctx.signal);
-    const disk = resolveLlamaCppDiskBudget(
-      hardware,
-      asset.backend,
-      (await safeStat(resolveManagedLlamaServerPaths(asset).command))?.isFile() === true,
-    );
-    const requiredDisk =
-      (cachedPath ? 0 : target.sizeBytes) +
-      (draftPath ? 0 : draft.artifact.expectedSize) +
-      (embeddingPath ? 0 : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES);
-    if (disk.kind === "available" && disk.modelDiskBudget >= requiredDisk) {
-      const activePresetPath = resolveLlamaCppPresetPath(managedExisting?.localService);
-      const activePreset = activePresetPath
-        ? await fs
-            .readFile(
-              path.resolve(managedExisting?.localService?.cwd ?? process.cwd(), activePresetPath),
-              { encoding: "utf8", signal: ctx.signal },
-            )
-            .catch(() => undefined)
-        : undefined;
-      plan.draft = {
-        recipe: draft,
-        cachedPath: draftPath,
-        enabled: hasManagedLlamaCppDraft(activePreset, candidate.model.id),
-      };
+    const runtimeCached =
+      (await safeStat(resolveManagedLlamaServerPaths(speedUpAsset).command))?.isFile() === true;
+    if (!enabled) {
+      const embeddingPath = await resolveCachedArtifact(
+        embeddingModel.source,
+        cacheDir,
+        ctx.signal,
+      );
+      const disk = resolveLlamaCppDiskBudget(hardware, speedUpAsset.backend, runtimeCached);
+      const requiredDisk =
+        (cachedPath ? 0 : target.sizeBytes) +
+        (draftPath ? 0 : draft.artifact.expectedSize) +
+        (embeddingPath ? 0 : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES);
+      if (
+        resolveLlamaCppMemoryBudget(hardware, speedUpAsset.backend) <
+          target.memoryBytes + draft.memoryBytes ||
+        disk.kind !== "available" ||
+        disk.modelDiskBudget < requiredDisk
+      ) {
+        return plan;
+      }
     }
+    const downloadBytes =
+      (draftPath ? 0 : draft.artifact.expectedSize) +
+      (runtimeCached
+        ? 0
+        : [speedUpAsset, ...(speedUpAsset.dependencies ?? [])].reduce(
+            (total, file) =>
+              total + (file.archive === "vc-redist" ? file.size : (file.sizeBytes ?? 0)),
+            0,
+          ));
+    const memory = `uses up to ${formatLlamaCppMemory(target.memoryBytes + draft.memoryBytes)} graphics card memory`;
+    plan.draft = {
+      recipe: draft,
+      cachedPath: draftPath,
+      enabled,
+      asset: speedUpAsset,
+      cost: downloadBytes
+        ? `${(downloadBytes / BYTES_PER_GB).toFixed(2)} GB download, ${memory}`
+        : `already downloaded, ${memory}`,
+    };
     return plan;
   }
   async function resolveSetupPlan(): Promise<LlamaCppSetupPlan | undefined> {
@@ -553,15 +602,14 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     return { profiles: [] };
   }
   if (plan.kind === "chat" && plan.draft) {
-    const memory = `uses up to ${formatLlamaCppMemory(plan.draft.recipe.memoryBytes)} more graphics card memory`;
-    const cost = plan.draft.cachedPath
-      ? `already downloaded, ${memory}`
-      : `${(plan.draft.recipe.artifact.expectedSize / BYTES_PER_GB).toFixed(2)} GB download, ${memory}`;
     plan.draft.enabled = await ctx.prompter.confirm({
-      message: `Also install the speed-up model? (${cost})`,
-      checkbox: { label: "Also add the speed-up model", hint: cost },
+      message: `Also install the speed-up model? (${plan.draft.cost})`,
+      checkbox: { label: "Also add the speed-up model", hint: plan.draft.cost },
       initialValue: plan.draft.enabled,
     });
+    if (plan.draft.enabled) {
+      asset = plan.draft.asset;
+    }
   }
 
   const progress = ctx.prompter.progress(

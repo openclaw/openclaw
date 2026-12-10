@@ -14,6 +14,8 @@ it.each([
   "first-setup",
   "cached",
   "turn-off",
+  "kept-on",
+  "moved-gpu",
   "off",
   "low-memory",
   "low-disk",
@@ -51,9 +53,10 @@ it.each([
         kind: "cuda",
         devices: [
           {
-            name: scenario === "other-gpu" ? "Other GPU" : "NVIDIA L40S",
+            name:
+              scenario === "other-gpu" || scenario === "moved-gpu" ? "Other GPU" : "NVIDIA L40S",
             totalMemoryBytes: 48 * GIB,
-            availableMemoryBytes: 44 * GIB,
+            availableMemoryBytes: scenario === "kept-on" ? 2 * GIB : 44 * GIB,
             driverVersion: "580.65",
             computeCapability: 8.9,
           },
@@ -80,7 +83,8 @@ it.each([
       provider.params = { ...provider.params, mediaModels: { ocr: "ocr", vision: "vision" } };
       provider.localService!.args = ["--models-preset", presetPath];
     }
-    if (scenario === "turn-off") {
+    const wasOn = ["turn-off", "kept-on", "moved-gpu"].includes(scenario);
+    if (wasOn) {
       const presetPath = path.join(tempRoot, "active.ini");
       await fs.writeFile(
         presetPath,
@@ -111,7 +115,7 @@ it.each([
       if (companion && download && scenario === "failed-download") {
         throw new Error("checksum mismatch");
       }
-      if (!download && !(companion && (scenario === "cached" || scenario === "turn-off"))) {
+      if (!download && !(companion && (scenario === "cached" || wasOn))) {
         throw new Error("not cached");
       }
       return path.join(
@@ -128,29 +132,37 @@ it.each([
     const question = confirm.mock.calls.find(([input]) =>
       input.message.startsWith("Also install the speed-up model?"),
     )?.[0];
+    const enabled = ["qualified", "cached", "kept-on"].includes(scenario);
+    expect(mocks.ensureServerInstalled.mock.calls.at(-1)![0].asset.backend).toBe(
+      enabled || scenario === "failed-download" ? "cuda" : "cpu",
+    );
     if (scenario === "first-setup") {
-      expect(result.defaultModel).toBe(`llama-cpp/${LLAMA_CPP_MODEL_RECIPES[0]!.model.id}`);
       expect(question).toBeUndefined();
       return;
     }
     expect(result.defaultModel).toBe(`llama-cpp/${model.id}`);
     const prepared = mocks.prepareServer.mock.calls.at(-1)![0];
     const preset = buildLlamaServerPreset(existingPreset, prepared);
-    const offered = ["qualified", "cached", "turn-off", "off", "failed-download"].includes(
-      scenario,
-    );
-    const enabled = scenario === "qualified" || scenario === "cached";
+    const offered = [
+      "qualified",
+      "cached",
+      "turn-off",
+      "kept-on",
+      "off",
+      "failed-download",
+    ].includes(scenario);
     expect(question !== undefined).toBe(offered);
-    expect(question?.initialValue).toBe(offered ? scenario === "turn-off" : undefined);
+    expect(question?.initialValue).toBe(offered ? wasOn : undefined);
+    expect(
+      vi.mocked(ctx.prompter.note).mock.calls.some(([text]) => text.includes("speed-up")),
+    ).toBe(scenario === "moved-gpu" || scenario === "failed-download");
     expect(
       confirm.mock.calls.filter(([input]) => input !== question).map(([input]) => input.message),
     ).not.toContainEqual(expect.stringContaining("speed-up"));
     if (question) {
       expect(question.checkbox?.label).toBe("Also add the speed-up model");
       expect(question.message).toContain(
-        scenario === "cached" || scenario === "turn-off"
-          ? "already downloaded"
-          : "(1.65 GB download, uses up to 3 GiB more graphics card memory)",
+        `(${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory)`,
       );
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
