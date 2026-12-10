@@ -28,6 +28,7 @@ import {
 import type { ResolvedSubagentController } from "./subagent-control.types.js";
 import {
   readSubagentExecRequestController,
+  type SubagentExecRequestController,
   type SubagentRequestSessionOrigin,
 } from "./subagent-exec-request-ownership.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
@@ -230,21 +231,17 @@ export function captureExecRequestSubagentSelection(params: {
     return { runs: [], ownsRoot: () => false };
   }
   const acceptsCapturedOwner = (owner: ExecRequestOwner) => owners.includes(owner);
-  type ControllerIdentity = Pick<
-    ResolvedSubagentController,
-    "controllerSessionKey" | "controllerAgentId"
-  >;
   const selected = new Map<
     object,
     {
       entry: SubagentRunRecord;
-      controller: ControllerIdentity;
+      controller: SubagentExecRequestController;
       acceptsOwner?: (owner: ExecRequestOwner) => boolean;
     }
   >();
   const capture = (
     entry: SubagentRunRecord,
-    controller: ControllerIdentity,
+    controller: SubagentExecRequestController,
     acceptsOwner?: (owner: ExecRequestOwner) => boolean,
   ) => {
     const key = getSubagentRunRuntimeKey(entry);
