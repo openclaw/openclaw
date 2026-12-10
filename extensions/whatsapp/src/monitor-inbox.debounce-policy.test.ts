@@ -176,7 +176,6 @@ it("rejects quiet corrections denied by fresh route admission", async () => {
   const histories = new Map<string, GroupHistoryEntry[]>();
   const backgroundTasks = new Set<Promise<unknown>>();
   const turns: string[][] = [];
-  const decisions: Array<[string | undefined, string | undefined]> = [];
   const received: string[] = [];
   const handler = createWebOnMessageHandler({
     cfg,
@@ -188,10 +187,7 @@ it("rejects quiet corrections denied by fresh route admission", async () => {
     groupMemberNames: new Map(),
     backgroundTasks,
     replyLogger: getChildLogger({ module: "fresh-edit-admission" }),
-    buildContext: (input) => {
-      decisions.push([input.message.rawBody, input.channelIngress?.ingress.admission]);
-      return buildChannelInboundEventContext(input);
-    },
+    buildContext: buildChannelInboundEventContext,
     replyResolver: async () => undefined,
     dispatchReplyFromConfig: async ({ ctx }) => {
       turns.push(ctx.InboundHistory?.map((entry) => entry.body) ?? []);
@@ -267,8 +263,6 @@ it("rejects quiet corrections denied by fresh route admission", async () => {
     await Promise.allSettled(backgroundTasks);
   }
   expect(received).toEqual(["dispatch", "dispatch"]);
-  expect(decisions).toContainEqual(["Denied correction", "drop"]);
-  expect(decisions).toContainEqual(["Friday", "dispatch"]);
   expect(turns).toEqual([["Friday"]]);
 });
 

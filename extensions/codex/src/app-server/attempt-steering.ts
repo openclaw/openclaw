@@ -15,7 +15,7 @@ import {
   type CodexAppServerClient,
 } from "./client.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
-import type { CodexUserInput } from "./protocol.js";
+import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js";
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
@@ -359,10 +359,10 @@ export function createCodexSteeringQueue(params: {
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
-      const request = {
+      const request: CodexAppServerRequestParams<"turn/steer"> & { clientUserMessageId: string } = {
         threadId: params.threadId,
         expectedTurnId: params.turnId,
-        input: [] as CodexUserInput[],
+        input: [],
         clientUserMessageId,
       };
       // turn/steer is an ack, but nothing guarantees the app-server answers it.
