@@ -134,6 +134,15 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       });
     }
 
+    if (supportsClaudeAdaptiveThinking(model)) {
+      return stream(messagesModel, context, {
+        ...base,
+        client,
+        thinkingEnabled: true,
+        effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
+      });
+    }
+
     const thinkingBudgets = {
       max: 16384,
       xhigh: 16384,
@@ -144,20 +153,13 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       // Mantle's xhigh budget is independent of a custom high budget.
       ...(reasoning === "xhigh" ? { high: thinkingBudgets.xhigh } : {}),
     });
-    const adaptiveThinking = supportsClaudeAdaptiveThinking(model);
-    const thinkingEnabled = adaptiveThinking || adjusted.thinkingBudget >= 1024;
+    const thinkingEnabled = adjusted.thinkingBudget >= 1024;
     return stream(messagesModel, context, {
       ...base,
       client,
       maxTokens: adjusted.maxTokens,
       thinkingEnabled,
-      ...(adaptiveThinking
-        ? {
-            effort: resolveAnthropicThinkingEffort(messagesModel, reasoning),
-          }
-        : thinkingEnabled
-          ? { thinkingBudgetTokens: adjusted.thinkingBudget }
-          : {}),
+      ...(thinkingEnabled ? { thinkingBudgetTokens: adjusted.thinkingBudget } : {}),
     });
   };
 }

@@ -178,6 +178,7 @@ describe("createMantleAnthropicStreamFn", () => {
         {
           apiKey: "synthetic-test-key",
           reasoning,
+          maxTokens: 1000,
           onPayload: (request) => {
             payload = request;
             throw new Error("payload captured before network");
@@ -186,6 +187,7 @@ describe("createMantleAnthropicStreamFn", () => {
       );
       await events.result();
       expect(requireRecord(payload, "Mantle payload")).toMatchObject({
+        max_tokens: 1000,
         thinking: { type: "adaptive" },
         output_config: { effort: reasoning },
       });
