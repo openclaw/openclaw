@@ -99,7 +99,6 @@ type CodeModeMcpCatalogBinding = {
   path: string[];
   apiPath: string;
   closedWorld: boolean;
-  /** The operator set the server's `taintsTurn: false`: its instructions do not taint. */
   taintsTurn?: false;
 };
 

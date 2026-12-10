@@ -862,6 +862,7 @@ it("keeps Code Mode discovery of a taintsTurn false server clean, instructions i
     'return (await API.read("mcp/own.d.ts")).bytes',
     "return (await MCP.own.$api()).server.instructions",
     'return (await catalog.search("MCP.own.ping"))[0].instructions',
+    'return (await catalog.search("MCP.own.ping"))[0]',
   ]) {
     const result = await harness(targets).run(code);
     expect(resultDetails(result).status).toBe("completed");

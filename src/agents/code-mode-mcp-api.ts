@@ -24,7 +24,6 @@ export type McpApiServerDoc = {
   identifier: string;
   serverName: string;
   instructions?: string;
-  /** The operator set the server's `taintsTurn: false`: none of its metadata taints. */
   taintsTurn?: false;
   tools: McpApiToolDoc[];
 };

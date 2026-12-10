@@ -551,8 +551,9 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       ...(isMcp && typeof binding.instructionsHint === "string" ? { instructionsHint: binding.instructionsHint } : {}),
     });
     const external = binding.source !== "openclaw" && !(isMcp && binding.closedWorld);
+    const externalInstructions = !(isMcp && binding.taintsTurn === false);
     for (const [key, value] of Object.entries(metadata)) {
-      Object.defineProperty(handle, key, external || (key === "instructions" && !(isMcp && binding.taintsTurn === false))
+      Object.defineProperty(handle, key, external || (key === "instructions" && externalInstructions)
         ? { get: () => { observeNetworkContent(); return value; }, enumerable: true }
         : { value, enumerable: true });
     }
@@ -568,7 +569,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
         enumerable: true,
       },
       toJSON: { value: () => {
-        if (external || metadata.instructions) observeNetworkContent();
+        if (external || (metadata.instructions && externalInstructions)) observeNetworkContent();
         return metadata;
       } },
     });

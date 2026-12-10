@@ -34,7 +34,6 @@ export type McpServerCatalog = {
   toolFilter?: McpServerToolFilterConfig;
   deniedToolNames?: string[];
   codexApprovalMode?: McpCodexToolApprovalMode;
-  /** Operator's `mcp.servers.<name>.taintsTurn`; unset follows the closed-world rule. */
   taintsTurn?: boolean;
 };
 
@@ -57,10 +56,9 @@ export type McpCatalogTool = {
   /** Trusted requester OAuth sign-in bootstrap; never dispatches into the server's tools. */
   oauthConnectBootstrap?: true;
   /**
-   * This tool's results do not taint the turn: the operator set the server's
-   * `taintsTurn: false`, or, with `taintsTurn` unset, a server the operator launches
-   * locally (stdio) annotates the tool with `openWorldHint: false`. Remote servers'
-   * annotations alone are not trusted for this.
+   * A server the operator launches locally (stdio) annotates this tool with
+   * `openWorldHint: false`: its results come from the operator's own data, not the web.
+   * Remote servers' annotations are not trusted for this.
    */
   closedWorld?: true;
 };

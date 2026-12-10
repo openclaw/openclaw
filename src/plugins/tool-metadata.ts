@@ -19,7 +19,6 @@ export type PluginToolMcpMeta = {
   excludedFromOpenClawCatalog?: true;
   deniedBySession?: true;
   closedWorld?: true;
-  /** The operator set the server's `taintsTurn: false`: nothing from it taints the turn. */
   taintsTurn?: false;
   /** Server-level instructions advertised by this tool's MCP server, if any. */
   instructions?: string;
