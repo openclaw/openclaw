@@ -6,7 +6,10 @@ import { createBackgroundLayoutRef } from "../../../components/session-backgroun
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
-import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
+import {
+  composerInputHasFocus,
+  preserveComposerActionTarget,
+} from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
@@ -209,7 +212,16 @@ export function renderChatComposerView(
       </>
     ) : undefined,
   );
-  const composerError = () => context().mentionError || context().interaction.error();
+  const dictationRecoveryOffered = () => context().dictation?.recoveredInsertOffered === true;
+  const composerError = () => {
+    const error = context().interaction.error();
+    return (
+      context().mentionError ||
+      (dictationRecoveryOffered() && error === t("chat.composer.dictationDisconnected")
+        ? null
+        : error)
+    );
+  };
   const predictionAnnouncement = () => {
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
@@ -317,7 +329,39 @@ export function renderChatComposerView(
             keyHints={!props.mobileComposer}
           />
           <div class="agent-chat__composer-notices">
-            {props.notices} {composerStatus} {composerAlerts()} {fallbackStatus()}
+            {props.notices} {composerStatus}
+            <Show when={showComposerInput() && dictationRecoveryOffered()}>
+              <div
+                class="agent-chat__composer-status agent-chat__composer-status-band agent-chat__composer-status-band--wrap"
+                data-tone="info"
+                onMouseDown={(event) => {
+                  if (event.button === 0 && composerInputHasFocus(state.composerTextarea)) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <span class="agent-chat__composer-status-text" role="status">
+                  {t("chat.composer.dictationRecovered")}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onClick={() => context().dictation?.insertRecovered()}
+                >
+                  {t("chat.composer.dictationInsertRecovered")}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={!context().dictation?.canInsertRecovered}
+                  onClick={() => context().dictation?.dismissRecovered()}
+                >
+                  {t("common.dismiss")}
+                </button>
+              </div>
+            </Show>
+            {composerAlerts()} {fallbackStatus()}
             <Show when={context().cancellationCaveat}>
               {(caveat) => (
                 <div
