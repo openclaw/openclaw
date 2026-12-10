@@ -13,6 +13,7 @@ type NativeBootstrapResult = {
 export function createNativeBootstrapController(params: {
   getPairing(): Promise<{
     relayUrl?: string;
+    gatewayUrl?: string;
     token?: string;
     authVersion?: 2 | 3;
     rollbackAllowed?: boolean;

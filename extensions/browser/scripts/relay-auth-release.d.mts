@@ -6,4 +6,8 @@ export type RelayAuthRelease = {
   clockAt?: string;
 };
 export const STRICT_RELAY_AUTH_RELEASE: Readonly<RelayAuthRelease>;
-export function resolveRelayAuthRelease(raw?: string, releaseBuild?: boolean): RelayAuthRelease;
+export function resolveRelayAuthRelease(
+  raw?: string,
+  releaseBuild?: boolean,
+  builtAt?: string,
+): RelayAuthRelease;

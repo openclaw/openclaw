@@ -59,12 +59,15 @@ describe("native extension bootstrap", () => {
     pairingString: `ws://127.0.0.1:18789/browser/extension?schema=1&auth=3&owner=${"1".repeat(64)}&browserProfile=chrome&keyId=${await deriveRelayAuthKeyId(TEST_RELAY_KEY)}&relayPort=18797&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
   });
   it("migrates the same local old host through trusted native metadata without changing access", async () => {
+    const relayUrl = "wss://localhost:18797/extension";
     const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), groupColor: "blue" },
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
       nativeMessage: modernNativeSuccess,
     });
     await vi.waitFor(() =>
       expect(h.storageValues).toMatchObject({
+        relayUrl,
+        listener: "relay:18797",
         authVersion: 3,
         owner: "1".repeat(64),
         accessMode: "selected",

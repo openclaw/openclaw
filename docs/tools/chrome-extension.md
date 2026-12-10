@@ -318,9 +318,9 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v3 authentication**. A qualified grace
-build also accepts v2 until its absolute deadline, independently of the Gateway
-relay's legacy default. Only an explicit
+The standalone daemon supports **v3 authentication**. The migration build also
+accepts v2 until its absolute deadline, at most 14 days after its canonical build
+timestamp, independently of the Gateway relay's legacy default. Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
 An unset value, `false`, or a config-read failure never enables it. Prefer v3
@@ -539,32 +539,34 @@ refresh automatically. For remote connections and plaintext tunnels, run
 `openclaw browser extension pair --auth-version 3` on the intended destination,
 paste that string in extension Settings, and choose
 **Refresh current connection**. This keeps the tunnel address, saved key, and
-browser access mode while recording the real destination listener.
+browser access mode, tab-group color, and paused tabs while recording the real
+destination listener.
 
 If you deliberately roll the host back, Settings offers **Temporarily use an
 older host** only after the intended local host positively proves it is an
-older v2-only host. Consent is bound to the exact saved connection, expires
-after one hour, and can be revoked. It does not erase the remembered v3
-requirement and is cleared after a successful v3 connection. Network or
-authentication failures never enable rollback automatically.
+older v2-only host through its direct local relay. Gateway routes, aliases, and
+tunnels cannot establish that serving-owner proof and must restore the intended
+host instead. Consent is bound to the exact saved connection, expires after one
+hour, and can be revoked. The remembered v3 requirement survives browser and
+extension restarts, unpairing, re-pairing, and credential rotation. A successful
+v3 connection clears the temporary consent. Network or authentication failures
+never enable rollback automatically.
 
 `openclaw browser extension status --json`, Browser Doctor, and the security
-audit report the effective phase. Missing or unqualified release metadata
-defaults to strict v3. Release engineering must first publish compatible Chrome
-and mcporter clients, then qualify the host's grace record through the existing
-release plan and admission. Its absolute UTC deadline is at least 30 days after
-both compatible clients are publicly available. At that deadline the running
-host rejects new v2 authentication and closes existing v2 connections; v3 and
-independently enabled legacy authentication are unaffected. A later strict build
-cannot be qualified before the recorded deadline. See the
-[release-owned rollout procedure](/reference/RELEASING#browser-relay-authentication-rollout).
-This source change does not publish or activate that rollout.
+audit report the effective phase. The migration build accepts v2 for at most
+14 days from its canonical package build timestamp. The absolute UTC deadline
+is compiled into the build and does not restart when OpenClaw restarts. At that
+deadline the running host rejects new v2 authentication and closes existing v2
+connections; v3 and independently enabled legacy authentication are unaffected.
+Unstamped source runs require v3. A later release changes the default to strict
+in source; there is no client-availability gate or runtime configuration toggle.
 
-For local qualification before those publications exist, private builds accept
+For local verification, private builds accept
 `OPENCLAW_BROWSER_RELAY_AUTH_RELEASE` set to
 a JSON object containing `phase: "rehearsal"`, `effectivePhase`, `clockAt`, and
-(for grace) `v2ExpiresAt`. Run `pnpm build:runtime` with those inputs. This exercises the real admission path, reports
-`rehearsal: true`, and supplies no invented publication dates. Release-marked
+(for grace) `v2ExpiresAt`, no more than 14 days after `clockAt`. Run
+`pnpm build:runtime` with those inputs. This exercises the real admission path,
+reports `rehearsal: true`, and supplies no invented publication dates. Release-marked
 builds reject rehearsal input. To make an installable private rehearsal
 package without changing the built phase, run
 `scripts/package-openclaw-for-docker.mjs --runtime-only --skip-build` through
@@ -579,7 +581,7 @@ release, existing v2 clients also work, independently of `allowLegacyAuth`.
 The unqualified `openclaw browser extension cdp --json` output keeps the exact
 v2 discovery shape for existing clients. Capable clients request
 `openclaw browser extension cdp --json --auth-version 3` for schema-1 host and
-listener metadata. Once the grace deadline expires, or in an unqualified or
+listener metadata. Once the grace deadline expires, or in an unstamped or
 strict build, v2 receives an update-required response; clients must not silently
 downgrade.
 OpenClaw and an external client can stay connected together. When a client
@@ -725,13 +727,13 @@ digits `0` through `f` to letters `a` through `p`. The unpacked extension
 manifest has no `key`. Only these development IDs depend on approved
 OpenClaw-owned realpaths.
 
-Updated mcporter and extension clients keep using authenticated v2 with a trusted older OpenClaw host. A patched host publishes a versioned pairing and discovery descriptor and requires listener-bound v3. Release compatible clients first, then update the slower-moving OpenClaw host. Old clients cannot control a patched host until they update.
+Updated mcporter and extension clients keep using authenticated v2 with a trusted older OpenClaw host. A patched host publishes a versioned pairing and discovery descriptor for listener-bound v3. Its migration build accepts existing v2 clients only until the compiled deadline, at most 14 days after the package build timestamp. Update clients before that deadline.
 
 Pairing and CDP discovery record the intended host listener separately from the connection URL, so an explicitly paired different-port tunnel or TLS proxy keeps working. The extension can upgrade an existing local pairing through trusted native-host metadata when the target and key match. It preserves the access mode, tab-group color, and paused tabs. For a remote host or different-port tunnel whose identity cannot be established automatically, run `openclaw browser extension pair` on the intended host and use its current pairing string.
 
 An established v3 requirement survives extension updates, service-worker or browser restarts, unpairing, re-pairing, and credential rotation. A failed v3 connection never retries v2. Restore or update the same host after a host downgrade; a genuinely separate older host remains usable.
 
-On a patched host, both peers must support v3. The persistent per-host key
+After the grace deadline, both peers must support v3. The persistent per-host key
 is not sent in a URL, header, WebSocket subprotocol, or application frame during
 v3 authentication. On POSIX hosts, each key read rejects foreign-owned and
 non-regular files and tightens an owned group/other-accessible file to `0600`.

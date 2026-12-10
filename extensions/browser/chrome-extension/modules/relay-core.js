@@ -1,4 +1,4 @@
-import { deriveRelayAuthKeyId } from "./relay-auth-v3-crypto.js";
+import { deriveRelayAuthKeyId } from "./relay-auth-crypto.js";
 import {
   extensionRelayListenerKind,
   isRelayListenerAudience,
@@ -335,6 +335,7 @@ async function pairingAliases(pairing) {
     storedExtensionRelayAudience(url) ??
     `${extensionRelayListenerKind(url)}:tls:${url.host}`;
   const tuples = [
+    ["credential", keyId],
     ["transport", url.toString()],
     ["key", keyId, listener, url.searchParams.get("profile") ?? ""],
     ...(pairing.owner ? [["host", pairing.owner, pairing.browserProfile, listener]] : []),
@@ -421,6 +422,24 @@ export function createPairingConfigStore({ inspectRelayHost } = {}) {
     grant?.snapshot === snapshot &&
     Number.isSafeInteger(grant.expiresAt) &&
     grant.expiresAt > Date.now();
+
+  async function verifyOlderHost(current, target) {
+    if (!inspectRelayHost) {
+      throw new Error(
+        "Could not verify an older OpenClaw host. Restore the intended host or refresh its pairing.",
+      );
+    }
+    const proof = await inspectRelayHost(current, target);
+    if (
+      proof?.snapshot !== target.snapshot ||
+      proof.authVersion !== 2 ||
+      proof.supportsV3 !== false ||
+      !/^[A-Za-z0-9_-]{22}$/.test(proof.instanceId ?? "")
+    ) {
+      throw new Error("The intended host was not verified as an older OpenClaw host.");
+    }
+    return proof.instanceId;
+  }
 
   async function minimumHistory(pairing, saved, migratedFrom) {
     const history = parseMinimumHistory(saved[MINIMUM_KEY]);
@@ -623,22 +642,31 @@ export function createPairingConfigStore({ inspectRelayHost } = {}) {
         if (typeof expectedSnapshot !== "string" || expectedSnapshot !== target.snapshot) {
           throw new Error("The saved connection changed. Review the rollback target again.");
         }
-        if (!inspectRelayHost) {
-          throw new Error(
-            "Could not verify an older OpenClaw host. Restore the intended host or refresh its pairing.",
-          );
-        }
-        const proof = await inspectRelayHost(current, target);
-        if (
-          proof?.snapshot !== target.snapshot ||
-          proof.authVersion !== 2 ||
-          proof.supportsV3 !== false
-        ) {
-          throw new Error("The intended host was not verified as an older OpenClaw host.");
-        }
+        await verifyOlderHost(current, target);
         await storage.set({
           [ROLLBACK_KEY]: { snapshot: target.snapshot, expiresAt: Date.now() + 60 * 60 * 1000 },
         });
+      }),
+    verifyRollback: (expectedSnapshot) =>
+      run(async () => {
+        const stored = await storage.get(storageKeys);
+        const current = parseStoredPairing(stored);
+        if (!current || current.authVersion !== 3) {
+          return false;
+        }
+        const target = await pairingSnapshot(current);
+        if (
+          target.snapshot !== expectedSnapshot ||
+          !rollbackIsCurrent(stored[ROLLBACK_KEY], target.snapshot)
+        ) {
+          return false;
+        }
+        try {
+          return await verifyOlderHost(current, target);
+        } catch {
+          await storage.set({ [ROLLBACK_KEY]: null });
+          return false;
+        }
       }),
     revokeRollback: (expectedSnapshot) =>
       run(async () => {

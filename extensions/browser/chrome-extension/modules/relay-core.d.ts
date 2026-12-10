@@ -33,7 +33,12 @@ export type RelayRollbackTarget = {
   localRelayPort: number | null;
   authVersion: 2 | 3;
 };
-export type OlderRelayHostProof = { snapshot: string; authVersion: 2; supportsV3: false };
+export type OlderRelayHostProof = {
+  snapshot: string;
+  authVersion: 2;
+  supportsV3: false;
+  instanceId: string;
+};
 export function createPairingConfigStore(options?: {
   inspectRelayHost?(pairing: BrowserRelayPairing, target: RelayRollbackTarget): Promise<unknown>;
 }): {
@@ -65,6 +70,7 @@ export function createPairingConfigStore(options?: {
   }): Promise<boolean>;
   refresh(pairingString: string): Promise<void>;
   allowRollback(expectedSnapshot: string): Promise<void>;
+  verifyRollback(expectedSnapshot: string): Promise<string | false>;
   revokeRollback(expectedSnapshot: string): Promise<void>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;

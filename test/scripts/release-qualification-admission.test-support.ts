@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { BrowserRelayAvailability } from "../../scripts/lib/qualification-admission-browser-relay.mjs";
-import type { BrowserRelayAuthRecord } from "../../scripts/release-plan-contract.mjs";
 import {
   buildQualificationAdmissionRequest,
   produceQualificationAdmission,
@@ -75,11 +73,6 @@ export function fixture(
     publisherSha?: string;
     selectedRequest?: ReturnType<typeof buildQualificationAdmissionRequest>;
     runId?: number;
-    artifactId?: number;
-    browserRelayRecord?: BrowserRelayAuthRecord;
-    browserRelayClients?: Omit<BrowserRelayAvailability, "observedAt">;
-    fallbackRunGh?: (args: string[]) => string;
-    downloadArchive?: (args: string[]) => Uint8Array;
   } = {},
 ) {
   const admissionSha = options.publisherSha ?? publisherSha;
@@ -167,14 +160,8 @@ export function fixture(
         }),
     }),
   );
-  if (options.browserRelayRecord) {
-    sources.set(
-      sourceSha + ":scripts/lib/browser-relay-auth-rollout.json",
-      JSON.stringify(options.browserRelayRecord),
-    );
-  }
   const metadata = {
-    id: options.artifactId ?? 70,
+    id: 70,
     name: qualificationAdmissionArtifactName(runId, 1),
     digest: "",
     size_in_bytes: 0,
@@ -228,7 +215,7 @@ export function fixture(
         permission: authority.permission,
         user: actor,
       },
-      ["actions/artifacts/" + metadata.id]: metadata,
+      "actions/artifacts/70": metadata,
       ["actions/runs/" + runId + "/attempts/1/jobs?per_page=100"]: jobs,
     };
     if (Object.hasOwn(routes, path)) {
@@ -245,9 +232,6 @@ export function fixture(
       }
       const source = text;
       if (source === undefined) {
-        if (options.fallbackRunGh) {
-          return options.fallbackRunGh(args);
-        }
         throw new Error("Unexpected source acquisition: " + path);
       }
       const bytes = Buffer.from(source);
@@ -263,18 +247,9 @@ export function fixture(
           .digest("hex"),
       });
     }
-    if (options.fallbackRunGh) {
-      return options.fallbackRunGh(args);
-    }
     throw new Error("Unexpected API: " + path);
   };
-  const receipt = produceQualificationAdmission({
-    request: selected,
-    producer,
-    runGh,
-    browserRelayClients: options.browserRelayClients,
-    downloadArchive: options.downloadArchive,
-  });
+  const receipt = produceQualificationAdmission({ request: selected, producer, runGh });
   const archive = makeStoredZip({ [QUALIFICATION_ADMISSION_FILE]: JSON.stringify(receipt) });
   metadata.digest = digest(archive);
   metadata.size_in_bytes = archive.length;

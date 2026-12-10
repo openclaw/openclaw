@@ -68,7 +68,6 @@ export const publicationSourceToolingPaths = new Set([
   "scripts/lib/full-release-child-request.mjs",
   "scripts/lib/plain-gh.mjs",
   "scripts/lib/qualification-admission-baselines.mjs",
-  "scripts/lib/qualification-admission-browser-relay.mjs",
   "scripts/lib/release-plan-source.mts",
   "scripts/lib/release-upgrade-baseline.mjs",
   "scripts/release-qualification-admission.mjs",

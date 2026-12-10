@@ -363,7 +363,7 @@ it("reports native-host repair as skipped without discovering profiles or claimi
 
 it.each([
   [3, null, "v3 is required"],
-  [2, "2030-01-15T00:00:00.000Z", "v2 expires at 2030-01-15T00:00:00.000Z"],
+  [2, "2030-01-08T00:00:00.000Z", "v2 expires at 2030-01-08T00:00:00.000Z"],
 ] as const)(
   "reports the serving relay policy (%s, %s)",
   async (minimumAuthVersion, v2ExpiresAt, expected) => {
@@ -372,7 +372,7 @@ it.each([
       phase: "grace",
       rehearsal: true,
       clockAt: "2030-01-01T00:00:00.000Z",
-      v2ExpiresAt: "2030-02-01T00:00:00.000Z",
+      v2ExpiresAt: "2030-01-15T00:00:00.000Z",
     });
     relayInspection.readToken.mockReturnValue("a".repeat(64));
     relayInspection.inspect.mockResolvedValue({ minimumAuthVersion, v2ExpiresAt });
@@ -384,7 +384,7 @@ it.each([
       });
       const text = findings.map((finding) => finding.message).join("\n");
       expect(text).toContain(expected);
-      expect(text).not.toContain("v2 expires at 2030-02-01");
+      expect(text).not.toContain("v2 expires at 2030-01-15");
       expect(relayInspection.inspect).toHaveBeenCalledWith(
         expect.objectContaining({
           port: 20123,

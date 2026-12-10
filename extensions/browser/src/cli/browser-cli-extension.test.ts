@@ -92,7 +92,7 @@ describe("browser extension pairing Gateway URL", () => {
           phase: "rehearsal",
           effectivePhase: "grace",
           clockAt: "2030-01-01T00:00:00.000Z",
-          v2ExpiresAt: "2030-02-01T00:00:00.000Z",
+          v2ExpiresAt: "2030-01-15T00:00:00.000Z",
         }),
       ),
     );
@@ -292,7 +292,7 @@ describe("browser extension pairing Gateway URL", () => {
 
   it.each([
     [3, null],
-    [2, "2030-01-15T00:00:00.000Z"],
+    [2, "2030-01-08T00:00:00.000Z"],
   ] as const)(
     "reports actual relay policy in status JSON (%s, %s)",
     async (minimumAuthVersion, v2ExpiresAt) => {

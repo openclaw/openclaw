@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { DtsOptions, TsdownPlugin, UserConfig } from "tsdown";
-import { resolveBrowserRelayAuthBuild } from "./scripts/browser-relay-auth-build.mjs";
+import { resolveRelayAuthRelease } from "./extensions/browser/scripts/relay-auth-release.mjs";
 import {
   collectBundledPluginBuildEntries,
   collectRetainedDoctorBuildEntries,
@@ -68,6 +68,7 @@ import {
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
 import { createWorkerDeployChunking } from "./scripts/lib/worker-deploy-chunks.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
+import { normalizeBuildTimestamp } from "./scripts/write-build-info.ts";
 import {
   runtimeProcessDeployManifest,
   runtimeProcessHelperManifest,
@@ -98,7 +99,13 @@ type ExternalOptionFunction = (
   isResolved: boolean,
 ) => boolean | null | undefined;
 
-const browserRelayAuthRelease = resolveBrowserRelayAuthBuild();
+const browserRelayAuthRelease = resolveRelayAuthRelease(
+  process.env.OPENCLAW_BROWSER_RELAY_AUTH_RELEASE,
+  process.env.OPENCLAW_CONTROL_UI_RELEASE_BUILD === "1",
+  process.env.OPENCLAW_BUILD_TIMESTAMP
+    ? normalizeBuildTimestamp(process.env.OPENCLAW_BUILD_TIMESTAMP)
+    : undefined,
+);
 const repoRoot = resolveRepoRoot(import.meta.url);
 
 const env = {

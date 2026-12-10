@@ -312,6 +312,33 @@ describe("native relay host inspection", () => {
   });
 });
 
+it.each([
+  "wss://gateway.example/browser/extension",
+  "ws://127.0.0.1:18789/browser/extension",
+  "ws://127.0.0.1:17777/extension",
+  "ws://localhost:18797/extension",
+])("refuses rollback proof from a different saved endpoint %s", async (relayUrl) => {
+  const native = vi.fn();
+  vi.stubGlobal("chrome", { runtime: { connectNative: native } });
+  await expect(
+    inspectRelayHost(
+      { relayUrl, token: "a".repeat(64) },
+      {
+        snapshot: "1".repeat(64),
+        relayUrl,
+        gatewayUrl: "",
+        owner: "2".repeat(64),
+        browserProfile: "chrome",
+        keyId: "a".repeat(22),
+        listener: "relay:18797",
+        localRelayPort: 18797,
+        authVersion: 3,
+      },
+    ),
+  ).rejects.toThrow("cannot verify an older host directly");
+  expect(native).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "requires the actual old serving owner behind a released native host (healthyV3=%s)",
   async (healthyV3) => {
@@ -329,11 +356,11 @@ it.each([false, true])(
       authVersion: 3 as const,
     };
     const requests: unknown[] = [];
-    olderHostProof.v2.mockResolvedValue(undefined);
+    olderHostProof.v2.mockResolvedValue("E".repeat(22));
     if (healthyV3) {
       olderHostProof.owner.mockRejectedValue(new Error("modern owner"));
     } else {
-      olderHostProof.owner.mockResolvedValue(undefined);
+      olderHostProof.owner.mockResolvedValue("E".repeat(22));
     }
     ensureChromeApi((request) => {
       requests.push(request);
@@ -349,6 +376,7 @@ it.each([false, true])(
         snapshot: target.snapshot,
         authVersion: 2,
         supportsV3: false,
+        instanceId: "E".repeat(22),
       });
     }
     expect(requests).toEqual([
@@ -358,6 +386,23 @@ it.each([false, true])(
     expect(olderHostProof.owner).toHaveBeenCalledWith({ token, port: 18797, profile: "chrome" });
   },
 );
+
+it("keeps a saved remote v2 pairing independent of the native host", async () => {
+  const connectNative = vi.fn();
+  vi.stubGlobal("chrome", { storage: { local: storageArea() }, runtime: { connectNative } });
+  const controller = createNativeBootstrapController({
+    getPairing: async () => ({
+      relayUrl: "wss://remote.example/browser/extension",
+      token: "a".repeat(64),
+      authVersion: 2,
+    }),
+    applyPairing: vi.fn(),
+  });
+  await expect(controller.attempt({ refreshExisting: true })).resolves.toEqual({
+    status: "existing",
+  });
+  expect(connectNative).not.toHaveBeenCalled();
+});
 
 describe("native local pairing migration", () => {
   const token = "a".repeat(64);
@@ -423,6 +468,7 @@ describe("native local pairing migration", () => {
             accessMode: "selected",
             expectedPairing: { relayUrl, token },
             pairing: expect.objectContaining({
+              relayUrl,
               authVersion: 3,
               listener: `${kind}:${port}`,
               browserProfile: "work",

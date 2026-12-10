@@ -37,6 +37,7 @@ describe("relay migration recovery", () => {
     snapshot: target.snapshot,
     authVersion: 2 as const,
     supportsV3: false as const,
+    instanceId: "E".repeat(22),
   }));
   const setup = (stored: Record<string, unknown> = {}) => {
     const fixture = pairingStore(stored);
@@ -103,6 +104,47 @@ describe("relay migration recovery", () => {
     await expect(
       store.save({ ...localPairing, relayUrl: current.relayUrl }, "blue", "selected"),
     ).rejects.toThrow("requires Browser Relay Authentication v3");
+  });
+
+  it("clears rollback consent when the serving owner no longer qualifies", async () => {
+    const { store, stored } = setup();
+    await store.save(modern, "blue", "selected");
+    const target = await snapshot(store);
+    await store.allowRollback(target);
+    await expect(store.verifyRollback(target)).resolves.toBe("E".repeat(22));
+    olderHost.mockRejectedValueOnce(new Error("modern owner"));
+    await expect(store.verifyRollback(target)).resolves.toBe(false);
+    expect(stored.relayProtocolRollbackV1).toBeNull();
+    expect(await store.read()).toMatchObject({ authVersion: 3, accessMode: "selected" });
+  });
+
+  it("keeps the credential minimum across Gateway aliases", async () => {
+    const { store } = setup();
+    await store.save(
+      {
+        relayUrl: "wss://first.example/browser/extension",
+        token: RELAY_SECRET,
+        authVersion: 3,
+        listener: "gateway:18789",
+      },
+      "blue",
+      "selected",
+    );
+    await store.clear();
+    await expect(
+      store.save(
+        { relayUrl: "wss://other.example/browser/extension", token: RELAY_SECRET },
+        "blue",
+        "selected",
+      ),
+    ).rejects.toThrow("requires Browser Relay Authentication v3");
+    await expect(
+      store.save(
+        { relayUrl: "wss://other.example/browser/extension", token: "b".repeat(64) },
+        "blue",
+        "selected",
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it("rejects stale or missing consent before asking for host proof", async () => {

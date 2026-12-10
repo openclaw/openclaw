@@ -62,6 +62,43 @@ describe("pairing replacement recovery", () => {
     },
   );
 
+  it("keeps automatic setup disabled after a rejected manual pairing", async () => {
+    const h = await loadBackground({ storedConfig: { nativeBootstrapDisabled: true } });
+    await expect(
+      sendRuntimeMessage(h, {
+        type: "pair",
+        pairingString: await descriptor({ keyId: "z".repeat(22) }),
+      }),
+    ).resolves.toMatchObject({ ok: false });
+    expect(h.storageValues.nativeBootstrapDisabled).toBe(true);
+    expect(h.relaySockets).toHaveLength(0);
+  });
+
+  it("settles a committed replacement before a later invalid Pair request", async () => {
+    const h = await loadBackground();
+    await h.authenticate(h.relaySockets[0]!);
+    const release = h.deferNextStorageSet();
+    const first = sendRuntimeMessage(h, {
+      type: "pair",
+      pairingString: await descriptor(),
+      accessMode: "selected",
+    });
+    await vi.waitFor(() =>
+      expect(h.storageSet).toHaveBeenCalledWith(expect.objectContaining({ authVersion: 3 })),
+    );
+    await expect(
+      sendRuntimeMessage(h, { type: "pair", pairingString: "invalid" }),
+    ).resolves.toMatchObject({ ok: false });
+    release();
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await h.authenticate(h.relaySockets.at(-1)!);
+    expect(await sendRuntimeMessage(h, { type: "getStatus" })).toMatchObject({
+      state: "on",
+      authVersion: 3,
+      accessMode: "selected",
+    });
+  });
+
   it("rejects a stale rollback confirmation without closing the replacement", async () => {
     const h = await loadBackground();
     expect(

@@ -36,11 +36,11 @@ export function createPopupMessageHandler({
 }) {
   const chrome = globalThis.chrome;
   let pairingGeneration = 0;
-  let pairingRequest = 0;
+  let pairingRevocation = 0;
 
   const assertPairingCurrent = (generation) => {
-    if (generation !== pairingRequest) {
-      throw new Error("Pairing was superseded by a newer request.");
+    if (generation !== pairingRevocation) {
+      throw new Error("Pairing was canceled by disconnection.");
     }
   };
 
@@ -52,9 +52,9 @@ export function createPopupMessageHandler({
     expectedPairing,
     isCurrent = () => true,
   }) {
-    const generation = ++pairingRequest;
+    const generation = pairingRevocation;
     let connectionGeneration;
-    const requestIsCurrent = () => generation === pairingRequest && isCurrent();
+    const requestIsCurrent = () => generation === pairingRevocation && isCurrent();
     const pairingIsCurrent = () => connectionGeneration === pairingGeneration;
     const assertCurrent = () => {
       assertPairingCurrent(generation);
@@ -88,9 +88,6 @@ export function createPopupMessageHandler({
     ) {
       return { ok: false, existing: true };
     }
-    if (source === "manual") {
-      await onManualPairing();
-    }
     if (!requestIsCurrent()) {
       return { ok: false };
     }
@@ -122,6 +119,10 @@ export function createPopupMessageHandler({
         }
         assertCurrent();
       }
+      if (source === "manual") {
+        await onManualPairing();
+        assertCurrent();
+      }
       connectionGeneration = ++pairingGeneration;
       suspendRelayConnections();
       closeRelaySocket();
@@ -150,7 +151,7 @@ export function createPopupMessageHandler({
 
   async function updatePairing(update) {
     await requireAutomationAllowed();
-    const generation = ++pairingRequest;
+    const generation = pairingRevocation;
     await runAccessMutation(async () => {
       assertPairingCurrent(generation);
       await update();
@@ -166,7 +167,7 @@ export function createPopupMessageHandler({
   }
 
   async function unpair() {
-    pairingRequest += 1;
+    pairingRevocation += 1;
     pairingGeneration += 1;
     const disabledPersisted = onUnpairStart();
     policy.setEnabled(false);

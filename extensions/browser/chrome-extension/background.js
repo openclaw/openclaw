@@ -374,7 +374,8 @@ async function connectRelay(isConnectionAllowed = () => true) {
     !relayConnectionsSuspended &&
     connectionGeneration === relayConnectionGeneration &&
     isConnectionAllowed();
-  const { relayUrl, token, listener, authVersion } = await getConfig();
+  const { relayUrl, token, listener, authVersion, rollbackAllowed, rollbackTarget } =
+    await getConfig();
   if (!connectionIsCurrent()) {
     return;
   }
@@ -399,6 +400,22 @@ async function connectRelay(isConnectionAllowed = () => true) {
   // Pair revocation can race either awaited config step above. Keep the final
   // cancellation check adjacent to socket creation so a stale pair cannot reconnect.
   if (!connectionIsCurrent()) {
+    return;
+  }
+  const expectedInstanceId = rollbackAllowed
+    ? await pairingConfigStore.verifyRollback(rollbackTarget.snapshot)
+    : undefined;
+  if (expectedInstanceId === false) {
+    if (connectionIsCurrent()) {
+      await connectRelay(isConnectionAllowed);
+    }
+    return;
+  }
+  if (
+    !connectionIsCurrent() ||
+    (relayWs &&
+      (relayWs.readyState === WebSocket.OPEN || relayWs.readyState === WebSocket.CONNECTING))
+  ) {
     return;
   }
   closeRelaySocket();
@@ -443,6 +460,7 @@ async function connectRelay(isConnectionAllowed = () => true) {
       token,
       listener,
       authVersion,
+      expectedInstanceId,
       isCurrent: (socket) => connectionIsCurrent() && relayWs === socket,
       onAuthenticated: async (socket, audience) => {
         if (

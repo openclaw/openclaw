@@ -5,15 +5,22 @@ export const STRICT_RELAY_AUTH_RELEASE = Object.freeze({
   rehearsal: false,
 });
 
-export function resolveRelayAuthRelease(raw, releaseBuild = false) {
+const V2_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
+
+export function resolveRelayAuthRelease(raw, releaseBuild, builtAt) {
   if (!raw) {
-    return { ...STRICT_RELAY_AUTH_RELEASE };
+    return builtAt
+      ? {
+          minimumAuthVersion: 2,
+          v2ExpiresAt: new Date(Date.parse(builtAt) + V2_GRACE_MS).toISOString(),
+          phase: "grace",
+          rehearsal: false,
+        }
+      : { ...STRICT_RELAY_AUTH_RELEASE };
   }
   const value = JSON.parse(raw);
   if (value?.phase !== "rehearsal" || releaseBuild) {
-    throw new Error(
-      "Browser relay phases require a qualified release plan; rehearsal is not publishable",
-    );
+    throw new Error("Browser relay build overrides are not publishable; use a private rehearsal");
   }
   const utc = (date) =>
     typeof date === "string" &&
@@ -23,7 +30,10 @@ export function resolveRelayAuthRelease(raw, releaseBuild = false) {
   if (
     !["grace", "strict"].includes(value.effectivePhase) ||
     !utc(value.clockAt) ||
-    (value.effectivePhase === "grace" && !utc(value.v2ExpiresAt)) ||
+    (value.effectivePhase === "grace" &&
+      (!utc(value.v2ExpiresAt) ||
+        Date.parse(value.v2ExpiresAt) <= Date.parse(value.clockAt) ||
+        Date.parse(value.v2ExpiresAt) - Date.parse(value.clockAt) > V2_GRACE_MS)) ||
     Object.keys(value).some(
       (key) => !["phase", "effectivePhase", "clockAt", "v2ExpiresAt"].includes(key),
     )

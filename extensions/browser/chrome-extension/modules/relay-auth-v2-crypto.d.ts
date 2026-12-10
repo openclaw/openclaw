@@ -1,13 +1,13 @@
-export const RELAY_AUTH_LABEL: "openclaw.browser-relay.auth";
+export {
+  RELAY_AUTH_LABEL,
+  requireRelayCrypto,
+  relayBytesFromBase64Url,
+  randomRelayBase64Url,
+  extensionRelayAuthResource,
+  importRelayHmacKey,
+  deriveRelayAuthKeyId,
+} from "./relay-auth-crypto.js";
 export const RELAY_AUTH_VERSION: 2;
-export function requireRelayCrypto(cryptoApi: Crypto): Crypto;
-export function relayBytesFromBase64Url(
-  value: unknown,
-  expectedLength: number,
-  field: string,
-): Uint8Array;
-export function randomRelayBase64Url(cryptoApi: Crypto, byteLength: number): string;
-export function extensionRelayAuthResource(relayUrl: string): string;
 export type RelayAuthProofFields = {
   keyId: string;
   instanceId: string;
@@ -27,8 +27,6 @@ export function canonicalRelayAuthProofBytes(
   fields: RelayAuthProofFields,
   clientProof?: string,
 ): Uint8Array;
-export function importRelayHmacKey(token: string, cryptoApi: Crypto): Promise<CryptoKey>;
-export function deriveRelayAuthKeyId(token: string, cryptoApi?: Crypto): Promise<string>;
 export function computeRelayAuthProof(
   token: string,
   proofKind: "server" | "client" | "accept",

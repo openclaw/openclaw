@@ -37,7 +37,7 @@ beforeEach(async () => {
         phase: "rehearsal",
         effectivePhase: "grace",
         clockAt: "2030-01-01T00:00:00.000Z",
-        v2ExpiresAt: "2030-02-01T00:00:00.000Z",
+        v2ExpiresAt: "2030-01-15T00:00:00.000Z",
       }),
     ),
   );

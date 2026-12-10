@@ -20,7 +20,7 @@ function verifyRelayConnection({
   return new Promise((resolve, reject) => {
     let settled = false;
     let socket;
-    const finish = (error) => {
+    const finish = (error, value) => {
       if (settled) {
         return;
       }
@@ -30,7 +30,7 @@ function verifyRelayConnection({
       if (error !== undefined) {
         reject(error instanceof Error ? error : new Error(String(error)));
       } else {
-        resolve();
+        resolve(value);
       }
     };
     const timeout = setTimeout(() => finish(new Error(timeoutMessage)), 10_000);
@@ -39,7 +39,7 @@ function verifyRelayConnection({
         ...params,
         authVersion: 2,
         isCurrent: () => !settled,
-        onAuthenticated: (ws) => onAuthenticated(ws, finish),
+        onAuthenticated: (ws, _audience, instanceId) => onAuthenticated(ws, finish, instanceId),
         onApplicationMessage: (ws, message) => onApplicationMessage?.(ws, message, finish),
         onAuthenticationFailure: (_ws, error) => finish(error),
         onClose: () => finish(new Error(closeMessage)),
@@ -51,13 +51,17 @@ function verifyRelayConnection({
 }
 
 export async function verifyLegacyRelayOwner({ token, port, profile }) {
-  await verifyRelayConnection({
+  let authenticatedInstanceId;
+  return await verifyRelayConnection({
     relayUrl: `ws://127.0.0.1:${port}/_openclaw/relay/owner?port=${port}&profile=${encodeURIComponent(profile)}`,
     token,
     ownerInspection: { port, profile },
     timeoutMessage: "Older relay owner inspection timed out.",
     closeMessage: "Older relay owner inspection was not completed.",
-    onAuthenticated: (ws) => ws.send(JSON.stringify({ id: 1, op: "ready", timeoutMs: 0 })),
+    onAuthenticated: (ws, _finish, instanceId) => {
+      authenticatedInstanceId = instanceId;
+      ws.send(JSON.stringify({ id: 1, op: "ready", timeoutMs: 0 }));
+    },
     onApplicationMessage: (ws, message, finish) => {
       const status = message?.result;
       const identity = status?.identity;
@@ -81,18 +85,19 @@ export async function verifyLegacyRelayOwner({ token, port, profile }) {
         return;
       }
       ws.send(JSON.stringify({ id: 2, op: "close" }));
-      finish();
+      finish(undefined, authenticatedInstanceId);
     },
   });
 }
 
 export async function verifyRelayAuthV2(pairing) {
-  await verifyRelayConnection({
+  return await verifyRelayConnection({
     relayUrl: pairing.relayUrl,
     token: pairing.token,
+    expectedInstanceId: pairing.expectedInstanceId,
     timeoutMessage: "Older-host authentication timed out.",
     closeMessage: "Older-host authentication was not completed.",
-    onAuthenticated: (_ws, finish) => finish(),
+    onAuthenticated: (_ws, finish, instanceId) => finish(undefined, instanceId),
   });
 }
 
@@ -103,6 +108,7 @@ export function openAuthenticatedRelaySocket({
   listener,
   authVersion,
   ownerInspection,
+  expectedInstanceId,
   isCurrent,
   onAuthenticated,
   onApplicationMessage,
@@ -184,8 +190,11 @@ export function openAuthenticatedRelaySocket({
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
           return;
         }
+        if (expectedInstanceId && authClient.instanceId !== expectedInstanceId) {
+          throw new Error("The browser relay serving owner changed.");
+        }
         authenticated = true;
-        await onAuthenticated(ws, audience);
+        await onAuthenticated(ws, audience, authClient.instanceId);
       } catch (error) {
         onAuthenticationFailure(ws, error);
       }

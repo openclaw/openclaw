@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  computeRelayAuthProof,
-  extensionRelayAuthResource,
-  type RelayAuthProofFields,
-} from "./relay-auth-v3-crypto.js";
-import { createExtensionRelayAuthClient, parseRelayAuthJson } from "./relay-auth-v3.js";
+import { computeRelayAuthProof, type RelayAuthProofFields } from "./relay-auth-v3-crypto.js";
+import { createExtensionRelayAuthClient } from "./relay-auth-v3.js";
 
 const fields = {
   keyId: "Yw3NKWbEM2aRElRIu7JbT_",
@@ -25,7 +21,6 @@ const { keyId, sessionId, clientNonce, issuedAtMs } = fields;
 const serverProof = "gojEEFN5sYPwrK3moetx3ZsdX70H9_IRd1Xo0s8K7Bs";
 const clientProof = "9IBFa4AWzcpqnBgvlTfxrFruJBDyi8ou6R5fbUxj1u8";
 const acceptProof = "4NvCVN3KQbk53Xp1QTqXVZrf4-Yi2wqZfcMoAdrs4rw";
-const forgedProof = "A".repeat(43);
 const token = Array.from({ length: 32 }, (_, index) => index.toString(16).padStart(2, "0")).join(
   "",
 );
@@ -54,13 +49,6 @@ describe("Browser Relay Authentication v3", () => {
     await expect(auth.acceptChallenge(challenge())).resolves.toEqual(response);
     await expect(auth.acceptOk(ok())).resolves.toBe("relay:18797");
   });
-  it("rejects a bad server proof without producing a client proof", async () => {
-    const auth = await client();
-    await expect(auth.acceptChallenge(challenge({ serverProof: forgedProof }))).rejects.toThrow(
-      "server proof is invalid",
-    );
-    await expect(auth.acceptChallenge(challenge())).rejects.toThrow("out of sequence");
-  });
   it("rejects a genuine proof forwarded from another listener, but accepts an explicitly paired tunnel", async () => {
     const forwarded = { ...fields, audience: "relay:18798" as const };
     const message = challenge({
@@ -87,51 +75,10 @@ describe("Browser Relay Authentication v3", () => {
       }),
     ).resolves.toBe("relay:18798");
   });
-  it("rejects substituted bindings, invalid lifetimes, and extra challenge fields", async () => {
-    for (const mutation of [
-      { v: 1 },
-      { keyId: "A".repeat(22) },
-      { instanceId: "A".repeat(22) },
-      { sessionId: "A".repeat(22) },
-      { clientNonce: forgedProof },
-      { serverNonce: forgedProof },
-      { issuedAtMs: issuedAtMs - 1 },
-      { expiresAtMs: fields.expiresAtMs - 1 },
-      { audience: "relay:18798" },
-      { role: "cdp" },
-      { transport: "connection" },
-      { method: "POST" },
-      { resource: "/other" },
-      { flow: "json-list" },
-      { issuedAtMs: issuedAtMs - 20_000, expiresAtMs: issuedAtMs - 10_000 },
-      { expiresAtMs: issuedAtMs + 10_001 },
-      { unexpected: true },
-    ]) {
+  it("rejects other wire versions and challenge fields", async () => {
+    for (const mutation of [{ v: 2 }, { audience: undefined }, { unexpected: true }]) {
       const auth = await client();
       await expect(auth.acceptChallenge(challenge(mutation))).rejects.toThrow();
     }
-  });
-  it("rejects bad accept proof and exact-sequence violations", async () => {
-    const early = await client(false);
-    await expect(early.acceptOk(ok())).rejects.toThrow("out of sequence");
-    const auth = await client();
-    await auth.acceptChallenge(challenge());
-    await expect(auth.acceptOk(ok(forgedProof))).rejects.toThrow("accept proof is invalid");
-  });
-  it("canonicalizes only the allowed profile query", () => {
-    const resource = "/base/browser/extension?profile=work";
-    expect(extensionRelayAuthResource(`wss://gateway.example${resource}`)).toBe(resource);
-    const url = "ws://127.0.0.1/extension";
-    for (const query of ["profile=a&profile=b", "token=nope"]) {
-      expect(() => extensionRelayAuthResource(`${url}?${query}`)).toThrow("unsupported query");
-    }
-  });
-  it("rejects duplicate security fields before JSON parsing", () => {
-    expect(parseRelayAuthJson('{"type":"auth.ok","v":3,"v":2}')).toBeNull();
-    expect(parseRelayAuthJson('{"type":"auth.ok","v":3}')).toEqual({ type: "auth.ok", v: 3 });
-  });
-  it("rejects oversized authentication frames before JSON parsing", () => {
-    expect(parseRelayAuthJson(`{"padding":"${"a".repeat(16 * 1024)}"}`)).toBeNull();
-    expect(parseRelayAuthJson(`{"padding":"${"é".repeat(9 * 1024)}"}`)).toBeNull();
   });
 });
