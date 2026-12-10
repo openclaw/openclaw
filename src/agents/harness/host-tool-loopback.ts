@@ -122,7 +122,7 @@ export async function openHarnessToolLoopback(params: {
     config: params.config,
     abortSignal: params.signal,
     assertCurrent: assertActive,
-  } as RunCliAgentParams;
+  } as RunCliAgentParams; // SAFETY: the grant helpers never read the CLI-only fields.
   const context = buildCliMcpGrantContext({
     run,
     config: params.config,
