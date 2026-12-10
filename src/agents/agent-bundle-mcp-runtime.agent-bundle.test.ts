@@ -273,7 +273,7 @@ it("keeps plugin MCP tools loaded under the owning plugin's shared budget", asyn
         );
         expect(shared.tools.map((tool) => tool.name)).not.toContain(probe.name);
         expect(
-          surface.toolSearchCatalogRef.current?.entries.find((entry) => entry.name === probe.name)
+          surface.toolSearchCatalogRef?.current?.entries.find((entry) => entry.name === probe.name)
             ?.description,
         ).toBe(probe.description);
         const selected = makeSurface({ enabled: true, exclude: [{ source: "mcp" }] });
