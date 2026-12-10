@@ -338,6 +338,10 @@ export function addSession(session: ProcessSession) {
   }
 }
 
+export function latestProcessSessionStartOrder(): number {
+  return nextProcessSessionStartOrder - 1;
+}
+
 export function processSessionStartOrder(session: { startedAt: number }): number {
   return processSessionStartOrders.get(session)!;
 }

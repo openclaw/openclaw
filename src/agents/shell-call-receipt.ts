@@ -8,7 +8,9 @@ import {
   shellCallResultKey,
   type ShellCallReceipt,
 } from "../config/sessions/transcript-shell-receipt.js";
+import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
 import {
+  latestProcessSessionStartOrder,
   processSessionInstanceId,
   processSessionStartOrder,
   type ProcessSession,
@@ -17,9 +19,10 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { isMutatingToolCall } from "./tool-mutation.js";
 
 export type SearchPoll = {
-  kind: "partial" | "timeout" | "completed";
+  kind: "partial" | "timeout" | "completed" | "failed";
   key: string;
   startedAt: number;
+  observedThrough: number;
   startOrder: number;
   process: string;
 };
@@ -31,6 +34,7 @@ export function bindSearchLaunch(
   argv: readonly string[],
   cwd: string | undefined,
   env: NodeJS.ProcessEnv | undefined,
+  egress?: readonly SecretEgressSentinelBinding[],
 ): void {
   if (env && !isMutatingToolCall("exec", { command: session.command })) {
     launchKeys.set(
@@ -40,6 +44,9 @@ export function bindSearchLaunch(
           mode,
           argv,
           cwd,
+          egress
+            ?.toSorted((a, b) => a.name.localeCompare(b.name))
+            .map(({ name, allowedHosts }) => [name, allowedHosts.toSorted()]),
           Object.keys(env)
             .toSorted()
             .map((k) => [k, env[k]]),
@@ -85,11 +92,18 @@ export function markShellPollResult<T extends object>(
   if (receipt && exited && !existingToken) {
     bindShellResultObservation(result, { ...receipt, callId: pollCallId });
   }
-  const completed = exited && session.terminalStatus === "completed" && session.exitCode === 0;
+  const exitKind =
+    exited && launchKeys.has(session)
+      ? session.terminalStatus === "completed" && session.exitCode === 0
+        ? "completed"
+        : session.terminalStatus === "failed" && session.exitCode !== 0
+          ? "failed"
+          : undefined
+      : undefined;
   const timedOut =
     session.exitReason === "overall-timeout" &&
     !isMutatingToolCall("exec", { command: session.command });
-  if (!timedOut && !(completed && launchKeys.has(session))) {
+  if (!timedOut && !exitKind) {
     return result;
   }
   const process = processSessionInstanceId(session);
@@ -105,9 +119,10 @@ export function markShellPollResult<T extends object>(
   ]);
   return bindSearchPoll(result, pollCallId, {
     process,
-    kind: completed ? "completed" : partialStdout ? "partial" : "timeout",
+    kind: exitKind ?? (partialStdout ? "partial" : "timeout"),
     key,
     startedAt: session.startedAt,
+    observedThrough: latestProcessSessionStartOrder(),
     startOrder: processSessionStartOrder(session),
   });
 }

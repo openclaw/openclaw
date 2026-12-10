@@ -1,3 +1,4 @@
+import path from "node:path";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { readDispatchCall } from "../../packages/agent-core/src/dispatch-call.js";
@@ -27,16 +28,43 @@ import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
-const diagnosticPath =
-  /(?:^|[/\\._-])(?:logs?|logfile|logging|syslog|stderr|crash|errors?|diagnostics?)(?:$|[/\\._-])/iu;
+const logDir =
+  /(?:^|[._-])(?:logs?|logfile|logging|syslog|stderr|crash|errors?|diagnostics?)(?:$|[._-])/iu;
+function isLogFile(name: string): boolean {
+  return (
+    /\.log(?:[._-]|$)|(?:^|[._-])(?:logs?|logfile|logging|syslog|stderr|crash)(?=$|\.|[._-]\d)/iu.test(
+      name,
+    ) ||
+    /(?:^|[._-])(?:logs?|syslog|stderr|crash|errors?|diagnostics?)[._-](?:capture|dump|trace|output)(?:$|[._-])/iu.test(
+      name,
+    ) ||
+    /^(?:errors?|diagnostics?)(?:[._-](?:\d[\dTZ:+-]*|txt|err|out|jsonl|ndjson|gz|bz2|xz|zst))*$/iu.test(
+      name,
+    )
+  );
+}
 
-function savedCheckpoint(tool: string, path: unknown, result: unknown, cwd: string): boolean {
-  const isCheckpointPath = (value: unknown) =>
-    typeof value === "string" &&
-    value.trim().length > 0 &&
-    !diagnosticPath.test(resolveToCwd(value.trim(), cwd));
+function savedCheckpoint(tool: string, file: unknown, result: unknown, cwd: string): boolean {
+  const isCheckpointPath = (value: unknown) => {
+    if (typeof value !== "string" || !value.trim()) {
+      return false;
+    }
+    const relative = path.relative(cwd, resolveToCwd(value.trim(), cwd));
+    const parts = relative.split(/[/\\]/u);
+    let root = cwd;
+    while (parts[0] === "..") {
+      root = path.dirname(root);
+      parts.shift();
+    }
+    const name = parts.pop();
+    return Boolean(
+      name &&
+      !isLogFile(name) &&
+      ![path.basename(cwd), path.basename(root), ...parts].some((dir) => logDir.test(dir)),
+    );
+  };
   if (tool === "write" || tool === "edit") {
-    return isCheckpointPath(path) && readToolResultDetails(result)?.changed === true;
+    return isCheckpointPath(file) && readToolResultDetails(result)?.changed === true;
   }
   const summary = tool === "apply_patch" && asRecord(readToolResultDetails(result)?.summary);
   return Boolean(
@@ -83,8 +111,28 @@ export function createToolTerminalObserver(
   cronCwd?: string,
 ): NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]> {
   let lastToolError: ToolErrorSummary | undefined;
-  const timedOutReads = new Map<string, { failure: ToolErrorSummary; poll: SearchPoll }>();
-  const latestRetries = new Map<string, SearchPoll>();
+  type SearchResult = { poll: SearchPoll; failure?: ToolErrorSummary; retry?: boolean };
+  const searches = new Map<string, SearchResult[]>();
+  const ordinarySearches: { record: SearchResult; dispatchId?: string; recovered: boolean }[] = [];
+  const recordSearch = (poll: SearchPoll, failure?: ToolErrorSummary) => {
+    let history = searches.get(poll.key);
+    if (!history) {
+      history = [];
+      searches.set(poll.key, history);
+    }
+    const existing = history.find((record) => record.poll.process === poll.process);
+    if (existing) {
+      if (existing.poll.kind === "timeout" && poll.kind === "partial") {
+        existing.poll = poll;
+        existing.failure = failure;
+      }
+      return existing;
+    }
+    const record = { poll, failure };
+    const next = history.findIndex((later) => launchedAfter(later.poll, poll));
+    history.splice(next < 0 ? history.length : next, 0, record);
+    return record;
+  };
   // The catalog tool a failed dispatch ran; unset when the catalog resolved no target.
   let failedDispatchTarget: string | undefined;
   const unresolvedReads = new Map<string, ToolErrorSummary>();
@@ -153,11 +201,20 @@ export function createToolTerminalObserver(
       cronCwd && executionStarted && executedToolName === "process"
         ? readSearchPoll(observation.result, observation.toolCallId)
         : undefined;
-    if (poll?.kind === "completed" && observation.outcome === "success") {
-      const previous = latestRetries.get(poll.key);
-      if (!previous || launchedAfter(poll, previous)) {
-        latestRetries.set(poll.key, poll);
+    const sameInvocation = (name: string | undefined, target?: string) =>
+      isToolCallDispatcherName(name)
+        ? isDispatch && (target === undefined || dispatchedToolId === target)
+        : normalizeLowercaseStringOrEmpty(name) ===
+          normalizeLowercaseStringOrEmpty(observation.toolName);
+    if (executionStarted && !preservesFailure && observation.outcome === "success") {
+      for (const candidate of ordinarySearches) {
+        if (sameInvocation(candidate.record.failure?.toolName, candidate.dispatchId)) {
+          candidate.recovered = true;
+        }
       }
+    }
+    if (poll?.kind === "completed" && observation.outcome === "success") {
+      recordSearch(poll);
     }
     const dispatchCall = isDispatch && cronCwd ? readDispatchCall(executedArguments) : undefined;
     const fileArgs =
@@ -233,11 +290,16 @@ export function createToolTerminalObserver(
       } else if (readTarget && !failure.unknownTool) {
         unresolvedReads.set(readTarget, failure);
       } else if (!mutatingAction && !failure.middlewareError && poll && poll.kind !== "completed") {
-        const prior = timedOutReads.get(poll.process);
-        if (!prior || (prior.poll.kind === "timeout" && poll.kind === "partial")) {
-          timedOutReads.set(poll.process, { failure, poll });
+        const record = recordSearch(poll, failure);
+        if (poll.kind === "failed") {
+          ordinarySearches.push({
+            record,
+            dispatchId: typeof dispatchedToolId === "string" ? dispatchedToolId : undefined,
+            recovered: false,
+          });
         }
       } else {
+        ordinarySearches.length = 0;
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
       }
@@ -254,42 +316,61 @@ export function createToolTerminalObserver(
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          ? sameInvocation(lastToolError.toolName, failedDispatchTarget)
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
               isReplaySafeToolCall(lastToolError.toolName, {})
             ? executionStarted
-            : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
-              normalizeLowercaseStringOrEmpty(observation.toolName))
+            : sameInvocation(lastToolError.toolName))
     ) {
       lastToolError = undefined;
     }
     const checkpoint =
-      timedOutReads.size > 0 &&
+      searches.size > 0 &&
       cronCwd &&
       !preservesFailure &&
       executionStarted &&
       observation.outcome === "success" &&
       savedCheckpoint(executedToolName, filePath, targetResult, cronCwd);
     let partialRead: ToolErrorSummary | undefined;
-    for (const [process, read] of timedOutReads) {
-      const retry = latestRetries.get(read.poll.key);
-      if (retry && launchedAfter(retry, read.poll)) {
-        timedOutReads.delete(process);
-        continue;
+    for (const history of searches.values()) {
+      let retryThrough = -Infinity;
+      let pending: ToolErrorSummary | undefined;
+      for (const record of history) {
+        const { poll: launch, failure } = record;
+        if (!failure) {
+          retryThrough = Math.min(retryThrough, launch.observedThrough);
+          pending = undefined;
+          continue;
+        }
+        if (launch.kind === "failed") {
+          record.retry = launch.startOrder <= retryThrough;
+          if (!record.retry) {
+            continue;
+          }
+        }
+        retryThrough = Infinity;
+        if (checkpoint && launch.kind === "partial" && !failure.checkpointedRead) {
+          record.failure = { ...failure, checkpointedRead: true };
+        }
+        if (!pending || !record.failure?.checkpointedRead) {
+          pending = record.failure;
+        }
       }
-      if (checkpoint && read.poll.kind === "partial" && !read.failure.checkpointedRead) {
-        read.failure = { ...read.failure, checkpointedRead: true };
-      }
-      if (!partialRead || !read.failure.checkpointedRead) {
-        partialRead = read.failure;
+      if (pending && (!partialRead || !pending.checkpointedRead)) {
+        partialRead = pending;
       }
     }
+    const ordinary = ordinarySearches.findLast((candidate) => !candidate.record.retry);
+    const fallback = ordinary
+      ? !ordinary.recovered
+        ? ordinary.record.failure
+        : undefined
+      : lastToolError;
     const unresolved =
       unresolvedPublications.values().next().value ??
       unresolvedReads.values().next().value ??
-      lastToolError ??
+      fallback ??
       partialRead;
     return {
       ...(unresolved ? { lastToolError: unresolved } : {}),

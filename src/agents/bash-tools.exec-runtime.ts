@@ -620,11 +620,18 @@ export async function runExecProcess({
       : undefined;
     secretEgressGrant = grant;
     const launchEnv = (sandboxed: boolean, grantEnv?: Record<string, string>) => {
-      const env = resolveExecLaunchEnv(input.env, sandboxed, grantEnv);
+      const env = resolveExecLaunchEnv(input.env, sandboxed);
       if (input.mode !== "anchored-shell") {
-        bindSearchLaunch(session, input.mode, input.argv, input.cwd, env);
+        bindSearchLaunch(
+          session,
+          input.mode,
+          input.argv,
+          input.cwd,
+          env,
+          grantEnv ? opts.secretEgressBindings : undefined,
+        );
       }
-      return env;
+      return grantEnv ? { ...env, ...grantEnv } : env;
     };
     try {
       if (durable) {

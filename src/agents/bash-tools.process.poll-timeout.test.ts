@@ -392,8 +392,31 @@ test.each([
   ["edit", "checkpoint.json", "prepared", false, false],
   ["Apply-Patch", "report.md", "NO_REPLY", false, false],
   ["write", "error.log", "NO_REPLY", false, true],
+  ["write", "report.md", "log ancestor", false, false],
+  ["write", "build-errors.txt", "NO_REPLY", false, false],
+  ["edit", "validation-diagnostics.txt", "NO_REPLY", false, false],
+  ["write", "build-errors.md", "NO_REPLY", false, false],
+  ["edit", "diagnostics-report.md", "NO_REPLY", false, false],
+  ["apply_patch", "reports/errors.json", "NO_REPLY", false, false],
+  ["write", "diagnostics-output/latest.txt", "NO_REPLY", false, true],
+  ["edit", "stderr-capture/latest.txt", "NO_REPLY", false, true],
+  ["write", "stderr-capture.txt", "NO_REPLY", false, true],
+  ["edit", "crash-dump.txt", "NO_REPLY", false, true],
+  ["write", "stderr.csv", "NO_REPLY", false, true],
+  ["edit", "access_log.csv", "NO_REPLY", false, true],
+  ["write", "stderr.jsonl", "NO_REPLY", false, true],
+  ["edit", "access_log.2026-12-10T205700Z.jsonl", "NO_REPLY", false, true],
+  ["edit", "access_log.2026-12-10.json", "NO_REPLY", false, true],
+  ["write", "diagnostics-output.csv", "NO_REPLY", false, true],
+  ["edit", "build-diagnostics-output.txt", "NO_REPLY", false, true],
+  ["write", "diagnostics-capture.json", "NO_REPLY", false, true],
+  ["edit", "access_log.2026-12-10.jsonl", "NO_REPLY", false, true],
+  ["edit", "access_log.jsonl", "NO_REPLY", false, true],
+  ["write", "stderr/latest.txt", "NO_REPLY", false, true],
   ["write", "run-logs/daily.txt", "NO_REPLY", false, true],
   ["edit", "daily.txt", "log cwd", false, true],
+  ["edit", "../latest.txt", "log cwd", false, true],
+  ["edit", "../latest.txt", "log parent", false, true],
   ["write", "logs/access_log.1", "NO_REPLY", false, true],
   ["write", "log.txt.1", "NO_REPLY", false, true],
   ["edit", "syslog.1", "NO_REPLY", false, true],
@@ -414,7 +437,13 @@ test.each([
     );
     const observe = createToolTerminalObserver(
       "scheduled-report",
-      final === "log cwd" ? join(process.cwd(), "logs") : process.cwd(),
+      final === "log cwd"
+        ? join(process.cwd(), "logs")
+        : final === "log ancestor"
+          ? join(process.cwd(), "logs-agent", "job")
+          : final === "log parent"
+            ? join(process.cwd(), "run-logs", "job")
+            : process.cwd(),
     );
     let outcome = observe({
       toolName: "Process",
@@ -560,6 +589,101 @@ test.each([
   },
 );
 
+test.each([false, true])(
+  "a failed retry is not recovered by an unrelated process call (checkpoint=%s)",
+  async (checkpoint) => {
+    const start = Date.now();
+    const observe = createToolTerminalObserver("scheduled-report", "/reports");
+    const record = async (
+      run: ReturnType<typeof harness>,
+      outcome: "failure" | "success",
+      observer = observe,
+    ) => observer({ toolName: "process", toolCallId: "poll", result: await run.poll(), outcome });
+    const first = finishedSearch({ cwd: "/reports", startedAt: start - 50 });
+    expect(silentCronFailed(await record(first, "failure"))).toBe(true);
+    const write = (observer = observe) =>
+      observer({
+        toolName: "write",
+        arguments: { path: "report.md" },
+        result: { details: { changed: true } },
+        outcome: "success",
+      });
+    if (checkpoint) {
+      expect(silentCronFailed(write())).toBe(false);
+    }
+    const retry = (id: string, code: number, delta: number, duration = 0) => {
+      const run = harness({
+        id,
+        command: first.session.command,
+        cwd: "/reports",
+        startedAt: start + delta,
+        endedAt: start + delta + duration,
+      });
+      bindShellProcess(run.session, shellCallReceipt("scheduled-report", id));
+      markExited(run.session, code, null, code === 0 ? "completed" : "failed", "exit");
+      return run;
+    };
+    const olderSuccess = retry("older-success", 0, 0, 0);
+    const failed = retry("failed-retry", 2, 1);
+    expect(silentCronFailed(await record(failed, "failure"))).toBe(true);
+    expect(
+      silentCronFailed(
+        observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
+      ),
+    ).toBe(true);
+    expect(silentCronFailed(write())).toBe(true);
+    const good = retry("good-retry", 0, 2);
+    expect((await record(good, "success")).lastToolError).toBeUndefined();
+    observe({
+      toolName: "write",
+      outcome: "failure",
+      failure: { error: "unrelated write failed" },
+    });
+    expect((await record(failed, "failure")).lastToolError?.error).toBe("unrelated write failed");
+    const reversed = createToolTerminalObserver("scheduled-report", "/reports");
+    reversed({ toolName: "write", outcome: "failure" });
+    expect((await record(failed, "failure", reversed)).lastToolError?.toolName).toBe("process");
+    const list = () =>
+      reversed({ toolName: "process", arguments: { action: "list" }, outcome: "success" });
+    expect(list().lastToolError).toBeUndefined();
+    await record(failed, "failure", reversed);
+    reversed({ toolName: "write", outcome: "failure" });
+    expect(write(reversed).lastToolError).toBeUndefined();
+    const latePoll = finishedSearch({
+      id: "late-poll",
+      cwd: "/reports",
+      startedAt: first.session.startedAt,
+    });
+    await record(latePoll, "failure", reversed);
+    expect(silentCronFailed(write(reversed))).toBe(true);
+    expect(silentCronFailed(list())).toBe(true);
+    expect((await record(good, "success", reversed)).lastToolError).toBeUndefined();
+    await record(retry("independent", 2, 3), "failure", reversed);
+    expect(list().lastToolError).toBeUndefined();
+
+    const standalone = createToolTerminalObserver("scheduled-report", "/reports");
+    await record(good, "success", standalone);
+    expect(silentCronFailed(await record(failed, "failure", standalone))).toBe(true);
+
+    const early = createToolTerminalObserver("scheduled-report", "/reports");
+    early({ toolName: "write", outcome: "failure", failure: { error: "write still unresolved" } });
+    await record(failed, "failure", early);
+    await record(first, "failure", early);
+    expect((await record(good, "success", early)).lastToolError?.error).toBe(
+      "write still unresolved",
+    );
+    const stale = createToolTerminalObserver("scheduled-report", "/reports");
+    await record(failed, "failure", stale);
+    await record(olderSuccess, "success", stale);
+    await record(first, "failure", stale);
+    expect(
+      silentCronFailed(
+        stale({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
+      ),
+    ).toBe(true);
+  },
+);
+
 test("an earlier poll cannot certify a later dropped timeout or an empty repeat", async () => {
   const { session, poll } = harness({ command: "rg needle reports", maxOutputChars: 32 });
   appendOutput(session, "stdout", "match");
@@ -616,6 +740,31 @@ test("a dispatched partial read and checkpoint finish a silent cron run", async 
       expect(outcome).toBe(id === "process" && toolCallId !== "poll-retry" ? "failure" : "success");
       return observe({ toolCallId, toolName: dispatch.name, arguments: input, result, outcome });
     };
+    const independent = harness({ id: "independent", command: "rg other reports" });
+    markExited(independent.session, 2, null, "failed", "exit");
+    const args = { id: "process", args: { action: "poll", sessionId: independent.session.id } };
+    observe({
+      toolCallId: "independent",
+      toolName: dispatch.name,
+      arguments: args,
+      result: await dispatch.execute("independent", args),
+      outcome: "failure",
+    });
+    expect(
+      silentCronFailed(
+        observe({ toolName: "process", arguments: { action: "list" }, outcome: "success" }),
+      ),
+    ).toBe(true);
+    const listed = { id: "process", args: { action: "list" } };
+    expect(
+      observe({
+        toolCallId: "list",
+        toolName: dispatch.name,
+        arguments: listed,
+        result: await dispatch.execute("list", listed),
+        outcome: "success",
+      }).lastToolError,
+    ).toBeUndefined();
     const partial = await call("poll-search", "process", { action: "poll", sessionId: session.id });
     const checkpoint = await call("save-report", "write", {
       path: "checkpoint.md",
