@@ -456,7 +456,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       version: 43,
       fromSchema: statePostgresSchemaV42,
       schema: statePostgresSchema,
-      sql: `ALTER TABLE github_publication_requests ADD COLUMN created_pr_node_id text COLLATE "C";
+      sql: `ALTER TABLE IF EXISTS github_publication_requests ADD COLUMN created_pr_node_id text COLLATE "C";
         ${statePostgresVersionSql(43)}`,
     },
   ];

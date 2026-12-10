@@ -135,7 +135,8 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
     const descriptor = await loadStatePortDescriptor(version);
     expect(
       hasPostgresCatalogColumn(
-        descriptor.expectedCatalog,
+        descriptor.fragments?.find((fragment) => fragment.id === "github_publication_requests")
+          ?.expectedCatalog ?? [],
         "github_publication_requests",
         "created_pr_node_id",
       ),
