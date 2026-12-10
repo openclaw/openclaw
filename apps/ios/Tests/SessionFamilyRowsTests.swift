@@ -100,28 +100,24 @@ struct SessionFamilyRowsTests {
         #expect(rows.last == .showMore(parentID: "parent", depth: 1, hiddenCount: 2, nextLimit: 8))
     }
 
-    @Test func `the drawer stops before a family that would pass its cap`() {
-        var rows: [OpenClawChatSessionEntry] = (1...12).map {
-            OpenClawChatSessionEntry(key: "solo-\($0)", updatedAt: Double(200 - $0), label: "s")
+    @Test(arguments: [14, 15])
+    func `expanding a family keeps all fifteen recent chats in the drawer`(position: Int) {
+        let chats = (1...16).map {
+            OpenClawChatSessionEntry(key: "chat-\($0)", updatedAt: Double(100 - $0))
         }
-        rows.append(OpenClawChatSessionEntry(key: "parent", updatedAt: 1, label: "p"))
-        for index in 1...3 {
-            var child = OpenClawChatSessionEntry(key: "child-\(index)", updatedAt: 0, label: "c")
-            child.parentSessionKey = "parent"
-            rows.append(child)
-        }
+        let parent = "chat-\(position)"
+        let child = OpenClawChatSessionEntry(key: "child", parentSessionKey: parent)
         let sections = RootSidebarModel.sections(
-            sessions: rows,
+            sessions: chats + [child],
             query: "",
             currentSessionKey: "main",
             mainSessionKey: "main",
             activeAgentID: "main",
             groups: [],
             rosterIsComplete: true)
-        let shown = RootSidebar.sessionRows(in: sections, collapsedParents: [])
-        #expect(shown.count == 12)
-        #expect(!shown.contains { $0.id == "parent" })
-        let collapsed = RootSidebar.sessionRows(in: sections, collapsedParents: ["parent"])
-        #expect(collapsed.last?.id == "parent")
+        var expected = chats.prefix(15).map(\.key)
+        #expect(Self.ids(RootSidebar.sessionRows(in: sections, collapsedParents: [parent])) == expected)
+        expected.insert(child.key, at: position)
+        #expect(Self.ids(RootSidebar.sessionRows(in: sections, collapsedParents: [])) == expected)
     }
 }
