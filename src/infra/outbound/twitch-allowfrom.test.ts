@@ -44,7 +44,7 @@ describe("twitch restricted delivery", () => {
       expect(refused.ok).toBe(false);
       if (!refused.ok) {
         expect(refused.error.message).toBe(
-          'Twitch allowFrom has no valid channel entries. Use a channel name or "*".',
+          "Direct-message addresses are unsupported in Twitch allowFrom. Use Twitch user IDs.",
         );
       }
     }
