@@ -4,6 +4,7 @@ import { ServerResponse } from "node:http";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { verifyDeviceBootstrapToken } from "../infra/device-bootstrap.js";
@@ -182,6 +183,7 @@ async function completeBrowserToken(
     },
     state,
     true,
+    state.device ? await getPairedDevice(state.device.id) : null,
   );
   await completeGatewayConnectDeviceTokens(
     state,
@@ -278,9 +280,11 @@ function personalCookie(
 function readPersonalCookie(
   req: ReturnType<typeof personalCookie>,
   generation: string | undefined,
+  auth = resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
 ) {
   return prepareControlUiPluginCookieRequest(req, {
     requestPath: "/plugins/example",
+    auth,
     authGeneration: generation,
     res: createResponse(req).res,
   });
@@ -844,6 +848,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     ).toBeUndefined();
     expect(
       authorizeControlUiPluginCookieRequest(cookieReq, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
         requestPath: "/plugins/example",
         authGeneration: generation,
       })?.requestAuth.controlUiPluginGrants.every((grant) => grant.scopes.length === 0),
@@ -859,6 +864,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     ).toBeUndefined();
     expect(
       authorizeControlUiPluginCookieRequest(cookieReq, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
         requestPath: "/plugins/example",
         authGeneration: generation,
       }),
@@ -967,6 +973,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
     ).toBeUndefined();
     expect(
       authorizeControlUiPluginCookieRequest(narrowCookie, {
+        auth: resolveGatewayAuthForConfig({ config: getRuntimeConfig() }),
         requestPath: "/plugins/example",
         authGeneration: generation,
       }),
@@ -1265,6 +1272,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
         expect
           .soft(
             authorizeControlUiPluginCookieRequest(switched, {
+              auth,
               requestPath: "/plugins/example",
               authGeneration: generation,
             }),
@@ -1306,6 +1314,7 @@ it.each(["tailscale", "trusted-proxy"] as const)(
       expect(await savedMediaStatus()).toBe(404);
       expect(
         authorizeControlUiPluginCookieRequest(cookieReq, {
+          auth,
           requestPath: "/plugins/example",
           authGeneration: generation,
         }),

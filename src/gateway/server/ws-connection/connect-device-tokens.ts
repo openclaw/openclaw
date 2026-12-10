@@ -1,8 +1,9 @@
 import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
+import { resolveAuthenticatedDeviceTokenIdentity } from "../../../infra/device-pairing-identity.js";
 import { deviceAuthTokenForWire } from "../../../infra/device-pairing-token-utils.js";
 import { ensureDeviceToken, revokeDeviceToken } from "../../../infra/device-pairing-tokens.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
-import type { DeviceAuthToken } from "../../../infra/device-pairing.types.js";
+import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
 import { resolveBootstrapProfileScopesForRole } from "../../../shared/device-bootstrap-profile.js";
 import { captureGatewayCredentialAuthPolicy } from "../../auth-policy.js";
 import { retireSupersededDeviceTokenClients } from "../../device-token-client-lifecycle.js";
@@ -167,9 +168,20 @@ export function createGatewayConnectDeviceTokenPreparation(
   context: DeviceTokenContext,
   state: DeviceTokenInputs,
   hasServerApprovedDeviceTokenBaseline: boolean,
+  pairedDevice: PairedDevice | null = null,
 ) {
   const { role, authResult, scopes, handoffBootstrapProfile } = state;
   const { configSnapshot } = context;
+  const previousToken = pairedDevice?.tokens?.[role];
+  const previousIdentity =
+    pairedDevice && previousToken
+      ? resolveAuthenticatedDeviceTokenIdentity(pairedDevice, {
+          role,
+          publicKey: pairedDevice.publicKey,
+          token: deviceAuthTokenForWire(previousToken),
+          scopes: previousToken.scopes,
+        })
+      : null;
   const onTokensRetired: NonNullable<Parameters<typeof ensureDeviceToken>[0]["onTokensRetired"]> = (
     tokens,
   ) => retireSupersededDeviceTokenClients(context.handler.clients, tokens);
@@ -198,8 +210,13 @@ export function createGatewayConnectDeviceTokenPreparation(
         (isOperatorRoleEnforcedFor(configSnapshot, subject) || subject.openclawIdMember) &&
         authResult.user?.trim()),
     );
-    if (personal && tokenless && state.device) {
-      await revokeDeviceToken({ deviceId: state.device.id, role, onTokensRetired });
+    if (personal && tokenless && state.device && previousIdentity) {
+      await revokeDeviceToken({
+        deviceId: state.device.id,
+        role,
+        expectedIdentity: previousIdentity,
+        onTokensRetired,
+      });
     }
     const person =
       personal && !tokenless && subject.profileId

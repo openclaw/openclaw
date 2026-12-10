@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256Base64Url } from "../infra/crypto-digest.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
-import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
+import type { ResolvedGatewayAuth } from "./auth-resolve.js";
 import { authorizeWsControlUiGatewayConnect } from "./auth.js";
 import { resolveControlUiPluginAuthCookieGrants } from "./control-ui-plugin-auth-cookie.js";
 import {
@@ -24,6 +24,7 @@ import {
   readGatewayIngressTransport,
   prepareGatewayIngressAttribution,
 } from "./ingress-attribution.js";
+import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { normalizeOperatorScopeList } from "./operator-scopes.js";
 import {
@@ -32,7 +33,19 @@ import {
 } from "./person-device-token.js";
 import { hasGatewayDelegationClaim } from "./trusted-proxy-delegation.js";
 
-const preparedCookieIdentities = new WeakMap<IncomingMessage, string | null>();
+const preparedCookieAccess = new WeakMap<
+  IncomingMessage,
+  {
+    identity?: string | null;
+    lookupPeer?: Awaited<ReturnType<typeof prepareDeviceTokenBindingLookup>>;
+  }
+>();
+
+type ControlUiPluginCookieRequestParams = {
+  requestPath: string;
+  auth: ResolvedGatewayAuth;
+  authGeneration: string | undefined;
+};
 
 export function resolveControlUiPluginAuthCookieGeneration(
   authGeneration: string | undefined,
@@ -45,7 +58,7 @@ export function resolveControlUiPluginAuthCookieGeneration(
 
 function readControlUiPluginCookieRequest(
   req: IncomingMessage,
-  params: { requestPath: string; authGeneration: string | undefined },
+  params: ControlUiPluginCookieRequestParams,
 ) {
   const ingress = getRemoteControlUiIngressContext(req);
   assertRemoteControlUiIngressCurrent(ingress);
@@ -66,7 +79,7 @@ function readControlUiPluginCookieRequest(
   // boundary. Cross-site sandbox descendants need an ambient cookie, so this
   // handoff is read-only; mutations stay on explicit Gateway auth surfaces.
   const cfg = getRuntimeConfig();
-  if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
+  if (hasGatewayDelegationClaim(req, params.auth.trustedProxy?.userHeader)) {
     return null;
   }
   const grants = resolveControlUiPluginAuthCookieGrants(req, {
@@ -80,7 +93,7 @@ function readControlUiPluginCookieRequest(
   if (grants.some((grant) => grant.profileId !== profileId)) {
     return null;
   }
-  return { cfg, grants, profileId };
+  return { cfg, grants, profileId, auth: params.auth, authGeneration: params.authGeneration };
 }
 
 function resolveControlUiPluginCookieRequest(
@@ -96,7 +109,11 @@ function resolveControlUiPluginCookieRequest(
     if (!access) {
       continue;
     }
-    const current = resolvePairedDeviceAccessGrant(access);
+    const current = resolvePairedDeviceAccessGrant(
+      access,
+      selected.authGeneration,
+      preparedCookieAccess.get(req)?.lookupPeer,
+    );
     if (!current || (current.person && current.person.profileId !== profileId)) {
       return null;
     }
@@ -110,7 +127,7 @@ function resolveControlUiPluginCookieRequest(
     ? prepareGatewayIngressAttribution({
         req,
         trustedProxies: cfg.gateway?.trustedProxies,
-        trustedProxy: cfg.gateway?.auth?.trustedProxy,
+        trustedProxy: selected.auth.trustedProxy,
         allowRealIpFallback: cfg.gateway?.allowRealIpFallback,
       })
     : undefined;
@@ -119,11 +136,23 @@ function resolveControlUiPluginCookieRequest(
 
 export async function prepareControlUiPluginCookieRequest(
   req: IncomingMessage,
-  params: { requestPath: string; authGeneration: string | undefined; res: ServerResponse },
+  params: ControlUiPluginCookieRequestParams & { res: ServerResponse },
 ) {
   const decoded = readControlUiPluginCookieRequest(req, params);
+  const prepared: NonNullable<ReturnType<typeof preparedCookieAccess.get>> = {};
+  preparedCookieAccess.set(req, prepared);
+  if (decoded?.grants.some((grant) => grant.pairedDeviceAccess)) {
+    prepared.lookupPeer = await prepareDeviceTokenBindingLookup();
+  }
   for (const grant of decoded?.grants ?? []) {
-    if (grant.pairedDeviceAccess && !(await preparePairedDeviceAccess(grant.pairedDeviceAccess))) {
+    if (
+      grant.pairedDeviceAccess &&
+      !(await preparePairedDeviceAccess(
+        grant.pairedDeviceAccess,
+        params.authGeneration,
+        prepared.lookupPeer,
+      ))
+    ) {
       return null;
     }
   }
@@ -136,21 +165,16 @@ export async function prepareControlUiPluginCookieRequest(
     selected?.personalIngress?.kind === "trusted-proxy"
   ) {
     const result = await authorizeWsControlUiGatewayConnect({
-      auth: resolveGatewayAuthForConfig({
-        config: selected.cfg,
-        tailscaleMode: selected.cfg.gateway?.tailscale?.mode,
-      }),
+      auth: selected.auth,
       req,
       trustedProxies: selected.cfg.gateway?.trustedProxies,
       allowRealIpFallback: selected.cfg.gateway?.allowRealIpFallback,
       ingressAttribution: selected.personalIngress,
     });
-    preparedCookieIdentities.set(
-      req,
+    prepared.identity =
       result.ok && (result.method === "tailscale" || result.method === "trusted-proxy")
         ? (result.user ?? null)
-        : null,
-    );
+        : null;
   }
   if (
     !getRemoteControlUiIngressContext(req) &&
@@ -164,7 +188,7 @@ export async function prepareControlUiPluginCookieRequest(
 
 export function authorizeControlUiPluginCookieRequest(
   req: IncomingMessage,
-  params: { requestPath: string; authGeneration: string | undefined; res?: ServerResponse },
+  params: ControlUiPluginCookieRequestParams & { res?: ServerResponse },
 ) {
   const selected = resolveControlUiPluginCookieRequest(
     req,
@@ -178,7 +202,7 @@ export function authorizeControlUiPluginCookieRequest(
     return null;
   }
   if (personalIngress?.kind === "tailscale-serve" || personalIngress?.kind === "trusted-proxy") {
-    const identity = preparedCookieIdentities.get(req);
+    const identity = preparedCookieAccess.get(req)?.identity;
     if (
       !identity ||
       grants.some(

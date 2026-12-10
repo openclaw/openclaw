@@ -4,6 +4,7 @@ import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-st
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 // Device token operations preserve the profile-row lifetime through worker commit.
 import type {
+  PairedDeviceTokenIdentity,
   RevokeDeviceTokenResult,
   RotateDeviceTokenResult,
 } from "./device-pairing-core.types.js";
@@ -109,6 +110,7 @@ export async function rotateDeviceToken(params: {
 export async function revokeDeviceToken(params: {
   deviceId: string;
   role: string;
+  expectedIdentity?: PairedDeviceTokenIdentity;
   callerScopes?: readonly string[];
   baseDir?: string;
   onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;

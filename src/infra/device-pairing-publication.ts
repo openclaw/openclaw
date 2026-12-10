@@ -287,7 +287,9 @@ export function getPublishedPairedDeviceTokenGrant(
   identity: PairedDeviceTokenIdentity,
   role: string,
   scopes: readonly string[],
-): Pick<DeviceAuthToken, "person"> | null {
+): Pick<DeviceAuthToken, "person" | "issuer"> | null {
   const token = resolvePublishedPairedDeviceTokenExact(identity, role, scopes);
-  return token ? { person: structuredClone(token.person) } : null;
+  return token
+    ? { person: structuredClone(token.person), issuer: structuredClone(token.issuer) }
+    : null;
 }

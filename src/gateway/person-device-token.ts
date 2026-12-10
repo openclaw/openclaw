@@ -4,6 +4,7 @@ import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pair
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
+import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 
 export type PairedDeviceAccessReference = {
@@ -14,10 +15,21 @@ export type PairedDeviceAccess = PairedDeviceAccessReference & {
   authPolicy?: NonNullable<DeviceAuthToken["person"]>["authPolicy"];
 };
 
-export function resolvePairedDeviceAccessGrant(access: PairedDeviceAccessReference) {
+export function resolvePairedDeviceAccessGrant(
+  access: PairedDeviceAccessReference,
+  requiredSharedGatewaySessionGeneration: string | undefined,
+  lookupPeer: Awaited<ReturnType<typeof prepareDeviceTokenBindingLookup>> | undefined,
+) {
   try {
+    if (!lookupPeer || lookupPeer(access.identity.deviceId, "operator") !== undefined) {
+      return null;
+    }
     const grant = getPublishedPairedDeviceTokenGrant(access.identity, "operator", access.scopes);
-    return grant?.person && !isGatewayAuthPolicyCurrent(grant.person.authPolicy) ? null : grant;
+    return (grant?.issuer?.kind === "shared-gateway-auth" &&
+      grant.issuer.generation !== requiredSharedGatewaySessionGeneration) ||
+      (grant?.person && !isGatewayAuthPolicyCurrent(grant.person.authPolicy))
+      ? null
+      : grant;
   } catch {
     return null;
   }
@@ -25,9 +37,12 @@ export function resolvePairedDeviceAccessGrant(access: PairedDeviceAccessReferen
 
 export async function preparePairedDeviceAccess(
   access: PairedDeviceAccessReference,
-): Promise<boolean> {
+  requiredSharedGatewaySessionGeneration: string | undefined,
+  preparedPeerLookup?: Awaited<ReturnType<typeof prepareDeviceTokenBindingLookup>>,
+) {
   await loadPairedDevicePairingStoreRecordReadOnly(access.identity.deviceId);
-  return resolvePairedDeviceAccessGrant(access) !== null;
+  const lookupPeer = preparedPeerLookup ?? (await prepareDeviceTokenBindingLookup());
+  return resolvePairedDeviceAccessGrant(access, requiredSharedGatewaySessionGeneration, lookupPeer);
 }
 
 export async function verifyGatewayDeviceToken(

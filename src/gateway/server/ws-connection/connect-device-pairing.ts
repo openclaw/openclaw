@@ -195,6 +195,7 @@ export async function authorizeGatewayConnectDevice(
     return undefined;
   }
   let hasServerApprovedDeviceTokenBaseline = false;
+  let pairedDeviceForTokens: Awaited<ReturnType<typeof getPairedDevice>> = null;
   let pairedClientId: string | undefined;
   let pairedBrowserOrigin: string | undefined;
   // Canonicalize protocol-v3 desktop aliases before pairing persistence and comparison.
@@ -648,6 +649,7 @@ export async function authorizeGatewayConnectDevice(
         return false;
       }
       cancelPairingWait();
+      pairedDeviceForTokens = livePaired;
       pairedClientId = livePaired?.clientId;
       pairedBrowserOrigin = livePaired?.browserOrigin;
       return true;
@@ -657,6 +659,9 @@ export async function authorizeGatewayConnectDevice(
     const paired = await getPairedDevice(device.id);
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
+    if (isPaired) {
+      pairedDeviceForTokens = paired;
+    }
     if (paired && !isPaired && state.remoteIngressPrincipal) {
       failPairingHandshake({
         message:
@@ -734,6 +739,7 @@ export async function authorizeGatewayConnectDevice(
     context,
     { ...state, scopes, handoffBootstrapProfile },
     hasServerApprovedDeviceTokenBaseline,
+    pairedDeviceForTokens,
   );
   const tokens =
     role === "operator"
