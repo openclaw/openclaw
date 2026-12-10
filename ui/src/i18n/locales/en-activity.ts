@@ -272,6 +272,9 @@ const enActivity = {
     yesterday: "Yesterday",
     unknownDate: "Unknown date",
     noSessions: "No sessions match these filters.",
+    noSessionsInPeriod:
+      "No sessions in the last {days} days. Choose a longer period to see older sessions.",
+    noSessionsInLongestPeriod: "No sessions in the last {days} days.",
     runningLimit: "Showing {shown} of {total} running sessions.",
     runningUnavailable: "Running sessions unavailable",
     runningRetry: "Retry running sessions",
