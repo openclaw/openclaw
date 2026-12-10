@@ -9,6 +9,7 @@ export type NativeResourceAuthority = {
   /** Private socket directory for the endpoint; undefined when the endpoint needs none. */
   directory: string | undefined;
   secret: string;
+  directoryFallback?: { configuredTempDirectory: string };
 };
 
 /**
@@ -18,17 +19,16 @@ export type NativeResourceAuthority = {
  */
 export function createNativeResourceAuthority(attachmentsOnly?: true): NativeResourceAuthority {
   const name = `oc-br-${randomBytes(16).toString("hex")}`;
-  const preferred = join(tmpdir(), name);
+  const configuredTempDirectory = tmpdir();
+  const preferred = join(configuredTempDirectory, name);
+  const fits = fitsBrokerSocketPath(preferred, "resource.sock");
   const directory =
-    process.platform === "win32"
-      ? undefined
-      : fitsBrokerSocketPath(preferred, "resource.sock")
-        ? preferred
-        : join("/tmp", name);
+    process.platform === "win32" ? undefined : fits ? preferred : join("/tmp", name);
   const secret = randomBytes(32).toString("hex");
   return {
     ...(attachmentsOnly ? { attachmentsOnly } : {}),
     directory,
+    ...(directory !== undefined && !fits ? { directoryFallback: { configuredTempDirectory } } : {}),
     secret,
     endpoint: directory ? join(directory, "resource.sock") : `\\\\.\\pipe\\oc-br-${secret}`,
   };

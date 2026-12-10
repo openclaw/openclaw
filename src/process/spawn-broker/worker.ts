@@ -741,6 +741,7 @@ async function initialize(bootstrap: BrokerBootstrap): Promise<void> {
     resources = await createBrokerNativeResourceServer({
       endpoint: authority.endpoint,
       directory: authority.directory,
+      directoryFallback: authority.directoryFallback,
       secret: authority.secret,
       generation: authority.generation,
       reportParent: report,

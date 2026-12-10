@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createBrokerNativeResourceServer } from "./resource-server.js";
@@ -13,6 +15,62 @@ vi.mock("./resource-socket.js", async (importOriginal) => ({
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+const unreachableDirectory = () =>
+  path.join(tmpdir(), "oc-br-absent-fallback-parent", "oc-br-0123456789abcdef0123456789abcdef");
+
+it("names the configured temp directory when the /tmp fallback directory cannot be created", async () => {
+  const nativeServer = Object.assign(new EventEmitter(), {
+    listen: vi.fn(),
+    close: vi.fn(() => nativeServer.emit("close")),
+  });
+  boundary.server.mockImplementation(() => nativeServer);
+  const configuredTempDirectory =
+    "/private/var/folders/long-lived-temporary-root/a-private-long-temporary-directory-for-the-openclaw-socket-fallback";
+  const failure = await createBrokerNativeResourceServer({
+    endpoint: path.join(unreachableDirectory(), "resource.sock"),
+    directory: unreachableDirectory(),
+    directoryFallback: { configuredTempDirectory },
+    secret: "synthetic-resource-secret",
+    generation: 1,
+    canAdmit: () => true,
+    reportParent: async () => {},
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(Error);
+  const message = String((failure as Error).message);
+  expect(message).toContain(configuredTempDirectory);
+  expect(message).toContain(`${Buffer.byteLength(configuredTempDirectory)} bytes`);
+  expect(message).toContain("103");
+  expect(message).toContain("/tmp");
+  expect(message).toContain("Set TMPDIR to a shorter directory");
+  expect((failure as NodeJS.ErrnoException).code).toBe("ENOENT");
+  expect(nativeServer.close).not.toHaveBeenCalled();
+});
+
+it("keeps raw directory failures when the directory is not a /tmp fallback", async () => {
+  const nativeServer = Object.assign(new EventEmitter(), {
+    listen: vi.fn(),
+    close: vi.fn(() => nativeServer.emit("close")),
+  });
+  boundary.server.mockImplementation(() => nativeServer);
+  const failure = await createBrokerNativeResourceServer({
+    endpoint: path.join(unreachableDirectory(), "resource.sock"),
+    directory: unreachableDirectory(),
+    secret: "synthetic-resource-secret",
+    generation: 1,
+    canAdmit: () => true,
+    reportParent: async () => {},
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as NodeJS.ErrnoException).code).toBe("ENOENT");
+  expect((failure as Error).message).not.toContain("Set TMPDIR");
 });
 
 it("joins the same native close after transport loss instead of abandoning or duplicating it", async () => {
