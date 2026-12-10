@@ -6,10 +6,9 @@ import {
   readScheduledTaskDefinition,
   restoreScheduledTaskDefinition,
   resumeScheduledTaskAutoStartAfterUpdate,
-  setScheduledTaskXmlEnabled,
   suspendScheduledTaskAutoStartForUpdate,
 } from "./schtasks-control.js";
-import { execSchtasks } from "./schtasks-exec.js";
+import { execScheduledTaskEnabledChange, execSchtasks } from "./schtasks-exec.js";
 import { resolveTaskName } from "./schtasks-layout.js";
 import {
   shouldManageGatewayListenerPort,
@@ -23,6 +22,11 @@ import {
 } from "./schtasks-runtime.js";
 import { probeScheduledTaskExists, probeScheduledTaskState } from "./schtasks-state-probe.js";
 import {
+  sameScheduledTaskRegistration,
+  scheduledTaskXmlPolicy,
+  setScheduledTaskXmlEnabled,
+} from "./schtasks-xml-enabled.js";
+import {
   matchesServiceFilePublication,
   publishServiceFile,
   readServiceFileState,
@@ -35,6 +39,7 @@ import {
 
 type TaskFile = { path: string; contents: Buffer };
 export type ScheduledTaskFileRecovery = {
+  publishStartupEntry: (entry: TaskFile) => Promise<void>;
   assertPublished: () => Promise<void>;
   restore: () => Promise<boolean>;
 };
@@ -94,12 +99,14 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   let stoppedProcess = false;
   // Disabling is our only allowed registration change during settlement.
   const withoutEnabled = (xml: string | null) =>
-    xml === null ? null : setScheduledTaskXmlEnabled(xml, false);
+    xml === null ? null : scheduledTaskXmlPolicy(xml);
+  const same = (left: string | null, right: string | null) =>
+    left === null || right === null ? left === right : sameScheduledTaskRegistration(left, right);
   const assertReceipt = async (disabled = false) => {
     const current = unsettled ? null : await readXml();
     if (
       unsettled ||
-      (disabled ? withoutEnabled(current) !== withoutEnabled(receipt) : current !== receipt)
+      (disabled ? withoutEnabled(current) !== withoutEnabled(receipt) : !same(current, receipt))
     ) {
       throw new Error(`Scheduled Task ${taskName} registration ownership could not be verified.`);
     }
@@ -123,11 +130,19 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
       }
       unsettled = false;
     },
-    restore: async (files: ScheduledTaskFileRecovery, activated: boolean) => {
+    /**
+     * `beforeRestart` runs only once registration ownership is verified and the replacement task
+     * is stopped and its processes settled, before any file, definition or launch is restored.
+     */
+    restore: async (
+      files: ScheduledTaskFileRecovery,
+      activated: boolean,
+      beforeRestart?: () => Promise<void>,
+    ) => {
       await files.assertPublished();
       await assertReceipt();
       if (changed || activated) {
-        const disabled = await execSchtasks(["/Change", "/TN", taskName, "/DISABLE"]);
+        const disabled = await execScheduledTaskEnabledChange(taskName, false);
         if (disabled.code !== 0) {
           throw new Error(`Could not disable Scheduled Task ${taskName} before restoring it.`);
         }
@@ -157,6 +172,7 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
           }
         }
         await assertReceipt(true);
+        await beforeRestart?.();
       }
       const restoredFiles = await files.restore();
       if (!changed && !activated) {
@@ -221,6 +237,21 @@ export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scri
   };
 }
 
+async function captureTaskFile(file: TaskFile): Promise<TaskFileSnapshot> {
+  const before = await readServiceFileState(file.path);
+  const previous = before ? await fs.readFile(file.path) : null;
+  if (previous && sha256Hex(previous) !== before?.sha256) {
+    throw new Error(`Task launcher changed during backup: ${file.path}`);
+  }
+  return {
+    ...file,
+    original: before && previous ? { contents: previous, state: before } : null,
+    after: before,
+    prepared: null,
+    changed: false,
+  };
+}
+
 /** Capture every launcher before replacing any part of the runnable definition. */
 export async function publishScheduledTaskFiles(
   files: TaskFile[],
@@ -242,23 +273,7 @@ export async function publishScheduledTaskFiles(
     return undefined;
   }
   const snapshots = await withGatewayServiceInstallationRecovery(
-    () =>
-      Promise.all(
-        files.map(async (file): Promise<TaskFileSnapshot> => {
-          const before = await readServiceFileState(file.path);
-          const previous = before ? await fs.readFile(file.path) : null;
-          if (previous && sha256Hex(previous) !== before?.sha256) {
-            throw new Error(`Task launcher changed during backup: ${file.path}`);
-          }
-          return {
-            ...file,
-            original: before && previous ? { contents: previous, state: before } : null,
-            after: before,
-            prepared: null,
-            changed: false,
-          };
-        }),
-      ),
+    () => Promise.all(files.map(captureTaskFile)),
     async () => false,
   );
   const assertPublished = async () => {
@@ -316,8 +331,18 @@ export async function publishScheduledTaskFiles(
     await assertPublished();
     return changed.length > 0;
   };
+  const recovery: ScheduledTaskFileRecovery = {
+    assertPublished,
+    restore,
+    publishStartupEntry: async (entry) => {
+      // The fallback is selected after registration fails. Keep its backup out of the Startup folder.
+      const file = await captureTaskFile(entry);
+      snapshots.push(file);
+      await publish(file, file.contents, 0o600);
+    },
+  };
   return withGatewayServiceInstallationRecovery(async () => {
-    await beforePublish?.({ restore, assertPublished });
+    await beforePublish?.(recovery);
     await assertPublished();
     for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
       assertGatewayServiceUpdateCurrent();
@@ -331,6 +356,6 @@ export async function publishScheduledTaskFiles(
     for (const file of snapshots) {
       await publish(file, file.contents, 0o600);
     }
-    return { restore, assertPublished };
+    return recovery;
   }, restore);
 }

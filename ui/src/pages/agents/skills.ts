@@ -1,79 +1,77 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SkillStatusReport } from "../../api/types.ts";
-import { resolveAgentSkillsFilter } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../i18n/index.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
-import { formatUiError } from "../../lib/format-error.ts";
-import { isWorkshopSkill } from "../../lib/skills-shared.ts";
 import { loadSkillStatusReport } from "../../lib/skills/status-report.ts";
+
+type AgentSkillsRead = {
+  agentId: string;
+  result: Promise<SkillStatusReport | undefined>;
+};
 
 export type AgentSkillsState = {
   client: GatewayBrowserClient | null;
   connected: boolean;
   requestGeneration: number;
-  agentSkillsLoading: boolean;
-  agentSkillsError: string | null;
+  agentSkillsRead: AgentSkillsRead | null;
   agentSkillsReport: SkillStatusReport | null;
   agentSkillsAgentId: string | null;
 };
 
-export async function loadAgentSkills(state: AgentSkillsState, agentId: string) {
+export function createAgentSkillsReader(state: AgentSkillsState) {
+  let pending: AgentSkillsRead["result"] | null = null;
+  return {
+    refresh(agentId: string) {
+      if (!state.client || !state.connected || pending) {
+        return;
+      }
+      const result = readAgentSkills(state, agentId);
+      pending = result;
+      state.agentSkillsRead = { agentId, result };
+      // The page issues reads before the panel mounts; Errored owns their visible failure.
+      void result
+        .finally(() => {
+          if (pending === result) {
+            pending = null;
+          }
+        })
+        .catch(() => {});
+    },
+    reset() {
+      pending = null;
+      state.agentSkillsRead = null;
+    },
+  };
+}
+
+async function readAgentSkills(
+  state: AgentSkillsState,
+  agentId: string,
+): Promise<SkillStatusReport | undefined> {
   const client = state.client;
-  if (!client || !state.connected || state.agentSkillsLoading) {
-    return;
+  if (!client || !state.connected) {
+    return undefined;
   }
   const generation = state.requestGeneration;
   const isCurrent = () =>
     state.client === client && state.connected && state.requestGeneration === generation;
-  state.agentSkillsLoading = true;
-  state.agentSkillsError = null;
-  try {
-    const res = await loadSkillStatusReport(client, agentId);
-    if (res && isCurrent()) {
-      state.agentSkillsReport = res;
-      state.agentSkillsAgentId = agentId;
-    }
-  } catch (err) {
-    if (isCurrent()) {
-      state.agentSkillsError = formatUiError(err);
-    }
-  } finally {
-    if (isCurrent()) {
-      state.agentSkillsLoading = false;
-    }
+  const report = await loadSkillStatusReport(client, agentId);
+  if (!isCurrent()) {
+    return undefined;
   }
+  if (report) {
+    state.agentSkillsReport = report;
+    state.agentSkillsAgentId = agentId;
+  }
+  return report;
 }
 
-/**
- * Allowlist after toggling one skill. Without an existing filter, the first toggle snapshots
- * the reported skills, leaving out learned Workshop skills: they bypass allowlists.
- */
-function nextAgentSkillAllowlist(params: {
-  configured: string[] | undefined;
-  report: SkillStatusReport | null;
-  skillName: string;
-  enabled: boolean;
-}): string[] {
-  const next = new Set(
-    params.configured ??
-      params.report?.agentSkillFilter ??
-      params.report?.skills
-        .filter((skill) => skill.name && !isWorkshopSkill(skill))
-        .map((skill) => skill.name) ??
-      [],
-  );
-  if (params.enabled) {
-    next.add(params.skillName);
-  } else {
-    next.delete(params.skillName);
-  }
-  return [...next];
-}
-
-export async function clearAgentSkillFilter(
+async function clearAgentSkillFilter(
   runtimeConfig: RuntimeConfigCapability,
   agentId: string,
-  canDispatch: () => boolean = () => true,
+  canDispatch: () => boolean,
+  onFailureReported: () => void,
 ): Promise<boolean> {
   const target = runtimeConfig.agentEntry(agentId);
   if (!target || !Array.isArray(target.entry.skills) || !canDispatch()) {
@@ -83,55 +81,74 @@ export async function clearAgentSkillFilter(
   if (typeof targetKey !== "string") {
     return false;
   }
-  return runtimeConfig.patch({
-    raw: {
-      agents: {
-        entries: {
-          [targetKey]: { skills: null },
+  return runtimeConfig.patch(
+    {
+      raw: {
+        agents: {
+          entries: {
+            [targetKey]: { skills: null },
+          },
         },
       },
+      note: "Reset agent skills to inherited defaults",
+      replacePaths: [`agents.entries.${targetKey}.skills`],
+      canDispatch,
     },
-    note: "Reset agent skills to inherited defaults",
-    replacePaths: [`agents.entries.${targetKey}.skills`],
-    canDispatch,
-  });
+    onFailureReported,
+  );
 }
 
-export function createAgentSkillActions(params: {
-  getRuntimeConfig: () => RuntimeConfigCapability;
-  getReport: () => SkillStatusReport | null;
-  canUpdate: (agentId: string) => boolean;
+export class ReportedAgentSkillsResetError extends Error {}
+
+export function createAgentSkillsReset(options: {
+  state: AgentSkillsState;
+  context: Pick<ApplicationContext, "agents" | "runtimeConfig">;
+  canReset: () => boolean;
+  isCurrent: (
+    client: GatewayBrowserClient,
+    generation: number,
+    agentId: string,
+    agents: ApplicationContext["agents"],
+  ) => boolean;
+  onUpdated: (agentId: string) => void;
+  retired: () => Promise<void>;
 }) {
   return {
-    onToggle: (agentId: string, skillName: string, enabled: boolean) => {
-      if (!params.canUpdate(agentId)) {
-        return;
+    clear(agentId: string) {
+      if (!options.canReset()) {
+        return undefined;
       }
-      const target = params.getRuntimeConfig().agentEntry(agentId, { ensure: true });
-      if (!target || !skillName.trim()) {
-        return;
+      const { state, context } = options;
+      const client = state.client;
+      const generation = state.requestGeneration;
+      const agents = context.agents;
+      const runtimeConfig = context.runtimeConfig;
+      if (!client) {
+        return undefined;
       }
-      params.getRuntimeConfig().patchForm(
-        [...target.path, "skills"],
-        nextAgentSkillAllowlist({
-          configured: resolveAgentSkillsFilter(
-            currentConfigObject(params.getRuntimeConfig().state),
-            agentId,
-          ),
-          report: params.getReport(),
-          skillName: skillName.trim(),
-          enabled,
-        }),
-      );
-    },
-    onDisableAll: (agentId: string) => {
-      if (!params.canUpdate(agentId)) {
-        return;
+      const canDispatch = () =>
+        context.runtimeConfig === runtimeConfig &&
+        options.isCurrent(client, generation, agentId, agents) &&
+        options.canReset();
+      if (!canDispatch()) {
+        return undefined;
       }
-      const target = params.getRuntimeConfig().agentEntry(agentId, { ensure: true });
-      if (target) {
-        params.getRuntimeConfig().patchForm([...target.path, "skills"], []);
-      }
+      const retirement = options.retired();
+      let reported = false;
+      const completion = clearAgentSkillFilter(runtimeConfig, agentId, canDispatch, () => {
+        reported = true;
+      }).then((updated) => {
+        if (!canDispatch()) {
+          return;
+        }
+        if (!updated) {
+          const message = runtimeConfig.state.lastError ?? t("agents.skillsPanel.updateError");
+          throw reported ? new ReportedAgentSkillsResetError(message) : new Error(message);
+        }
+        options.onUpdated(agentId);
+      });
+      // Retire presentation synchronously; the config owner still records the write outcome.
+      return Promise.race([completion, retirement]);
     },
   };
 }

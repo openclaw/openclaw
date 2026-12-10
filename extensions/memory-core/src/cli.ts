@@ -17,6 +17,7 @@ import type {
 } from "./cli.types.js";
 import { configureMemoryCoreDreamingState } from "./dreaming-state.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
+import type { MemorySessionBackfillOptions } from "./session-backfill-contract.js";
 import {
   DEFAULT_PROMOTION_MIN_RECALL_COUNT,
   DEFAULT_PROMOTION_MIN_SCORE,
@@ -61,6 +62,7 @@ function runMemoryCliCommand(run: () => Promise<void>): Promise<void> {
     method: "memory.cli",
     params: {},
     target: "memory stores",
+    databaseEngine: "configured",
     onForeignOwner: "refuse",
     runLocal: run,
   });
@@ -192,7 +194,7 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
     .option("--json", "Print JSON")
     .action(async (queryArg: string | undefined, opts: MemorySearchCommandOptions) => {
       const query = opts.query ?? queryArg;
-      if (!query) {
+      if (!query?.trim()) {
         throw new Error("Missing search query. Provide a positional query or use --query <text>.");
       }
       const { runMemorySearchWithOwner } = await import("./cli-search-owner.runtime.js");
@@ -323,7 +325,7 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
       "Also inspect foreign transcript archive files conservatively",
     )
     .option("--json", "Print JSON")
-    .action(async (opts: import("./session-backfill.js").MemorySessionBackfillOptions) => {
+    .action(async (opts: MemorySessionBackfillOptions) => {
       const { runMemorySessionBackfillCli } = await import("./cli-session-backfill.js");
       await runMemorySessionBackfillCli(opts, hostOptions);
     });

@@ -1,4 +1,3 @@
-// Doctor legacy config issue finder that combines core, channel, and plugin rules.
 import { collectChannelLegacyConfigRules } from "../../../channels/plugins/legacy-config.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import type { LegacyConfigRule } from "../../../config/legacy.shared.js";
@@ -10,13 +9,16 @@ import type {
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import {
   collectDoctorConfigRepairPluginIds,
-  listPluginDoctorLegacyConfigRules,
+  readPluginDoctorContracts,
+  type PluginDoctorConfigContracts,
 } from "../../../plugins/doctor-contract-registry.js";
+import { preparePluginMetadataMachineStateAsync } from "../../../plugins/installed-plugin-index-record-state.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import { listDoctorConfiguredChannelIds } from "./configured-channel-ids.js";
 import { findLegacySystemAgentOwnerIssue } from "./legacy-config-migrations.runtime.system-agent.js";
 
 function collectPluginLegacyConfigRules(
+  contracts: PluginDoctorConfigContracts,
   raw: unknown,
   touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
 ): LegacyConfigRule[] {
@@ -27,32 +29,42 @@ function collectPluginLegacyConfigRules(
   if (pluginIds.length === 0) {
     return [];
   }
-  return listPluginDoctorLegacyConfigRules({ config: raw as OpenClawConfig, pluginIds });
+  return contracts.legacyConfigRules(pluginIds);
 }
 
 /** Find legacy config issues using core rules plus relevant channel/plugin doctor contracts. */
-export function findDoctorLegacyConfigIssues(
+export async function findDoctorLegacyConfigIssues(
   raw: unknown,
   sourceRaw?: unknown,
   touchedPaths?: ReadonlyArray<ReadonlyArray<string>>,
-): LegacyConfigIssue[] {
+): Promise<LegacyConfigIssue[]> {
+  const contracts = await readPluginDoctorContracts({
+    config: raw as OpenClawConfig,
+    pluginIds: collectDoctorConfigRepairPluginIds(raw, touchedPaths),
+    surface: "configRepair",
+  });
   return findLegacyConfigIssues(raw, sourceRaw, [
-    ...collectChannelLegacyConfigRules(raw, touchedPaths),
-    ...collectPluginLegacyConfigRules(raw, touchedPaths),
+    ...collectChannelLegacyConfigRules(contracts, raw, touchedPaths),
+    ...collectPluginLegacyConfigRules(contracts, raw, touchedPaths),
   ]);
 }
 
-export function addDoctorLegacyIssues(
+export async function addDoctorLegacyIssues(
   snapshot: ConfigFileSnapshot,
   pluginMetadataSnapshot?: PluginMetadataSnapshot,
-): ConfigFileSnapshot {
+): Promise<ConfigFileSnapshot> {
   if (!snapshot.exists) {
     return snapshot;
   }
+  if (!pluginMetadataSnapshot) {
+    // Core-invalid snapshots may skip metadata; diagnostics still need worker-owned policy facts.
+    const activatePluginState = await preparePluginMetadataMachineStateAsync({});
+    activatePluginState();
+  }
   const resolvedRaw = snapshot.sourceConfig ?? snapshot.config ?? {};
-  const collect = () => {
+  const collect = async () => {
     const sourceRaw = snapshot.parsed ?? resolvedRaw;
-    const legacyIssues = findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw);
+    const legacyIssues = await findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw);
     const ownerIssue = findLegacySystemAgentOwnerIssue(
       snapshot.sourceConfigBeforeMigrations ?? resolvedRaw,
     );

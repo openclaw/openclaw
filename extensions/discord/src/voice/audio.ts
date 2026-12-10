@@ -41,7 +41,6 @@ const FFMPEG_PCM_ARGUMENTS = [
 
 type OpusDecodeCallbacks = {
   onError?: (err: unknown) => void;
-  onVerbose: (message: string) => void;
   onWarn: (message: string) => void;
 };
 
@@ -311,22 +310,9 @@ export class DiscordOpusEncodeStream extends Duplex {
 export async function decodeOpusStreamChunks(
   stream: Readable,
   params: OpusDecodeCallbacks & {
-    onChunk: (pcm48kStereo: Buffer, packet: Buffer) => void | Promise<void>;
+    onChunk: (pcm48kStereo: Buffer<ArrayBuffer>, packet: Buffer) => void | Promise<void>;
   },
 ): Promise<void> {
-  try {
-    for await (const { pcm, packet } of decodeOpusFrames(stream, params)) {
-      await params.onChunk(pcm, packet);
-    }
-  } catch (err) {
-    params.onError?.(err);
-  }
-}
-
-async function* decodeOpusFrames(
-  stream: Readable,
-  params: OpusDecodeCallbacks,
-): AsyncGenerator<{ pcm: Buffer; packet: Buffer }> {
   let decoder: LibopusDecoder;
   try {
     decoder = await createLibopusDecoder({ channels: CHANNELS, sampleRate: SAMPLE_RATE });
@@ -335,12 +321,11 @@ async function* decodeOpusFrames(
     if (!warnedOpusMissing) {
       warnedOpusMissing = true;
       params.onWarn(
-        `discord voice: no usable opus decoder available (libopus-wasm: ${formatErrorMessage(err)}); cannot decode voice audio`,
+        "discord voice: no usable opus decoder available (libopus-wasm); cannot decode voice audio",
       );
     }
     return;
   }
-  params.onVerbose("opus decoder: libopus-wasm");
   try {
     for await (const chunk of stream) {
       if (!chunk || !(chunk instanceof Buffer) || chunk.length === 0) {
@@ -348,16 +333,19 @@ async function* decodeOpusFrames(
       }
       const decoded = decoder.decode(chunk, { maxFrameSize: DISCORD_OPUS_MAX_DECODE_FRAME_SIZE });
       if (decoded.length > 0) {
-        yield {
-          pcm: Buffer.from(decoded.buffer, decoded.byteOffset, decoded.byteLength),
-          packet: chunk,
-        };
+        if (!(decoded.buffer instanceof ArrayBuffer)) {
+          throw new Error("Discord voice decoder must return transferable PCM storage");
+        }
+        await params.onChunk(
+          Buffer.from(decoded.buffer, decoded.byteOffset, decoded.byteLength),
+          chunk,
+        );
       }
     }
   } catch (err) {
     params.onError?.(err);
     if (shouldLogVerbose()) {
-      logVerbose(`discord voice: opus decode failed: ${formatErrorMessage(err)}`);
+      logVerbose("discord voice: opus decode failed");
     }
   } finally {
     decoder.free();
@@ -372,30 +360,19 @@ export function createDiscordPcmToRealtimeConverter() {
       const input = trailingFrame.length > 0 ? Buffer.concat([trailingFrame, pcm]) : pcm;
       const completeBytes = input.length - (input.length % 4);
       trailingFrame = Buffer.from(input.subarray(completeBytes));
-      const mono = Buffer.alloc(completeBytes / 2);
+      const source = new DataView(input.buffer, input.byteOffset, completeBytes);
+      const mono = new DataView(new ArrayBuffer(completeBytes / 2));
       for (let offset = 0; offset < completeBytes; offset += 4) {
-        mono.writeInt16LE(
-          Math.round((input.readInt16LE(offset) + input.readInt16LE(offset + 2)) / 2),
-          offset / 2,
-        );
+        const sum = source.getInt16(offset, true) + source.getInt16(offset + 2, true);
+        mono.setInt16(offset / 2, Math.round(sum / 2), true);
       }
-      return resampler.process(mono);
+      return resampler.process(Buffer.from(mono.buffer));
     },
     flush(): Buffer {
       trailingFrame = Buffer.alloc(0);
       return resampler.flush();
     },
   };
-}
-
-function duplicateMonoChannels(mono: Buffer): Buffer {
-  const stereo = Buffer.alloc(mono.length * 2);
-  for (let offset = 0; offset < mono.length; offset += 2) {
-    const sample = mono.readInt16LE(offset);
-    stereo.writeInt16LE(sample, offset * 2);
-    stereo.writeInt16LE(sample, offset * 2 + 2);
-  }
-  return stereo;
 }
 
 export function createRealtimePcmToDiscordConverter() {
@@ -407,7 +384,14 @@ export function createRealtimePcmToDiscordConverter() {
   const takeOutput = (pcm: Buffer): Buffer => {
     const skippedBytes = Math.min(replayBytes, pcm.length);
     replayBytes -= skippedBytes;
-    return duplicateMonoChannels(pcm.subarray(skippedBytes));
+    const mono = pcm.subarray(skippedBytes);
+    const stereo = new DataView(new ArrayBuffer(mono.length * 2));
+    const source = new DataView(mono.buffer, mono.byteOffset, mono.byteLength);
+    for (let offset = 0; offset < mono.length; offset += 2) {
+      const sample = source.getUint16(offset, true);
+      stereo.setUint32(offset * 2, sample | (sample << 16), true);
+    }
+    return Buffer.from(stereo.buffer);
   };
   return {
     process(pcm: Buffer): Buffer {
@@ -441,7 +425,7 @@ export function createRealtimePcmToDiscordConverter() {
 
 export async function writeVoiceWavFile(
   chunks: readonly Buffer[],
-): Promise<{ path: string; durationSeconds: number; cleanup: () => Promise<void> }> {
+): Promise<{ path: string; cleanup: () => Promise<void> }> {
   // Snapshot borrowed PCM before workspace creation can suspend the receive owner.
   const wav = buildWavBuffer(chunks);
   const workspace = await tempWorkspace({
@@ -452,8 +436,6 @@ export async function writeVoiceWavFile(
     const filePath = await workspace.write("segment.wav", wav);
     return {
       path: filePath,
-      durationSeconds:
-        (wav.length - VOICE_WAV_HEADER_BYTES) / ((BIT_DEPTH / 8) * CHANNELS * SAMPLE_RATE),
       cleanup: () => workspace[Symbol.asyncDispose](),
     };
   } catch (error) {

@@ -24,7 +24,6 @@ export function buildLineQuestionPostbackData(callback: LineQuestionPostback): s
   return Buffer.byteLength(data, "utf8") <= POSTBACK_DATA_MAX_BYTES ? data : undefined;
 }
 
-/** Reads a question choice back out of inbound postback data, if it carries one. */
 export function parseLineQuestionPostbackData(data: string): LineQuestionPostback | undefined {
   if (!data.includes(QUESTION_ID_PARAM)) {
     return undefined;
@@ -69,7 +68,8 @@ export async function resolveLineQuestionPostback(params: {
     const result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.callback.questionId,
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "line", accountId: params.accountId, senderId: params.senderId ?? null },
       clientDisplayName: `LINE question (${params.accountId})`,
       optionIndex: params.callback.optionIndex,
       authorize: params.authorize,

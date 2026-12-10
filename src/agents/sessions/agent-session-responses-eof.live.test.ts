@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
@@ -94,7 +94,7 @@ describeLive("AgentSession Responses EOF live", () => {
       maxTokens: 1024,
     } satisfies Model<"openai-responses">;
     const root = tempDirs.make("openclaw-responses-eof-live-");
-    const receipt = `RECEIPT_${randomUUID()}`;
+    const receipt = `RECEIPT_${randomInt(100_000, 1_000_000)}`;
     const record = vi.fn(async () => ({
       content: [{ type: "text" as const, text: receipt }],
       details: {},
@@ -128,7 +128,7 @@ describeLive("AgentSession Responses EOF live", () => {
           execute: inspect,
         },
       ],
-      resourceLoader: createResourceLoader(),
+      resourceLoader: await createResourceLoader(),
       modelRegistry: ModelRegistry.inMemory(authStorage),
       sessionManager: SessionManager.inMemory(),
       settingsManager: SettingsManager.inMemory({
@@ -191,11 +191,11 @@ describeLive("AgentSession Responses EOF live", () => {
       expect(unfinishedCallId).not.toBe("");
       expect(record).toHaveBeenCalledOnce();
       expect(inspect).not.toHaveBeenCalled();
-      expect(events.filter((event) => event.type === "auto_retry_start")).toMatchObject([
-        { errorMessage: "Responses stream ended with unresolved tool calls" },
+      expect(events.filter((event) => event.type === "auto_retry_start")).toEqual([
+        { type: "auto_retry_start" },
       ]);
-      expect(events.filter((event) => event.type === "auto_retry_end")).toMatchObject([
-        { success: true },
+      expect(events.filter((event) => event.type === "auto_retry_end")).toEqual([
+        { type: "auto_retry_end" },
       ]);
       expect(httpRequests).toBe(3);
       expect(requests).toHaveLength(3);

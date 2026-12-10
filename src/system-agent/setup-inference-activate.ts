@@ -1,10 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
+import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
+import { loadManifestModelCatalog } from "../agents/model-catalog.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -21,8 +26,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { formatErrorMessage } from "../infra/errors.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
 import { createPluginCache } from "../plugins/plugin-cache.js";
-import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
-import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
+import type { PluginCache } from "../plugins/plugin-cache.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
@@ -32,6 +36,7 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "./inference-route.js";
+import { describeClaudeCliAuthFailure } from "./setup-inference-claude-cli.js";
 import { stageCodexCandidate } from "./setup-inference-codex.js";
 import {
   type ActivateSetupInferenceParams,
@@ -52,7 +57,7 @@ import {
   SetupInferenceCancelledError,
   SetupInferenceOwnerDriftError,
   throwIfSetupInferenceCancelled,
-  validateSetupInferenceOwnerEvidence,
+  validateSetupInferenceEvidence,
   validateSetupModelTarget,
 } from "./setup-inference-core.js";
 import {
@@ -64,7 +69,12 @@ import {
   stageProviderAutoCandidate,
   stageSavedAuthCandidate,
 } from "./setup-inference-credentials.js";
-import { verifySetupHarness, type SetupHarnessVerification } from "./setup-inference-harness.js";
+import {
+  prepareSetupNativeRuntimeConsent,
+  prepareSetupVerificationGeneration,
+  verifySetupHarness,
+  type SetupHarnessVerification,
+} from "./setup-inference-harness.js";
 import {
   commitSetupInferenceActivation,
   captureSetupInferenceFileUndo,
@@ -72,10 +82,10 @@ import {
   type SetupInferenceConfigTarget,
 } from "./setup-inference-transition.js";
 import {
-  loadSetupInferencePluginGeneration,
   revalidateStableSetupInferenceOwner,
   runSetupInferenceTurn,
 } from "./setup-inference-turn.js";
+import type { SetupInferencePluginGeneration } from "./setup-inference-turn.js";
 import { createSystemAgentModelSelectionUpdater } from "./setup-model-selection.js";
 import {
   applySetupNativeSessionCatalogPreference,
@@ -87,9 +97,16 @@ import { captureSystemAgentOwnerPluginArtifacts } from "./verified-inference.js"
 
 async function stageCandidate(ctx: StageContext): Promise<StagedCandidate | StageFailure> {
   const { params, cfg } = ctx;
+  if (params.kind.startsWith("saved-auth:")) {
+    const profileId = parseSavedAuthSetupProfileId(params.kind);
+    if (!profileId) {
+      return { error: "Invalid saved sign-in choice. Open Model Setup and choose again." };
+    }
+    return await stageSavedAuthCandidate(ctx, profileId);
+  }
+  const choiceId = parseProviderAutoSetupChoiceId(params.kind);
   const hasProviderTarget =
-    params.kind.startsWith("saved-auth:") ||
-    parseProviderAutoSetupChoiceId(params.kind) ||
+    choiceId ||
     params.kind === "existing-model" ||
     params.kind === "provider-auth" ||
     params.kind === "api-key";
@@ -99,14 +116,6 @@ async function stageCandidate(ctx: StageContext): Promise<StagedCandidate | Stag
   if (roleError) {
     return roleError;
   }
-  if (params.kind.startsWith("saved-auth:")) {
-    const profileId = parseSavedAuthSetupProfileId(params.kind);
-    if (!profileId) {
-      return { error: "Invalid saved sign-in choice. Open Model Setup and choose again." };
-    }
-    return await stageSavedAuthCandidate(ctx, profileId);
-  }
-  const choiceId = parseProviderAutoSetupChoiceId(params.kind);
   if (choiceId) {
     return await stageProviderAutoCandidate(ctx, choiceId);
   }
@@ -115,10 +124,7 @@ async function stageCandidate(ctx: StageContext): Promise<StagedCandidate | Stag
       const route = await resolveSystemAgentConfiguredRouteFromConfig(
         cfg,
         params.agentId,
-        {
-          loadAuthProfileStoreForRuntimeAsync: ctx.deps.loadAuthProfileStoreForRuntimeAsync,
-          ...(params.modelTarget ? { modelTarget: params.modelTarget } : {}),
-        },
+        params.modelTarget ? { modelTarget: params.modelTarget } : {},
         ctx.snapshot,
       );
       if (!route) {
@@ -261,20 +267,34 @@ export async function activateSetupInference(
 }
 
 async function activateCandidate(
-  params: ActivateSetupInferenceParams,
+  callerParams: ActivateSetupInferenceParams,
 ): Promise<ActivateSetupInferenceResult> {
-  const deps = params.deps ?? {};
-  const readSnapshot =
-    deps.readConfigFileSnapshot ?? (await import("../config/config.js")).readConfigFileSnapshot;
+  const effects = { credentialsSaved: false, configPersisted: false };
+  // Like cancellation, caller authority governs activation until its config is persisted;
+  // a saved activation then completes like any other committed config write.
+  const params: ActivateSetupInferenceParams = {
+    ...callerParams,
+    assertCurrent: () => {
+      if (!effects.configPersisted) {
+        callerParams.assertCurrent?.();
+      }
+    },
+  };
+  const { readConfigFileSnapshot: readSnapshot } = await import("../config/config.js");
   const snapshot = await readSnapshot();
   if (snapshot.exists && !snapshot.valid) {
     throw new Error(invalidSetupConfigError(snapshot));
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
   const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
+  // Use the same baseline as the commit guard, even if setup started after a config change.
+  if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
+    throw new SetupInferenceOwnerDriftError(
+      "The agent already has a default model. Open Models to choose a different one.",
+    );
+  }
   const ctx: StageContext = {
     params,
-    deps,
     snapshot,
     cfg,
     routeAgentId,
@@ -282,28 +302,29 @@ async function activateCandidate(
     workspace: params.workspace?.trim()
       ? resolveUserPath(params.workspace)
       : resolveSetupInferenceWorkspace(snapshot),
-    effects: { credentialsSaved: false },
+    effects,
     beforePersistentEffect: async () => {
       throwIfSetupInferenceCancelled(params);
+      params.onActivationStarted?.();
       await params.beforePersistentEffect?.();
       throwIfSetupInferenceCancelled(params);
     },
   };
   const staged = await stageCandidate(ctx);
+  // Each error is a complete sentence; a saved credential adds only that fact.
   const failure = (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => ({
     ...result,
-    ...(ctx.effects.credentialsSaved
-      ? {
-          error: `Credentials saved; default unchanged. ${result.error} Choose the saved sign-in in Model Setup to retry without signing in again.`,
-        }
-      : {}),
+    ...(ctx.effects.credentialsSaved ? { error: `Your sign-in is saved. ${result.error}` } : {}),
     disposition: "rejected-before-promotion" as const,
   });
   if ("error" in staged) {
     return failure({ ok: false, status: "unavailable", error: staged.error });
   }
+  await using cache = createPluginCache();
+  const prepared = await prepareSetupNativeRuntimeConsent(ctx, staged, cache);
+  staged.config = prepared.config;
   const verify = (runtimeCredential?: SetupRuntimeCredential) =>
-    verifyAndActivateCandidate(ctx, staged, failure, runtimeCredential);
+    verifyAndActivateCandidate(ctx, staged, failure, cache, prepared.generation, runtimeCredential);
   if (!staged.authProfileId) {
     return await verify();
   }
@@ -322,12 +343,13 @@ async function verifyAndActivateCandidate(
   failure: (
     result: Extract<ActivateSetupInferenceResult, { ok: false }>,
   ) => ActivateSetupInferenceResult,
+  cache: PluginCache,
+  preparedGeneration: SetupInferencePluginGeneration | undefined,
   runtimeCredential?: SetupRuntimeCredential,
 ): Promise<ActivateSetupInferenceResult> {
-  const { params, deps, snapshot, cfg, routeAgentId } = ctx;
+  const { params, snapshot, cfg, routeAgentId } = ctx;
   const source = snapshot.sourceConfig;
-  const readSnapshot =
-    deps.readConfigFileSnapshot ?? (await import("../config/config.js")).readConfigFileSnapshot;
+  const { readConfigFileSnapshot: readSnapshot } = await import("../config/config.js");
   const catalogPreference = params.automaticSetup
     ? false
     : resolveSetupNativeSessionCatalogPreference({
@@ -377,33 +399,16 @@ async function verifyAndActivateCandidate(
   // Verify the candidate's route without persisting a new primary model for access-only sign-in.
   const candidateRouteConfig = (config: OpenClawConfig) =>
     params.selectModel === false ? selectModel(config, config) : config;
-  const resolveMetadata = deps.resolvePluginMetadataSnapshot ?? resolvePluginMetadataSnapshotAsync;
-  await using cache = createPluginCache();
-  const generation =
-    staged.pendingPluginInstalls && Object.keys(staged.pendingPluginInstalls).length > 0
-      ? await withPluginLifecycleLease({ signal: params.signal }, async () =>
-          loadSetupInferencePluginGeneration({
-            cache,
-            config: candidate,
-            workspaceDir: ctx.workspace,
-            selection: {
-              provider: parseInferenceRef(staged.modelRef).provider,
-              modelId: parseInferenceRef(staged.modelRef).model,
-              runtime: staged.agentRuntimeId ?? "openclaw",
-              agentId: routeAgentId,
-            },
-            pendingPluginInstalls: staged.pendingPluginInstalls,
-            resolvePluginMetadataSnapshot: resolveMetadata,
-          }),
-        )
-      : undefined;
-  const metadata =
-    generation?.metadataSnapshot ??
-    (await resolveMetadata({ config: candidate, workspaceDir: ctx.workspace, env: process.env }));
+  const { generation, metadata } = await prepareSetupVerificationGeneration(
+    ctx,
+    staged,
+    candidate,
+    cache,
+    preparedGeneration,
+  );
   const routeDeps = {
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     pluginMetadataPlugins: metadata.plugins,
-    loadAuthProfileStoreForRuntimeAsync: deps.loadAuthProfileStoreForRuntimeAsync,
   };
   const requestedAgentId = params.agentId ? routeAgentId : undefined;
   // Saved model rows stay sparse; compare the same runtime defaults before and after writing.
@@ -414,6 +419,8 @@ async function verifyAndActivateCandidate(
       routeDeps,
       sourceConfig,
     );
+  const projectRoute = (config: OpenClawConfig, sourceConfig: OpenClawConfig) =>
+    project(candidateRouteConfig(config), candidateRouteConfig(sourceConfig));
   const resolveRoute = (config: OpenClawConfig, currentSnapshot = snapshot) =>
     resolveSystemAgentConfiguredRouteFromConfig(
       candidateRouteConfig(config),
@@ -435,28 +442,37 @@ async function verifyAndActivateCandidate(
     });
   }
   const baselineRoute = await project(cfg, source);
-  const verifiedRoute = await project(
-    candidateRouteConfig(candidate),
-    candidateRouteConfig(sourceCandidate),
-  );
+  const verifiedRoute = await projectRoute(candidate, sourceCandidate);
   const withGeneration = <T>(run: () => T): T =>
     generation ? withPluginRuntimeGenerationScope(generation, run) : run();
   const artifacts = withGeneration(() =>
-    (deps.captureSystemAgentOwnerPluginArtifacts ?? captureSystemAgentOwnerPluginArtifacts)({
+    captureSystemAgentOwnerPluginArtifacts({
       config: route.runConfig,
       executionRoute: route,
-      deps,
     }),
   );
   params.onPreparationComplete?.();
   throwIfSetupInferenceCancelled(params);
   const progress = params.prompter?.progress("Testing your AI connection…");
+  // A silent spinner reads as a hang once a provider is slow; show the wait and the way out.
+  const checkStarted = Date.now();
+  const elapsed = progress
+    ? setInterval(() => {
+        const seconds = Math.round((Date.now() - checkStarted) / 1000);
+        if (seconds >= 3) {
+          progress.update(
+            `Testing your AI connection… ${seconds}s. You can cancel; nothing changes until the check passes.`,
+          );
+        }
+      }, 1000)
+    : undefined;
+  elapsed?.unref?.();
   const verification = await withGeneration(async () => {
     try {
       const native = await verifySetupHarness({
         route,
-        deps,
         cache,
+        generation,
         signal: params.signal,
         assertCurrent: () => throwIfSetupInferenceCancelled(params),
       });
@@ -465,7 +481,6 @@ async function verifyAndActivateCandidate(
       }
       return await runSetupInferenceTurn({
         route,
-        deps,
         requireExecutionOwner: true,
         signal: params.signal,
         runtime: params.runtime,
@@ -473,21 +488,29 @@ async function verifyAndActivateCandidate(
     } catch (error) {
       return { ok: false as const, ...describeSetupInferenceError(error, route) };
     }
-  }).finally(() => progress?.stop());
+  }).finally(() => {
+    clearInterval(elapsed);
+    progress?.stop();
+  });
   throwIfSetupInferenceCancelled(params);
   if (!verification.ok) {
+    if (params.kind === "claude-cli" && verification.status === "auth") {
+      const { error } = verification;
+      const diagnosis = await withGeneration(() =>
+        describeClaudeCliAuthFailure(route.runConfig, error, params.signal),
+      );
+      return failure({ ...verification, ...diagnosis });
+    }
     return failure(verification);
   }
-  if ("auth" in verification) {
-    const ownerFailure = validateSetupInferenceOwnerEvidence({
-      runner: route.runner,
-      configuredHarnessId:
-        route.runner === "embedded" ? route.agentHarnessRuntimeOverride : undefined,
-      auth: verification.auth,
-    });
-    if (ownerFailure) {
-      return failure(ownerFailure);
-    }
+  const evidence =
+    "auth" in verification ? validateSetupInferenceEvidence(route, verification, params) : {};
+  if (evidence.failure) {
+    return failure(evidence.failure);
+  }
+  if (evidence.warning && params.prompter) {
+    await params.prompter.note(evidence.warning, "Context window");
+    throwIfSetupInferenceCancelled(params);
   }
   const savedCredential = staged.authProfileId
     ? (await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir)).profiles[
@@ -511,6 +534,7 @@ async function verifyAndActivateCandidate(
     }
     throwIfSetupInferenceCancelled(params);
   }
+  params.onActivationStarted?.();
   const revalidateOwner = async (candidateRoute: SystemAgentConfiguredRoute) => {
     if ("binding" in verification) {
       let current: SetupHarnessVerification | undefined;
@@ -518,8 +542,8 @@ async function verifyAndActivateCandidate(
         current = await withGeneration(() =>
           verifySetupHarness({
             route: candidateRoute,
-            deps,
             cache,
+            generation,
             signal: params.signal,
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
           }),
@@ -542,7 +566,6 @@ async function verifyAndActivateCandidate(
         route: candidateRoute,
         auth: verification.auth,
         stagedOwnerPluginArtifacts: artifacts,
-        deps,
       }),
     );
   };
@@ -583,6 +606,11 @@ async function verifyAndActivateCandidate(
     if (!staged.authProfileId || !savedCredential?.setup) {
       return undefined;
     }
+    // Commit moves pending installs into the plugin index; access-only sides use the verification model.
+    const committedRoute = await projectRoute(
+      candidate,
+      stripPendingPluginInstallRecords(sourceCandidate),
+    );
     const profileId = staged.authProfileId;
     return await activatePreparedSetupCredential(
       ctx,
@@ -592,7 +620,7 @@ async function verifyAndActivateCandidate(
       async () => {
         const latest = await readSnapshot();
         const current = latest.runtimeConfig ?? latest.config;
-        if (!isDeepStrictEqual(await project(current, latest.sourceConfig), verifiedRoute)) {
+        if (!isDeepStrictEqual(await projectRoute(current, latest.sourceConfig), committedRoute)) {
           throw new SetupInferenceOwnerDriftError(
             "The connection changed before credential activation. Test the saved sign-in again.",
           );
@@ -609,10 +637,18 @@ async function verifyAndActivateCandidate(
         write: configTarget.write,
       }),
       write: async (_candidate, { writeOptions, captureUndo }) => {
-        const transform =
-          deps.transformConfigWithPendingPluginInstalls ??
-          (await import("../plugins/install-record-commit.js"))
-            .transformConfigWithPendingPluginInstalls;
+        const { transformConfigWithPendingPluginInstalls: transform } =
+          await import("../plugins/install-record-commit.js");
+        const captureFileUndo = (base: ConfigFileSnapshot, written: OpenClawConfig) =>
+          captureUndo(
+            captureSetupInferenceFileUndo(
+              {
+                ...base,
+                sourceConfig: stripPendingPluginInstallRecords(base.sourceConfig),
+              },
+              stripPendingPluginInstallRecords(written),
+            ),
+          );
         const committed = await transform({
           base: "source",
           writeOptions,
@@ -622,18 +658,17 @@ async function verifyAndActivateCandidate(
             throwIfSetupInferenceCancelled(params);
             params.onCommitStarted?.(current);
             const nextConfig = buildCandidate(current);
-            captureUndo(
-              captureSetupInferenceFileUndo(
-                {
-                  ...context.snapshot,
-                  sourceConfig: stripPendingPluginInstallRecords(context.snapshot.sourceConfig),
-                },
-                stripPendingPluginInstallRecords(nextConfig),
-              ),
-            );
+            // Covers a write that fails after persisting; success replaces it below.
+            captureFileUndo(context.snapshot, nextConfig);
             return { nextConfig };
           },
         });
+        // Undo what reached disk: the write pipeline adds metadata the candidate lacks.
+        captureFileUndo(
+          committed.snapshot,
+          committed.persistedSourceConfig ?? committed.nextConfig,
+        );
+        ctx.effects.configPersisted = true;
         return committed.nextConfig;
       },
     };
@@ -678,11 +713,17 @@ async function verifyAndActivateCandidate(
       lines.push(warning);
     }
   }
+  const modelName = findModelInCatalog(
+    loadManifestModelCatalog({ config: candidate, metadataSnapshot: metadata }),
+    route.provider,
+    route.model,
+  )?.name;
   return {
     ok: true,
     modelRef: staged.modelRef,
+    ...(modelName ? { modelName } : {}),
     ...(staged.modelTarget ? { modelTarget: staged.modelTarget } : {}),
     latencyMs: verification.latencyMs,
-    lines,
+    lines: evidence.warning && !params.prompter ? [...lines, evidence.warning] : lines,
   };
 }

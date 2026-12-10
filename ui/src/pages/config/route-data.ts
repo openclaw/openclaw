@@ -1,8 +1,12 @@
 import type { RouteLocation } from "@openclaw/uirouter";
-import { INTERNAL_MEMORY_PATH_PARAM } from "../../app-route-paths.ts";
+import { INTERNAL_MEMORY_PATH_PARAM, pathForRoute } from "../../app-route-paths.ts";
 import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
 
-export const MODEL_SETTINGS_TARGET_IDS = { behavior: "settings-model-behavior" } as const;
+// Blocks on the Models page that older links and settings search name.
+export const MODEL_SETTINGS_TARGET_IDS = {
+  behavior: "settings-model-behavior",
+  providers: "settings-model-providers",
+} as const;
 
 export const APPEARANCE_SETTINGS_TARGET_IDS = {
   language: "settings-language",
@@ -14,8 +18,8 @@ export const APPEARANCE_SETTINGS_TARGET_IDS = {
   textSize: "settings-appearance-text-size",
   sidebar: "settings-appearance-sidebar",
   chat: "settings-appearance-chat",
+  devices: "settings-appearance-devices",
   sessionSources: "settings-session-sources",
-  connection: "settings-appearance-connection",
 } as const;
 
 export const appearanceSettingsRouteTarget = (targetId: string) =>
@@ -36,6 +40,11 @@ export type ConfigRouteData = ReturnType<typeof configRouteData> & {
   agentSelectionIntent?: { owner: AgentSelectionCapability; revision: number };
 };
 
+export type ConfigRouteSource = {
+  read(): ConfigRouteData | null;
+  subscribe(listener: () => void): () => void;
+};
+
 export function configTargetIdFromHash(hash: string): string | null {
   if (!hash) {
     return null;
@@ -47,17 +56,29 @@ export function configTargetIdFromHash(hash: string): string | null {
   }
 }
 
+export function canonicalGeneralSettingsLocation(location: RouteLocation, basePath: string) {
+  const target =
+    configTargetIdFromHash(location.hash) === "settings-general-model"
+      ? SETTINGS_ROUTE_TARGETS.modelBehavior
+      : SETTINGS_ROUTE_TARGETS.appearanceLanguage;
+  return {
+    pathname: pathForRoute(target.routeId, basePath),
+    search: "search" in target ? target.search : "",
+    hash: target.hash,
+  };
+}
+
 export function configRouteData(location: RouteLocation) {
   const searchParams = new URLSearchParams(location.search);
   const pathname = searchParams.get(INTERNAL_MEMORY_PATH_PARAM) ?? location.pathname;
   searchParams.delete(INTERNAL_MEMORY_PATH_PARAM);
   const search = searchParams.toString();
-  const section = searchParams.get("section")?.trim() || null;
   return {
     pathname,
     search: search ? `?${search}` : "",
     hash: location.hash,
-    section,
+    // A link to one setting omits both; the config page resolves them from its setting ID.
+    section: searchParams.get("section")?.trim() || null,
     advanced: searchParams.get("advanced") === "1",
     /** Raw `?tab=`; curated hub pages normalize it against their own tab set. */
     tab: searchParams.get("tab")?.trim() || null,

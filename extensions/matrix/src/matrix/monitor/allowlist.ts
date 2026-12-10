@@ -2,6 +2,7 @@ import {
   resolveAllowlistMatchByCandidates,
   type AllowlistMatch,
 } from "openclaw/plugin-sdk/allow-from";
+import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-normalization-runtime";
 
@@ -29,6 +30,14 @@ export function normalizeMatrixUserId(raw?: string | null): string {
     return normalizeMatrixUser(trimmed.slice("user:".length));
   }
   return normalizeMatrixUser(trimmed);
+}
+
+/** Matrix sends to `user:<mxid>` deliver to the existing DM room with that user. */
+export function resolveMatrixDirectTarget(params: {
+  senderId: string;
+}): ReturnType<NonNullable<ChannelMessagingAdapter["resolveDirectTarget"]>> {
+  const userId = normalizeMatrixUserId(params.senderId);
+  return userId ? { kind: "direct", to: `user:${userId}` } : undefined;
 }
 
 function normalizeMatrixAllowListEntry(raw: string): string {
@@ -62,12 +71,6 @@ export function resolveMatrixAllowListMatch(params: {
   userId?: string;
 }): MatrixAllowListMatch {
   const allowList = params.allowList;
-  if (allowList.length === 0) {
-    return { allowed: false };
-  }
-  if (allowList.includes("*")) {
-    return { allowed: true, matchKey: "*", matchSource: "wildcard" };
-  }
   const userId = normalizeMatrixUser(params.userId);
   const candidates: Array<{ value?: string; source: MatrixAllowListMatchSource }> = [
     { value: userId, source: "id" },

@@ -1,3 +1,5 @@
+import type { ModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { AgentProfileV2Chat } from "agentprofiles";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { ThinkingLevelMap } from "../llm/types.js";
 
@@ -8,17 +10,7 @@ import type { ThinkingLevelMap } from "../llm/types.js";
  * provider whether a model supports special reasoning UX such as adaptive,
  * xhigh, max, or a binary on/off toggle.
  */
-export type ProviderThinkingPolicyContext = {
-  provider: string;
-  modelId: string;
-};
-
-type ProviderThinkingModelCompat = {
-  thinkingFormat?: string;
-  supportsReasoningEffort?: boolean;
-  supportedReasoningEfforts?: readonly string[] | null;
-  reasoningEffortMap?: Record<string, string>;
-};
+export type ProviderThinkingPolicyContext = ModelCatalogRef;
 
 /**
  * Provider-owned default thinking policy input.
@@ -39,10 +31,24 @@ export type ProviderDefaultThinkingPolicyContext = ProviderThinkingPolicyContext
   /** Base URL from the selected catalog route, when known. */
   baseUrl?: string | null;
   reasoning?: boolean;
+  /** Default from the resolved profile for this selected model and runtime. */
+  modelProfileDefaultThinkingLevel?: NonNullable<
+    NonNullable<AgentProfileV2Chat["defaults"]>["reasoning"]
+  >["level"];
   /** Thinking-to-wire mapping from the selected model route. */
   thinkingLevelMap?: ThinkingLevelMap;
   params?: Record<string, unknown>;
-  compat?: ProviderThinkingModelCompat | null;
+  compat?: {
+    thinkingFormat?: string;
+    supportsReasoningEffort?: boolean;
+    supportedReasoningEfforts?: readonly string[] | null;
+    reasoningEffortMap?: Record<string, string>;
+    defaultThinkingLevel?: string;
+    thinkingLevels?: readonly string[];
+    adaptiveThinking?: boolean;
+    thinkingRequired?: boolean;
+    thinkingLevelLabels?: Record<string, string>;
+  } | null;
 };
 
 type ProviderThinkingLevelId = ThinkLevel;
@@ -65,6 +71,8 @@ type ProviderThinkingLevel = {
 export type ProviderThinkingProfile = {
   levels: ProviderThinkingLevel[] | ReadonlyArray<ProviderThinkingLevel>;
   defaultLevel?: ProviderThinkingLevelId | null;
+  /** Requested effort when this owner accepts the prepared profile default. */
+  requestedDefaultLevel?: ProviderDefaultThinkingPolicyContext["modelProfileDefaultThinkingLevel"];
   /**
    * Some bundled providers have model-specific thinking contracts that are more
    * current than cached generic catalog metadata. Keep this opt-in so

@@ -6,7 +6,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isWebPushQuietHours,
-  normalizeWebPushDisplayLabel,
   webPushAgentAllowed,
   webPushCategoryEnabled,
 } from "../infra/push-web-preferences.js";
@@ -22,22 +21,31 @@ import {
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
-import { APPROVALS_SCOPE } from "./method-scopes.js";
+import {
+  canNotificationRecipientReceive,
+  readNotificationAgentName,
+} from "./notification-authority.js";
+import {
+  approvalNotificationIntent,
+  approvalRequestDetail,
+  renderNotificationCopy,
+  type NotificationIntent,
+} from "./notification-intent.js";
 import { canAccessOperatorApproval } from "./operator-approval-authorization.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
-import { READ_SCOPE } from "./operator-scopes.js";
 import {
   canAccessApprovalSession,
   isApprovalRecordVisibleToClient,
+  readOperatorApprovalRequestSource,
 } from "./server-methods/approval-record-lookup.js";
 import {
   listCurrentWebPushTargets,
   webPushTargetClient,
-  webPushSessionAccess,
   withCurrentWebPushAuthority,
   type CurrentWebPushTarget,
   type WebPushAuthority,
 } from "./web-push-authority.js";
+import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-avatar.js";
 
 const WEB_PUSH_APPROVAL_TIMEOUT_MS = 10_000;
 const WEB_PUSH_TERMINAL_TTL_SECONDS = 5 * 60;
@@ -52,27 +60,26 @@ type ApprovalRequestWebPushDelivery = {
 };
 
 function approvalNotificationCopy(params: {
-  terminal: boolean;
-  preferences: CurrentWebPushTarget["preferences"];
-  agentLabel?: string;
+  cfg: OpenClawConfig;
+  intent: NotificationIntent & { path: string };
+  target: Pick<CurrentWebPushTarget, "preferences" | "principal">;
+  icon?: string;
 }) {
-  const label = params.preferences.label ? `${params.preferences.label} · ` : "";
-  const agent = params.agentLabel ? ` for ${params.agentLabel}` : "";
-  const privateCopy = params.preferences.detailLevel === "private";
+  const { preferences } = params.target;
+  const label = preferences.label ? `${preferences.label} · ` : "";
+  const copy = renderNotificationCopy(params.intent, preferences.detailLevel, {
+    agentName: readNotificationAgentName(params.intent, params.cfg),
+  });
   return {
-    title: `${label}OpenClaw approval ${params.terminal ? "updated" : "requested"}`,
-    body: params.terminal
-      ? privateCopy
-        ? "This approval is no longer pending."
-        : `Approval${agent} is no longer pending.`
-      : privateCopy
-        ? "Open OpenClaw to review this request."
-        : `Open OpenClaw to review an approval${agent}.`,
+    ...(preferences.detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
+    title: `${label}${copy.title}`,
+    body: copy.body,
+    url: resolveControlUiWebPushUrl(
+      params.cfg,
+      params.intent.path,
+      Boolean(params.target.principal),
+    ),
   };
-}
-
-function approvalWebPushTag(approvalId: string): string {
-  return `openclaw-approval-${approvalId}`;
 }
 
 function approvalWebPushTopic(approvalId: string): string {
@@ -91,6 +98,7 @@ function sendApprovalNotificationGroups(params: {
   sender: PreparedWebPushNotificationSender;
   cfg: OpenClawConfig;
   approvalId: string;
+  intent: ReturnType<typeof approvalNotificationIntent>;
   ttlSeconds: number;
   groups: Iterable<ApprovalNotificationGroup>;
 }) {
@@ -101,15 +109,11 @@ function sendApprovalNotificationGroups(params: {
         payload: {
           ...copy,
           renotify: false,
-          tag: approvalWebPushTag(params.approvalId),
-          url: resolveControlUiWebPushUrl(
-            params.cfg,
-            `approve/${encodeURIComponent(params.approvalId)}`,
-          ),
+          tag: params.intent.tag,
         },
         deliveryOptions: {
           TTL: params.ttlSeconds,
-          urgency: "high",
+          urgency: params.intent.urgency,
           timeout: WEB_PUSH_APPROVAL_TIMEOUT_MS,
           topic: approvalWebPushTopic(params.approvalId),
         },
@@ -121,36 +125,45 @@ function sendApprovalNotificationGroups(params: {
 async function deliverBoundApprovalWebPush<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   getRuntimeConfig: () => OpenClawConfig;
-  stateDir?: string;
 }): Promise<ApprovalRequestWebPushDelivery | null> {
   if (params.record.resolvedAtMs !== undefined || params.record.expiresAtMs <= Date.now()) {
     return null;
   }
-  if (!(await hasBoundWebPushSubscriptions(params.stateDir))) {
+  if (!(await hasBoundWebPushSubscriptions())) {
     return null;
   }
-  const sendWebPushNotifications = await prepareWebPushNotificationSender(params.stateDir);
+  const sendWebPushNotifications = await prepareWebPushNotificationSender();
   const source = isRecord(params.record.request) ? params.record.request : undefined;
   const agentId = normalizeOptionalString(source?.agentId);
   const sessionKey = normalizeOptionalString(source?.sessionKey);
-  const preparation = { ...params, agentId, sessionKeys: sessionKey ? [sessionKey] : [] };
+  const detail = approvalRequestDetail(source);
+  const intent = approvalNotificationIntent({
+    approvalId: params.record.id,
+    terminal: false,
+    ...(detail ? { detail } : {}),
+    ...(agentId ? { agentId } : {}),
+    ...(sessionKey ? { sessionKey } : {}),
+    canReceive: ({ cfg, client, sessionAccess }) =>
+      isApprovalRecordVisibleToClient({
+        record: params.record,
+        client,
+        cfg,
+        prepared: sessionAccess(),
+      }),
+  });
+  const preparation = { ...params, agentId, sessionKeys: intent.sessionKeys };
   const eligibleTargets = (authority: WebPushAuthority) =>
     listCurrentWebPushTargets({
       ...authority,
-      requiredScopes: [APPROVALS_SCOPE, READ_SCOPE],
+      requiredScopes: intent.requiredScopes,
     }).filter((target) => {
       const { preferences } = target;
       const client = webPushTargetClient(target);
       return (
-        webPushCategoryEnabled(preferences, "approval-requested") &&
+        webPushCategoryEnabled(preferences, intent.category) &&
         !isWebPushQuietHours(preferences) &&
         webPushAgentAllowed(preferences, agentId) &&
-        isApprovalRecordVisibleToClient({
-          record: params.record,
-          client,
-          cfg: authority.cfg,
-          prepared: webPushSessionAccess(authority, client),
-        })
+        canNotificationRecipientReceive(intent, authority, client)
       );
     });
   const subscriptions = await withCurrentWebPushAuthority(preparation, (authority) => ({
@@ -165,7 +178,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       approvalId: params.record.id,
       subscriptions,
       preparedAtMs: Date.now(),
-      stateDir: params.stateDir,
     }),
   );
   if (preparedIds.size === 0) {
@@ -176,6 +188,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       .filter((subscription) => preparedIds.has(subscription.subscriptionId))
       .map((subscription) => [subscription.subscriptionId, subscription]),
   );
+  const preparedIcon = await prepareWebPushAgentIcon(params.getRuntimeConfig(), agentId);
   const groupedResults = await withCurrentWebPushAuthority(preparation, (authority) => {
     const { cfg } = authority;
     const currentEligibleTargets = eligibleTargets({
@@ -199,10 +212,15 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       return undefined;
     }
     const ttlSeconds = Math.ceil((params.record.expiresAtMs - now) / 1_000);
-    const agentLabel = normalizeWebPushDisplayLabel(agentId);
     const requestGroups = new Map<string, ApprovalNotificationGroup>();
-    for (const { subscription, preferences } of currentEligibleTargets) {
-      const copy = approvalNotificationCopy({ terminal: false, preferences, agentLabel });
+    for (const target of currentEligibleTargets) {
+      const { subscription } = target;
+      const copy = approvalNotificationCopy({
+        cfg,
+        intent,
+        target,
+        icon: currentWebPushAgentIcon(cfg, preparedIcon),
+      });
       const key = JSON.stringify(copy);
       const group = requestGroups.get(key) ?? { copy, subscriptions: [] };
       group.subscriptions.push(subscription);
@@ -214,6 +232,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
           sender: sendWebPushNotifications,
           cfg,
           approvalId: params.record.id,
+          intent,
           ttlSeconds,
           groups: requestGroups.values(),
         }),
@@ -229,7 +248,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
   await deleteWebPushApprovalDeliveryTargets({
     approvalId: params.record.id,
     subscriptionIds: definitelyRejectedSubscriptionIds,
-    stateDir: params.stateDir,
   });
   return results.some((result) => result.ok || result.statusCode === undefined)
     ? { record: params.record, sender: sendWebPushNotifications }
@@ -240,7 +258,6 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
 export function createApprovalWebPushDelivery(params: {
   getRuntimeConfig: () => OpenClawConfig;
   log?: { warn?: (message: string) => void };
-  stateDir?: string;
 }) {
   const deliveriesByApprovalId = new Map<string, Promise<ApprovalRequestWebPushDelivery | null>>();
   const terminalDeliveriesByApprovalId = new Map<string, Promise<void>>();
@@ -253,20 +270,15 @@ export function createApprovalWebPushDelivery(params: {
         const requestPush = deliveriesByApprovalId.get(approval.id);
         deliveriesByApprovalId.delete(approval.id);
         const requestDelivery = requestPush ? await requestPush : null;
-        const sender =
-          requestDelivery?.sender ?? (await prepareWebPushNotificationSender(params.stateDir));
+        const sender = requestDelivery?.sender ?? (await prepareWebPushNotificationSender());
         const durableLookup = requestDelivery
           ? null
           : await getOperatorApprovalDetailed({
               id: approval.id,
-              databaseOptions: params.stateDir
-                ? { env: { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } }
-                : undefined,
             });
         const durableRecord = durableLookup?.outcome === "found" ? durableLookup.record : null;
         const subscriptions = await listWebPushApprovalDeliveryTargets({
           approvalId: approval.id,
-          stateDir: params.stateDir,
         });
         if (subscriptions.length === 0) {
           return;
@@ -277,17 +289,46 @@ export function createApprovalWebPushDelivery(params: {
             ? requestDelivery.record.request
             : durableRecord?.source;
         const sessionKey = normalizeOptionalString(source?.sessionKey);
+        const agentId = normalizeOptionalString(source?.agentId);
+        const intent = approvalNotificationIntent({
+          approvalId: approval.id,
+          terminal: true,
+          ...(agentId ? { agentId } : {}),
+          ...(sessionKey ? { sessionKey } : {}),
+          canReceive: ({ cfg, client, sessionAccess }) =>
+            requestDelivery
+              ? isApprovalRecordVisibleToClient({
+                  record: requestDelivery.record,
+                  client,
+                  cfg,
+                  prepared: sessionAccess(),
+                })
+              : Boolean(
+                  durableRecord &&
+                  canAccessOperatorApproval({
+                    client,
+                    binding: { reviewerDeviceIds: durableRecord.reviewerDeviceIds },
+                  }) &&
+                  canAccessApprovalSession({
+                    cfg,
+                    client,
+                    ...readOperatorApprovalRequestSource(durableRecord),
+                    prepared: sessionAccess(),
+                  }),
+                ),
+        });
+        const preparedIcon = await prepareWebPushAgentIcon(params.getRuntimeConfig(), agentId);
         const groupedResults = await withCurrentWebPushAuthority(
           {
             ...params,
-            sessionKeys: sessionKey ? [sessionKey] : [],
-            agentId: normalizeOptionalString(source?.agentId),
+            sessionKeys: intent.sessionKeys,
+            agentId,
           },
           (authority) => {
             const { cfg } = authority;
             const currentTargets = listCurrentWebPushTargets({
               ...authority,
-              requiredScopes: [APPROVALS_SCOPE, READ_SCOPE],
+              requiredScopes: intent.requiredScopes,
             });
             const currentTargetsBySubscriptionId = new Map(
               currentTargets.map((target) => [target.subscription.subscriptionId, target]),
@@ -300,39 +341,18 @@ export function createApprovalWebPushDelivery(params: {
                 current.subscription.userProfileId === subscription.userProfileId
                   ? current
                   : undefined;
-              const client = target ? webPushTargetClient(target) : null;
-              const visible = requestDelivery
-                ? Boolean(
-                    client &&
-                    isApprovalRecordVisibleToClient({
-                      record: requestDelivery.record,
-                      client,
-                      cfg,
-                      prepared: webPushSessionAccess(authority, client),
-                    }),
-                  )
-                : Boolean(
-                    client &&
-                    durableRecord &&
-                    canAccessOperatorApproval({
-                      client,
-                      binding: { reviewerDeviceIds: durableRecord.reviewerDeviceIds },
-                    }) &&
-                    canAccessApprovalSession({
-                      cfg,
-                      client,
-                      sessionKey: durableRecord.source.sessionKey,
-                      agentId: durableRecord.source.agentId,
-                      prepared: webPushSessionAccess(authority, client),
-                    }),
-                  );
-              if (!target || !visible) {
+              if (
+                !target ||
+                !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
+              ) {
                 suppressedSubscriptionIds.push(subscription.subscriptionId);
                 continue;
               }
               const copy = approvalNotificationCopy({
-                terminal: true,
-                preferences: target.preferences,
+                cfg,
+                intent,
+                target,
+                icon: currentWebPushAgentIcon(cfg, preparedIcon),
               });
               const key = JSON.stringify(copy);
               const group = terminalGroups.get(key) ?? { copy, subscriptions: [] };
@@ -345,6 +365,7 @@ export function createApprovalWebPushDelivery(params: {
                   sender,
                   cfg,
                   approvalId: approval.id,
+                  intent,
                   ttlSeconds: WEB_PUSH_TERMINAL_TTL_SECONDS,
                   groups: terminalGroups.values(),
                 }),
@@ -361,7 +382,6 @@ export function createApprovalWebPushDelivery(params: {
         await deleteWebPushApprovalDeliveryTargets({
           approvalId: approval.id,
           subscriptionIds: [...successfulSubscriptionIds, ...suppressedSubscriptionIds],
-          stateDir: params.stateDir,
         });
         const completedSubscriptionCount =
           successfulSubscriptionIds.length + suppressedSubscriptionIds.length;
@@ -380,7 +400,6 @@ export function createApprovalWebPushDelivery(params: {
       const requestPush = deliverBoundApprovalWebPush({
         record,
         getRuntimeConfig: params.getRuntimeConfig,
-        stateDir: params.stateDir,
       });
       deliveriesByApprovalId.set(record.id, requestPush);
       return requestPush.then(
@@ -406,7 +425,6 @@ export function createApprovalWebPushDelivery(params: {
       let throughApprovalId: string | undefined;
       do {
         const page = await listTerminalWebPushApprovalDeliveryIds({
-          stateDir: params.stateDir,
           ...(afterApprovalId ? { afterApprovalId } : {}),
           ...(throughApprovalId ? { throughApprovalId } : {}),
         });

@@ -131,6 +131,20 @@ QA Lab acquires an exclusive lease, heartbeats it for the duration of the
 run, and releases it on shutdown. Pool kinds are `"buzz"`, `"discord"`,
 `"slack"`, `"telegram"`, and `"whatsapp"`.
 
+On an exclusively owned AWS Pond Linux lease, prepare the trusted checkout and
+dependencies without credentials first. From Gateway-hosted exec in the checkout
+that claimed the lease, run the Slack, Discord, or Telegram lane through protected
+egress. For example:
+
+```bash
+bash scripts/qa/pond-convex.sh "$lease" slack --doctor
+```
+
+Use the usual arguments for the selected QA lane. The bridge runs for the life
+of the command; the Gateway substitutes the protected CI credential only at its
+bound Convex host. Plain environment forwarding cannot do that. Stop the box
+after the run.
+
 The suite owns its Gateway lifecycle before startup begins, including packaged
 auth and plugin-repair commands, startup retries, replacement processes, and
 commands run against the active Gateway. Each CLI command has a two-minute
@@ -188,18 +202,18 @@ credential cleanup.
 Payload shapes the broker validates on `admin/add`:
 
 - Buzz (`kind: "buzz"`): `{ relayUrl: string, roomId: string,
-driverPrivateKey: string, sutPrivateKey: string, driverAuthTag?: string,
-sutAuthTag?: string }` - `relayUrl` must use `wss://`, with `ws://` allowed only
+  driverPrivateKey: string, sutPrivateKey: string, driverAuthTag?: string,
+  sutAuthTag?: string }` - `relayUrl` must use `wss://`, with `ws://` allowed only
   for loopback relays; `roomId` must be a channel UUID, and the identities must
   be distinct.
 - Discord (`kind: "discord"`): `{ guildId: string, channelId: string,
-driverBotToken: string, sutBotToken: string, sutApplicationId: string,
-voiceChannelId?: string }`.
+  driverBotToken: string, sutBotToken: string, sutApplicationId: string,
+  voiceChannelId?: string }`.
 - Telegram (`kind: "telegram"`): `{ groupId: string, driverToken: string,
-sutToken: string }` - `groupId` must be a numeric chat-id string.
+  sutToken: string }` - `groupId` must be a numeric chat-id string.
 - WhatsApp (`kind: "whatsapp"`): `{ driverPhoneE164: string, sutPhoneE164:
-string, driverAuthArchiveBase64: string, sutAuthArchiveBase64: string,
-groupJid?: string }` - phone numbers must be distinct E.164 strings.
+  string, driverAuthArchiveBase64: string, sutAuthArchiveBase64: string,
+  groupJid?: string }` - phone numbers must be distinct E.164 strings.
 
 Slack lanes can also use the pool. Slack payload shape checks currently live
 in the Slack QA runner rather than the broker; use `{ channelId: string,

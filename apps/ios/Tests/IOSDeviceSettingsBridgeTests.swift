@@ -1,25 +1,231 @@
 import Foundation
 import OpenClawKit
 import Testing
+import UserNotifications
 import WebKit
 @testable import OpenClaw
 
 @MainActor
+private final class DeviceSettingsDocumentLoadObserver: NSObject, WKScriptMessageHandler {
+    let events = AsyncStream<Void>.makeStream()
+
+    func userContentController(_: WKUserContentController, didReceive _: WKScriptMessage) {
+        self.events.continuation.yield(())
+    }
+
+    isolated deinit { self.events.continuation.finish() }
+}
+
+@MainActor
 struct IOSDeviceSettingsBridgeTests {
+    @Test(.testWaitLimit)
+    func `notification action retains its authorization without changing registration effects`() async throws {
+        let center = UNUserNotificationCenter.current()
+        _ = try await center.requestAuthorization(options: [.provisional])
+        let status = await center.notificationSettings().authorizationStatus
+        try #require(status == .authorized || status == .provisional || status == .ephemeral)
+        let defaults = UserDefaults.standard
+        let keys = [
+            NotificationServingPreference.storageKey,
+            PushEnrollmentConsent.disclosureAcceptedKey,
+            "camera.enabled",
+        ]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        PushEnrollmentConsent.markDisclosureAccepted()
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let appearance = AppAppearanceModel()
+        let enabled = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(true),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(enabled.notificationStatus == status)
+        #expect(!enabled.registrationChanged)
+        #expect(NotificationServingPreference.isEnabled())
+        let retired = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { false })
+        #expect(retired.notificationStatus == nil)
+        #expect(!retired.registrationChanged)
+        #expect(NotificationServingPreference.isEnabled())
+        let disabled = try await IOSDeviceSettingsActions.set(
+            .notificationsEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(disabled.notificationStatus == nil)
+        #expect(!disabled.registrationChanged)
+        #expect(!NotificationServingPreference.isEnabled())
+        let camera = try await IOSDeviceSettingsActions.set(
+            .cameraEnabled,
+            value: .boolean(false),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(camera.registrationChanged)
+        #expect(camera.notificationStatus == nil)
+    }
+
+    @Test(.testWaitLimit)
+    func `native bridge refreshes when Talk reply chime availability changes`() async {
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false)
+        let bridge = IOSDeviceSettingsBridge(
+            appModel: model,
+            appearanceModel: AppAppearanceModel(),
+            gatewayController: controller,
+            openPanel: { _ in })
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let updates = AsyncStream<Bool>.makeStream()
+        defer {
+            bridge.detach()
+            updates.continuation.finish()
+        }
+        bridge.attach(to: webView) { body in
+            #expect(body == nil)
+            updates.continuation.yield(model.talkMode.talkReplyChimeAvailable)
+        }
+        var published = updates.stream.makeAsyncIterator()
+        // Join the initial location-availability refresh before changing the observed Talk route.
+        #expect(await published.next() == true)
+        let realtime = TalkModeGatewayConfigParser.parse(
+            config: ["talk": ["realtime": [
+                "provider": "openai",
+                "mode": "realtime",
+                "transport": "gateway-relay",
+            ]]],
+            defaultProvider: "elevenlabs",
+            defaultModelIdFallback: "eleven_v3",
+            defaultRealtimeModelIdFallback: "gpt-live-test-canary",
+            defaultSilenceTimeoutMs: 1500)
+        model.talkMode._test_applyLoadedTalkConfig(realtime)
+        #expect(await published.next() == false)
+        #expect(!model.talkMode.isEnabled)
+    }
+
+    @Test(.testWaitLimit)
+    func `published settings match the next document seed and keep the authority gate`() async throws {
+        let fixture = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { fixture.stop() }
+        fixture.httpResponse = { _ in
+            .init(headers: ["Content-Type": "text/html"], body: Data("""
+            <!doctype html><script>
+            window.inlineSeed = window.__OPENCLAW_NATIVE_DEVICE_SETTINGS__ ?? null;
+            window.inlineAuth = window.__OPENCLAW_NATIVE_CONTROL_AUTH__?.token;
+            window.inlineEmbed = window.__OPENCLAW_NATIVE_EMBED__?.platform;
+            window.webkit.messageHandlers.settingsTestLoaded.postMessage(null);
+            </script>
+            """.utf8))
+        }
+        let config = try Self.controlUIConfig(url: fixture.url().absoluteString, tls: nil)
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        model.activeGatewayConnectConfig = config
+        model.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+        let gatewayController = GatewayConnectionController(appModel: model, startDiscovery: false)
+        let appearance = AppAppearanceModel()
+        let key = AppAppearancePreference.storageKey
+        let oldAppearance = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(oldAppearance, forKey: key) }
+        appearance.select(.light)
+        let bridge = IOSDeviceSettingsBridge(
+            appModel: model, appearanceModel: appearance, gatewayController: gatewayController, openPanel: { _ in })
+        let url = try #require(AuthenticatedControlUI.pageURL(config: config, path: "settings", queryItems: []))
+        let auth = AuthenticatedControlUI.authUserScript(config: config, pageURL: url, storedOperatorToken: nil)
+        let coordinator = AuthenticatedControlUIWebViewCoordinator(
+            url: url, tls: nil, authScript: auth, deviceSettingsBridge: bridge, usesNativeEmbed: true)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let contentController = configuration.userContentController
+        let loadObserver = DeviceSettingsDocumentLoadObserver()
+        contentController.add(loadObserver, name: "settingsTestLoaded")
+        var loads = loadObserver.events.stream.makeAsyncIterator()
+        coordinator.installUserScripts(in: contentController)
+        contentController.addScriptMessageHandler(
+            bridge,
+            contentWorld: .page,
+            name: IOSDeviceSettingsBridge.messageHandlerName)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        var preparedBody: String?
+        bridge.attach(to: webView) { body in
+            preparedBody = body
+            coordinator.installUserScripts(in: contentController, preparedSettingsBody: body)
+        }
+        webView.navigationDelegate = coordinator
+        defer {
+            bridge.detach()
+            model.apply(.dropped, to: .operator, route: nil)
+            contentController.removeScriptMessageHandler(
+                forName: IOSDeviceSettingsBridge.messageHandlerName,
+                contentWorld: .page)
+        }
+        defer { contentController.removeScriptMessageHandler(forName: "settingsTestLoaded") }
+        webView.load(URLRequest(url: url))
+        try #require(await loads.next() != nil)
+        let requestScript = """
+        let event;
+        const capture = e => { event = e.detail; };
+        window.addEventListener('openclaw:native-device-settings-changed', capture);
+        const reply = await window.webkit.messageHandlers.openclawDeviceSettings.postMessage(
+            { type: 'set', key: 'app.appearance', value: 'dark' });
+        window.removeEventListener('openclaw:native-device-settings-changed', capture);
+        return { event, reply, current: window.__OPENCLAW_NATIVE_DEVICE_SETTINGS__ };
+        """
+        let result = try await webView.callAsyncJavaScript(requestScript, arguments: [:], in: nil, contentWorld: .page)
+        let values = try #require(result as? [String: Any])
+        func canonical(_ value: Any?) throws -> Data {
+            try JSONSerialization.data(withJSONObject: #require(value), options: [.sortedKeys, .fragmentsAllowed])
+        }
+        let payload = try canonical(values["reply"])
+        #expect(try canonical(values["current"]) == payload)
+        #expect(try canonical(values["event"]) == payload)
+        #expect(appearance.preference == .dark)
+        let body = try #require(preparedBody)
+        let installed = try #require(contentController.userScripts.last)
+        #expect(installed.source == IOSDeviceSettingsBridge.originGatedScript(body, url: url))
+        #expect(installed.injectionTime == .atDocumentStart)
+        #expect(installed.isForMainFrameOnly)
+        webView.reload()
+        try #require(await loads.next() != nil)
+        let seed = try await webView.evaluateJavaScript("window.inlineSeed")
+        #expect(try canonical(seed) == payload)
+        #expect(try await webView.evaluateJavaScript("window.inlineAuth") as? String == "shared-token")
+        #expect(try await webView.evaluateJavaScript("window.inlineEmbed") as? String == "ios")
+        model.apply(.dropped, to: .operator, route: nil)
+        #expect(bridge.seedScript(for: url, preparedBody: body) == nil)
+        coordinator.installUserScripts(in: contentController, preparedSettingsBody: body)
+        #expect(contentController.userScripts.count == 2)
+    }
+
     @Test func `retained documents reject coalesced authority changes and accept fresh requests`() throws {
         let original = try Self.controlUIConfig()
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         model.activeGatewayConnectConfig = original
-        model.setOperatorConnected(true)
-        defer { model.setOperatorConnected(false) }
+        model.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        defer { model.apply(.dropped, to: .operator, route: nil) }
 
         var document = IOSDeviceSettingsDocument()
         document.commitNavigation()
         let beforeReconnect = document.requestIdentity(authorityGeneration: model.operatorAuthorityGeneration)
         #expect(document.accepts(beforeReconnect, authorityGeneration: model.operatorAuthorityGeneration))
 
-        model.setOperatorConnected(false)
-        model.setOperatorConnected(true)
+        model.apply(.dropped, to: .operator, route: nil)
+        model.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(model.isOperatorGatewayConnected)
         #expect(document.isAvailable)
         #expect(!document.accepts(beforeReconnect, authorityGeneration: model.operatorAuthorityGeneration))
@@ -41,8 +247,8 @@ struct IOSDeviceSettingsBridgeTests {
         #expect(document.accepts(afterCredentialChange, authorityGeneration: model.operatorAuthorityGeneration))
 
         document.startNavigation()
-        model.setOperatorConnected(false)
-        model.setOperatorConnected(true)
+        model.apply(.dropped, to: .operator, route: nil)
+        model.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         document.invalidateRequests()
         let provisional = document.requestIdentity(authorityGeneration: model.operatorAuthorityGeneration)
         #expect(!document.accepts(provisional, authorityGeneration: model.operatorAuthorityGeneration))
@@ -156,8 +362,11 @@ struct IOSDeviceSettingsBridgeTests {
         let settings = try #require(URL(string: "https://gateway.example:8443/openclaw/settings/device"))
         func trusted(_ source: URL?, mainFrame: Bool = true, hostingView: Bool = true) -> Bool {
             IOSDeviceSettingsBridge.isTrustedSource(
-                source, webViewURL: settings, gatewayURL: gateway,
-                isMainFrame: mainFrame, isHostingWebView: hostingView)
+                source,
+                webViewURL: settings,
+                gatewayURL: gateway,
+                isMainFrame: mainFrame,
+                isHostingWebView: hostingView)
         }
         #expect(trusted(settings))
         #expect(!trusted(settings, mainFrame: false))
@@ -174,8 +383,11 @@ struct IOSDeviceSettingsBridgeTests {
             #expect(!trusted(URL(string: value)))
         }
         #expect(!IOSDeviceSettingsBridge.isTrustedSource(
-            settings, webViewURL: URL(string: "https://other.example/"), gatewayURL: gateway,
-            isMainFrame: true, isHostingWebView: true))
+            settings,
+            webViewURL: URL(string: "https://other.example/"),
+            gatewayURL: gateway,
+            isMainFrame: true,
+            isHostingWebView: true))
     }
 
     @Test func `failed provisional navigation restores only the retained document with fresh authority`() {

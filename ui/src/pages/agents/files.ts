@@ -1,5 +1,7 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsFilesGetResult,
   AgentsFilesListResult,
@@ -7,10 +9,17 @@ import type {
 } from "../../api/types.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 
 type AgentFileVersion = { hash: string } | { missing: true };
 
+export type AgentFileOutcome =
+  | { result: boolean; error?: never }
+  | { error: string; result?: never };
+
 type AgentFileEditor = {
+  workspace?: string;
+  baseWorkspace?: string;
   content?: string;
   draft?: string;
   baseVersion?: AgentFileVersion;
@@ -21,9 +30,10 @@ export type AgentFilesState = {
   client: GatewayBrowserClient | null;
   connected: boolean;
   requestGeneration: number;
-  agents: Pick<AgentCapability, "recordFile">;
+  agents: Pick<AgentCapability, "recordFile" | "files" | "ensureFiles" | "refreshFiles">;
   agentFilesLoading: boolean;
-  agentFilesError: string | null;
+  agentFileRead: Promise<AgentFileOutcome> | null;
+  agentFileOutcome: Promise<AgentFileOutcome> | null;
   agentFileEditors: Record<string, AgentFileEditor>;
   agentFileConflict: string | null;
   agentFileSaving: boolean;
@@ -33,7 +43,8 @@ export type AgentFilesState = {
 export type AgentFilesViewState = Pick<
   AgentFilesState,
   | "agentFilesLoading"
-  | "agentFilesError"
+  | "agentFileRead"
+  | "agentFileOutcome"
   | "agentFileEditors"
   | "agentFileSaving"
   | "agentFileConflict"
@@ -41,18 +52,6 @@ export type AgentFilesViewState = Pick<
   agentFilesList: AgentsFilesListResult | null;
   agentFileActive: string | null;
 };
-
-/** Retire the selected agent's file cache and drafts with its request generation. */
-export function resetAgentFiles(state: AgentFilesState & AgentFilesViewState): void {
-  state.agentFilesList = null;
-  state.agentFilesError = null;
-  state.agentFileActive = null;
-  state.agentFileEditors = {};
-  state.agentFileConflict = null;
-  state.agentFileWriteRevisions.clear();
-  state.agentFilesLoading = false;
-  state.agentFileSaving = false;
-}
 
 export function hasAgentFileContent(
   state: Pick<AgentFilesState, "agentFileEditors">,
@@ -62,8 +61,16 @@ export function hasAgentFileContent(
   return Boolean(file && (Object.hasOwn(file, "content") || Object.hasOwn(file, "draft")));
 }
 
+export function isAgentFileDirty(file: AgentFileEditor | undefined): boolean {
+  return Boolean(
+    file &&
+    Object.hasOwn(file, "draft") &&
+    (file.draft !== file.content || file.workspace !== file.baseWorkspace),
+  );
+}
+
 export type RetainedAgentFileDrafts = {
-  editors: Record<string, Pick<AgentFileEditor, "draft" | "version">>;
+  editors: Record<string, Pick<AgentFileEditor, "draft" | "version" | "workspace">>;
   active: string | null;
   conflict: string | null;
 };
@@ -72,16 +79,14 @@ export function retainAgentFileDrafts(
   state: AgentFilesState & { agentFileActive: string | null },
 ): RetainedAgentFileDrafts | null {
   const entries = Object.entries(state.agentFileEditors).filter(
-    ([name, file]) =>
-      Object.hasOwn(file, "draft") &&
-      (file.draft !== file.content || state.agentFileConflict === name),
+    ([name, file]) => isAgentFileDirty(file) || state.agentFileConflict === name,
   );
   if (entries.length === 0) {
     return null;
   }
   return {
     editors: Object.fromEntries(
-      entries.map(([name, { draft, version }]) => [name, { draft, version }]),
+      entries.map(([name, { draft, version, workspace }]) => [name, { draft, version, workspace }]),
     ),
     active: state.agentFileActive,
     conflict: state.agentFileConflict,
@@ -93,8 +98,13 @@ async function requestAgentFile(
   agentId: string,
   name: string,
   operation:
-    | { kind: "read"; force?: boolean; resolution?: "draft" | "hash" }
-    | { kind: "write"; content: string },
+    | {
+        kind: "read";
+        force?: boolean;
+        resolution?: "draft" | "hash";
+        onConflictResolved?: () => void;
+      }
+    | { kind: "write"; content: string; canToastStartTimeout?: () => boolean },
 ): Promise<boolean> {
   const saving = operation.kind === "write";
   const busy = saving ? "agentFileSaving" : "agentFilesLoading";
@@ -127,10 +137,14 @@ async function requestAgentFile(
   const revision = state.agentFileWriteRevisions.get(name);
   const isCurrent = () =>
     isConnected() && (saving || state.agentFileWriteRevisions.get(name) === revision);
-  const version = state.agentFileEditors[name]?.version;
+  const { version, workspace } = state.agentFileEditors[name] ?? {};
   const resolution = operation.kind === "read" ? operation.resolution : undefined;
+  const completion = Promise.withResolvers<AgentFileOutcome>();
+  state.agentFileOutcome = completion.promise;
+  if (!saving) {
+    state.agentFileRead = completion.promise;
+  }
   state[busy] = true;
-  state.agentFilesError = null;
   try {
     const res = await client.request<AgentsFilesGetResult | AgentsFilesSetResult | null>(
       saving ? "agents.files.set" : "agents.files.get",
@@ -140,6 +154,7 @@ async function requestAgentFile(
         ...(operation.kind === "write"
           ? {
               content: operation.content,
+              ...(workspace ? { expectedWorkspace: workspace } : {}),
               ...(version &&
                 ("hash" in version ? { expectedHash: version.hash } : { expectedMissing: true })),
             }
@@ -158,14 +173,16 @@ async function requestAgentFile(
       const rebasesDraft =
         resolution === "draft" ||
         !Object.hasOwn(file, "draft") ||
-        file.draft === content ||
-        (!saving && file.draft === file.content);
+        (file.workspace === res.workspace && file.draft === content) ||
+        (!saving && !isAgentFileDirty(file));
       const rebasesVersion = saving || resolution !== undefined || rebasesDraft;
       // Refresh advances the workspace base while dirty drafts retain their ancestry.
       state.agentFileEditors = {
         ...state.agentFileEditors,
         [name]: {
           content,
+          baseWorkspace: res.workspace,
+          workspace: rebasesVersion ? res.workspace : file.workspace,
           draft: rebasesDraft ? content : file.draft,
           baseVersion: nextVersion,
           version: rebasesVersion ? nextVersion : file.version,
@@ -173,14 +190,32 @@ async function requestAgentFile(
       };
       if (rebasesVersion && state.agentFileConflict === name) {
         state.agentFileConflict = null;
+        if (operation.kind === "read") {
+          operation.onConflictResolved?.();
+        }
       }
-      state.agentFilesError = null;
+      state.agentFileOutcome = completion.promise;
       agents.recordFile(res);
+      completion.resolve({ result: true });
       return true;
     }
   } catch (err) {
     if (isCurrent()) {
-      state.agentFilesError = formatUiError(err);
+      state.agentFileOutcome = completion.promise;
+      const message = formatUiError(err);
+      if (
+        operation.kind === "write" &&
+        isGatewayProtocolResponseError(err) &&
+        err.gatewayCode === ErrorCodes.UNAVAILABLE &&
+        err.retryable &&
+        isRecord(err.details) &&
+        err.details.reason === "request-start-timeout" &&
+        operation.canToastStartTimeout?.()
+      ) {
+        showToast({ severity: "error", message });
+        return false;
+      }
+      completion.resolve({ error: message });
       if (
         err instanceof GatewayRequestError &&
         isRecord(err.details) &&
@@ -191,6 +226,7 @@ async function requestAgentFile(
     }
     return false;
   } finally {
+    completion.resolve({ result: false });
     if (isConnected()) {
       if (saving) {
         advanceWriteRevision();
@@ -201,7 +237,7 @@ async function requestAgentFile(
   return false;
 }
 
-export function loadAgentFileContent(
+function loadAgentFileContent(
   state: AgentFilesState,
   agentId: string,
   name: string,
@@ -210,47 +246,32 @@ export function loadAgentFileContent(
   return requestAgentFile(state, agentId, name, { kind: "read", force: opts?.force });
 }
 
-export function saveAgentFile(
-  state: AgentFilesState,
-  agentId: string,
-  name: string,
-  content: string,
-): Promise<boolean> {
-  return requestAgentFile(state, agentId, name, { kind: "write", content });
-}
-
-export function resetAgentFile(state: AgentFilesState, name: string): void {
+function resetAgentFile(state: AgentFilesState, name: string): void {
   const file = state.agentFileEditors[name];
   if (!file || !Object.hasOwn(file, "content")) {
     return;
   }
   state.agentFileEditors = {
     ...state.agentFileEditors,
-    [name]: { ...file, draft: file.content ?? "", version: file.baseVersion },
+    [name]: {
+      ...file,
+      draft: file.content ?? "",
+      version: file.baseVersion,
+      workspace: file.baseWorkspace,
+    },
   };
   if (state.agentFileConflict === name) {
     state.agentFileConflict = null;
-    state.agentFilesError = null;
+    state.agentFileOutcome = null;
   }
 }
 
-export function reloadAgentFile(
-  state: AgentFilesState,
-  agentId: string,
-  name: string,
-): Promise<boolean> {
-  return requestAgentFile(state, agentId, name, {
-    kind: "read",
-    force: true,
-    resolution: "draft",
-  });
-}
-
-export async function overwriteAgentFile(
+async function overwriteAgentFile(
   state: AgentFilesState,
   agentId: string,
   name: string,
   content: string,
+  onConflictResolved?: () => void,
 ): Promise<boolean> {
   const client = state.client;
   const agents = state.agents;
@@ -259,6 +280,7 @@ export async function overwriteAgentFile(
     kind: "read",
     force: true,
     resolution: "hash",
+    onConflictResolved,
   });
   // Publishing the read can retire its scope before this continuation dispatches a write.
   if (
@@ -271,4 +293,154 @@ export async function overwriteAgentFile(
     return false;
   }
   return await requestAgentFile(state, agentId, name, { kind: "write", content });
+}
+
+/** Owns the selected file editor; the agent capability remains the inventory authority. */
+export function createAgentFilePanel(
+  state: AgentFilesState &
+    AgentFilesViewState & {
+      agentsSelectedId: string | null;
+      agentsPanel: string;
+    },
+  options: {
+    canWrite: () => boolean;
+    isCurrent: (client: GatewayBrowserClient, generation: number, agentId: string) => boolean;
+  },
+) {
+  async function selectDefault(agentId: string, force = false) {
+    const files = state.agentFilesList?.files ?? [];
+    if (!state.agentFileActive || !files.some((file) => file.name === state.agentFileActive)) {
+      state.agentFileActive = files.find((file) => file.name === "AGENTS.md")?.name ?? null;
+    }
+    if (state.agentFileActive && !state.agents.files(agentId).loading) {
+      await loadAgentFileContent(state, agentId, state.agentFileActive, { force });
+    }
+  }
+
+  function sync(agents = state.agents) {
+    const agentId = state.agentsSelectedId;
+    if (!agentId || state.agentsPanel !== "files") {
+      return;
+    }
+    const status = agents.files(agentId);
+    if (status.list) {
+      state.agentFilesList = status.list;
+      void selectDefault(agentId);
+    }
+  }
+
+  async function load(agentId: string, force = false) {
+    const { client, agents } = state;
+    const cached = agents.files(agentId);
+    if (!client || !state.connected || state.agentFilesLoading || cached.loading) {
+      return;
+    }
+    if (cached.list && !force) {
+      sync(agents);
+      return;
+    }
+    // Keep an initial failure visible until explicit retry or owner retirement.
+    if (cached.read && !force) {
+      return;
+    }
+    const generation = state.requestGeneration;
+    state.agentFileOutcome = null;
+    const list = force ? await agents.refreshFiles(agentId) : await agents.ensureFiles(agentId);
+    if (state.agents !== agents || !options.isCurrent(client, generation, agentId)) {
+      return;
+    }
+    state.agentFilesList = list ?? agents.files(agentId).list;
+    if (list) {
+      await selectDefault(agentId, force);
+    }
+  }
+
+  function invalidate() {
+    state.agentFilesLoading = false;
+    state.agentFileRead = null;
+    state.agentFileOutcome = null;
+    state.agentFileSaving = false;
+  }
+
+  return {
+    sync,
+    load,
+    invalidate,
+    reset() {
+      invalidate();
+      state.agentFilesList = null;
+      state.agentFileActive = null;
+      state.agentFileEditors = {};
+      state.agentFileConflict = null;
+      state.agentFileWriteRevisions.clear();
+    },
+    forAgent(selectedAgentId: string | null) {
+      function save(name: string, overwrite?: { onConflictResolved?: () => void }) {
+        if (!selectedAgentId || selectedAgentId !== state.agentsSelectedId || !options.canWrite()) {
+          return undefined;
+        }
+        const content =
+          state.agentFileEditors[name]?.draft ?? state.agentFileEditors[name]?.content ?? "";
+        if (overwrite) {
+          return overwriteAgentFile(
+            state,
+            selectedAgentId,
+            name,
+            content,
+            overwrite.onConflictResolved,
+          );
+        }
+        return requestAgentFile(state, selectedAgentId, name, {
+          kind: "write",
+          content,
+          canToastStartTimeout:
+            state.agentFileConflict === name
+              ? undefined
+              : () =>
+                  state.agentsPanel === "files" &&
+                  state.agentFileActive === name &&
+                  state.agentFileConflict !== name &&
+                  isAgentFileDirty(state.agentFileEditors[name]),
+        });
+      }
+      return {
+        listRead: state.agents.files(selectedAgentId).read,
+        onLoadFiles: (agentId: string) => void load(agentId, true),
+        onSelectFile(this: void, name: string) {
+          // A cached selection may not start a read to replace the previous file's outcome.
+          if (state.agentFileActive !== name && state.agentFileOutcome === state.agentFileRead) {
+            state.agentFileOutcome = null;
+          }
+          state.agentFileActive = name;
+          return selectedAgentId ? loadAgentFileContent(state, selectedAgentId, name) : undefined;
+        },
+        onFileDraftChange(name: string, content: string) {
+          if (selectedAgentId !== state.agentsSelectedId) {
+            return;
+          }
+          state.agentFileEditors = {
+            ...state.agentFileEditors,
+            [name]: { ...state.agentFileEditors[name], draft: content },
+          };
+        },
+        onFileReset(name: string) {
+          if (selectedAgentId === state.agentsSelectedId) {
+            resetAgentFile(state, name);
+          }
+        },
+        onFileSave: (name: string) => save(name),
+        onFileReload: (name: string, onConflictResolved?: () => void) =>
+          selectedAgentId
+            ? requestAgentFile(state, selectedAgentId, name, {
+                kind: "read",
+                force: true,
+                resolution: "draft",
+                onConflictResolved,
+              })
+            : undefined,
+        onFileOverwrite: (name: string, onConflictResolved?: () => void) =>
+          save(name, { onConflictResolved }),
+      };
+    },
+  };
 }

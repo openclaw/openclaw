@@ -54,8 +54,10 @@ for agent-scoped connections and simply does not hand it to the native home. Use
 `openclaw models auth list --provider openai` to inspect stored profiles and
 `openclaw models auth logout <profileId> --yes` to remove one you no longer want.
 
-Owner turns gain the `codex_threads` tool: list, search, read, fork, rename,
-archive, and restore native threads. Fork a thread to continue it in
+The session retains the `codex_threads` declaration across owner and completion
+turns; only owner-authorized calls can list, search, read, fork, rename, archive,
+or restore native threads. Native plugin discovery and supervision tools keep
+the same declaration and execution boundary. Fork a thread to continue it in
 OpenClaw; the fork attaches to the current OpenClaw session and remains readable
 by ID from other native Codex clients. It appears in native thread lists after
 its first user turn. Archiving requires explicit
@@ -274,6 +276,14 @@ Short version: OpenClaw does not vendor the desktop-control app or execute
 desktop actions itself. It prepares Codex app-server, verifies that the
 `computer-use` MCP server is available, and then lets Codex own the native
 MCP tool calls during Codex-mode turns.
+
+To turn Computer Use off for an agent or conversation, deny `computer` in the
+OpenClaw tool policy (`tools.deny: ["computer"]`). From the next turn, OpenClaw
+skips Computer Use setup and disables the installed Computer Use plugins for the
+thread. Shell, `view_image`, and browser tools stay, and the turn is not
+restricted. A legacy managed config that pins a Computer Use plugin on makes the
+turn fail before inference. An MCP server you added under your own name is not
+affected. See [Restricted turns](/plugins/codex-harness-reference/restricted-turns).
 
 ## Rich MCP forms
 

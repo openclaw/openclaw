@@ -1,6 +1,3 @@
-/**
- * CDP page-session preparation and committed-navigation observation.
- */
 import { createHash } from "node:crypto";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
@@ -17,11 +14,7 @@ const CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS = 2_000;
 const CDP_TARGET_NAVIGATION_RESULT_POLL_MS = 50;
 const CDP_TARGET_NAVIGATION_STABILITY_MS = 250;
 
-type CdpGetFrameTreeSend = (
-  method: "Page.getFrameTree",
-  params?: undefined,
-  sessionId?: string,
-) => Promise<unknown>;
+type CdpGetFrameTreeSend = (method: "Page.getFrameTree") => Promise<unknown>;
 
 type CdpFrameTree = {
   frame?: {
@@ -41,7 +34,64 @@ type CdpFrameTreeResult = {
 export type CdpDocumentIdentities = {
   mainFrame?: string;
   frameTree?: string;
+  url?: string;
 };
+
+export type CurrentDocumentPolicy = {
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+};
+
+/** Browser-process state remains available while a renderer is blocked by a dialog. */
+export async function readCdpCurrentHistoryUrl(
+  send: (method: "Page.getNavigationHistory") => Promise<unknown>,
+): Promise<string> {
+  // SAFETY: CDP defines currentIndex and entries; the selected URL is validated below.
+  const history = (await send("Page.getNavigationHistory")) as {
+    currentIndex?: number;
+    entries?: Array<{ url?: string }>;
+  };
+  const url = history.entries?.[history.currentIndex ?? -1]?.url;
+  if (typeof url !== "string" || !url.trim()) {
+    throw new Error("Could not identify the current browser document; retry.");
+  }
+  return url;
+}
+
+export async function assertCdpDocumentAllowed(
+  identities: CdpDocumentIdentities,
+  policy: CurrentDocumentPolicy,
+): Promise<void> {
+  policy.signal?.throwIfAborted();
+  if (!policy.assertCurrentUrlAllowed) {
+    return;
+  }
+  if (!identities.mainFrame || !identities.url) {
+    throw new Error("Could not identify the current browser document; retry.");
+  }
+  await policy.assertCurrentUrlAllowed(identities.url, policy.signal);
+  policy.signal?.throwIfAborted();
+}
+
+/** Quarantine document bytes until the producing committed loader is verified. */
+export async function withCdpDocumentRead<T>(
+  send: CdpGetFrameTreeSend,
+  policy: CurrentDocumentPolicy,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!policy.assertCurrentUrlAllowed) {
+    return await run();
+  }
+  const initial = await readCdpDocumentIdentities(send);
+  await assertCdpDocumentAllowed(initial, policy);
+  const result = await run();
+  policy.signal?.throwIfAborted();
+  const final = await readCdpDocumentIdentities(send);
+  if (final.mainFrame !== initial.mainFrame || final.url !== initial.url) {
+    throw new Error("Page changed while it was being read; retry.");
+  }
+  return result;
+}
 
 function readCommittedFrameUrl(
   frame: NonNullable<CdpFrameTreeResult["frameTree"]>["frame"],
@@ -63,14 +113,12 @@ function readCommittedFrameUrl(
 /** Read committed document identities together so snapshot facts share one browser observation. */
 export async function readCdpDocumentIdentities(
   send: CdpGetFrameTreeSend,
-  sessionId?: string,
 ): Promise<CdpDocumentIdentities> {
-  const result = (await send("Page.getFrameTree", undefined, sessionId).catch(
-    () => null,
-  )) as CdpFrameTreeResult | null;
+  const result = (await send("Page.getFrameTree").catch(() => null)) as CdpFrameTreeResult | null;
   const root = result?.frameTree;
   const loaderId = root?.frame?.loaderId;
   const identities: CdpDocumentIdentities = {
+    url: readCommittedFrameUrl(root?.frame),
     mainFrame:
       typeof loaderId === "string" && loaderId.trim() ? `cdp:${loaderId.trim()}` : undefined,
   };
@@ -101,10 +149,10 @@ async function waitForCdpNavigationResult(
   requestedUrl: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const deadline = Date.now() + CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS;
+  const deadline = performance.now() + CDP_TARGET_NAVIGATION_RESULT_TIMEOUT_MS;
   const requestedAboutBlank = requestedUrl.trim() === "" || requestedUrl.trim() === "about:blank";
   let stableCandidate: { key: string; since: number } | undefined;
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     signal?.throwIfAborted();
     const frameTree = await send("Page.getFrameTree", undefined, sessionId).catch(() => null);
     signal?.throwIfAborted();
@@ -120,7 +168,7 @@ async function waitForCdpNavigationResult(
     // client redirects without waiting for slow subresources to finish loading.
     if (finalUrl && finalUrl !== "about:blank" && loaderId) {
       const key = `${loaderId}\n${finalUrl}`;
-      const now = Date.now();
+      const now = performance.now();
       if (stableCandidate?.key === key) {
         if (now - stableCandidate.since >= CDP_TARGET_NAVIGATION_STABILITY_MS) {
           return finalUrl;
@@ -180,7 +228,7 @@ export async function prepareCdpTargetSession(
 export async function waitForCdpCommittedNavigationUrl(opts: {
   wsUrl: string;
   configuredCdpUrl: string;
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   requestedUrl: string;
   signal?: AbortSignal;
   timeouts?: CdpActionTimeouts;

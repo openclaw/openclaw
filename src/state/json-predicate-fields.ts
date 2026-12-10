@@ -4,12 +4,18 @@ export type JsonPredicateToken = {
 };
 
 /** Select raw root members without constructing objects for opaque JSON bodies. */
-export function scanJsonObjectFields(json: string, fields: readonly string[]) {
+export function scanJsonObjectFields(
+  json: string,
+  fields: readonly string[],
+  visitArrayElement?: (text: string) => void,
+) {
   const first = new Map<string, JsonPredicateToken>();
   const last = new Map<string, JsonPredicateToken>();
+  const duplicateKeys = new Set<string>();
   const wanted = new Set(fields);
   let offset = 0;
   let maximumDepth = 0;
+  let visitorThrew = false;
   const whitespace = /[\t\n\r ]*/y;
   const number = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
   // eslint-disable-next-line no-control-regex -- JSON strings reject unescaped control characters.
@@ -85,6 +91,14 @@ export function scanJsonObjectFields(json: string, fields: readonly string[]) {
         skipWhitespace();
         const tokenStart = offset;
         const kind = value(depth + 1);
+        if (!object && depth === 0 && visitArrayElement) {
+          try {
+            visitArrayElement(json.slice(tokenStart, offset));
+          } catch (error) {
+            visitorThrew = true;
+            throw error;
+          }
+        }
         if (key !== undefined) {
           // JSON1 path lookup terminates decoded labels at NUL; json_each keys do not.
           const nul = key.indexOf("\0");
@@ -97,6 +111,9 @@ export function scanJsonObjectFields(json: string, fields: readonly string[]) {
               first.set(firstKey, token);
             }
             if (keepLast) {
+              if (last.has(key)) {
+                duplicateKeys.add(key);
+              }
               last.set(key, token);
             }
           }
@@ -133,13 +150,17 @@ export function scanJsonObjectFields(json: string, fields: readonly string[]) {
     if (offset !== json.length && json[offset] !== "\0") {
       fail();
     }
-    return { valid: true, maximumDepth, first, last };
-  } catch {
+    return { valid: true, maximumDepth, first, last, duplicateKeys };
+  } catch (error) {
+    if (visitorThrew) {
+      throw error;
+    }
     return {
       valid: false,
       maximumDepth,
       first: new Map<string, JsonPredicateToken>(),
       last: new Map<string, JsonPredicateToken>(),
+      duplicateKeys: new Set<string>(),
     };
   }
 }

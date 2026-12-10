@@ -90,14 +90,10 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     }
   }
 
-  const threadContext = resolveSlackThreadContext({
-    message,
-    replyToMode: prepared.replyToMode,
-  });
-  const forcedReplyThreadTs = prepared.forcedReplyThreadTs;
+  const { forcedReplyThreadTs, replyToMode: replyDeliveryMode } = prepared;
+  const threadContext = resolveSlackThreadContext({ message, replyToMode: replyDeliveryMode });
   const statusThreadTs = forcedReplyThreadTs ?? threadContext.messageThreadId;
   const isThreadReply = threadContext.isThreadReply;
-  const replyDeliveryMode = forcedReplyThreadTs ? "off" : prepared.replyToMode;
   const sourceReplyDeliveryMode = resolveChannelMessageSourceReplyDeliveryMode({
     cfg,
     ctx: prepared.ctxPayload,
@@ -227,14 +223,10 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             eventScope: prepared.eventScope,
           });
           if (reportFailure && !restored) {
-            try {
-              runtime.error?.(
-                "Slack session status could not return to active after processing. " +
-                  "Enable verbose logging to inspect the Slack API failure.",
-              );
-            } catch {
-              // Diagnostics must not prevent the remaining typing-reaction cleanup.
-            }
+            runtime.error?.(
+              "Slack session status could not return to active after processing. " +
+                "Enable verbose logging to inspect the Slack API failure.",
+            );
           }
         }
         // Tracked apart from the status write: a suppressed status refresh

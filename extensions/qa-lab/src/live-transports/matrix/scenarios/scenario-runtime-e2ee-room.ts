@@ -17,10 +17,6 @@ import {
   type MatrixQaE2eeScenarioId,
 } from "./scenario-contract.js";
 import {
-  patchMatrixQaGatewayMatrixAccount,
-  readMatrixQaGatewayMatrixAccount,
-} from "./scenario-runtime-config.js";
-import {
   MATRIX_QA_KEYS_SIGNATURES_UPLOAD_ENDPOINT,
   MATRIX_QA_OWNER_SIGNATURE_UPLOAD_BLOCKED_RULE_ID,
   MATRIX_QA_ROOM_KEY_BACKUP_FAULT_RULE_ID,
@@ -31,8 +27,6 @@ import {
   MATRIX_QA_SYNC_STATE_AFTER_PARAM,
   createMatrixQaE2eeAccountClient,
   createMatrixQaE2eeActorClient,
-  requireMatrixQaE2eeOutputDir,
-  requireMatrixQaGatewayConfigPath,
   registerMatrixQaE2eeScenarioAccount,
   resolveMatrixQaE2eeScenarioGroupRoom,
   waitForMatrixQaNonEmptyRoomKeyRestore,
@@ -157,7 +151,7 @@ export async function runMatrixQaFaultedE2eeBootstrap(context: MatrixQaScenarioC
       actorId: "driver",
       baseUrl: proxy.baseUrl,
       deviceId: context.driverDeviceId,
-      outputDir: requireMatrixQaE2eeOutputDir(context),
+      outputDir: context.outputDir,
       ...(context.driverPassword ? { password: context.driverPassword } : {}),
       scenarioId: "matrix-e2ee-key-bootstrap-failure",
       timeoutMs: context.timeoutMs,
@@ -196,7 +190,7 @@ export async function runMatrixQaFaultedRecoveryOwnerVerification(params: {
       baseUrl: proxy.baseUrl,
       deviceId: params.deviceId,
       observedEvents: params.context.observedEvents,
-      outputDir: requireMatrixQaE2eeOutputDir(params.context),
+      outputDir: params.context.outputDir,
       scenarioId: "matrix-e2ee-recovery-owner-verification-required",
       timeoutMs: params.context.timeoutMs,
       userId: params.userId,
@@ -268,9 +262,8 @@ export async function withMatrixQaE2eeDriver<T>(
   context: MatrixQaScenarioContext,
   scenarioId: MatrixQaE2eeScenarioId,
   run: (client: MatrixQaE2eeScenarioClient) => Promise<T>,
-  opts: { actorId?: "driver" | `driver-${string}` } = {},
 ) {
-  const client = await createMatrixQaE2eeActorClient(context, scenarioId, "driver", opts);
+  const client = await createMatrixQaE2eeActorClient(context, scenarioId, "driver");
   try {
     return await run(client);
   } finally {
@@ -288,22 +281,6 @@ export async function withMatrixQaIsolatedE2eeDriverRoom<T>(
     roomKey: string;
   }) => Promise<T>,
 ) {
-  if (!context.restartGatewayAfterStateMutation) {
-    throw new Error(
-      "Matrix E2EE isolated driver room scenario requires hard gateway restart support",
-    );
-  }
-  const accountId = context.sutAccountId ?? "sut";
-  const configPath = requireMatrixQaGatewayConfigPath(context);
-  const accountConfig = await readMatrixQaGatewayMatrixAccount({
-    accountId,
-    configPath,
-  });
-  const originalGroups = isRecord(accountConfig.groups) ? accountConfig.groups : {};
-  const originalGroupAllowFrom = Array.isArray(accountConfig.groupAllowFrom)
-    ? accountConfig.groupAllowFrom
-    : undefined;
-  const originalGroupPolicy = accountConfig.groupPolicy;
   const driverAccount = await registerMatrixQaE2eeScenarioAccount({
     context,
     deviceName: "OpenClaw Matrix QA Isolated E2EE Driver",
@@ -331,37 +308,9 @@ export async function withMatrixQaIsolatedE2eeDriverRoom<T>(
     }).joinRoom(roomId),
   ]);
 
-  const isolatedGroups = {
-    [roomId]: {
-      enabled: true,
-      requireMention: true,
-    },
-  };
-  const applyPatch = async (accountPatch: Record<string, unknown>) => {
-    await context.restartGatewayAfterStateMutation?.(
-      async () => {
-        await patchMatrixQaGatewayMatrixAccount({
-          accountId,
-          accountPatch,
-          configPath,
-        });
-      },
-      {
-        timeoutMs: context.timeoutMs,
-        waitAccountId: accountId,
-      },
-    );
-  };
-
-  let patchedGateway;
   let client: MatrixQaE2eeScenarioClient | undefined;
   try {
-    await applyPatch({
-      groupAllowFrom: [driverAccount.userId],
-      groupPolicy: "allowlist",
-      groups: isolatedGroups,
-    });
-    patchedGateway = true;
+    await context.isolateE2eeRoom(roomId, driverAccount.userId);
     const actorId: `driver-${string}` = `driver-${scenarioId
       .replace(/^matrix-e2ee-/, "")
       .replace(/[^A-Za-z0-9_-]/g, "-")
@@ -394,14 +343,6 @@ export async function withMatrixQaIsolatedE2eeDriverRoom<T>(
     });
   } finally {
     await client?.stop().catch(() => undefined);
-    if (patchedGateway) {
-      const restorePatch: Record<string, unknown> = {
-        groupAllowFrom: originalGroupAllowFrom,
-        groupPolicy: originalGroupPolicy,
-        groups: originalGroups,
-      };
-      await applyPatch(restorePatch).catch(() => undefined);
-    }
   }
 }
 

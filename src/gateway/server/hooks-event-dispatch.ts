@@ -10,17 +10,19 @@ import {
 import { getRuntimeConfig } from "../../config/io.js";
 import { canonicalizeMainSessionAlias, resolveAgentMainSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { DeferredHookWake } from "../../cron/wake-contract.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
-  enqueueSystemEventWithReceipt,
   isSystemEventTurnOwned,
   peekSystemEventEntries,
 } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
-import { isUnscopedSessionKeySentinel, toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { captureSessionMutationRouting } from "../session-sharing-routing.js";
 import { HookWakeUnavailableError } from "./hooks-request-handler-response.js";
 
 export type HookEventTarget = {
@@ -59,32 +61,42 @@ export function resolveHookEventTarget(params: {
   };
 }
 
+export async function deferHookEvent(
+  deferHookWake: DeferredHookWake | undefined,
+  request: Parameters<DeferredHookWake>[0],
+) {
+  if (!deferHookWake) {
+    throw new HookWakeUnavailableError(
+      "Scheduled Hook wake admission is unavailable; restart the Gateway",
+    );
+  }
+  const result = await deferHookWake(request);
+  if (!result.ok) {
+    throw new HookWakeUnavailableError(
+      result.reason ?? "No scheduled target can receive this Hook notice",
+    );
+  }
+  return { eventOutcome: result.eventOutcome };
+}
+
 /** Owns capture, queue custody, and acceptance for immediate or deferred hook wakes. */
-export function createHookWakeDispatcher(reportFailure: (outcome: SessionEventOutcome) => void) {
+export function createHookWakeDispatcher(
+  reportFailure: (outcome: SessionEventOutcome) => void,
+  deferHookWake?: DeferredHookWake,
+) {
   const pendingReceipts = new Map<string, SessionEventReceipt>();
-  return async (
+  const defaultWakes = new KeyedAsyncQueue();
+  const dispatch = async (
     value: { text: string; mode: "now" | "next-heartbeat"; sessionKey?: string },
     agentId: string,
     isHooksConfigCurrent?: () => boolean,
   ) => {
+    const cfg = getRuntimeConfig();
     const target = resolveHookEventTarget({
-      cfg: getRuntimeConfig(),
+      cfg,
       resolvedAgentId: agentId,
       sessionKey: value.sessionKey,
     });
-    if (value.mode === "next-heartbeat") {
-      if (isHooksConfigCurrent?.() === false) {
-        return null;
-      }
-      const eventOptions = { sessionKey: target.eventSessionKey };
-      const queued = enqueueSystemEventWithReceipt(
-        value.text,
-        isUnscopedSessionKeySentinel(target.eventSessionKey)
-          ? withSystemEventOwner(eventOptions, agentId)
-          : eventOptions,
-      );
-      return { eventOutcome: queued ? "queued" : "coalesced" } as const;
-    }
     const changedConfig = new Error("Hook configuration changed during wake admission");
     // The HTTP guard publishes its refusal; do not invoke it twice after revocation.
     let configChanged = false;
@@ -103,8 +115,31 @@ export function createHookWakeDispatcher(reportFailure: (outcome: SessionEventOu
         { assertCaptureCurrent: assertAcceptanceCurrent },
       );
       assertAcceptanceCurrent();
+      if (value.mode === "next-heartbeat") {
+        const defaultMain = !value.sessionKey && !expectedTarget.sessionId;
+        if (defaultMain) {
+          expectedTarget.capturedEmptyDefaultMain = true;
+        }
+        const assertRoute = defaultMain
+          ? captureSessionMutationRouting(cfg, () => changedConfig, [
+              { agentId: target.agentId, sessionKey: target.eventSessionKey },
+            ])
+          : undefined;
+        const result = await deferHookEvent(deferHookWake, {
+          hookAction: "wake",
+          text: value.text,
+          agentId: target.agentId,
+          expectedTarget,
+          createIfMissing: true,
+          commitGuard: () => {
+            assertAcceptanceCurrent();
+            assertRoute?.(getRuntimeConfig());
+          },
+        });
+        return configChanged ? null : result;
+      }
     } catch (error) {
-      if (error === changedConfig) {
+      if (configChanged) {
         return null;
       }
       throw new HookWakeUnavailableError(formatErrorMessage(error));
@@ -180,5 +215,11 @@ export function createHookWakeDispatcher(reportFailure: (outcome: SessionEventOu
       throw error;
     }
     return { eventOutcome } as const;
+  };
+  return (...args: Parameters<typeof dispatch>) => {
+    const [value, agentId] = args;
+    return value.mode === "next-heartbeat" && !value.sessionKey
+      ? defaultWakes.enqueue(agentId, () => dispatch(...args))
+      : dispatch(...args);
   };
 }

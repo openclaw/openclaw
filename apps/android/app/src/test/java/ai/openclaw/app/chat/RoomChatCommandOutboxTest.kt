@@ -1206,6 +1206,36 @@ class RoomChatCommandOutboxTest {
     }
 
   @Test
+  fun retryOnlyRenewsTheSelectedMessage() =
+    runTest {
+      store.enqueueQueued("A", nowMs = 10)
+      store.enqueueQueued("B", nowMs = 20)
+      store.expireStale("gateway-a", nowMs = 10 + OUTBOX_EXPIRY_MS)
+      val (a, b) = store.load("gateway-a")
+      assertEquals(ChatOutboxStatus.Queued, b.status)
+      assertEquals(1, store.requeueCurrent(a, nowMs = 10 + OUTBOX_EXPIRY_MS))
+      store.expireStale("gateway-a", nowMs = 20 + OUTBOX_EXPIRY_MS)
+
+      val rows = store.load("gateway-a").associateBy { it.id }
+      assertEquals(ChatOutboxStatus.Queued, rows.getValue(a.id).status)
+      assertEquals(OUTBOX_EXPIRED_ERROR, rows.getValue(b.id).lastError)
+    }
+
+  @Test
+  fun retryingTwoExpiredMessagesInOrderKeepsTheirSendOrder() =
+    runTest {
+      store.enqueueQueued("A", nowMs = 10)
+      store.enqueueQueued("B", nowMs = 20)
+      val now = 20 + OUTBOX_EXPIRY_MS
+      store.expireStale("gateway-a", nowMs = now)
+      val (a, b) = store.load("gateway-a")
+      assertEquals(1, store.requeueCurrent(a, nowMs = now))
+      assertEquals(1, store.requeueCurrent(b, nowMs = now + 1))
+
+      assertEquals(listOf("A", "B"), store.load("gateway-a").filter { it.status == ChatOutboxStatus.Queued }.map { it.text })
+    }
+
+  @Test
   fun requeueForRetryKeepsSameSessionQueuedSuccessorsBehindTheRetriedRow() =
     runTest {
       val head = store.enqueueQueued("head", nowMs = 10)
@@ -1216,10 +1246,30 @@ class RoomChatCommandOutboxTest {
       val failed = store.load("gateway-a").single { it.id == head.id }
       assertEquals(1, store.requeueCurrent(failed, nowMs = 1_000_000_000L))
 
-      val byId = store.load("gateway-a").associateBy { it.id }
-      // The retried head still precedes its session successor; unrelated sessions keep position.
-      assertTrue(byId.getValue(head.id).createdAtMs < byId.getValue(tail.id).createdAtMs)
-      assertEquals(ChatOutboxStatus.Queued, byId.getValue(tail.id).status)
-      assertEquals(30L, byId.getValue(other.id).createdAtMs)
+      val rows = store.load("gateway-a")
+      assertEquals(listOf(other.id, head.id, tail.id), rows.map { it.id })
+      assertEquals(ChatOutboxStatus.Queued, rows.last().status)
+      assertEquals(30L, rows.first().createdAtMs)
+    }
+
+  @Test
+  fun singleAttachmentBytesLoadForAQueuedRowPreview() =
+    runTest {
+      val photo = ByteArray(OUTBOX_ATTACHMENT_CHUNK_BYTES + 321) { (it % 251).toByte() }
+      val voice = byteArrayOf(7, 8, 9)
+      val queued =
+        store.enqueueQueued(
+          text = "See attached.",
+          nowMs = 1L,
+          attachments =
+            listOf(
+              payload(photo, fileName = "photo.jpg"),
+              payload(voice, fileName = "voice-note.m4a", type = "audio", mimeType = "audio/mp4", durationMs = 5_000L),
+            ),
+        )
+
+      val photoId = queued.attachments.first { it.type == "image" }.id
+      assertTrue(photo.contentEquals(store.loadAttachmentBytes(photoId)))
+      assertNull(store.loadAttachmentBytes("missing-attachment"))
     }
 }

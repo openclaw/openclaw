@@ -2,12 +2,14 @@
 import crypto from "node:crypto";
 import { readLatestAssistantTextFromSessionTranscript } from "../../config/sessions.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   isUnscopedSessionKeySentinel,
   resolveAgentIdFromSessionKey,
 } from "../../routing/session-key.js";
 import { getSpeechProvider, listSpeechProviders } from "../../tts/provider-registry.js";
+import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import {
   getLastTtsAttempt,
   getTtsMaxLength,
@@ -20,14 +22,8 @@ import {
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
   setLastTtsAttempt,
-  setSummarizationEnabled,
-  setTtsEnabled,
-  setTtsMaxLength,
-  setTtsPersona,
-  setTtsProvider,
   textToSpeech,
 } from "../../tts/tts.js";
-import { isSilentReplyPayloadText } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import {
   commandReply as stopWithText,
@@ -83,6 +79,21 @@ function ttsUsage(): CommandHandlerResult {
   );
 }
 
+async function updateTtsPreference(
+  update: () => Promise<void>,
+  reply: string,
+): Promise<CommandHandlerResult> {
+  try {
+    await update();
+    return stopWithText(reply);
+  } catch (error) {
+    log.warn(`TTS preference update failed: ${formatErrorMessage(error)}`);
+    return stopWithText(
+      "⚠️ Couldn't update TTS preferences. Repair the preference file or its permissions, then try again.",
+    );
+  }
+}
+
 async function buildTtsAudioReply(params: {
   text: string;
   cfg: Parameters<typeof textToSpeech>[0]["cfg"];
@@ -124,7 +135,7 @@ async function buildTtsAudioReply(params: {
   log.warn(`Audio generation failed: ${result.error ?? "unknown error"}`);
   return {
     error: stopWithText(
-      "⚠️ Couldn't create the audio. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "⚠️ Couldn't create the audio. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     ),
   };
 }
@@ -184,12 +195,22 @@ async function handleTtsLatestAction(
     }),
   });
   const latestText = latest?.text.trim();
-  if (!latestText || isSilentReplyPayloadText(latestText)) {
+  if (!latestText) {
     return stopWithText("🎤 No readable assistant reply was found in this chat yet.");
   }
   const hash = crypto.createHash("sha256").update(latestText).digest("hex");
   if (params.sessionEntry.lastTtsReadLatestHash === hash) {
     return stopWithText("🔊 Latest assistant reply was already sent as audio.");
+  }
+  const { maxTextLength } = resolveTtsConfig(params.cfg, {
+    agentId: targetAgentId,
+    channelId: params.command.channel,
+    accountId,
+  });
+  if (latestText.length > maxTextLength) {
+    return stopWithText(
+      `🎤 The latest reply is ${latestText.length} characters, over the ${maxTextLength}-character limit for reading aloud. Ask for a short summary, then run /tts latest to hear it.`,
+    );
   }
 
   const audio = await buildTtsAudioReply({
@@ -281,7 +302,7 @@ async function handleTtsStatusAction(
 }
 
 export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
-  { label: "TTS command", match: parseTtsCommand, silentUnauthorized: true },
+  { label: "TTS command", match: parseTtsCommand },
   async (params, parsed) => {
     const accountId = params.ctx?.AccountId;
     const config = resolveTtsConfig(params.cfg, {
@@ -298,8 +319,10 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
 
     if (action === "on" || action === "off") {
       const enabled = action === "on";
-      setTtsEnabled(prefsPath, enabled);
-      return stopWithText(enabled ? "🔊 TTS enabled." : "🔇 TTS disabled.");
+      return updateTtsPreference(
+        () => updateTtsPrefsAsync(prefsPath, { auto: enabled ? "always" : "off" }),
+        enabled ? "🔊 TTS enabled." : "🔇 TTS disabled.",
+      );
     }
 
     if (action === "chat") {
@@ -355,8 +378,10 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
       }
 
       const nextProvider = resolvedProvider.id;
-      setTtsProvider(prefsPath, nextProvider);
-      return stopWithText(`✅ TTS provider set to ${nextProvider}.`);
+      return updateTtsPreference(
+        () => updateTtsPrefsAsync(prefsPath, { provider: nextProvider }),
+        `✅ TTS provider set to ${nextProvider}.`,
+      );
     }
 
     if (action === "persona") {
@@ -382,8 +407,10 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
 
       const requested = args.toLowerCase();
       if (requested === "off" || requested === "none" || requested === "default") {
-        setTtsPersona(prefsPath, null);
-        return stopWithText("✅ TTS persona disabled.");
+        return updateTtsPreference(
+          () => updateTtsPrefsAsync(prefsPath, { persona: null }),
+          "✅ TTS persona disabled.",
+        );
       }
       const persona = personas.find((entry) => entry.id === requested);
       if (!persona) {
@@ -392,8 +419,10 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
             `Use /tts persona to list configured personas.`,
         );
       }
-      setTtsPersona(prefsPath, persona.id);
-      return stopWithText(`✅ TTS persona set to ${persona.id}.`);
+      return updateTtsPreference(
+        () => updateTtsPrefsAsync(prefsPath, { persona: persona.id }),
+        `✅ TTS persona set to ${persona.id}.`,
+      );
     }
 
     if (action === "limit") {
@@ -411,8 +440,10 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
       if (!Number.isSafeInteger(next) || next < 100 || next > 4096) {
         return stopWithText("❌ Limit must be between 100 and 4096 characters.");
       }
-      setTtsMaxLength(prefsPath, next);
-      return stopWithText(`✅ TTS limit set to ${next} characters.`);
+      return updateTtsPreference(
+        () => updateTtsPrefsAsync(prefsPath, { maxLength: next }),
+        `✅ TTS limit set to ${next} characters.`,
+      );
     }
 
     if (action === "summary") {
@@ -431,8 +462,8 @@ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
       if (requested !== "on" && requested !== "off") {
         return ttsUsage();
       }
-      setSummarizationEnabled(prefsPath, requested === "on");
-      return stopWithText(
+      return updateTtsPreference(
+        () => updateTtsPrefsAsync(prefsPath, { summarize: requested === "on" }),
         requested === "on" ? "✅ TTS auto-summary enabled." : "❌ TTS auto-summary disabled.",
       );
     }

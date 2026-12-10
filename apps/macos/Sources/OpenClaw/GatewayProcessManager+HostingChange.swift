@@ -93,9 +93,15 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")
         }
         guard self.gatewayHosting != hosting else { return }
+        guard OpenClawPaths.current.usesServicePaths(for: .current) else {
+            throw GatewayHostingError(
+                message: "To switch hosting modes, select the database in your profile’s standard openclaw.json " +
+                    "and relaunch the app with its standard state directory.")
+        }
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let service = try await Self.hostingServiceCustody()
+        guard service.runtimePin?.status != .migrationPending else { return }
         guard isAuthorized() else { throw CancellationError() }
         let change = HostingChange(manager: self, service: service)
         defer {
@@ -122,7 +128,7 @@ extension GatewayProcessManager {
                             self.retainedServiceCLI = try GatewayLaunchAgentManager.InstalledServiceCLI(
                                 prefix: runtime.cliCommand,
                                 sqliteLibrary: runtime.sqliteLibrary.path,
-                                environment: self.appHostedEnvironment(runtime: runtime),
+                                environment: self.bundledGatewayEnvironment(runtime: runtime, hosting: .service),
                                 usesGeneratedEnvironment: change.expectedService.definition.environment != nil &&
                                     change.expectedService.definition.wrapper != nil)
                         }
@@ -165,12 +171,14 @@ extension GatewayProcessManager {
     func repairPreparedBundledRuntime(
         runtime: BundledRuntime,
         source: ActivationSource,
-        expectedService: ManagedNodeGatewayMigration.ServiceCustody) async throws -> BundledRuntimeUpdateResult
+        expectedService: ManagedNodeGatewayMigration.ServiceCustody,
+        preservedRuntime: BundledRuntime? = nil) async throws -> BundledRuntimeUpdateResult
     {
         let change = HostingChange(manager: self, service: expectedService)
-        change.runtime = runtime
-        let environment = try self.appHostedEnvironment(
+        change.runtime = preservedRuntime ?? runtime
+        let environment = try self.bundledGatewayEnvironment(
             runtime: runtime,
+            hosting: change.previous,
             capturedServiceEnvironment: change.previous == .service ? change.previousCLI?.environment ?? [:] : [:])
         defer {
             self.finishHostingRecoveryActivation(
@@ -189,11 +197,26 @@ extension GatewayProcessManager {
                         runtime: runtime,
                         environment: environment,
                         expectedServiceAuthority: change.expectedService.serviceAuthority(),
-                        checkCurrent: { try await self.checkHostingChange(change, requiresActive: true) },
+                        checkCurrent: {
+                            try await self.checkHostingChange(change, requiresActive: true, acceptsPinMigration: true)
+                        },
                         statusHandler: { self.appendLog("[gateway] \($0)\n") })
                     if !output.isEmpty { self.appendLog("[gateway] recovery diagnostics: \(output.suffix(4000))\n") }
-                    try await self.startHostingChange(
-                        change, hosting: change.previous, restoring: false, runtimeEnvironment: environment)
+                    if preservedRuntime != nil, change.previous == .service {
+                        if let error = try await GatewayLaunchAgentManager.runDaemonCommand(
+                            ["start"],
+                            runtime: runtime,
+                            expectedServiceAuthority: change.expectedService.serviceAuthority(),
+                            checkCurrent: { try await self.checkHostingChange(change, requiresActive: true) })
+                        { throw GatewayHostingError(message: error) }
+                        self.hostingChangeInProgress = false
+                        self.startIfNeeded()
+                        change.generation = self.gatewayStartGeneration
+                        self.hostingChangeInProgress = true
+                    } else {
+                        try await self.startHostingChange(
+                            change, hosting: change.previous, restoring: false, runtimeEnvironment: environment)
+                    }
                     return true
                 },
                 recover: {
@@ -225,18 +248,25 @@ extension GatewayProcessManager {
 
     private static func hostingServiceCustody() async throws -> ManagedNodeGatewayMigration.ServiceCustody {
         let custody = try await ManagedNodeGatewayMigration.captureServiceCustody(requireService: false)
-        guard custody.definition.plist != nil || custody.runtimePin == nil else {
+        guard custody.definition.plist != nil || custody.runtimePin == nil ||
+            custody.runtimePin?.status == .migrationPending
+        else {
             throw GatewayHostingError(
                 message: "Gateway service or runtime pin changed; the newer selection was preserved.")
         }
         return custody
     }
 
-    private func checkHostingChange(_ change: HostingChange, requiresActive: Bool = false) async throws {
+    private func checkHostingChange(
+        _ change: HostingChange, requiresActive: Bool = false, acceptsPinMigration: Bool = false) async throws
+    {
         let service = try await Self.hostingServiceCustody()
         guard !self.isTerminating, self.gatewayStartGeneration == change.generation,
               !requiresActive || (self.desiredActive && !AppStateStore.shared.isPaused)
         else { throw CancellationError() }
+        if acceptsPinMigration, change.expectedService.runtimePin?.status == .migrationPending,
+           service.runtimePin?.status != .migrationPending, service.definition == change.expectedService.definition
+        { change.expectedService = service }
         guard service == change.expectedService,
               GatewayEnvironment.gatewayPort() == change.port,
               self.hostsLocalGatewayWithRemotePrimary == change.allowUnconfigured,
@@ -271,7 +301,7 @@ extension GatewayProcessManager {
         }
         change.expectedService = current
         if let failure = self.lastFailureReason { throw GatewayHostingError(message: failure) }
-        guard current.definition.plist == nil
+        guard current.definition.plist == nil || current.runtimePin?.status == .migrationPending
         else { throw GatewayHostingError(message: "The previous Gateway service was not removed.") }
     }
 
@@ -285,7 +315,7 @@ extension GatewayProcessManager {
         guard let runtime = change.runtime else { throw CancellationError() }
         if hosting == .app {
             self.hostingChangeInProgress = false
-            self.startIfNeeded()
+            self.startIfNeeded(appRuntime: runtime)
             change.generation = self.gatewayStartGeneration
             self.hostingChangeInProgress = true
             return
@@ -294,15 +324,13 @@ extension GatewayProcessManager {
         change.generation = self.gatewayStartGeneration
         self.status = .starting
         let cli = restoring ? change.previousCLI : nil
-        let selectedRuntime = cli?.prefix.first.map {
-            BundledRuntime(root: URL(fileURLWithPath: $0).deletingLastPathComponent().deletingLastPathComponent())
-        } ?? runtime
+        let selectedRuntime = cli?.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:)) ?? runtime
         let result = try await self.enableLaunchAgentIfNeeded(
             port: change.port,
             generation: change.generation,
             runtimeForUpdate: cli == nil ? selectedRuntime : nil,
             runtimeEnvironment: cli == nil ? runtimeEnvironment ?? self
-                .appHostedEnvironment(runtime: selectedRuntime) : nil,
+                .bundledGatewayEnvironment(runtime: selectedRuntime, hosting: .service) : nil,
             serviceForRestoration: cli.map { ServiceRestoration(retained: $0, installer: runtime) },
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             mutationCheck: { try await self.checkHostingChange(change, requiresActive: true) })
@@ -326,15 +354,14 @@ extension GatewayProcessManager {
     }
 
     private func requireDurableAppHostingEnvironment(_ cli: GatewayLaunchAgentManager.InstalledServiceCLI?) throws {
-        guard let cli, let executable = cli.prefix.first else { return }
+        guard let cli, let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:)) else { return }
         let profile = AppProfile.current
         let retained = try GatewayLaunchAgentManager.retainedServiceEnvironment(
             stateDirectory: profile.stateDirectoryURL(), profile: profile)
-        let runtime = BundledRuntime(root: URL(fileURLWithPath: executable)
-            .deletingLastPathComponent().deletingLastPathComponent())
         func projected(_ environment: [String: String]) -> [String: String] {
-            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.appHostedEnvironment(
+            GatewayChildSupervisor.environmentWithoutSupervisorMarkers(Self.bundledGatewayEnvironment(
                 runtime: runtime,
+                hosting: .app,
                 profile: profile,
                 processEnvironment: [:],
                 retainedEnvironment: environment,

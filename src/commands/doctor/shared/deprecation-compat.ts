@@ -1,4 +1,3 @@
-// Inventory of doctor compatibility migrations that outlive deprecated runtime/config paths.
 type DoctorDeprecationCompatStatus = "active" | "deprecated" | "removal-pending" | "removed";
 
 type DoctorDeprecationCompatOwner =
@@ -31,19 +30,16 @@ export type DoctorDeprecationCompatRecord = {
   migration: string;
   replacement: string;
   docsPath: string;
-  tests: readonly string[];
   notes?: string;
 };
-
-const DEFAULT_TESTS = ["src/commands/doctor/shared/legacy-config-migrate.test.ts"] as const;
 
 const DOCTOR_COMPAT_RENEWED_AT = "2026-08-29";
 const DOCTOR_COMPAT_RENEWED_REMOVE_AFTER = "2026-11-29";
 
 type CompatRecordInput = Omit<
   DoctorDeprecationCompatRecord,
-  "code" | "status" | "tests" | "removeAfter" | "renewedAt"
-> & { tests?: readonly string[] };
+  "code" | "status" | "removeAfter" | "renewedAt"
+>;
 
 function compatRecord(
   code: string,
@@ -55,7 +51,6 @@ function compatRecord(
     status,
     deprecated: record.introduced,
     warningStarts: record.introduced,
-    tests: DEFAULT_TESTS,
     previousRemoveAfter: "2026-07-26",
     ...record,
     renewedAt: DOCTOR_COMPAT_RENEWED_AT,
@@ -63,12 +58,43 @@ function compatRecord(
   };
 }
 
+const DIRECT_UPGRADE_REMOVAL_BLOCKER =
+  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
+
+function julyDeprecatedCompatRecord(
+  code: string,
+  record: Omit<CompatRecordInput, "previousRemoveAfter">,
+): DoctorDeprecationCompatRecord {
+  return compatRecord(code, "removal-pending", {
+    previousRemoveAfter: "2026-09-18",
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
+    ...record,
+  });
+}
+
 // Doctor migrations and repair shims can outlive the runtime/config compatibility
 // path they repair. Release removals must check this inventory before deleting
 // doctor fixes, and replacement notes should be revalidated against the current
 // architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  compatRecord("doctor-context-budget-one-knob", "deprecated", {
+  // Keep this repair until a bridge release can import the 2026.5.26 state.
+  {
+    code: "doctor-pre-july-retired-state",
+    status: "removal-pending",
+    owner: "config",
+    introduced: "2026-10-16",
+    deprecated: "2026-10-16",
+    warningStarts: "2026-10-16",
+    removeAfter: "2026-11-29",
+    source:
+      "pre-July JSON runtime state, OAuth sidecars, cron jobs, queues, and sandbox registries",
+    migration: "src/commands/doctor-retired-state-repair.ts",
+    replacement: "canonical SQLite state and byte-preserving archives for obsolete sources",
+    docsPath: "/cli/doctor/state-migrations",
+    notes:
+      "Temporary fix for the #174343 upgrade dead end, restored by #174489; removal requested by Peter. Removal blocker: #174343 showed the 2026.9.7 bridge failing for a 2026.5.26 state, and docs/install/updating.md promises that current Doctor imports these formats without an intermediate release. Removable once a bridge release completes for that state and the docs drop the direct-import promise.",
+  },
+  compatRecord("doctor-context-budget-one-knob", "removal-pending", {
     previousRemoveAfter: "2026-11-16",
     owner: "config",
     introduced: "2026-08-16",
@@ -78,13 +104,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       "models.providers.<provider>.models[].contextTokens active-input caps and per-model contextWindow metadata",
     docsPath: "/concepts/model-providers",
-    tests: [
-      "src/commands/doctor/shared/legacy-context-budget.test.ts",
-      "src/config/io.compat.test.ts",
-      "src/commands/doctor-config-flow.test.ts",
-    ],
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
-  compatRecord("doctor-cli-backends-plugin-registration", "deprecated", {
+  compatRecord("doctor-cli-backends-plugin-registration", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "agent-runtime",
     introduced: "2026-07-21",
@@ -92,12 +114,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.cli-backends.ts",
     replacement: "registerCliBackend plugin registrations and model-scoped agentRuntime.id",
     docsPath: "/plugins/cli-backend-plugins",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.cli-backends.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
-  compatRecord("doctor-model-compat-catalog-ownership", "deprecated", {
+  compatRecord("doctor-model-compat-catalog-ownership", "removal-pending", {
     previousRemoveAfter: "2026-09-22",
     owner: "provider",
     introduced: "2026-07-21",
@@ -105,13 +124,9 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "provider catalog compat metadata, with config compat reserved for custom routes",
     docsPath: "/gateway/config-tools",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.models.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
+    notes: DIRECT_UPGRADE_REMOVAL_BLOCKER,
   }),
-  compatRecord("doctor-tier-eval-tranche", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-tier-eval-tranche", {
     owner: "config",
     introduced: "2026-07-20",
     source: "approved tier-eval tranche 6a and small hookify retirements",
@@ -119,75 +134,48 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       "canonical config owners, shared SQLite state, built-in defaults, and plugin hooks",
     docsPath: "/gateway/doctor",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
   }),
-  compatRecord("doctor-final-layout-polish", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-final-layout-polish", {
     owner: "config",
     introduced: "2026-07-19",
     source: "final layout renames, removed knobs, and agents.list",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.ts",
     replacement: "canonical final layout and built-in defaults",
     docsPath: "/gateway/doctor",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrate.e2e.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
   }),
-  compatRecord("doctor-phase4-product-config-retirements", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-phase4-product-config-retirements", {
     owner: "config",
     introduced: "2026-07-19",
     source: "systemAgent; crestodian; marketplaces; cli.banner.taglineMode; commitments",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.ts",
     replacement: "built-in rescue, marketplace, banner, and retired commitments behavior",
     docsPath: "/gateway/doctor",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
   }),
-  compatRecord("doctor-media-models-consolidation", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-media-models-consolidation", {
     owner: "tools",
     introduced: "2026-07-19",
     source: "tools.media.image/audio/video models",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.ts",
     replacement: "capability-tagged tools.media.models plus per-capability policy and defaults",
     docsPath: "/nodes/media-understanding",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
   }),
-  compatRecord("doctor-runtime-tuning-knobs-purge", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-runtime-tuning-knobs-purge", {
     owner: "config",
     introduced: "2026-07-19",
     source: "retired runtime and bundled-channel numeric tuning knobs",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.ts",
     replacement: "built-in runtime and channel defaults",
     docsPath: "/gateway/doctor",
-    tests: [
-      "src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts",
-      "src/config/dead-config-keys.test.ts",
-    ],
   }),
-  compatRecord("doctor-phase2-channel-dm-aliases", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-phase2-channel-dm-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
     source: "Discord, Slack, and Google Chat dm.policy and dm.allowFrom",
     migration: "src/config/channel-alias-migration.ts",
     replacement: "dmPolicy and allowFrom at the same channel or account level",
     docsPath: "/cli/doctor",
-    tests: ["src/config/channel-alias-migration.test.ts", "src/config/dead-config-keys.test.ts"],
   }),
-  compatRecord("doctor-phase1-retired-runtime-config", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-phase1-retired-runtime-config", {
     owner: "config",
     introduced: "2026-07-18",
     source:
@@ -196,68 +184,56 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       "canonical channel, media providerOptions, crossContext, and speakerVoice settings",
     docsPath: "/cli/doctor",
-    tests: ["src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts"],
   }),
-  compatRecord("doctor-root-default-model", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-root-default-model", {
     owner: "config",
     introduced: "2026-07-18",
     source: "defaultModel",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.models.ts",
     replacement: "agents.defaults.model",
     docsPath: "/gateway/doctor",
-    tests: ["src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts"],
+    notes:
+      "Removal blocker: retiring it can strand an upgrade on a stray root defaultModel (see #207863). Doctor would refuse a config that also holds a valid agents.defaults.model, and the 2026.9.5 bridge may not open databases a newer release has upgraded.",
   }),
-  compatRecord("doctor-session-prune-reset-aliases", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-session-prune-reset-aliases", {
     owner: "config",
     introduced: "2026-07-18",
     source: "session.maintenance.pruneDays; session.resetByType.dm",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.session.ts",
     replacement: "session.maintenance.pruneAfter; session.resetByType.direct",
     docsPath: "/gateway/configuration-reference",
-    tests: ["src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts"],
   }),
-  compatRecord("doctor-mcp-timeout-aliases", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-mcp-timeout-aliases", {
     owner: "config",
     introduced: "2026-07-18",
     source: "mcp.servers.*.connectTimeout; connect_timeout; timeout",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.mcp.ts",
     replacement: "connectionTimeoutMs; requestTimeoutMs",
     docsPath: "/cli/mcp",
-    tests: ["src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts"],
   }),
-  compatRecord("doctor-cron-webhook-fallback", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-cron-webhook-fallback", {
     owner: "config",
     introduced: "2026-07-18",
     source: "cron.webhook",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.cron.ts",
     replacement: "per-job delivery.to or delivery.completionDestination",
     docsPath: "/automation/cron-jobs",
-    tests: ["src/commands/doctor/shared/legacy-config-migrations.runtime.retired.test.ts"],
   }),
-  compatRecord("doctor-canvas-host-root", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-canvas-host-root", {
     owner: "plugin",
     introduced: "2026-07-18",
     source: "canvasHost",
     migration: "extensions/canvas/setup-api.ts",
     replacement: "plugins.entries.canvas.config.host",
     docsPath: "/plugins",
-    tests: ["src/plugins/setup-registry.migrations.test.ts"],
   }),
-  compatRecord("doctor-phase1-channel-noops-aliases", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
-    source:
-      "Telegram topics; Slack DM reply mode; WhatsApp exposeErrorText; Google Chat reactions; thread binding spawn aliases",
+    source: "Slack DM reply mode; Google Chat reactions; thread binding spawn aliases",
     migration: "src/commands/doctor/shared/legacy-config-migrations.channels.ts",
     replacement: "canonical channel settings or removal",
     docsPath: "/channels/channel-routing",
-    tests: ["src/config/dead-config-keys.test.ts"],
   }),
   compatRecord("doctor-agent-llm-timeout", "removed", {
     owner: "agent-runtime",
@@ -269,8 +245,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "Pre-June configs must pass through OpenClaw 2026.9.5 Doctor before upgrading; current Doctor no longer migrates this key.",
   }),
-  compatRecord("doctor-memory-search-owner-consolidation", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-memory-search-owner-consolidation", {
     owner: "config",
     introduced: "2026-07-19",
     source: "memorySearch; agents.defaults.memorySearch; agents.list[].memorySearch",
@@ -278,8 +253,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement: "memory.search; agents.list[].memory.search",
     docsPath: "/reference/memory-config",
   }),
-  compatRecord("doctor-session-typing-mode-owner", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-session-typing-mode-owner", {
     owner: "agent-runtime",
     introduced: "2026-07-19",
     source: "session.typingMode",
@@ -338,7 +312,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/config/channel-compat-normalization.ts",
     replacement: "channels.<id>.dmPolicy and channels.<id>.allowFrom",
     docsPath: "/channels/channel-routing",
-    tests: ["src/commands/doctor/shared/channel-legacy-config-migrate.test.ts"],
   }),
   compatRecord("doctor-channel-streaming-aliases", "removal-pending", {
     owner: "channel",
@@ -347,7 +320,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/config/channel-compat-normalization.ts",
     replacement: "channels.<id>.streaming.*",
     docsPath: "/channels/channel-routing",
-    tests: ["src/commands/doctor/shared/channel-legacy-config-migrate.test.ts"],
     notes:
       "Runtime reads are nested-only; doctor keeps this migration to move shipped configs during upgrade.",
   }),
@@ -364,15 +336,13 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "WebChat is an internal control surface, not a configurable outbound channel. Doctor refuses this retired key with an intermediate-upgrade path.",
   }),
-  compatRecord("doctor-tts-top-level-owner", "deprecated", {
-    previousRemoveAfter: "2026-09-18",
+  julyDeprecatedCompatRecord("doctor-tts-top-level-owner", {
     owner: "tts",
     introduced: "2026-07-19",
     source: "messages.tts",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "top-level tts",
     docsPath: "/tools/tts",
-    tests: ["src/commands/doctor/shared/legacy-config-migrate.provider-shapes.test.ts"],
   }),
   compatRecord("doctor-tts-provider-aliases", "removal-pending", {
     owner: "tts",
@@ -391,7 +361,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     replacement:
       'supported top-level/agents/channels/plugins TTS auto mode, for example auto: "always" or auto: "off"',
     docsPath: "/tools/tts",
-    tests: ["src/commands/doctor/shared/legacy-config-migrate.provider-shapes.test.ts"],
   }),
   compatRecord("doctor-tts-speaker-selection-fields", "removal-pending", {
     owner: "tts",
@@ -400,7 +369,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "speakerVoice and speakerVoiceId",
     docsPath: "/tools/tts",
-    tests: ["src/commands/doctor/shared/legacy-config-migrate.provider-shapes.test.ts"],
   }),
   compatRecord("doctor-bundled-plugin-load-paths", "removal-pending", {
     owner: "plugin",
@@ -411,7 +379,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/bundled-plugin-load-paths.ts",
     replacement: "packaged bundled plugins and the persisted plugin registry",
     docsPath: "/cli/plugins#registry",
-    tests: ["src/commands/doctor/shared/bundled-plugin-load-paths.test.ts"],
   }),
   compatRecord("doctor-bundled-provider-discovery-allowlist", "removal-pending", {
     owner: "plugin",
@@ -425,7 +392,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     notes:
       "Doctor preserves the shipped upgrade path only; runtime compatibility should stay behind explicit bundledDiscovery config.",
   }),
-  compatRecord("doctor-codex-supervisor-plugin-config", "deprecated", {
+  compatRecord("doctor-codex-supervisor-plugin-config", "removal-pending", {
     owner: "plugin",
     introduced: "2026-05-29",
     deprecated: "2026-07-09",
@@ -435,8 +402,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.providers.ts",
     replacement: "plugins.entries.codex.config.supervision",
     docsPath: "/plugins/codex-supervision",
-    notes:
-      "The core bootstrap migration must remain available when the external Codex plugin is not installed yet.",
+    notes: `The core bootstrap migration must remain available when the external Codex plugin is not installed yet. ${DIRECT_UPGRADE_REMOVAL_BLOCKER}`,
   }),
   compatRecord("doctor-web-search-plugin-config", "removal-pending", {
     owner: "provider",
@@ -445,7 +411,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.<plugin>.config.webSearch",
     docsPath: "/tools/web",
-    tests: ["src/commands/doctor/shared/legacy-web-tools-migrate.test.ts"],
     notes:
       "Provider/plugin ownership can move as bundled providers externalize; verify the current manifest owner before deleting migration support.",
   }),
@@ -456,7 +421,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.firecrawl.config.webFetch",
     docsPath: "/tools/web-fetch",
-    tests: ["src/commands/doctor/shared/legacy-web-tools-migrate.test.ts"],
   }),
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
@@ -465,10 +429,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.xai.config.webSearch.apiKey",
     docsPath: "/tools/grok-search",
-    tests: [
-      "src/commands/doctor/shared/legacy-web-tools-migrate.test.ts",
-      "src/commands/doctor/shared/legacy-config-migrate.test.ts",
-    ],
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
     owner: "tts",
@@ -485,7 +445,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-tools-by-sender.ts",
     replacement: "typed id:, e164:, username:, or name: sender keys",
     docsPath: "/tools/exec-approvals",
-    tests: ["src/commands/doctor/shared/legacy-tools-by-sender.test.ts"],
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 

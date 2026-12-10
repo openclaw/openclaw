@@ -1,6 +1,6 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../scroll.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./chat-transcript-scroll-events.ts";
 import {
   CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES,
   CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES,
@@ -17,6 +17,15 @@ export type TranscriptScrollRestoreHost = {
   pendingScrollFrame: number | null;
   onReaderScroll(): void;
 };
+
+export function cancelPendingScrollRetry(
+  owner: Pick<TranscriptScrollRestoreHost, "pendingScrollFrame">,
+): void {
+  if (owner.pendingScrollFrame !== null) {
+    cancelAnimationFrame(owner.pendingScrollFrame);
+    owner.pendingScrollFrame = null;
+  }
+}
 
 export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): void {
   const pending = owner.offsetState.pendingScrollOffset;

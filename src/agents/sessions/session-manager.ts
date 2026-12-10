@@ -8,7 +8,6 @@ import { isDeepStrictEqual } from "node:util";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
-import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
 import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -16,9 +15,8 @@ import {
   readSessionTranscriptModelContext,
   type SessionModelContextLimits,
 } from "../../config/sessions/session-accessor.sqlite-model-context.js";
-import { loadTranscriptReadSnapshotSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { sanitizeTranscriptMessageForStorage } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
-import { appendTranscriptMessageSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessageSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
@@ -29,24 +27,29 @@ import {
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
-import {
-  sameSessionTranscriptTargetBinding,
-  captureSessionTranscriptTargetBinding,
-} from "../../config/sessions/transcript-target-binding.js";
+import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
   captureOwnedTranscriptWriteAssertion,
   getOwnedSessionTranscriptReader,
 } from "../../config/sessions/transcript-write-context.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
-import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
+import {
+  readSqliteDatabaseScopedWriteTokenForPath as readScopedWriteToken,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { SessionManagerBranching } from "./session-manager-branching.js";
-import { cloneSessionModelContextEntries } from "./session-manager-codec.js";
-import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
+import { buildInitialContext, projectSessionModelContextEntries } from "./session-manager-codec.js";
 import {
+  sessionManagerOpenTranscriptCohort,
+  sessionManagerReleaseTranscript,
+} from "./session-manager-core.js";
+import {
+  sessionManagerInheritedMessages,
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
@@ -57,8 +60,7 @@ import {
   readSessionManagerModelContextAsync,
 } from "./session-manager-incognito.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
-import { openSessionManagerBoundedView } from "./session-manager-reload.js";
-import { cloneTranscriptView } from "./session-manager-snapshot.js";
+import * as reload from "./session-manager-reload.js";
 import type {
   SessionLeafControl,
   AppendPersistenceOptions,
@@ -71,6 +73,7 @@ import type {
   SessionManagerPersistenceTarget,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -83,12 +86,13 @@ import {
 } from "./session-persistence-operation.js";
 
 export { CURRENT_SESSION_VERSION };
+
 export {
   buildSessionContext,
   getLatestCompactionEntry,
   migrateSessionEntries,
-  parseSessionEntries,
 } from "./session-manager-codec.js";
+export { parseSessionEntries } from "./session-manager-jsonl.js";
 export type {
   BranchSummaryEntry,
   CompactionEntry,
@@ -99,10 +103,31 @@ export type {
   SessionMessageEntry,
 } from "./session-manager-types.js";
 
+/** End of the copied path in this view, unless a child reset or compaction replaced it. */
+export function findInheritedBranchEnd(
+  manager: SessionManager,
+  branch: SessionEntry[],
+  through = manager.getHeader()?.inheritedThrough,
+): number {
+  if (!through?.length) {
+    return -1;
+  }
+  // Model and navigation views may hydrate different rows. Match local entry IDs.
+  const copied = new Set(
+    through.flatMap((id) =>
+      manager[sessionManagerReadTranscriptBranch](id).map((entry) => entry.id),
+    ),
+  );
+  const end = branch.findLastIndex((entry) => copied.has(entry.id));
+  return end >= 0 &&
+    branch.slice(end + 1).some((e) => e.type === "compaction" || e.type === "reset")
+    ? -1
+    : end;
+}
+
 export class SessionManager extends SessionManagerBranching {
-  private preparedInitialContext:
-    | { branch: SessionEntry[]; writeToken: string; view: object }
-    | undefined;
+  private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
+  [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
 
   private constructor(
     cwd: string,
@@ -113,6 +138,12 @@ export class SessionManager extends SessionManagerBranching {
   ) {
     super(cwd, persistenceTarget, loadedEntries, boundedContext, version);
     this.retainTranscriptWriter();
+  }
+
+  override [sessionManagerReleaseTranscript](): void {
+    this.preparedInitialContext = undefined;
+    this[sessionManagerInheritedMessages] = undefined;
+    super[sessionManagerReleaseTranscript]();
   }
 
   [sessionManagerReadTranscriptStart]() {
@@ -132,10 +163,31 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async [sessionManagerReadInitialContext]() {
+    const restore = (branch: SessionEntry[]) => {
+      const through = this.getHeader()?.inheritedThrough;
+      this[sessionManagerInheritedMessages] = through?.length
+        ? () => {
+            const end = findInheritedBranchEnd(this, branch, through);
+            return end < 0
+              ? undefined
+              : new WeakSet(
+                  branch
+                    .slice(0, end + 1)
+                    .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+                );
+          }
+        : undefined;
+      return buildCoreSessionContext(branch);
+    };
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;
-    if (!this.persistenceTarget || !this.boundedContextLimits || this.pendingDeliberateAppend) {
-      return this.buildSessionContext();
+    if (
+      !this.persistenceTarget ||
+      !this.boundedContextLimits ||
+      "compaction" in this.boundedContextLimits ||
+      this.pendingDeliberateAppend
+    ) {
+      return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
     }
     // A deliberate local branch owns its view; a concurrent selection must not
     // install the database's different active path into the same writer.
@@ -147,21 +199,22 @@ export class SessionManager extends SessionManagerBranching {
       prepared &&
       reader &&
       !resolveSessionTranscriptReadFence(target) &&
-      prepared.writeToken === readSqliteDatabaseWriteTokenForPath(reader.database.path) &&
+      prepared.writeToken ===
+        readScopedWriteToken(reader.database.path, [sqliteSessionIdWriteScope(target.sessionId)]) &&
       Object.keys(prepared.view).every(
         (key) => Reflect.get(prepared.view, key) === Reflect.get(initial, key),
       )
     ) {
-      // The cohort already owns these bytes. Completed writes invalidate its receipt;
+      // The cohort owns these bytes. Unrelated session writes leave its receipt current;
       // materializing this snapshot need not join a later, still-pending write.
       this.assertTranscriptWriteActive();
       reader.assertCurrent();
-      return buildCoreSessionContext(prepared.branch);
+      return restore(prepared.branch);
     }
     const context = await readSessionManagerModelContextAsync(
       target,
       { limits: this.boundedContextLimits },
-      (snapshot) => SessionManager.fromSelectedEntries(snapshot.events, cwd),
+      (snapshot) => SessionManager.fromSelectedEntries(snapshot.events, cwd, snapshot.version),
       this,
     );
     const current = this.captureTranscriptView();
@@ -170,14 +223,14 @@ export class SessionManager extends SessionManagerBranching {
     ) {
       throw new Error("Session manager changed during initial context read");
     }
-    return buildCoreSessionContext(context.getBranch());
+    return buildInitialContext(context[sessionManagerReadTranscriptBranch](), this.byId, restore);
   }
 
   /** No buffered writes remain here; asynchronous metadata methods own their settlement. */
   flushPendingPersistence(): void {}
 
   // Worker rollback instrumentation wraps the method on this public prototype.
-  /** @deprecated Await appendMessageAsync. Supported through 2026-12-31. */
+  /** @deprecated Await appendMessageAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   override appendMessage(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,
@@ -185,7 +238,7 @@ export class SessionManager extends SessionManagerBranching {
     return super.appendMessage(message, options);
   }
 
-  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Supported through 2026-12-31. */
+  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   override appendMessageWithTranscriptAnchor(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,
@@ -193,7 +246,7 @@ export class SessionManager extends SessionManagerBranching {
     return super.appendMessageWithTranscriptAnchor(message, options);
   }
 
-  /** @deprecated Await prepareTranscriptRewriteAsync and its commit. Supported through 2026-12-31. */
+  /** @deprecated Await prepareTranscriptRewriteAsync and its commit. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   prepareTranscriptRewrite() {
     prepareSessionManagerSync("prepareTranscriptRewrite", this.persistenceTarget, this);
     this.assertTranscriptWriteActive();
@@ -366,11 +419,12 @@ export class SessionManager extends SessionManagerBranching {
             throw new Error("Transcript rewrite source is not in the loaded view");
           }
           sources.set(destination, source);
-          for (const prefix of publication.cacheTtlProjectionPrefixes ?? []) {
-            if (prefix.anchorIds.includes(sourceId)) {
-              prefix.anchorIds.push(destination);
-            }
-          }
+          publication.cacheTtlProjectionPrefixes = publication.cacheTtlProjectionPrefixes?.map(
+            (prefix) =>
+              prefix.anchorIds.includes(sourceId)
+                ? { ...prefix, anchorIds: [...prefix.anchorIds, destination] }
+                : prefix,
+          );
         }
         const first = entries[0];
         const source = first && sources.get(first.id);
@@ -461,7 +515,7 @@ export class SessionManager extends SessionManagerBranching {
     );
   }
 
-  /** @deprecated Await openAsync. Supported through 2026-12-31. */
+  /** @deprecated Await openAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   static open(
     target: SessionTranscriptRuntimeTarget,
     cwdOverride?: string,
@@ -474,30 +528,30 @@ export class SessionManager extends SessionManagerBranching {
         ...(cwdOverride !== undefined ? { cwd: cwdOverride } : {}),
       });
     }
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const snapshot = loadTranscriptReadSnapshotSync(capturedTarget);
+    const hydration = SessionManager.prepareSyncRead(target);
+    const snapshot = hydration.read();
     const entries = snapshot.events as FileEntry[];
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
     return new SessionManager(
       cwdOverride ?? header?.cwd ?? process.cwd(),
-      capturedTarget,
+      hydration.target,
       entries,
       undefined,
       snapshot.version,
     );
   }
 
-  /** @deprecated Await openBoundedAsync. Supported through 2026-12-31. */
+  /** @deprecated Await openBoundedAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   static openBounded(
     target: SessionTranscriptRuntimeTarget,
     options: SessionManagerBoundedContextLimits & { cwd?: string; onTruncated?: () => void },
   ): SessionManager {
     prepareSessionManagerSync("openBounded", target);
     const { cwd, onTruncated, ...limits } = options;
-    const capturedTarget = captureSessionTranscriptTargetBinding(target);
-    const context = readSessionTranscriptBoundedActiveContextCore(capturedTarget, limits);
+    const hydration = SessionManager.prepareSyncRead(target);
+    const context = hydration.readBounded(limits);
     if (context.truncated) {
       onTruncated?.();
     }
@@ -506,7 +560,7 @@ export class SessionManager extends SessionManagerBranching {
     const header = entries.find(
       (entry) => typeof entry === "object" && entry !== null && entry.type === "session",
     );
-    return new SessionManager(cwd ?? header?.cwd ?? process.cwd(), capturedTarget, entries, {
+    return new SessionManager(cwd ?? header?.cwd ?? process.cwd(), hydration.target, entries, {
       ...context,
       limits,
     });
@@ -522,18 +576,21 @@ export class SessionManager extends SessionManagerBranching {
       ...prepared: Parameters<SessionManagerTranscriptCohort["consume"]>
     ) => void,
   ): Promise<SessionManager> {
-    return openSessionManagerBoundedView(
+    return reload.openSessionManagerBoundedView(
       target,
       options,
       (cwd, captured, context, limits) => {
         const manager = new SessionManager(cwd, captured, context.events, { ...context, limits });
-        const branch = manager.getBranch();
+        const branch = manager[sessionManagerReadTranscriptBranch]();
         const reader = context.completeActivePath && getOwnedSessionTranscriptReader(captured);
-        const writeToken = reader && readSqliteDatabaseWriteTokenForPath(reader.database.path);
+        const writeToken =
+          reader &&
+          readScopedWriteToken(reader.database.path, [
+            sqliteSessionIdWriteScope(captured.sessionId),
+          ]);
         if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          const events = cloneSessionModelContextEntries(manager.getHeader(), branch);
           manager.preparedInitialContext = {
-            branch: events.filter((entry) => entry.type !== "session"),
+            branch: projectSessionModelContextEntries(branch),
             writeToken,
             view: manager.captureTranscriptView(),
           };
@@ -553,7 +610,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
     },
   ): Promise<SessionManager> {
-    return openSessionManagerBoundedView(
+    return reload.openSessionManagerBoundedView(
       target,
       options,
       (cwd, captured, context, limits) =>
@@ -578,7 +635,7 @@ export class SessionManager extends SessionManagerBranching {
     return SessionManager.detachBounded(await SessionManager.openBoundedAsync(target, options));
   }
 
-  /** @deprecated Await openDetachedBoundedAsync. Supported through 2026-12-31. */
+  /** @deprecated Await openDetachedBoundedAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   static openDetachedBounded(
     target: SessionTranscriptRuntimeTarget,
     options: Parameters<typeof SessionManager.openBounded>[1],
@@ -587,7 +644,7 @@ export class SessionManager extends SessionManagerBranching {
     return SessionManager.detachBounded(SessionManager.openBounded(target, options));
   }
 
-  /** @deprecated Await openModelContextAsync. Supported through 2026-12-31. */
+  /** @deprecated Await openModelContextAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   static openModelContext(
     target: SessionTranscriptRuntimeTarget,
     options: {
@@ -601,7 +658,7 @@ export class SessionManager extends SessionManagerBranching {
     const context = withSessionContextAdmission(target, options.admission, () =>
       readSessionTranscriptModelContext(target, options.through, options.limits),
     );
-    return SessionManager.fromSelectedEntries(context.events, options.cwd);
+    return SessionManager.fromSelectedEntries(context.events, options.cwd, context.version);
   }
 
   /** The same detached model view, with durable transcript scanning off the event loop. */
@@ -616,18 +673,28 @@ export class SessionManager extends SessionManagerBranching {
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) =>
-      SessionManager.fromSelectedEntries(context.events, options.cwd),
+      SessionManager.fromSelectedEntries(context.events, options.cwd, context.version),
     );
   }
 
-  private static fromSelectedEntries(contextEntries: unknown[], cwd?: string): SessionManager {
+  private static fromSelectedEntries(
+    contextEntries: unknown[],
+    cwd?: string,
+    version?: SessionTranscriptContextVersion,
+  ): SessionManager {
     // SAFETY: The transcript owner preserves the entry union; the constructor applies the normal codec.
     const entries = contextEntries as FileEntry[];
     const header = entries.find((entry) => entry.type === "session");
     if (entries.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
     }
-    const manager = new SessionManager(cwd ?? header?.cwd ?? process.cwd(), undefined, entries);
+    const manager = new SessionManager(
+      cwd ?? header?.cwd ?? process.cwd(),
+      undefined,
+      entries,
+      undefined,
+      version,
+    );
     manager.adoptSelectedTranscriptPath(
       manager.appendParentId,
       [...manager.byId].map(([id, entry]) => [id, entry.parentId]),
@@ -635,7 +702,7 @@ export class SessionManager extends SessionManagerBranching {
     return manager;
   }
 
-  /** @deprecated Await readSessionContextAsync. Supported through 2026-12-31. */
+  /** @deprecated Await readSessionContextAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   static readSessionContext<T>(
     target: SessionTranscriptRuntimeTarget,
     read: (messages: Iterable<AgentMessage>, header: unknown) => T,
@@ -657,7 +724,7 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   /**
-   * @deprecated Await appendMessageToTranscriptAsync. Supported through 2026-12-31.
+   * @deprecated Await appendMessageToTranscriptAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
    */
   static appendMessageToTranscript(
     target: SessionTranscriptRuntimeTarget,
@@ -701,20 +768,4 @@ export class SessionManager extends SessionManagerBranching {
   }
 }
 
-export type ReadonlySessionManager = Pick<
-  SessionManager,
-  | "getCwd"
-  | "getSessionId"
-  | "getSessionTarget"
-  | "getLeafId"
-  | "getAppendParentId"
-  | "getAppendMode"
-  | "getLeafEntry"
-  | "getEntry"
-  | "getLabel"
-  | "getBranch"
-  | "getHeader"
-  | "getEntries"
-  | "getTree"
-  | "getSessionName"
->;
+export type { ReadonlySessionManager } from "./session-manager-readonly.js";

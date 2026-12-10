@@ -1,7 +1,7 @@
 // Serializes Chrome MCP operations and maps opaque targets/snapshot refs.
 import { randomUUID } from "node:crypto";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
-import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
+import { SdkError } from "@modelcontextprotocol/client";
+import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -10,9 +10,9 @@ import {
   MCP_REQUEST_TIMEOUT_CODE,
   STALE_SELECTED_PAGE_ERROR,
   ChromeMcpReconnectRequiredError,
+  ChromeMcpDocumentUnavailableError,
   type ChromeMcpCallOptions,
   type ChromeMcpOptionsInput,
-  type ChromeMcpOperationOptions,
   type ChromeMcpRoutingState,
   type ChromeMcpSession,
   type ChromeMcpSessionLease,
@@ -25,6 +25,7 @@ import { redactChromeMcpProfileLabelForDiagnostic } from "./chrome-mcp-diagnosti
 import { normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 import {
   extractChromeMcpToolError,
+  extractJsonMessage,
   extractSnapshot,
   extractStructuredPages,
   formatChromeMcpToolErrorMessage,
@@ -39,86 +40,13 @@ export function getChromeMcpRoutingState(session: ChromeMcpSession): ChromeMcpRo
   // local mappings and snapshot refs.
   session.routing ??= {
     sessionNonce: randomUUID().replaceAll("-", "").slice(0, 12),
-    withOperationLock: createAsyncLock(),
+    operationPermits: createPermitPool(1),
     targetIdByPageId: new Map(),
     nextTargetHandleId: 1,
     snapshotsByTarget: new Map(),
     nextSnapshotRefId: 1,
   };
   return session.routing;
-}
-
-async function withChromeMcpOperationLock<T>(
-  session: ChromeMcpSession,
-  options: ChromeMcpOperationOptions,
-  operation: () => Promise<T>,
-): Promise<T> {
-  const signal = options.signal;
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error("aborted");
-  }
-
-  let started = false;
-  let cancelled = false;
-  let cancelReason: Error | undefined;
-  const queued = getChromeMcpRoutingState(session).withOperationLock(async () => {
-    if (cancelled) {
-      throw cancelReason ?? new Error("Chrome MCP operation cancelled before it started.");
-    }
-    started = true;
-    if (signal?.aborted) {
-      throw signal.reason ?? new Error("aborted");
-    }
-    return await operation();
-  });
-
-  const timeoutMs = options.timeoutMs;
-  if (!signal && !(timeoutMs !== undefined && timeoutMs > 0)) {
-    return await queued;
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let abortListener: (() => void) | undefined;
-  const cancelBeforeStart = new Promise<never>((_resolve, reject) => {
-    const cancel = (reason: unknown) => {
-      if (started || cancelled) {
-        return;
-      }
-      cancelled = true;
-      cancelReason = toErrorObject(reason, "Chrome MCP operation cancelled");
-      reject(cancelReason);
-    };
-    if (signal) {
-      abortListener = () => cancel(signal.reason ?? new Error("aborted"));
-      signal.addEventListener("abort", abortListener, { once: true });
-    }
-    if (timeoutMs !== undefined && timeoutMs > 0) {
-      timer = setTimeout(
-        () =>
-          cancel(
-            new Error(
-              `Chrome MCP operation timed out after ${timeoutMs}ms while waiting for another operation.`,
-            ),
-          ),
-        timeoutMs,
-      );
-      timer.unref?.();
-    }
-  });
-
-  try {
-    return await Promise.race([queued, cancelBeforeStart]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    if (signal && abortListener) {
-      signal.removeEventListener("abort", abortListener);
-    }
-    if (cancelled) {
-      void queued.catch(() => {});
-    }
-  }
 }
 
 /** UID-only MCP actions cannot distinguish collisions between renderer documents. */
@@ -131,9 +59,8 @@ function validateChromeMcpSnapshotRefs(root: ChromeMcpSnapshotNode) {
   for (let current = pending.pop(); current; current = pending.pop()) {
     const role = current.node.role?.trim().toLowerCase();
     const document = role === "rootwebarea" ? current.node : current.document;
-    const documentUid =
-      role === "rootwebarea" ? normalizeOptionalString(current.node.id) : current.documentUid;
     const uid = normalizeOptionalString(current.node.id);
+    const documentUid = role === "rootwebarea" ? uid : current.documentUid;
     if (uid) {
       const previous = documents.get(uid);
       if (previous && previous.document !== document) {
@@ -218,14 +145,12 @@ async function callTool(
   // SDK-owned cancellation removes its request correlation entry. An outer race would return
   // early while leaving the underlying MCP request pending after a target-browser crash.
   const request = { name, arguments: args };
-  const rawCall = (
-    (timeoutMs !== undefined && timeoutMs > 0) || signal
-      ? lease.session.client.callTool(request, undefined, {
-          ...(timeoutMs !== undefined && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
-          ...(signal ? { signal } : {}),
-        })
-      : lease.session.client.callTool(request)
-  ) as Promise<ChromeMcpToolResult>;
+  const toolDefinition = lease.session.tools?.find((tool) => tool.name === name);
+  const rawCall = lease.session.client.callTool(request, {
+    ...(timeoutMs !== undefined && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+    ...(signal ? { signal } : {}),
+    ...(toolDefinition ? { toolDefinition } : {}),
+  });
 
   let result: ChromeMcpToolResult;
   try {
@@ -238,7 +163,7 @@ async function callTool(
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
-    if (timeoutMs && err instanceof McpError && err.code === MCP_REQUEST_TIMEOUT_CODE) {
+    if (timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE) {
       throw new Error(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },
@@ -294,6 +219,9 @@ type ChromeMcpOperation = {
 
 export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
   pageId: number;
+  capturedDocument?: { uid: string; url?: unknown };
+  /** Admit the committed document (or the document owning a snapshot UID). */
+  assertDocumentAllowed?: (uid?: string, url?: unknown) => Promise<string>;
 };
 
 export async function withChromeMcpLease<T>(
@@ -308,7 +236,30 @@ export async function withChromeMcpLease<T>(
     options,
   );
   try {
-    return await withChromeMcpOperationLock(lease.session, options, async () => {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error("aborted");
+    }
+    const timeoutMs = options.timeoutMs;
+    const release = await getChromeMcpRoutingState(lease.session).operationPermits.acquire({
+      signal,
+      deadlineAtMs: timeoutMs !== undefined && timeoutMs > 0 ? Date.now() + timeoutMs : undefined,
+    });
+    if (!release) {
+      if (signal?.aborted) {
+        throw toErrorObject(
+          signal.reason ?? new Error("aborted"),
+          "Chrome MCP operation cancelled",
+        );
+      }
+      throw new Error(
+        `Chrome MCP operation timed out after ${timeoutMs}ms while waiting for another operation.`,
+      );
+    }
+    try {
+      if (signal?.aborted) {
+        throw signal.reason ?? new Error("aborted");
+      }
       if (
         !lease.temporary &&
         (!lease.owner.isCurrent(lease.session) || lease.session.transport.pid === null)
@@ -329,7 +280,9 @@ export async function withChromeMcpLease<T>(
             extractStructuredPages(await call("list_pages", {}, callOptions)),
           ),
       });
-    });
+    } finally {
+      release();
+    }
   } finally {
     await lease.release();
   }
@@ -384,7 +337,67 @@ export async function withChromeMcpTarget<T>(
       if (pageId === undefined) {
         throw new BrowserTabNotFoundError({ input: params.targetId });
       }
-      return await operation({ ...sessionOperation, pageId });
+      const assertUrlAllowed = params.assertCurrentUrlAllowed;
+      const readUrl = async (uid?: string, observedUrl?: unknown): Promise<string> => {
+        const url =
+          observedUrl === undefined
+            ? extractJsonMessage(
+                await sessionOperation.callTool("evaluate_script", {
+                  pageId,
+                  function: uid
+                    ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
+                    : "() => location.href",
+                  ...(uid ? { args: [uid] } : {}),
+                  waitForStableDom: false,
+                }),
+              )
+            : observedUrl;
+        if (typeof url !== "string" || !url.trim()) {
+          throw new ChromeMcpDocumentUnavailableError(
+            "Could not verify the current page. Try again.",
+          );
+        }
+        return url;
+      };
+      const assertDocumentAllowed = async (
+        uid?: string,
+        observedUrl?: unknown,
+      ): Promise<string> => {
+        const url = await readUrl(uid, observedUrl);
+        await assertUrlAllowed?.(url, params.signal);
+        params.signal?.throwIfAborted();
+        // DNS admission can yield while page code navigates. The admitted URL
+        // must still identify the committed document after that wait.
+        if ((await readUrl(uid)) !== url) {
+          throw new ChromeMcpDocumentUnavailableError(
+            "Document changed during URL policy check. Try again.",
+          );
+        }
+        return url;
+      };
+      const target: ChromeMcpPinnedTarget = {
+        ...sessionOperation,
+        pageId,
+        ...(assertUrlAllowed ? { assertDocumentAllowed } : {}),
+      };
+      await target.assertDocumentAllowed?.();
+      const previousSnapshot = routing.snapshotsByTarget.get(params.targetId);
+      try {
+        const result = await operation(target);
+        await target.assertDocumentAllowed?.(
+          target.capturedDocument?.uid,
+          target.capturedDocument?.url,
+        );
+        return result;
+      } catch (error) {
+        if (
+          target.capturedDocument &&
+          routing.snapshotsByTarget.get(params.targetId) !== previousSnapshot
+        ) {
+          routing.snapshotsByTarget.delete(params.targetId);
+        }
+        throw error;
+      }
     },
   );
 }

@@ -53,7 +53,6 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
     label: DIAGNOSTICS_COMMAND,
     match: (body) => matchCommandPrefix(body.trim(), DIAGNOSTICS_COMMAND, { allowColon: true }),
     ownerOnly: true,
-    silentUnauthorized: true,
   },
   async (input, args) => {
     const params = { ...input, command: { ...input.command } };
@@ -68,6 +67,7 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
                 await readSessionEntrySummariesInWorker({
                   agentId: params.agentId,
                   storePath: params.storePath,
+                  fields: ["agentHarnessId", "authProfileOverride", "delivery"],
                 })
               ).map(({ sessionKey, entry }) => [sessionKey, entry]),
             ),
@@ -366,15 +366,11 @@ function buildCodexDiagnosticsSessions(
         accountId:
           normalizeOptionalString(delivery?.accountId) ??
           normalizeOptionalString(origin?.accountId) ??
-          (isCurrent ? (params.ctx.AccountId ?? undefined) : undefined),
+          (isCurrent ? params.ctx.AccountId : undefined),
         messageThreadId:
           delivery?.threadId ??
           origin?.threadId ??
-          (isCurrent &&
-          (typeof params.ctx.MessageThreadId === "string" ||
-            typeof params.ctx.MessageThreadId === "number")
-            ? params.ctx.MessageThreadId
-            : undefined),
+          (isCurrent ? params.ctx.MessageThreadId : undefined),
         threadParentId: isCurrent ? normalizeOptionalString(params.ctx.ThreadParentId) : undefined,
       };
     });

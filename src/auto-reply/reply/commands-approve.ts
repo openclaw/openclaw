@@ -1,26 +1,92 @@
 import { expectDefined } from "@openclaw/normalization-core";
 // Implements approval commands for pending exec, plugin, and OpenClaw change requests.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import {
   getChannelPlugin,
   resolveChannelApprovalCapability,
 } from "../../channels/plugins/index.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
+import { canChannelEnforcePluginReviewerPolicy } from "../../infra/approval-channel-policy-support.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import {
   isPendingSystemAgentApprovalOverGateway,
   resolveApprovalOverGateway,
 } from "../../infra/approval-gateway-resolver.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
-import {
-  resolveApprovalCommandAuthorization,
-  type ApprovalCommandAuthorization,
-} from "../../infra/channel-approval-auth.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isImplicitSameChatApprovalAuthorization } from "../../plugin-sdk/approval-auth-helpers.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveChannelAccountId } from "./channel-context.js";
 import { commandReply, requireGatewayClientScope } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
+
+type ApprovalCommandAuthorization = {
+  authorized: boolean;
+  reason?: string;
+  explicit: boolean;
+};
+
+/** Resolves whether a chat `/approve` command is authorized by channel-specific approval policy. */
+async function resolveApprovalCommandAuthorization(params: {
+  cfg: OpenClawConfig;
+  channel?: string | null;
+  accountId?: string | null;
+  senderId?: string | null;
+  conversationId?: string;
+  kind: ChannelApprovalKind;
+}): Promise<ApprovalCommandAuthorization> {
+  const channel = normalizeMessageChannel(params.channel);
+  if (!channel) {
+    // Non-channel command paths keep legacy behavior: allow, but do not count as explicit chat auth.
+    return { authorized: true, explicit: false };
+  }
+  const approvalCapability = resolveChannelApprovalCapability(getChannelPlugin(channel));
+  if (
+    params.kind === "plugin" &&
+    !canChannelEnforcePluginReviewerPolicy(params.cfg, channel, approvalCapability)
+  ) {
+    return {
+      authorized: false,
+      explicit: true,
+      reason: `Plugin approvals on ${channel} require an updated channel plugin for the configured reviewer policy.`,
+    };
+  }
+  const authorize =
+    approvalCapability?.authorizeActorActionAsync ?? approvalCapability?.authorizeActorAction;
+  const resolved = await authorize?.({
+    cfg: params.cfg,
+    accountId: params.accountId,
+    senderId: params.senderId,
+    conversationId: params.conversationId,
+    action: "approve",
+    approvalKind: params.kind,
+  });
+  if (!resolved) {
+    return { authorized: true, explicit: false };
+  }
+  // Keep `resolved` by reference; cloning before this check would drop the
+  // non-enumerable implicit-fallback marker.
+  const implicitSameChatAuthorization = isImplicitSameChatApprovalAuthorization(resolved);
+  const availability = await (
+    approvalCapability?.getActionAvailabilityStateAsync ??
+    approvalCapability?.getActionAvailabilityState
+  )?.({
+    cfg: params.cfg,
+    accountId: params.accountId,
+    action: "approve",
+    approvalKind: params.kind,
+  });
+  return {
+    authorized: resolved.authorized,
+    reason: resolved.reason,
+    explicit: resolved.authorized
+      ? !implicitSameChatAuthorization && availability?.kind !== "disabled"
+      : true,
+  };
+}
 
 const log = createSubsystemLogger("auto-reply/commands-approve");
 
@@ -100,11 +166,12 @@ export async function handleApproveCommandFromContext(
     return commandReply(parsed.error);
   }
 
-  const effectiveAccountId = resolveChannelAccountId({
-    cfg: params.cfg,
-    ctx: params.ctx,
-    command: params.command,
-  });
+  const effectiveAccountId = resolveChannelAccountId(params);
+  const conversationId =
+    readConversationBindingRouteFacts(params.ctx)?.conversation.conversationId ??
+    params.ctx.OriginatingTo ??
+    params.ctx.NativeChannelId ??
+    params.command.to;
   const approvalCapability = resolveChannelApprovalCapability(
     getChannelPlugin(params.command.channel),
   );
@@ -124,6 +191,7 @@ export async function handleApproveCommandFromContext(
       channel: params.command.channel,
       accountId: effectiveAccountId,
       senderId: kind === "plugin" ? pluginReviewerSenderId : params.command.senderId,
+      conversationId,
       kind,
     });
   const [exec, plugin, systemAgent] = await Promise.all([
@@ -197,6 +265,7 @@ export async function handleApproveCommandFromContext(
             channel: params.command.channel,
             accountId: effectiveAccountId,
             senderId: approvalKind === "plugin" ? pluginReviewerSenderId : params.command.senderId,
+            conversationId,
           }
         : {};
     const clientDisplayName = `Chat approval (${resolvedBy})`;
@@ -210,13 +279,6 @@ export async function handleApproveCommandFromContext(
       });
       if (!isSystemAgentApproval) {
         throw new Error("unknown or expired approval id");
-      }
-      if (systemAgentNeedsOwner) {
-        try {
-          params.command.assertOwnerCurrent?.();
-        } catch {
-          throw new Error("your owner authority changed; send /approve again");
-        }
       }
     }
     const request = {
@@ -270,12 +332,12 @@ export async function handleApproveCommandFromContext(
           return blocked;
         }
         return commandReply(
-          "That approval is no longer available. Check the request in the Control UI.",
+          "That approval is no longer available. Check the request in the OpenClaw app.",
         );
       }
       log.warn(`Approval submission failed: ${formatErrorMessage(error)}`);
       return commandReply(
-        "⚠️ Couldn't confirm that approval. Check the request in the Control UI before trying again.",
+        "⚠️ Couldn't confirm that approval. Check the request in the OpenClaw app before trying again.",
       );
     }
   }

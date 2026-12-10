@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import pMap from "p-map";
+import { PRECOMPUTED_SUBCOMMAND_HELP_NAMES as PRECOMPUTED_SUBCOMMAND_HELP_COMMANDS } from "../src/cli/precomputed-help-commands.js";
 import type { RootHelpRenderOptions } from "../src/cli/program/root-help.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import { resolveCliStartupRootHelpBundleIdentity } from "./lib/cli-startup-root-help-bundle.js";
@@ -29,14 +30,6 @@ const COMMAND_HELP_RENDER_KILL_GRACE_MS = 5_000;
 // Cold CLI boots compete for the same module graph, so CPU count is not a safe
 // proxy for module-loading throughput on a disk-contended host.
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
-const PRECOMPUTED_SUBCOMMAND_HELP_COMMANDS = [
-  "config",
-  "doctor",
-  "gateway",
-  "models",
-  "plugins",
-  "sessions",
-] as const;
 const CORE_CHANNEL_ORDER = [
   "telegram",
   "whatsapp",
@@ -47,7 +40,10 @@ const CORE_CHANNEL_ORDER = [
   "signal",
   "imessage",
 ] as const;
-const generatorSignature = createHash("sha1").update(readFileSync(scriptPath)).digest("hex");
+const generatorSignature = createHash("sha1")
+  .update(readFileSync(scriptPath))
+  .update(JSON.stringify(PRECOMPUTED_SUBCOMMAND_HELP_COMMANDS))
+  .digest("hex");
 
 type ExtensionChannelEntry = {
   id: string;
@@ -250,7 +246,7 @@ function resolveNodesHelpSourceSignature(sourceRootDir: string = rootDir): strin
       path.join(sourceRootDir, "src/cli/program/help.ts"),
       path.join(sourceRootDir, "src/cli/program/context.ts"),
       path.join(sourceRootDir, "src/cli/banner.ts"),
-      path.join(sourceRootDir, "src/plugins/register-plugin-cli-command-groups.ts"),
+      path.join(sourceRootDir, "src/plugins/cli.ts"),
     ],
     sourceRootDir,
   );
@@ -493,6 +489,7 @@ async function spawnText(
     let forceKillInFlight = false;
     let childClosedResult: { code: number | null; signal: NodeJS.Signals | null } | null = null;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const processGroupWait = new AbortController();
     const signalChild = (signal: NodeJS.Signals) => {
       terminateManagedChild(child, signal, {
         onProcessGroupSignalError: (error) => {
@@ -521,6 +518,7 @@ async function spawnText(
         useProcessGroup,
         clampPollToDeadline: true,
         pollIntervalMs: 25,
+        signal: processGroupWait.signal,
       });
     const recordTerminalFailure = (error: Error) => {
       if (terminalFailure) {
@@ -560,6 +558,7 @@ async function spawnText(
         return;
       }
       settled = true;
+      processGroupWait.abort();
       clearTimeout(timeout);
       if (killTimer) {
         clearTimeout(killTimer);
@@ -600,6 +599,9 @@ async function spawnText(
             ? waitForProcessGroupExit(Date.now() + killGraceMs)
             : Promise.resolve(true);
           void forceDrain.then((drained) => {
+            if (settled) {
+              return;
+            }
             forceKillInFlight = false;
             if (!drained) {
               processTreeCleanupFailure = Object.assign(
@@ -774,7 +776,6 @@ async function renderSourceRootHelpText(
   }
   const moduleUrl = pathToFileURL(path.join(rootDir, "src/cli/program/root-help.ts")).href;
   const renderOptions = {
-    pluginSdkResolution: "src",
     config: renderContext.config,
     env: renderContext.env,
   } satisfies RootHelpRenderOptions;

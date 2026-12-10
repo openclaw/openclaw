@@ -5,7 +5,7 @@ import type {
 } from "./config-contracts.js";
 
 /** Replacement policy for tools owned by Codex app-server. */
-const CODEX_NATIVE_TOOLS = new Map<string, "workspace" | "shell" | "goal" | "always">([
+const CODEX_NATIVE_TOOLS = new Map<string, "workspace" | "shell" | "always">([
   ["read", "workspace"],
   ["write", "workspace"],
   ["edit", "workspace"],
@@ -17,9 +17,6 @@ const CODEX_NATIVE_TOOLS = new Map<string, "workspace" | "shell" | "goal" | "alw
   ["dispatch_action", "always"],
   ["tool_describe", "always"],
   ["tool_search", "always"],
-  ["get_goal", "goal"],
-  ["create_goal", "goal"],
-  ["update_goal", "goal"],
 ]);
 
 const DYNAMIC_TOOL_NAME_ALIASES: Record<string, string> = {
@@ -77,7 +74,7 @@ export function resolveCodexDynamicToolsLoading(
 }
 
 /** Returns true for models whose tool-search path is unsupported or inefficient. */
-export function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
+function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
   return modelId?.trim().toLowerCase().split("/").at(-1) === "gpt-5.4-nano";
 }
 
@@ -85,35 +82,33 @@ export function shouldDisableCodexToolSearchForModel(modelId: string | undefined
 export function resolveCodexDynamicToolsLoadingForRuntime(
   config: Pick<CodexPluginConfig, "codexDynamicToolsLoading">,
   modelId: string | undefined,
-  options: { connectionClass?: CodexAppServerConnectionClass } = {},
-  env: CodexDynamicToolProfileEnv = process.env,
+  options: {
+    connectionClass?: CodexAppServerConnectionClass;
+    nativeToolSurfaceEnabled?: boolean;
+  } = {},
 ): CodexDynamicToolsLoading {
-  const loading = resolveCodexDynamicToolsLoading(config, env);
+  // Without native JavaScript discovery, model metadata may also omit tool_search.
+  // Publish callable schemas rather than leaving allowed tools unreachable.
+  const loading = resolveCodexDynamicToolsLoading(config);
   return loading === "searchable" &&
-    (shouldDisableCodexToolSearchForModel(modelId) || options.connectionClass === "remote")
+    (options.nativeToolSurfaceEnabled === false ||
+      shouldDisableCodexToolSearchForModel(modelId) ||
+      options.connectionClass === "remote")
     ? "direct"
     : loading;
 }
 
-/** Filters OpenClaw tools that Codex owns natively or config explicitly excludes. */
-export function filterCodexDynamicTools<T extends { name: string }>(
-  tools: T[],
+/** Exact policy IDs for OpenClaw tools owned natively or excluded by configuration. */
+export function codexDynamicToolExclusions(
   config: Pick<CodexPluginConfig, "codexDynamicToolsExclude">,
   options: {
-    env?: CodexDynamicToolProfileEnv;
     disabledNativeSurface?: { preserveShell: boolean };
   } = {},
-): T[] {
+): Set<string> {
   const { disabledNativeSurface } = options;
   const excludes = new Set<string>();
-  const privateQa = isForcedPrivateQaCodexRuntime(options.env ?? process.env);
+  const privateQa = isForcedPrivateQaCodexRuntime();
   for (const [name, replacement] of CODEX_NATIVE_TOOLS) {
-    if (replacement === "goal") {
-      if (!disabledNativeSurface) {
-        excludes.add(name);
-      }
-      continue;
-    }
     if (privateQa) {
       // Native apply_patch must never collide with a second QA handler.
       if (name === "apply_patch") {
@@ -135,7 +130,5 @@ export function filterCodexDynamicTools<T extends { name: string }>(
       excludes.add(trimmed);
     }
   }
-  return excludes.size === 0
-    ? tools
-    : tools.filter((tool) => !excludes.has(normalizeCodexDynamicToolName(tool.name)));
+  return excludes;
 }

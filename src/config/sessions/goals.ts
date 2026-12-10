@@ -74,7 +74,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     goal.tokenBudget === undefined
       ? ""
       : `Token budget: ${formatTokenCount(goal.tokensUsed)}/${formatTokenCount(goal.tokenBudget)}`;
-  const note = goal.lastStatusNote ? `Note: ${goal.lastStatusNote}` : "";
+  const note = goal.lastStatusNote ? `Last status note: ${goal.lastStatusNote}` : "";
   const commands = resolveGoalCommandHint(goal.status);
   return [
     "Goal",
@@ -82,6 +82,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     `Objective: ${goal.objective}`,
     `Tokens used: ${formatTokenCount(goal.tokensUsed)}`,
     ...(budget ? [budget] : []),
+    `Settled automatic turns: ${goal.continuationTurns}`,
     ...(note ? [note] : []),
     "",
     `Commands: ${commands}`,
@@ -91,7 +92,10 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
 function resolveGoalCommandHint(status: SessionGoalStatus): string {
   switch (status) {
     case "active":
-      return "/goal edit <objective>, /goal pause, /goal complete, /goal clear";
+      return [
+        "/goal edit <objective>, /goal pause, /goal complete, /goal clear",
+        "If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.",
+      ].join("\n");
     case "paused":
     case "blocked":
     case "usage_limited":
@@ -129,7 +133,7 @@ export async function getSessionGoal(
     { sessionKey: options.sessionKey, storePath: options.storePath },
     (entry) => {
       const accounted = accountSessionGoalUsage(entry, now);
-      goal = accounted ? { ...accounted } : undefined;
+      goal = accounted;
       if (!accounted || JSON.stringify(accounted) === JSON.stringify(entry.goal)) {
         return null;
       }

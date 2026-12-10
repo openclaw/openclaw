@@ -1,11 +1,6 @@
 import type { AllMiddlewareArgs, SlackEventMiddlewareArgs } from "@slack/bolt";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  createSubsystemLogger,
-  danger,
-  logVerbose,
-  shouldLogVerbose,
-} from "openclaw/plugin-sdk/runtime-env";
+import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord as asRecord,
   normalizeOptionalString as asString,
@@ -16,52 +11,16 @@ import type { SlackAppMentionEvent, SlackMessageEvent } from "../../types.js";
 import { normalizeSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackMonitorEventScope, type SlackEventScope } from "../event-scope.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { resolveSlackIngressTurnLifecycle, resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
+import { invalidateSlackThreadStarter } from "../thread.js";
 import type { SlackMessageChangedEvent } from "../types.js";
 import { resolveSlackMessageSubtypeHandler } from "./message-subtype-handlers.js";
 import { authorizeAndResolveSlackSystemEventContext } from "./system-event-context.js";
 
-// Mirrors the Telegram `[telegram]` inbound logger so cross-channel journal-grep
-// workflows are uniform; the `gateway/channels/slack` subsystem renders as `[slack]`.
-const slackInboundLog = createSubsystemLogger("gateway/channels/slack").child("inbound");
-
 function isBotAuthoredEnterpriseEvent(event: { bot_id?: unknown; subtype?: unknown }): boolean {
   return Boolean(asString(event.bot_id)) || event.subtype === "bot_message";
-}
-
-async function resolveSlackAppMentionChannelType(params: {
-  ctx: SlackMonitorContext;
-  eventScope?: SlackEventScope;
-  mention: SlackAppMentionEvent;
-}): Promise<{
-  type: SlackMessageEvent["channel_type"] | undefined;
-  lookupFailureCategory?: Awaited<
-    ReturnType<SlackMonitorContext["resolveChannelName"]>
-  >["lookupFailureCategory"];
-}> {
-  const explicitType = asString(params.mention.channel_type);
-  if (explicitType) {
-    return { type: normalizeSlackChannelType(explicitType, params.mention.channel) };
-  }
-  const rememberedType = params.ctx.recallSlackChannelType(
-    params.mention.channel,
-    params.eventScope,
-  );
-  if (rememberedType) {
-    return { type: normalizeSlackChannelType(rememberedType, params.mention.channel) };
-  }
-  // app_mention omits channel_type, and Slack ID prefixes are not a type contract.
-  // Only an authoritative event/cache/API type may choose this event's owner.
-  const resolved = await params.ctx
-    .resolveChannelName(params.mention.channel, params.eventScope)
-    .catch(() => ({ type: undefined, lookupFailureCategory: "other" as const }));
-  return {
-    type: resolved.type
-      ? normalizeSlackChannelType(resolved.type, params.mention.channel)
-      : undefined,
-    lookupFailureCategory: resolved.lookupFailureCategory,
-  };
 }
 
 function resolveAssistantMessageChangedSender(params: {
@@ -203,6 +162,20 @@ export function registerSlackMessageEvents(params: {
             // Subtype handlers do not enter the regular message pipeline. Observe any explicit
             // type here so edits and deletes share the same authoritative conversation cache.
             ctx.rememberSlackChannelType(message.channel, message.channel_type, eventScope);
+            if (event.type === "message" && event.subtype === "message_changed") {
+              const editedTs = event.message?.ts ?? event.previous_message?.ts;
+              if (editedTs) {
+                // Use the edited message's own timestamp: editing a reply leaves its root cached.
+                invalidateSlackThreadStarter({
+                  channelId: message.channel,
+                  threadTs: editedTs,
+                  workspaceScope: {
+                    accountId: ctx.accountId,
+                    teamId: eventScope?.teamId ?? ctx.teamId,
+                  },
+                });
+              }
+            }
             assistantChangedInbound = resolveAssistantMessageChangedInbound({
               event: message,
               ctx,
@@ -252,12 +225,30 @@ export function registerSlackMessageEvents(params: {
 
             // DM and MPIM messages are owned by message.im/message.mpim. Resolve the
             // omitted type before this guard so event ordering cannot change ownership.
-            const { type: channelType, lookupFailureCategory } =
-              await resolveSlackAppMentionChannelType({
-                ctx,
-                mention,
-                eventScope,
-              });
+            const { type: channelType, lookupFailureCategory } = await (async (): Promise<{
+              type: SlackMessageEvent["channel_type"] | undefined;
+              lookupFailureCategory?: Awaited<
+                ReturnType<SlackMonitorContext["resolveChannelName"]>
+              >["lookupFailureCategory"];
+            }> => {
+              const explicitType = asString(mention.channel_type);
+              if (explicitType) {
+                return { type: normalizeSlackChannelType(explicitType, mention.channel) };
+              }
+              const rememberedType = ctx.recallSlackChannelType(mention.channel, eventScope);
+              if (rememberedType) {
+                return { type: normalizeSlackChannelType(rememberedType, mention.channel) };
+              }
+              // app_mention omits channel_type, and Slack ID prefixes are not a type contract.
+              // Only an authoritative event/cache/API type may choose this event's owner.
+              const resolved = await ctx.resolveChannelName(mention.channel, eventScope);
+              return {
+                type: resolved.type
+                  ? normalizeSlackChannelType(resolved.type, mention.channel)
+                  : undefined,
+                lookupFailureCategory: resolved.lookupFailureCategory,
+              };
+            })();
             if (!channelType) {
               // OpenClaw manifests pair app_mention with message.channels/groups/im/mpim.
               // Never guess here: the canonical message event still owns delivery.
@@ -274,15 +265,6 @@ export function registerSlackMessageEvents(params: {
             if (channelType === "im" || channelType === "mpim") {
               return;
             }
-
-            // Emit a per-inbound receipt before dispatch so a silently-dropped mention
-            // (e.g. router consumes it without a tool call) still leaves journal evidence,
-            // matching the Telegram inbound log. Runs after the DM drop above, so duplicate
-            // DM app_mention events (already handled via message.im) produce no line.
-            const from = `slack:${eventScope?.teamId ?? ctx.teamId}:channel:${mention.channel}:user:${asString(mention.user) ?? "unknown"}`;
-            slackInboundLog.info(
-              `Inbound app_mention ${from} -> bot:${ctx.botUserId} (${channelType}, ${asString(mention.text)?.length ?? 0} chars)`,
-            );
           }
           const inbound = assistantChangedInbound ?? message;
           noteConversationMessage(inbound, eventScope);

@@ -42,6 +42,7 @@ import {
   releaseLeasedSharedCodexAppServerClient,
 } from "./shared-client.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
+import { createCodexTestModel } from "./test-support.js";
 import {
   codexTranscriptMirrorRuntime,
   createCodexAppServerUserMessagePersistenceNotifier,
@@ -49,12 +50,15 @@ import {
 } from "./transcript-mirror.js";
 import { promptSnapshot } from "./user-prompt-message.js";
 
+type Invalidate = (reason: "closed" | "aborted" | "replaced" | "claim") => Promise<void>;
+
 export async function createCanonicalForkFixture(params: {
   runtime: PluginRuntime;
   workspaceDir: string;
   agentDir: string;
   config: OpenClawConfig;
   loading?: "searchable" | "direct";
+  directToolEndpoint?: string;
   codexPlugins?: CodexPluginConfig["codexPlugins"];
   desktopGenerationFingerprint?: string;
   senderIsOwner?: boolean;
@@ -71,7 +75,7 @@ export async function createCanonicalForkFixture(params: {
     capabilities: EmbeddedRunAttemptParamsV2["hostCapabilities"];
     close: () => void | Promise<void>;
     abortController: AbortController;
-    invalidate: (reason: "closed" | "aborted" | "replaced" | "claim") => Promise<void>;
+    invalidate: Invalidate;
     runWithScope: <T>(run: () => Promise<T>) => Promise<T>;
     userTurnTranscriptRecorder: EmbeddedRunAttemptParamsV2["userTurnTranscriptRecorder"];
   }>;
@@ -83,6 +87,9 @@ export async function createCanonicalForkFixture(params: {
     params.loading === "direct" ? "paginated" : "legacy",
     params.desktopGenerationFingerprint,
   );
+  if (params.directToolEndpoint) {
+    native.effectiveConfig.openai_base_url = params.directToolEndpoint;
+  }
   native.source.thread.source = "cli";
   await native.persist(native.source);
   const pluginConfig: CodexPluginConfig = {
@@ -93,7 +100,8 @@ export async function createCanonicalForkFixture(params: {
     appServer: {
       command: process.execPath,
       args: ["app-server"],
-      approvalsReviewer: "user" as const,
+      ...(params.directToolEndpoint ? { directToolEndpoints: [params.directToolEndpoint] } : {}),
+      approvalsReviewer: "user",
     },
   };
   const controls = createCodexSessionCatalogControl({
@@ -163,55 +171,60 @@ export async function createCanonicalForkFixture(params: {
       senderId?: string;
       workerOwned?: boolean;
       developerInstructions?: string;
-      beforeStartup?: (
-        invalidate: (reason: "closed" | "aborted" | "replaced" | "claim") => Promise<void>,
-      ) => Promise<void> | void;
+      /** Production turns use their own supervision process on the same Codex home. */
+      separateConnection?: boolean;
+      beforeStartup?: (invalidate: Invalidate) => Promise<void> | void;
       inspectTools?: (tools: {
         bridge: Awaited<ReturnType<typeof prepareCodexAttemptTools>>["toolBridge"];
-        invalidate: (reason: "closed" | "aborted" | "replaced" | "claim") => Promise<void>;
+        invalidate: Invalidate;
       }) => Promise<void>;
     } = {},
   ) => {
     const senderIsOwner = options.senderIsOwner ?? params.senderIsOwner;
+    // Env is part of the shared-client key but not the connection fingerprint.
+    const appServer = options.separateConnection
+      ? {
+          ...home.appServer,
+          start: {
+            ...home.appServer.start,
+            env: { ...home.appServer.start.env, OPENCLAW_TEST_TURN_CONNECTION: "1" },
+          },
+        }
+      : home.appServer;
     const session = identity(key);
-    const runId = randomUUID();
-    const host = await params.createHost({
+    const turnInput = {
       sessionId: session.sessionId,
       sessionKey: key,
-      runId,
-      storePath,
+      runId: randomUUID(),
       prompt: text,
       senderIsOwner,
       senderId: options.senderId,
+    };
+    const host = await params.createHost({
+      ...turnInput,
+      storePath,
       workerOwned: options.workerOwned,
     });
     try {
       return await host.runWithScope(async () => {
         const model = {
+          ...createCodexTestModel("openai", ["text", "image"]),
           id: "gpt-5.6-luna",
           name: "gpt-5.6-luna",
-          provider: "openai",
-          api: "openai-chatgpt-responses",
-          reasoning: true,
-          input: ["text", "image"],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: undefined,
           maxTokens: undefined,
         };
         // The host owns admission and publication readiness; the native transport
         // supplies connection facts without provider authentication or a model turn.
         const attempt = {
+          ...turnInput,
           config,
           agentId: "main",
           agentDir,
-          sessionId: session.sessionId,
-          sessionKey: key,
           workspaceDir,
           cwd: workspaceDir,
           sessionTarget: { ...session, storePath },
-          runId,
           userTurnTranscriptRecorder: host.userTurnTranscriptRecorder,
-          prompt: text,
           provider: "codex",
           modelId: model.id,
           model,
@@ -219,8 +232,6 @@ export async function createCanonicalForkFixture(params: {
           timeoutMs: 10_000,
           authProfileStore: { version: 1, profiles: {} },
           githubPublicationAvailable: false,
-          senderIsOwner,
-          senderId: options.senderId,
           abortSignal: host.abortController.signal,
         } as unknown as EmbeddedRunAttemptParamsV2;
         const runAbortController = host.abortController;
@@ -231,29 +242,37 @@ export async function createCanonicalForkFixture(params: {
           cfg: config,
           toolsEnabled: true,
         });
+        const connectionContext = {
+          agentDir,
+          pluginConfig,
+          appServer,
+          effectiveWorkspace: workspaceDir,
+          effectiveCwd: workspaceDir,
+          sessionAgentId: "main",
+          attemptClientFactory: getLeasedSharedCodexAppServerClient,
+        };
+        const nativeSurface = {
+          nativeToolSurfaceEnabled: true,
+          nativeProviderWebSearchSupport: "supported" as const,
+          bundleMcpThreadConfig,
+        };
         // SAFETY: fixture connection facts replace native/auth startup only.
         // Tool factories, admitted composition, and schema projection remain real.
         const toolRuntime = {
           connection: {
+            ...connectionContext,
             assertCurrent: host.capabilities.assertActive,
             params: attempt,
-            attemptClientFactory: getLeasedSharedCodexAppServerClient,
             startupClientAuthProfileId: null,
             preDynamicStartupStages: createStageTimingTracker(),
             mutable: { startupBinding },
             resolvedWorkspace: workspaceDir,
-            effectiveWorkspace: workspaceDir,
-            effectiveCwd: workspaceDir,
             sandboxSessionKey: key,
             sandbox: null,
             runAbortController,
-            sessionAgentId: "main",
             policyAgentId: "main",
             contextSessionKey: key,
-            pluginConfig,
             profilerEnabled: false,
-            agentDir,
-            appServer: home.appServer,
             usesSupervisionConnection: true,
           },
           runtimeParams: attempt,
@@ -263,40 +282,26 @@ export async function createCanonicalForkFixture(params: {
             runtimeSessionKey: key,
             sandbox: null,
           }),
-          nativeToolSurfaceEnabled: true,
-          nativeProviderWebSearchSupport: "supported",
-          bundleMcpThreadConfig,
+          ...nativeSurface,
         } as unknown as CodexAttemptRuntime;
         const preparedTools = await prepareCodexAttemptTools(toolRuntime);
         let startup: Awaited<ReturnType<typeof startCodexAttemptThread>> | undefined;
         try {
           await options.beforeStartup?.(host.invalidate);
           startup = await startCodexAttemptThread({
-            attemptClientFactory: getLeasedSharedCodexAppServerClient,
+            ...connectionContext,
+            ...nativeSurface,
+            config,
             bindingStore,
             buildAttemptParams: () => attempt,
-            pluginConfig,
             computerUseConfig: resolveCodexComputerUseConfig({ pluginConfig }),
-            clientOptions: {
-              authProfileId: null,
-              authBindingFingerprint: undefined,
-              authRequirement: undefined,
-            },
+            clientOptions: { authProfileId: null },
             startupAuthAccountCacheKey: undefined,
             startupEnvApiKeyCacheKey: undefined,
-            sessionAgentId: "main",
-            agentDir,
-            config,
-            effectiveWorkspace: workspaceDir,
-            effectiveCwd: workspaceDir,
-            appServer: home.appServer,
             dynamicTools: preparedTools.toolBridge.specs,
-            nativeToolSurfaceEnabled: true,
-            nativeProviderWebSearchSupport: "supported",
             webSearchAllowed: preparedTools.toolState.webSearchAllowed,
             persistentWebSearchAllowed: preparedTools.toolState.persistentWebSearchAllowed,
             developerInstructions: options.developerInstructions,
-            bundleMcpThreadConfig,
             sandboxExecServerEnabled: false,
             sandbox: null,
             contextEngineProjection: undefined,

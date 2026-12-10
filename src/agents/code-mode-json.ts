@@ -1,10 +1,11 @@
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
-import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
+import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { createJsonPrefixFitter } from "./code-mode-json-fit.js";
 import {
   fitCodeModeResultReference,
   type CodeModeResultReference,
 } from "./code-mode-result-preview.js";
+import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "./tool-result-limits.js";
 import {
   renderToolSearchControlText,
@@ -45,7 +46,7 @@ export function stringifyCodeModeJsonSafe(value: unknown): string {
 
 export type CodeModeJsonSource =
   | { kind: "complete"; json: string }
-  | { kind: "prefix"; json: string; originalBytes: number };
+  | { kind: "prefix"; json: string; tail: string; originalBytes: number };
 
 export type CodeModeOutputSource = { count: number; source: CodeModeJsonSource };
 
@@ -58,10 +59,24 @@ function sourceBytes(source: CodeModeJsonSource): number {
   return source.kind === "prefix" ? source.originalBytes : Buffer.byteLength(source.json, "utf8");
 }
 
-function retainSource(json: string, originalBytes: number, maxBytes: number): CodeModeJsonSource {
+function retainSource(
+  json: string,
+  originalBytes: number,
+  maxBytes: number,
+  tail = json,
+): CodeModeJsonSource {
   return originalBytes <= maxBytes
     ? { kind: "complete", json }
-    : { kind: "prefix", json: truncateUtf8Prefix(json, maxBytes), originalBytes };
+    : {
+        kind: "prefix",
+        json: truncateUtf8Prefix(json, maxBytes),
+        tail: truncateUtf8Suffix(tail, Math.floor(maxBytes / 2)),
+        originalBytes,
+      };
+}
+
+function reverseCodePoints(text: string): string {
+  return Array.from(text).toReversed().join("");
 }
 
 /** Capture after guest conversion, before any public projection discards source facts. */
@@ -93,11 +108,37 @@ const TRUNCATION_GUIDANCE = "Output truncated; rerun with narrower args.";
 const RETAINED_GUIDANCE =
   "Full result saved for this run; use results.load(reference.id) in a later exec.";
 
+function jsonBudget(text: string) {
+  return {
+    chars: estimateToolResultTextChars(text),
+    contextChars: estimateToolResultTextChars(text, { minimumRawWeight: 2 }),
+  };
+}
+
 function retainedMarker(reference: CodeModeResultReference, maxBytes: number) {
   const overhead =
     jsonUtf8Bytes({ truncated: true, reference: null, guidance: RETAINED_GUIDANCE }) - 4;
   const fitted = fitCodeModeResultReference(reference, maxBytes - overhead);
   return fitted ? { truncated: true, reference: fitted, guidance: RETAINED_GUIDANCE } : undefined;
+}
+
+type RetainedMarker = NonNullable<ReturnType<typeof retainedMarker>>;
+const retainedValues = new WeakMap<object, { marker: RetainedMarker; json: string }>();
+
+export function takeRetainedCodeModeValue(value: unknown) {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const retained = retainedValues.get(value);
+  retainedValues.delete(value);
+  return retained;
+}
+
+type TruncationMarker = { guidance: string; prefix: string; omittedBytes: number; suffix: string };
+const truncationMarkers = new WeakSet<object>();
+
+export function isCodeModeTruncationMarker(value: unknown): value is TruncationMarker {
+  return typeof value === "object" && value !== null && truncationMarkers.has(value);
 }
 
 function createTruncationMarker(
@@ -108,35 +149,84 @@ function createTruncationMarker(
   const originalBytes = sourceBytes(source);
   const marker = {
     truncated: true,
-    omittedBytes: originalBytes,
     guidance,
     prefix: "",
+    omittedBytes: originalBytes,
+    suffix: "",
   };
-  const fixedBytes = jsonUtf8Bytes(marker) - 2 - String(originalBytes).length;
-  const fit = createJsonPrefixFitter(
-    source.json,
+  const originalDigits = String(originalBytes).length;
+  const fixedBytes = jsonUtf8Bytes(marker) - 4 - originalDigits;
+  let fixedBudget: ReturnType<typeof jsonBudget> | undefined;
+  const fitHead = createJsonPrefixFitter(source.json, maxBytes, () => 0);
+  const fitTail = createJsonPrefixFitter(
+    reverseCodePoints(source.kind === "prefix" ? source.tail : source.json.slice(-maxBytes - 1)),
     maxBytes,
-    (prefixBytes) => fixedBytes + String(originalBytes - prefixBytes).length,
+    () => 0,
   );
   return (limit: number) => {
-    const prefix = fit(limit);
-    return { ...marker, omittedBytes: originalBytes - Buffer.byteLength(prefix, "utf8"), prefix };
+    const available = Math.min(limit - fixedBytes - originalDigits, originalBytes + 4);
+    const suffix = fitTail(Math.floor(available / 2));
+    const prefix = fitHead(available - suffix.jsonBytes);
+    const omittedBytes = originalBytes - prefix.bytes - suffix.bytes;
+    return {
+      marker() {
+        const fitted = {
+          ...marker,
+          omittedBytes,
+          prefix: prefix.text,
+          suffix: reverseCodePoints(suffix.text),
+        };
+        truncationMarkers.add(fitted);
+        return fitted;
+      },
+      budget() {
+        const fixed = (fixedBudget ??= jsonBudget(JSON.stringify(marker)));
+        const digits = String(omittedBytes).length - originalDigits;
+        return {
+          chars: fixed.chars - 4 + digits + prefix.budget.chars + suffix.budget.chars,
+          contextChars:
+            fixed.contextChars -
+            8 +
+            digits * 2 +
+            prefix.budget.contextChars +
+            suffix.budget.contextChars,
+        };
+      },
+      retainedBytes: prefix.bytes + suffix.bytes,
+      jsonBytes: fixedBytes + String(omittedBytes).length + prefix.jsonBytes + suffix.jsonBytes,
+    };
   };
 }
 
 function createErrorFitter(error: string, maxBytes: number) {
   const suffix = " [error truncated]";
   const fit = createJsonPrefixFitter(error, maxBytes, () => suffix.length);
-  return (limit: number) => `${fit(limit)}${suffix}`;
+  return (limit: number) => {
+    const prefix = fit(limit);
+    return {
+      text() {
+        return `${prefix.text}${suffix}`;
+      },
+      budget() {
+        return {
+          chars: prefix.budget.chars + suffix.length,
+          contextChars: prefix.budget.contextChars + suffix.length * 2,
+        };
+      },
+      jsonBytes: prefix.jsonBytes + suffix.length,
+    };
+  };
 }
 
 export function boundCodeModeError(error: string, maxBytes: number): string {
-  return jsonUtf8Bytes(error) <= maxBytes ? error : createErrorFitter(error, maxBytes)(maxBytes);
+  return jsonUtf8Bytes(error) <= maxBytes
+    ? error
+    : createErrorFitter(error, maxBytes)(maxBytes).text();
 }
 
 type DeliveryReceipt =
   | { kind: "entries"; count: number }
-  | { kind: "summary"; originalBytes: number; prefixBytes: number };
+  | { kind: "summary"; originalBytes: number; retainedBytes: number };
 export type CodeModeValueRetention =
   | { reference: CodeModeResultReference; release: () => void }
   | { reason: string };
@@ -174,9 +264,15 @@ export class CodeModeOutputState {
       previous.kind === "prefix"
         ? previous.json
         : previous.json.slice(0, -1) + "," + leg.source.json.slice(1);
+    const tail =
+      leg.source.kind === "prefix"
+        ? leg.source.tail
+        : (previous.kind === "prefix" ? previous.tail : previous.json).slice(0, -1) +
+          "," +
+          leg.source.json.slice(1);
     this.source = {
       count: this.source.count + leg.count,
-      source: retainSource(json, originalBytes, this.maxBytes),
+      source: retainSource(json, originalBytes, this.maxBytes, tail),
     };
   }
 
@@ -205,32 +301,56 @@ export class CodeModeOutputState {
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels {
     const fit = (channels: TerminalChannels) => {
-      const project = this.createProjector(channels);
+      const project = this.createProjector(channels, metadata);
+      const fitsTrial = (limit: number) => {
+        // Network content needs the sanitizer's complete rendered text.
+        if (networkContent || !this.modelBudget) {
+          return fits(project(limit));
+        }
+        const measured = project(limit, "budget");
+        return (
+          measured.chars <= this.modelBudget.maxChars &&
+          measured.contextChars <= this.modelBudget.maxContextChars
+        );
+      };
       const fits = (candidate: ReturnType<typeof project>) => {
         const rendered = renderToolSearchControlText(
-          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }, true),
+          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
           networkContent,
+          { budget: this.modelBudget },
         );
-        return !rendered.truncated && toolResultFitsBudget(rendered.text, this.modelBudget);
+        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
       };
-      const projection = project(this.maxBytes);
-      if ((this.modelBudget || networkContent) && !fits(projection)) {
+      // Small results need their decoded channels anyway; reject large sources before decoding.
+      const projection =
+        !networkContent &&
+        this.modelBudget &&
+        Math.max(
+          this.source.source.json.length,
+          channels.value?.json.length ?? 0,
+          channels.error?.length ?? 0,
+        ) > this.modelBudget.maxChars
+          ? undefined
+          : project(this.maxBytes);
+      if (
+        (this.modelBudget || networkContent) &&
+        !(projection ? fits(projection) : fitsTrial(this.maxBytes))
+      ) {
         let low = 0;
         let high = this.maxBytes - 1;
-        let best: typeof projection | undefined;
+        let best: number | undefined;
         while (low <= high) {
           const middle = Math.floor((low + high) / 2);
-          const candidate = project(middle);
-          if (fits(candidate)) {
-            best = candidate;
+          if (fitsTrial(middle)) {
+            best = middle;
             low = middle + 1;
           } else {
             high = middle - 1;
           }
         }
-        return best;
+        return best === undefined ? undefined : project(best);
       }
-      return projection;
+      return projection ?? project(this.maxBytes);
     };
     const original = fit(params);
     if (!original) {
@@ -273,7 +393,7 @@ export class CodeModeOutputState {
       }
     }
     const prior = this.delivered;
-    const { channels, receipt } = projection;
+    const { receipt, channels } = projection;
     // Trial projections never acknowledge delivery. Charge the cumulative output
     // before suppressing earlier entries or an unchanged replacement summary.
     this.delivered = receipt;
@@ -282,13 +402,13 @@ export class CodeModeOutputState {
         ? channels.output.slice(prior.kind === "entries" ? prior.count : 0)
         : prior.kind === "summary" &&
             prior.originalBytes === receipt.originalBytes &&
-            prior.prefixBytes === receipt.prefixBytes
+            prior.retainedBytes === receipt.retainedBytes
           ? []
           : channels.output;
     return { ...metadata, ...channels, output };
   }
 
-  private createProjector(params: TerminalChannels) {
+  private createProjector(params: TerminalChannels, metadata: object) {
     const { count, source } = this.source;
     const { value, error: fullError, reference } = params;
     const outputBytes = count === 0 ? 0 : sourceBytes(source);
@@ -302,83 +422,137 @@ export class CodeModeOutputState {
       : undefined;
     const referenceBytes = minimumReference ? jsonUtf8Bytes(minimumReference) : 0;
     const minimumOutputBytes = reference
-      ? Math.min(outputBytes, jsonUtf8Bytes([createTruncationMarker(source, this.maxBytes)(0)]))
+      ? Math.min(outputBytes, createTruncationMarker(source, this.maxBytes)(0).jsonBytes + 2)
       : 0;
     const errorBytes = fullError === undefined ? 0 : jsonUtf8Bytes(fullError);
     // Reuse decoded channels only within this fit; later deliveries need fresh objects.
     let completeOutput: unknown[] | undefined;
     let completeValue: { value: unknown } | undefined;
+    let envelopeBudget: ReturnType<typeof jsonBudget> | undefined;
+    let completeOutputBudget: ReturnType<typeof jsonBudget> | undefined;
+    let completeValueBudget: ReturnType<typeof jsonBudget> | undefined;
+    let completeErrorBudget: ReturnType<typeof jsonBudget> | undefined;
     let outputMarker: ReturnType<typeof createTruncationMarker> | undefined;
     let valueMarker: ReturnType<typeof createTruncationMarker> | undefined;
     let errorFitter: ReturnType<typeof createErrorFitter> | undefined;
-    return (
-      maxBytes: number,
-    ): {
+    const sourceLimit = this.maxBytes;
+    type Projection = {
       channels: DeliveredChannels;
       receipt: DeliveryReceipt;
       valueTruncated: boolean;
       referenceUsed: boolean;
-    } => {
+    };
+    function project(maxBytes: number, mode: "budget"): ReturnType<typeof jsonBudget>;
+    function project(maxBytes: number, mode?: "channels"): Projection;
+    function project(
+      maxBytes: number,
+      mode = "channels",
+    ): Projection | ReturnType<typeof jsonBudget> {
       // Short channels donate their unused share; diagnostics retain their leading cause.
       const errorAllowance =
         maxBytes - Math.min(outputBytes + valueBytes, Math.floor(maxBytes / 2));
-      const error =
-        fullError === undefined || errorBytes <= errorAllowance
-          ? fullError
-          : (errorFitter ??= createErrorFitter(fullError, this.maxBytes))(errorAllowance);
-      const remaining = maxBytes - (error === fullError ? errorBytes : jsonUtf8Bytes(error));
+      const fittedError =
+        fullError !== undefined && errorBytes > errorAllowance
+          ? (errorFitter ??= createErrorFitter(fullError, sourceLimit))(errorAllowance)
+          : undefined;
+      const remaining = maxBytes - (fittedError?.jsonBytes ?? errorBytes);
       const valueReservation = Math.max(
         Math.floor(remaining / 2),
         remaining >= referenceBytes + minimumOutputBytes ? referenceBytes : 0,
       );
       const outputAllowance = remaining - Math.min(valueBytes, valueReservation);
-      let output: unknown[];
+      let fittedOutput: ReturnType<ReturnType<typeof createTruncationMarker>> | undefined;
       let chargedOutputBytes: number;
-      let receipt: DeliveryReceipt;
       if (outputBytes <= outputAllowance) {
         // A retained prefix has originalBytes > maxBytes and cannot fit this allowance.
-        // SAFETY: Complete output sources encode normalized arrays, never guest metadata.
-        output = completeOutput ??= JSON.parse(source.json) as unknown[];
         chargedOutputBytes = outputBytes;
-        receipt = { kind: "entries", count };
       } else {
-        const marker = (outputMarker ??= createTruncationMarker(source, this.maxBytes))(
-          outputAllowance - 2,
-        );
-        const prefixBytes = Buffer.byteLength(marker.prefix, "utf8");
-        output = [marker];
-        chargedOutputBytes = jsonUtf8Bytes([marker]);
-        receipt = { kind: "summary", originalBytes: outputBytes, prefixBytes };
+        const fitted = (fittedOutput = (outputMarker ??= createTruncationMarker(
+          source,
+          sourceLimit,
+        ))(outputAllowance - 2));
+        chargedOutputBytes = fitted.jsonBytes + 2;
       }
       const valueAllowance = remaining - chargedOutputBytes;
       const saved = reference ? retainedMarker(reference, valueAllowance) : undefined;
       const valueTruncated =
         value !== undefined &&
         (reference !== undefined || value.kind !== "complete" || valueBytes > valueAllowance);
+      const fittedValue =
+        value && !saved && valueTruncated
+          ? (valueMarker ??= createTruncationMarker(value, sourceLimit, params.valueGuidance))(
+              valueAllowance,
+            )
+          : undefined;
+      if (mode === "budget") {
+        if (!envelopeBudget) {
+          const placeholders = {
+            output: null,
+            ...(params.value === undefined ? {} : { value: null }),
+            ...(params.error === undefined ? {} : { error: null }),
+          };
+          const measured = jsonBudget(
+            serializeToolSearchControlResult({ ...metadata, ...placeholders }),
+          );
+          const nullChars = Object.keys(placeholders).length * 4;
+          envelopeBudget = {
+            chars: measured.chars - nullChars,
+            contextChars: measured.contextChars - nullChars * 2,
+          };
+        }
+        const outputBudget =
+          fittedOutput?.budget() ?? (completeOutputBudget ??= jsonBudget(source.json));
+        const valueBudget =
+          value === undefined
+            ? undefined
+            : saved
+              ? jsonBudget(JSON.stringify(saved))
+              : (fittedValue?.budget() ?? (completeValueBudget ??= jsonBudget(value.json)));
+        const errorBudget =
+          fullError === undefined
+            ? undefined
+            : (fittedError?.budget() ??
+              (completeErrorBudget ??= jsonBudget(JSON.stringify(fullError))));
+        return {
+          chars:
+            envelopeBudget.chars +
+            outputBudget.chars +
+            (fittedOutput ? 2 : 0) +
+            (valueBudget?.chars ?? 0) +
+            (errorBudget?.chars ?? 0),
+          contextChars:
+            envelopeBudget.contextChars +
+            outputBudget.contextChars +
+            (fittedOutput ? 4 : 0) +
+            (valueBudget?.contextChars ?? 0) +
+            (errorBudget?.contextChars ?? 0),
+        };
+      }
       return {
-        receipt,
+        receipt: fittedOutput
+          ? {
+              kind: "summary",
+              originalBytes: outputBytes,
+              retainedBytes: fittedOutput.retainedBytes,
+            }
+          : { kind: "entries", count },
         valueTruncated,
         referenceUsed: saved !== undefined,
         channels: {
-          output,
+          output: fittedOutput
+            ? [fittedOutput.marker()]
+            : (completeOutput ??= JSON.parse(source.json) as unknown[]), // SAFETY: Complete sources encode normalized arrays.
           ...(value === undefined
             ? {}
             : saved
-              ? { value: saved }
-              : !reference &&
-                  value.kind === "complete" &&
-                  valueBytes <= remaining - chargedOutputBytes
-                ? (completeValue ??= { value: JSON.parse(value.json) as unknown })
-                : {
-                    value: (valueMarker ??= createTruncationMarker(
-                      value,
-                      this.maxBytes,
-                      params.valueGuidance,
-                    ))(remaining - chargedOutputBytes),
-                  }),
-          ...(error === undefined ? {} : { error }),
+              ? { value: (retainedValues.set(saved, { marker: saved, json: value.json }), saved) }
+              : fittedValue
+                ? { value: fittedValue.marker() }
+                : (completeValue ??= { value: JSON.parse(value.json) as unknown })),
+          ...(fullError === undefined ? {} : { error: fittedError?.text() ?? fullError }),
         },
       };
-    };
+    }
+    return project;
   }
 }

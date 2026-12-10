@@ -1,12 +1,5 @@
-// Detached chat.send dispatch owns runtime delivery, post-dispatch persistence, and terminalization.
 import { performance } from "node:perf_hooks";
-import {
-  GATEWAY_CLIENT_CAPS,
-  hasGatewayClientCap,
-} from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { resolveWebchatPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { dispatchInboundMessageWithProjectedDispatcher } from "../../auto-reply/dispatch.js";
@@ -14,47 +7,70 @@ import type {
   GetReplyOptions,
   ReplyDispatchRun,
 } from "../../auto-reply/get-reply-options.types.js";
-import { isReplyPayloadStatusNotice } from "../../auto-reply/reply-payload.js";
-import { REPLY_ADMISSION_TICKET } from "../../auto-reply/reply/reply-admission-ticket.js";
+import {
+  getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
+import type { DispatchFromConfigResult } from "../../auto-reply/reply/dispatch-from-config.types.js";
+import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
+import { REPLY_OPERATION_RUN_STATE } from "../../auto-reply/reply/reply-operation-run-state.js";
+import {
+  bindReplySourceInput,
+  bindReplySourcePreparationRetry,
+} from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
+import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+  isRpcSourceRegistered,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { isOperatorUiClient } from "../../utils/message-channel.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
+import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
-import { chatRunBelongsToSelectedAgent } from "../chat-run-owner.js";
-import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
+import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
+import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
+import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
-  formatReturnedAgentErrors,
+  resolveChatSendReturnedOutcome,
 } from "./chat-send-dispatch-errors.js";
+import { runChatSendExternalDispatch } from "./chat-send-external-dispatch.js";
 import {
+  createChatSendInjectionDisposition,
   finalizeAcceptedChatSendMessageInjection,
   settleChatSendMessageInjection,
 } from "./chat-send-message-injection.js";
 import { applyChatSendReplyContextFields } from "./chat-send-reply-context.js";
 import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
-import {
-  classifyAcceptedChatSendFailure,
-  runAcceptedChatSendDispatch,
-  waitForAcceptedChatSendRetry,
-} from "./chat-send-retry.js";
+// Detached chat.send dispatch owns runtime delivery, post-dispatch persistence, and terminalization.
+import { createAcceptedChatSendRetry, waitForAcceptedChatSendRetry } from "./chat-send-retry.js";
 import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.js";
+import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
 import {
@@ -64,9 +80,8 @@ import {
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionWorkspace } from "./session-create-project.js";
 
-export function startChatDispatch(params: StartChatDispatchParams): void {
+export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
   const {
-    replyAdmissionTicket,
     diagnostics,
     admissionStartedAt,
     admission,
@@ -74,14 +89,13 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
     client,
     context,
     toolsAllow,
+    deferWorkspaceBootstrap,
     skillLibrary,
     cronCreatorAuthority,
     assertDashboardReadCurrent,
-    externalAuthorityAdmission,
     injection,
     request,
     session,
-    terminalizeRestartSafeAdmission,
     turn,
     userTurn,
   } = params;
@@ -94,22 +108,11 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
     gatewayWorkAdmission,
     messageInjectionTarget,
     retainGatewayWorkAdmission,
-    restartSafeAdmission,
-    sessionBinding,
   } = admission;
-  const {
-    activeRunScopeKey,
-    agentId,
-    cfg,
-    clientRunId,
-    entry,
-    expectedLeafEntryId,
-    resolvedSessionModel,
-    storePath,
-    selectedAgent,
-    sessionKey,
-  } = session;
-  const { clientInfo, p, supportsTaskSuggestions } = request;
+  const { agentId, cfg, clientRunId, expectedLeafEntryId, storePath, selectedAgent, sessionKey } =
+    session;
+  let { entry } = session;
+  const { p, supportsTaskSuggestions } = request;
   const {
     accountId,
     ctx,
@@ -125,17 +128,15 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
     persistBestEffort: persistGatewayUserTurnTranscriptBestEffort,
     recorder: userTurnRecorder,
   } = userTurn;
-  const { beginCapturedMessageInjection, preAckReplyContextPromise, replyContextFieldsPromise } =
-    injection;
-  let { messageInjectionAttempt } = injection;
+  const { beginCapturedMessageInjection, replyContextFieldsPromise } = injection;
+  let messageInjectionAttempt: Awaited<ReturnType<typeof beginCapturedMessageInjection>>;
 
   const titleTurn = createDeferredCore();
 
   let agentRunStarted = false;
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
-    !activeRunAbort.controller.signal.aborted &&
-    context.chatAbortControllers.get(clientRunId) === activeRunAbort.entry;
+    !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -143,22 +144,27 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
-    isRunCurrent: () =>
-      isRunCurrent() ||
-      (!activeRunAbort.controller.signal.aborted &&
-        context.chatQueuedTurns.get(clientRunId)?.controller === activeRunAbort.controller),
+    isRunCurrent,
     abortSignal: activeRunAbort.controller.signal,
-    onCommandBlock: isInternalTextSlashCommandTurn
-      ? (text) =>
-          broadcastChatDelta({
-            context,
-            runId: clientRunId,
-            sessionKey,
-            agentId,
-            text,
-            isCurrent: isRunCurrent,
-          })
-      : undefined,
+    commandTurn: isInternalTextSlashCommandTurn,
+    onCommandBlock: (text) => {
+      const projection = projectChatCommandDisplay(
+        { role: "assistant", content: [{ type: "text", text }], text },
+        isInternalTextSlashCommandTurn ? p.message : undefined,
+        client?.connId,
+      );
+      broadcastChatDelta({
+        context,
+        runId: clientRunId,
+        sessionKey,
+        agentId,
+        text: typeof projection.message?.text === "string" ? projection.message.text : text,
+        ...(projection.privateDisplay
+          ? { privateDisplay: { ...projection.privateDisplay, deltaText: text } }
+          : {}),
+        isCurrent: isRunCurrent,
+      });
+    },
     getReplyDispatchRun: () => replyDispatchRun,
     logGateway: context.logGateway,
     session,
@@ -167,90 +173,200 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: ctx,
     accountId,
-    chatQueuedTurns: context.chatQueuedTurns,
+    sourceRef: admission.sourceRef,
     context,
     runId: clientRunId,
     controller: activeRunAbort.controller,
-    sessionBinding: admission.sessionBinding,
     sessionKey,
     agentId: selectedAgent.agentId,
-    ownerConnId: client?.connId,
-    ownerDeviceId: client?.connect?.device?.id,
     ownerKey: queuedFollowupOwnerKey,
     ...(expectedLeafEntryId !== undefined ? { originatingLeafEntryId: expectedLeafEntryId } : {}),
     originatingChannel: admission.originatingRoute.originatingChannel,
     session,
     hasCronCreatorAuthority: cronCreatorAuthority !== undefined,
     suppressReplies: progressRefresh,
+    readCompletionError: params.readCompletionError,
     releaseSourceWorkAdmission: admission.releaseSourceWorkAdmission,
     retainWorkAdmission: retainGatewayWorkAdmission,
     armOperatorRunCancellation: admission.armOperatorRunCancellation,
     retireOperatorRunCancellation: admission.retireOperatorRunCancellation,
+    recordUnstartedFailure: (failure) => dispatchErrorLifecycle.recordUnstartedFailure(failure),
   });
+  const injectionDisposition = createChatSendInjectionDisposition(
+    {
+      controllerInput: admission.sourceRef.input,
+      operatorAuthority: admission.operatorAuthority,
+      turnAdoptionLifecycle: queuedFollowup.lifecycle,
+      userTurnTranscriptRecorder: userTurnRecorder,
+    },
+    cfg.messages?.queue,
+  );
   let acceptedMessageInjection = false;
-  const classifyDispatchFailure = (error: unknown) =>
-    classifyAcceptedChatSendFailure({
-      error,
-      phase: "post-ack",
-      executionStarted: agentRunStarted,
-      sideEffectsObserved:
-        acceptedMessageInjection ||
-        messageInjectionAttempt !== undefined ||
-        replyDispatch.deliveredReplies.length > 0,
-    });
+  const dispatchDisposition = {
+    isSteered: () => acceptedMessageInjection || queuedFollowup.isSteered(),
+    isEnqueued: queuedFollowup.isEnqueued,
+    isTerminal: queuedFollowup.isTerminal,
+  };
   const dispatchErrorLifecycle = createChatSendDispatchErrorLifecycle({
     admission,
-    classifyFailure: classifyDispatchFailure,
+    hasObservedSideEffects: () =>
+      acceptedMessageInjection ||
+      messageInjectionAttempt !== undefined ||
+      replyDispatch.deliveredReplies.length > 0,
+    injectionDisposition,
     context,
     isAgentRunStarted: () => agentRunStarted,
     isQueuedFollowupEnqueued: () => queuedFollowup.isEnqueued() || queuedFollowup.isTerminal(),
     persistUserTurnTranscript: persistGatewayUserTurnTranscript,
     session,
-    terminalizeRestartSafeAdmission,
     userTurnRecorder,
     isReplyDispatchRun: () => replyDispatchRun !== undefined,
   });
+  const retryDispatch = createAcceptedChatSendRetry({
+    classify: dispatchErrorLifecycle.classifyFailure,
+    waitForRetry: (error) =>
+      waitForAcceptedChatSendRetry(
+        { agentId, sessionKey, storePath },
+        error,
+        activeRunAbort.controller.signal,
+      ),
+  });
+  bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
     dispatchStartedAtMs,
   } = createOperatorChatSendServerTiming(params);
   emitServerTiming("dispatch-started");
-  const dispatchAdmission = {
-    run: <T>(operation: () => Promise<T>) =>
-      gatewayWorkAdmission.run(async () => {
-        acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
-        return await (acceptedMessageInjection
-          ? operation()
-          : withCurrentUserTurnInput(userTurnRecorder, operation));
-      }),
-  };
-  const dashboardReadAdmission = assertDashboardReadCurrent
-    ? {
-        agentId,
-        runId: clientRunId,
-        sessionKey,
-        // Fresh-session initialization updates this original registration's SID.
-        get sessionId() {
-          return sessionBinding.sessionId;
-        },
-        assertCurrent: assertDashboardReadCurrent,
+  async function settleFailurePresentation() {
+    const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
+    if (!presentation?.event) {
+      return;
+    }
+    let notice: string | undefined;
+    try {
+      // Join the native write, never the other way around. If dispatch dies before
+      // the hook settles, the original receipt and its diagnostic are already durable.
+      await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
+      delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
+      const input = userTurnRecorder.getAdmissionReceipt();
+      if (input && isRunCurrent()) {
+        for (const { kind, input: delivered } of replyDispatch.deliveredReplies) {
+          const payload = readChatSendReplyPayload(delivered);
+          const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
+          if (
+            kind !== "final" ||
+            !rewrite ||
+            !payload.text?.trim() ||
+            payload.text === rewrite.originalText
+          ) {
+            continue;
+          }
+          notice = await amendSessionFailureNotice(
+            input,
+            presentation.event,
+            { runId: rewrite.runId, notice: payload.text.trim() },
+            admission.assertWorkAdmissionCurrent,
+            session.readSource,
+          );
+          break;
+        }
       }
-    : undefined;
+    } catch (error) {
+      context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+    } finally {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
+      presentation.resolve(isRunCurrent() ? notice : null);
+    }
+  }
+  const dispatchAdmission = {
+    run: async <T>(operation: () => Promise<T>) => {
+      using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
+      return await gatewayWorkAdmission.run(async () => {
+        admissionWait?.finish();
+        // Durable input custody owns the ACK. Steering may wait behind an older
+        // queued turn, so only detached dispatch joins that ordered admission.
+        phase?.mark("replyContext");
+        if (replyContextFieldsPromise) {
+          applyChatSendReplyContextFields(ctx, await replyContextFieldsPromise);
+        }
+        phase?.mark("runAdmission");
+        using injectionPhase = diagnostics.scope("detail.run_admission.steer_prepare");
+        messageInjectionAttempt = await withCurrentUserTurnInput(
+          userTurnRecorder,
+          beginCapturedMessageInjection,
+        );
+        injectionPhase?.mark("detail.run_admission.steer_settlement");
+        acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
+        messageInjectionAttempt = await injectionDisposition.observe(messageInjectionAttempt);
+        injectionPhase?.finish();
+        try {
+          return await (acceptedMessageInjection
+            ? operation()
+            : withCurrentUserTurnInput(userTurnRecorder, operation));
+        } finally {
+          await settleFailurePresentation();
+        }
+      });
+    },
+  };
+  const dashboardReadAdmission = createChatSendDashboardReadAdmission({
+    admission,
+    session,
+    assertDashboardReadCurrent,
+  });
   const phase = diagnostics.scope("dispatch");
-  // Naming needs only the accepted message, not a ready workspace or reply progress.
-  scheduleChatDashboardSessionTitle(
-    { admittedSessionId, agentId, cfg, context, request, sessionKey, storePath },
-    titleTurn.promise,
-  );
+  const titleScope = { agentId, cfg, context, sessionKey };
+  if (userTurn.titleInput) {
+    void userTurn.titleInput.then(({ anchor, message }) => {
+      if (anchor.sessionKey !== sessionKey) {
+        return;
+      }
+      const attachmentsByRef = new Map(
+        attachments.offloadedRefs.map((ref) => [
+          ref.mediaRef,
+          request.normalizedAttachments[ref.sourceIndex],
+        ]),
+      );
+      const normalizedAttachments =
+        readPersistedMediaFacts(message)?.flatMap(({ url, contentType }) => {
+          const attachment = url && attachmentsByRef.get(url);
+          return attachment ? [{ mimeType: contentType, content: attachment.content }] : [];
+        }) ?? [];
+      const rawMessage =
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (text) => text,
+        }) ?? "";
+      scheduleChatDashboardSessionTitle(
+        {
+          ...titleScope,
+          admittedSessionId: anchor.sessionId,
+          storePath: anchor.storePath,
+          request: { rawMessage, normalizedAttachments },
+        },
+        titleTurn.promise,
+      );
+    });
+  } else {
+    scheduleChatDashboardSessionTitle(
+      { ...titleScope, admittedSessionId, storePath, request },
+      titleTurn.promise,
+    );
+  }
   const dispatch = replyDispatch
-    .runAgentMediaTranscript(dispatchAdmission, () =>
+    .runAgentMediaTranscript<DispatchFromConfigResult>(dispatchAdmission, () =>
       measureDiagnosticsTimelineSpan(
         "gateway.chat_send.dispatch_inbound",
         async () => {
           // Input already owned by the sink must finalize before source admission can fail.
           if (!acceptedMessageInjection) {
             admission.assertWorkAdmissionCurrent();
+          }
+          if (request.humanAddressed) {
+            // Finalization commits the human turn, which notifies the selected people
+            // and leaves the message in the transcript as context for the next turn.
+            return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
           }
           let workspacePreparation: ReturnType<typeof prepareSessionWorkspace> | undefined;
           if (
@@ -259,35 +375,27 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             (Object.hasOwn(entry, "pendingProjectGitUrl") || entry.pendingWorktree)
           ) {
             phase?.mark("worktree");
+            session.entry = entry = { ...entry };
             workspacePreparation = prepareSessionWorkspace({
               admission,
               client,
               context,
               session,
             });
+            using promptReadyWait = diagnostics.scope("detail.dispatch.workspace_prompt_ready");
             await workspacePreparation.promptReady;
+            promptReadyWait?.finish();
             workspacePreparation.assertCurrent();
           }
           const assertWorkspaceRunOwnership = workspacePreparation?.assertCurrent;
-          phase?.mark("replyContext");
-          if (replyContextFieldsPromise && !preAckReplyContextPromise) {
-            const replyContextFields = await replyContextFieldsPromise;
-            assertWorkspaceRunOwnership?.();
-            applyChatSendReplyContextFields(ctx, replyContextFields);
-            messageInjectionAttempt = await withCurrentUserTurnInput(
-              userTurnRecorder,
-              beginCapturedMessageInjection,
-            );
-          }
           if (messageInjectionAttempt) {
+            using _ = diagnostics.scope("detail.run_admission.steer_finalize");
             const injected = await finalizeAcceptedChatSendMessageInjection({
               attempt: messageInjectionAttempt,
-              sessionBinding,
+              sourceRef: admission.sourceRef,
               context,
               ctx,
-              persistUserTurnTranscriptBestEffort: async () => {
-                await persistGatewayUserTurnTranscriptBestEffort();
-              },
+              persistUserTurnTranscriptBestEffort: persistGatewayUserTurnTranscriptBestEffort,
               session,
               startedAt: admissionStartedAt,
               target: messageInjectionTarget!,
@@ -324,50 +432,37 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             replyDispatchRun = options;
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
-              emitSessionsChanged(
-                context,
-                { sessionKey, agentId, reason: "agent.run.started" },
-                { accessChanged: false },
-              );
+              const source = activeRunAbort.entry;
+              const producer =
+                source && resolveActiveReplyRunOwnerForSignal(source.input.abortSignal)?.producer;
+              if (source && producer) {
+                armAbortedPartialFallback({ context, runId: clientRunId, entry: source, producer });
+              }
             }
             // A bound runtime can start on a different transcript than the source chat.
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
+            if (
+              !options &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
+              activeRunAbort.entry.adapter.controlUiVisible !== false &&
+              isInternalSourceReplyChannel(ctx) &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
+                string | null | undefined
+              >();
+            }
             emitServerTiming(
               "agent-run-started",
               runId !== clientRunId ? { agentRunId: runId } : undefined,
               dispatchStartedAtMs,
             );
-            const connId = typeof client?.connId === "string" ? client.connId : undefined;
-            const wantsToolEvents = hasGatewayClientCap(
-              client?.connect?.caps,
-              GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+            registerChatSendToolEventRecipients(
+              { client, context, sessionKey, selectedAgent, storePath },
+              runId,
             );
-            if (connId && wantsToolEvents) {
-              context.registerToolEventRecipient(runId, connId);
-              // Register for any other active runs *in the same session* so
-              // late-joining clients (e.g. page refresh mid-response) receive
-              // in-progress tool events without leaking cross-session data.
-              const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(
-                cfg,
-                sessionKey,
-              );
-              const selectedSessionAgentId = selectedAgent.agentId;
-              for (const [activeRunId, active] of context.chatAbortControllers) {
-                const sameSelectedAgent =
-                  selectedSessionAgentId !== undefined &&
-                  chatRunBelongsToSelectedAgent({
-                    agentId: active.agentId,
-                    sessionKey: active.sessionKey,
-                    defaultAgentId: compatibilityOwnerAgentId,
-                    selectedAgentId: selectedSessionAgentId,
-                  });
-                const sameSession = active.sessionKey === sessionKey && sameSelectedAgent;
-                if (activeRunId !== runId && sameSession) {
-                  context.registerToolEventRecipient(activeRunId, connId);
-                }
-              }
-            }
             return options?.completionSource;
           };
           const dispatchInbound = () => {
@@ -379,98 +474,96 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
               dispatcherOptions: replyDispatch.dispatcherOptions,
               onSessionMetadataChanges: (changes) =>
                 changes.forEach((change) => emitSessionsChanged(context, change)),
-              replyOptions: {
-                [REPLY_ADMISSION_TICKET]: replyAdmissionTicket,
-                prepareAssistantTranscriptMessage: replyDispatch.prepareAssistantTranscriptMessage,
-                ...(isInternalSourceReplyChannel(ctx)
-                  ? {
-                      resolveReplyDelivery: replyDispatch.resolveReplyDelivery,
-                      resolveReplyDeliveryFacts: replyDispatch.resolveReplyDeliveryFacts,
-                    }
-                  : {}),
-                ...(admission.admittedSessionSettings
-                  ? { admittedSessionSettings: admission.admittedSessionSettings }
-                  : {}),
-                runId: clientRunId,
-                operatorAuthority: admission.operatorAuthority,
-                providerReviewAcknowledgment: request.providerReviewAcknowledgment,
-                dashboardReadAdmission,
-                skillLibraryAuthoring,
-                ...(cronCreatorAuthority
-                  ? { cronCreatorAuthorityCapability: cronCreatorAuthority }
-                  : {}),
-                ...(isOperatorUiClient(clientInfo)
-                  ? {
-                      promptCacheKey: resolveWebchatPromptCacheKey({
-                        agentId,
-                        provider: resolvedSessionModel.provider,
-                        model: resolvedSessionModel.model,
-                        sessionKey: activeRunScopeKey,
+              replyOptions: bindReplySourceInput<InternalGetReplyOptions>(
+                {
+                  [REPLY_OPERATION_RUN_STATE]: injectionDisposition.runState,
+                  prepareAssistantTranscriptMessage:
+                    replyDispatch.prepareAssistantTranscriptMessage,
+                  ...(isInternalSourceReplyChannel(ctx)
+                    ? {
+                        resolveReplyDelivery: replyDispatch.resolveReplyDelivery,
+                        resolveReplyDeliveryFacts: replyDispatch.resolveReplyDeliveryFacts,
+                      }
+                    : {}),
+                  ...(admission.admittedSessionSettings
+                    ? { admittedSessionSettings: admission.admittedSessionSettings }
+                    : {}),
+                  runId: clientRunId,
+                  operatorAuthority: admission.operatorAuthority,
+                  deferWorkspaceBootstrap,
+                  providerReviewAcknowledgment: request.providerReviewAcknowledgment,
+                  dashboardReadAdmission,
+                  skillLibraryAuthoring,
+                  ...(cronCreatorAuthority
+                    ? { cronCreatorAuthorityCapability: cronCreatorAuthority }
+                    : {}),
+                  ...(supportsTaskSuggestions
+                    ? { taskSuggestionDeliveryMode: "gateway" as const }
+                    : {}),
+                  expectedActiveReplyOperation: admission.expectedActiveReplyOperation,
+                  ...params.getSessionInitializationOptions(),
+                  onSessionPrepared: (binding) => {
+                    phase?.mark("preparation");
+                    admission.onSessionPrepared(binding);
+                    replyDispatch.notePreparedSession(binding);
+                    // A first send creates its entry during preparation, after input dispatch.
+                    void recordSessionOperatorSource({
+                      agentId,
+                      sessionKey,
+                      storePath: binding.storePath ?? storePath,
+                      authority: admission.operatorAuthority,
+                      log: context.logGateway,
+                    });
+                  },
+                  onTranscriptStartPreparation: () => diagnostics.scope("snapshot")?.finish,
+                  abortSignal: activeRunAbort.controller.signal,
+                  getProviderLoginConfig: context.getRuntimeConfig,
+                  // Retain this input identity while followup/collect owns its execution.
+                  onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
+                  onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
+                  turnAdoptionLifecycle: queuedFollowup.lifecycle,
+                  images: replyOptionImages,
+                  imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
+                  media: replyOptionMedia,
+                  ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
+                  thinkingLevelOverride: p.thinking,
+                  normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
+                  fastModeOverride: p.fastMode,
+                  queueModeOverride: admission.operatorAuthority?.participationCeiling
+                    ? "followup"
+                    : p.queueMode,
+                  userTurnTranscriptRecorder: userTurnRecorder,
+                  ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
+                  fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
+                  onAgentRunStart,
+                  onPreparedAgentRunStart: ({
+                    runId,
+                    executionIdentityToken,
+                    options,
+                    transcriptStart,
+                  }) => onAgentRunStart(runId, executionIdentityToken, options, transcriptStart),
+                  onModelSelected: (modelSelection) => {
+                    updateChatRunProvider({
+                      runId: clientRunId,
+                      resolveGatewayContext: context.resolveGatewayContext,
+                      providerId: modelSelection.provider,
+                      authProviderId: resolveProviderIdForAuth(modelSelection.provider, {
+                        config: cfg,
                       }),
-                    }
-                  : {}),
-                ...(supportsTaskSuggestions
-                  ? { taskSuggestionDeliveryMode: "gateway" as const }
-                  : {}),
-                expectedActiveReplyOperation: admission.expectedActiveReplyOperation,
-                ...params.getSessionInitializationOptions(),
-                onSessionPrepared: (binding) => {
-                  phase?.mark("preparation");
-                  admission.onSessionPrepared(binding);
-                  replyDispatch.notePreparedSession(binding);
+                    });
+                    replyDispatch.onModelSelected(modelSelection);
+                    emitServerTiming(
+                      "model-selected",
+                      {
+                        provider: modelSelection.provider,
+                        model: modelSelection.model,
+                      },
+                      dispatchStartedAtMs,
+                    );
+                  },
                 },
-                onTranscriptStartPreparation: () => diagnostics.scope("snapshot")?.finish,
-                abortSignal: activeRunAbort.controller.signal,
-                getProviderLoginConfig: context.getRuntimeConfig,
-                assertProviderLoginAuthority: () => {
-                  client?.connectionSignal?.throwIfAborted();
-                  if (client?.invalidated || !client?.connect.scopes?.includes("operator.admin")) {
-                    throw new Error("Provider login authority is no longer active.");
-                  }
-                },
-                // Retain this input identity while followup/collect owns its execution.
-                onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
-                onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
-                turnAdoptionLifecycle: queuedFollowup.lifecycle,
-                images: replyOptionImages,
-                imageOrder: imageOrder.length > 0 ? imageOrder : undefined,
-                media: replyOptionMedia,
-                ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
-                thinkingLevelOverride: p.thinking,
-                fastModeOverride: p.fastMode,
-                queueModeOverride: p.queueMode,
-                userTurnTranscriptRecorder: userTurnRecorder,
-                ...(p.queueMode === "steer" && messageInjectionTarget
-                  ? { messageInjectionDisposition: "rejected" as const }
-                  : {}),
-                ...(restartSafeAdmission ? { suppressNextUserMessagePersistence: true } : {}),
-                fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
-                onAgentRunStart,
-                onPreparedAgentRunStart: ({
-                  runId,
-                  executionIdentityToken,
-                  options,
-                  transcriptStart,
-                }) => onAgentRunStart(runId, executionIdentityToken, options, transcriptStart),
-                onModelSelected: (modelSelection) => {
-                  updateChatRunProvider(context.chatAbortControllers, {
-                    runId: clientRunId,
-                    providerId: modelSelection.provider,
-                    authProviderId: resolveProviderIdForAuth(modelSelection.provider, {
-                      config: cfg,
-                    }),
-                  });
-                  replyDispatch.onModelSelected(modelSelection);
-                  emitServerTiming(
-                    "model-selected",
-                    {
-                      provider: modelSelection.provider,
-                      model: modelSelection.model,
-                    },
-                    dispatchStartedAtMs,
-                  );
-                },
-              },
+                admission.sourceRef.input,
+              ),
             });
           };
           const dispatchWithRetry = () =>
@@ -478,39 +571,30 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
               {
                 identity: {
                   runId: clientRunId,
-                  sessionKey: sessionBinding.sessionKey,
-                  sessionId: sessionBinding.sessionId,
-                  agentId: sessionBinding.agentId,
-                  ownerConnId: sessionBinding.ownerConnId,
-                  ownerDeviceId: sessionBinding.ownerDeviceId,
-                  controlUiVisible: sessionBinding.controlUiVisible,
-                  turnKind: sessionBinding.turnKind,
+                  ...getRpcSourceIdentity(admission.sourceRef),
+                  ownerConnId: admission.sourceRef.adapter.requester?.connectionId,
+                  ownerDeviceId: admission.sourceRef.adapter.requester?.deviceId,
+                  initiatingPersonalOperator:
+                    admission.sourceRef.adapter.initiatingPersonalOperator,
+                  controlUiVisible: admission.sourceRef.adapter.controlUiVisible,
+                  turnKind: admission.sourceRef.adapter.turnKind,
                 },
                 abortSignal: activeRunAbort.controller.signal,
               },
               () =>
-                runAcceptedChatSendDispatch({
-                  operation: () =>
-                    withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
-                      withCurrentUserTurnInput(userTurnRecorder, dispatchInbound),
-                    ),
-                  classify: classifyDispatchFailure,
-                  waitForRetry: (error) =>
-                    waitForAcceptedChatSendRetry(
-                      { agentId, sessionKey, storePath },
-                      error,
-                      activeRunAbort.controller.signal,
-                    ),
-                }),
+                retryDispatch(() =>
+                  withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
+                    withCurrentUserTurnInput(userTurnRecorder, dispatchInbound),
+                  ),
+                ),
             );
-          const runDispatch = () =>
-            cronCreatorAuthority && externalAuthorityAdmission
-              ? externalAuthorityAdmission.run(
-                  cronCreatorAuthority,
-                  dispatchWithRetry,
-                  activeRunAbort.controller.signal,
-                )
-              : dispatchWithRetry();
+          const runDispatch = async () => {
+            using handoff = diagnostics.scope("detail.dispatch.external_handoff");
+            return await runChatSendExternalDispatch(params, () => {
+              handoff?.finish();
+              return dispatchWithRetry();
+            });
+          };
           // A ready workspace still needs a fresh scope: internal continuations may retain
           // the previous chat run's preparation even after its ownership has ended.
           const dispatchResult = await runWithAgentWorkspaceReadiness(
@@ -519,7 +603,12 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
               try {
                 return await runDispatch();
               } finally {
-                await workspacePreparation?.waitUntilReady();
+                if (workspacePreparation) {
+                  // Preparation overlaps execution; charge only the remaining readiness wait.
+                  using readinessWait = diagnostics.scope("detail.dispatch.workspace_readiness");
+                  await workspacePreparation.waitUntilReady();
+                  readinessWait?.finish();
+                }
               }
             },
           );
@@ -533,10 +622,24 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
           config: cfg,
           attributes: chatSendTraceAttributes,
         },
-      ),
+      ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
-      diagnostics.finish(queuedFollowup);
+      diagnostics.finish(dispatchDisposition);
+      if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
+        const notices = replyDispatch.deliveredReplies
+          .map(({ input }) => readChatSendReplyPayload(input))
+          .filter(isReplyPayloadStatusNotice);
+        if (notices.length > 0) {
+          await queuedFollowup.onQueuedFollowupReplyBatch({
+            kind: "queued-followup",
+            runId: clientRunId,
+            originatingChannel: admission.originatingRoute.originatingChannel,
+            payloads: notices,
+            completion: { kind: "progress" },
+          });
+        }
+      }
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
         return;
       }
@@ -547,41 +650,22 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
         async () => {
           const replyDispatchResult = replyDispatchRun?.getResult();
           const runtimeOutcome = replyDispatchResult?.terminalOutcome;
-          const recordedOutcome = readAgentRunTerminalOutcome(dispatchResult);
-          // ACP owns a rich terminal result; native runs record their outcome on dispatch.
-          // Delivered warnings or source replies cannot replace either authoritative result.
-          const runtimeClassification = runtimeOutcome
-            ? classifyAgentRunTerminalOutcome(runtimeOutcome)
-            : recordedOutcome && (recordedOutcome === "failed" ? "failure" : "success");
-          const runtimeCancelled = runtimeClassification === "cancellation";
-          const runtimeFailed =
-            runtimeClassification === "failure" || runtimeClassification === "timeout";
-          const returnedAgentErrorPayloads = replyDispatch.deliveredReplies
-            .map((entryInner) => readChatSendReplyPayload(entryInner.input))
-            .filter((payload) => payload.isError);
-          // Native streams cannot publish a host-authored warning. Give a warning-only
-          // turn the normal reply owner without reclassifying the runtime outcome.
-          const hasOnlyFinalWarnings =
-            returnedAgentErrorPayloads.length > 0 &&
-            replyDispatch.deliveredReplies.every(({ kind, input }) => {
-              const payload = readChatSendReplyPayload(input);
-              return (
-                (kind === "final" && payload.isError === true) ||
-                isReplyPayloadStatusNotice(payload)
-              );
-            });
-          const hasReturnedAgentError = runtimeClassification
-            ? runtimeFailed
-            : returnedAgentErrorPayloads.length > 0 &&
-              (agentRunStarted || !isInternalTextSlashCommandTurn);
-          const returnedAgentErrorMessage =
-            runtimeOutcome?.error ??
-            (formatReturnedAgentErrors(
-              returnedAgentErrorPayloads
-                .map((payload) => payload.text?.trim())
-                .filter((text): text is string => Boolean(text)),
-            ) ||
-              (runtimeFailed ? "agent run failed" : undefined));
+          const {
+            runtimeClassification,
+            runtimeCancelled,
+            runtimeFailed,
+            returnedAgentErrorPayloads,
+            hasOnlyFinalWarnings,
+            hasReturnedAgentError,
+            returnedAgentErrorMessage,
+          } = resolveChatSendReturnedOutcome({
+            dispatchResult,
+            runtimeOutcome,
+            deliveredReplies: replyDispatch.deliveredReplies,
+            agentRunStarted,
+            isInternalTextSlashCommandTurn,
+            collaborativeSteeringRefused: dispatchResult.collaborativeSteeringRefused,
+          });
           if (
             !userTurnRecorder.hasPersisted() &&
             !userTurnRecorder.isBlocked() &&
@@ -593,7 +677,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             await persistGatewayUserTurnTranscriptBestEffort();
           }
           const replyFinalization = {
-            terminalEntry: sessionBinding,
+            terminalEntry: admission.sourceRef,
             requesterContext: ctx,
             abortSignal: activeRunAbort.controller.signal,
             accountId,
@@ -603,6 +687,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             session,
           };
           let finalizedSourceReply = false;
+          let sideReply: ReplyPayload | undefined;
           // A dispatched runtime owns its persisted turn; this owner projects
           // only settled, post-hook replies. Native runtimes project their own stream.
           if (
@@ -611,8 +696,10 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             !hasReturnedAgentError &&
             !context.chatRunState.hasAbortMarker(clientRunId)
           ) {
-            await finalizeChatSendDispatchedReplies({
+            sideReply = await finalizeChatSendDispatchedReplies({
               ...replyFinalization,
+              commandText: isInternalTextSlashCommandTurn ? p.message : undefined,
+              requesterConnId: client?.connId,
               foldCommandBlocks: isInternalTextSlashCommandTurn || replyDispatchRun !== undefined,
               persistUserTurnTranscript: persistGatewayUserTurnTranscriptBestEffort,
               suppressReplies: !replyDispatchRun && replyDispatch.hasAppendedWebchatAgentMedia(),
@@ -621,7 +708,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
                 replyDispatchResult?.assistantTranscript?.agentId === agentId &&
                 replyDispatchResult.assistantTranscript.sessionKey === sessionKey &&
                 replyDispatchResult.assistantTranscript.sessionId ===
-                  activeRunAbort.entry?.sessionId,
+                  getRpcSourceIdentity(activeRunAbort.entry).sessionId,
               state: runtimeCancelled ? "aborted" : "final",
               stopReason: runtimeOutcome?.stopReason,
             });
@@ -632,12 +719,30 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
               suppressFinal: runtimeFailed,
             });
           }
-          const hasTerminalAgentError =
-            hasReturnedAgentError && (runtimeFailed || !finalizedSourceReply);
+          const agentFailed =
+            dispatchResult.collaborativeSteeringRefused ||
+            (hasReturnedAgentError && (runtimeFailed || !finalizedSourceReply));
+          await dispatchErrorLifecycle.settleTerminalPersistence();
+          const completionError =
+            !agentFailed &&
+            !runtimeCancelled &&
+            !queuedFollowup.isSteered() &&
+            params.readCompletionError
+              ? await params.readCompletionError()
+              : undefined;
+          const hasTerminalAgentError = agentFailed || completionError !== undefined;
+          const terminalErrorMessage = returnedAgentErrorMessage ?? completionError;
           if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-            if (hasTerminalAgentError) {
+            if (hasTerminalAgentError && !dispatchResult.collaborativeSteeringRefused) {
+              await dispatchErrorLifecycle.recordUnstartedFailure({
+                error: terminalErrorMessage ?? "agent returned an error payload",
+                notice: terminalErrorMessage,
+                ...(dispatchResult.beforeAgentRunBlocked === true && {
+                  recordFailureNotice: false,
+                }),
+              });
               dispatchErrorLifecycle.broadcastError({
-                errorMessage: returnedAgentErrorMessage,
+                errorMessage: terminalErrorMessage,
                 errorKind: runtimeClassification === "timeout" ? "timeout" : undefined,
                 stopReason: runtimeOutcome?.stopReason,
               });
@@ -645,13 +750,16 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
             const returnedAgentError = hasTerminalAgentError
               ? errorShape(
                   ErrorCodes.UNAVAILABLE,
-                  returnedAgentErrorMessage ?? "agent returned an error payload",
+                  terminalErrorMessage ?? "agent returned an error payload",
                 )
               : undefined;
             setGatewayDedupeEntry({
               dedupe: context.dedupe,
               key: `chat:${clientRunId}`,
-              session: captureAgentJobSession(sessionBinding),
+              session: captureAgentJobSession({
+                ...getRpcSourceIdentity(admission.sourceRef),
+                lifecycleGeneration: admission.lifecycleGeneration,
+              }),
               entry: {
                 ts: Date.now(),
                 ok: !hasTerminalAgentError,
@@ -659,7 +767,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
                   ? {
                       runId: clientRunId,
                       status: runtimeClassification === "timeout" ? "timeout" : "error",
-                      summary: returnedAgentErrorMessage ?? "agent returned an error payload",
+                      summary: terminalErrorMessage ?? "agent returned an error payload",
                       ...(runtimeOutcome ? { endedAt: runtimeOutcome.endedAt } : {}),
                       ...(runtimeOutcome?.stopReason
                         ? { stopReason: runtimeOutcome.stopReason }
@@ -674,6 +782,7 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
                     : {
                         runId: clientRunId,
                         status: progressRefresh && !queuedFollowup.isSteered() ? "completed" : "ok",
+                        ...(sideReply ? { result: { payloads: [sideReply] } } : {}),
                         ...(replyDispatchResult?.terminalOutcome?.stopReason
                           ? { stopReason: replyDispatchResult.terminalOutcome.stopReason }
                           : {}),
@@ -698,11 +807,13 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
       );
     })
     .catch((error: unknown) => {
-      diagnostics.finish(queuedFollowup);
+      diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
-    })
-    .finally(() => replyAdmissionTicket?.release());
-  void (async () => {
+    });
+  // Runtime completion must not retire the source before media and reply persistence settle.
+  // Keep terminal cleanup outside this receipt because it can join source settlement.
+  trackSessionControllerSourceWork(admission.sourceRef.input, dispatch);
+  const completion = (async () => {
     try {
       await dispatch;
     } finally {
@@ -724,4 +835,9 @@ export function startChatDispatch(params: StartChatDispatchParams): void {
       }
     }
   })();
+  // Ordinary chat.send detaches completion; Goal acknowledgments still consume its rejection.
+  void completion.catch((error: unknown) => {
+    context.logGateway.warn(`webchat dispatch settlement failed: ${formatForLog(error)}`);
+  });
+  return completion;
 }

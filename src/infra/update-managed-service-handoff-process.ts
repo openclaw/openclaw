@@ -1,6 +1,6 @@
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import {
   getFileLockProcessStartTime,
@@ -25,6 +25,7 @@ function windowsArgvIdentity(argv: readonly string[]): string | null {
 export function createManagedHandoffProcessIdentityReader(options: {
   env: NodeJS.ProcessEnv;
   onWarning?: (pid: number, message: string) => void;
+  readBirth?: (pid: number, env: NodeJS.ProcessEnv) => number | "dead" | null;
 }) {
   const warnedIdentityPids = new Set<number>();
   let selfIdentity: HandoffProcessIdentity | undefined;
@@ -47,17 +48,30 @@ export function createManagedHandoffProcessIdentityReader(options: {
   // Lease reclamation needs ESRCH evidence; other probe errors cannot prove absence.
   const isPidAlive = (pid: number) => !isPidDefinitelyDead(pid);
 
-  function readProcessStartIdentity(pid: number): string | null {
-    const start = getFileLockProcessStartTime(pid, {
+  function observeBirth(pid: number) {
+    return (options.readBirth ?? getFileLockProcessStartTime)(pid, {
       ...options.env,
       LC_ALL: "C",
       TZ: "UTC",
     });
+  }
+
+  function resolveStartIdentity(
+    pid: number,
+    start: ReturnType<typeof observeBirth>,
+  ): string | null {
+    if (start === "dead") {
+      return null;
+    }
     return start === null
       ? pid === process.pid
         ? (parentStartIdentity ?? null)
         : null
       : String(start);
+  }
+
+  function readProcessStartIdentity(pid: number): string | null {
+    return resolveStartIdentity(pid, observeBirth(pid));
   }
 
   function validateDarwinAncestorProcesses(
@@ -107,10 +121,7 @@ export function createManagedHandoffProcessIdentityReader(options: {
       // Node retains startup argv even after the CLI removes root profile options.
       const report = process.report.getReport();
       const argv = isRecord(report) && isRecord(report.header) ? report.header.commandLine : null;
-      selfLauncherIdentity =
-        Array.isArray(argv) && argv.every((arg: unknown): arg is string => typeof arg === "string")
-          ? windowsArgvIdentity(argv)
-          : null;
+      selfLauncherIdentity = isStringArray(argv) ? windowsArgvIdentity(argv) : null;
     }
     return selfLauncherIdentity;
   }
@@ -123,9 +134,13 @@ export function createManagedHandoffProcessIdentityReader(options: {
     }
     const argvIdentity =
       process.platform === "win32" && WINDOWS_ARGV_IDENTITY_PATTERN.test(value.startIdentity);
+    const birth = argvIdentity ? null : observeBirth(value.pid);
+    if (birth === "dead") {
+      return "dead";
+    }
     const start = argvIdentity
       ? readWindowsArgvIdentity(value.pid)
-      : readProcessStartIdentity(value.pid);
+      : resolveStartIdentity(value.pid, birth);
     if (start === null) {
       return argvIdentity && ownedCustody ? "live" : "unknown";
     }

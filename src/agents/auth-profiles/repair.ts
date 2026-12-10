@@ -114,7 +114,7 @@ export function repairOAuthProfileIdMismatch(params: {
   // Skip repair if destination profile already exists as a separate
   // user-configured account. Overwriting it would destroy the existing
   // account's config (displayName, email, etc.) and collapse two distinct
-  // accounts into one. See #97522.
+  // accounts into one.
   if (params.cfg.auth?.profiles?.[toProfileId]) {
     return { config: params.cfg, changes: [], migrated: false };
   }
@@ -170,7 +170,5 @@ export function repairOAuthProfileIdMismatch(params: {
     config: nextCfg,
     changes,
     migrated: true,
-    fromProfileId: legacyProfileId,
-    toProfileId,
   };
 }

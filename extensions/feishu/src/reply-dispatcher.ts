@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { toStringifiedError as toFeishuError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   getReplyPayloadTtsSupplement,
@@ -25,7 +26,7 @@ import type { ClawdbotConfig, OutboundIdentity, ReplyPayload, RuntimeEnv } from 
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { createFeishuClient } from "./client.js";
-import { resolveFeishuIdentityEmoji } from "./identity-header.js";
+import { resolveCardHeader, resolveCardNote } from "./identity-header.js";
 import {
   chunkFeishuPostMarkdown,
   materializeFeishuPostMarkdownSoftBreaks,
@@ -48,22 +49,21 @@ import {
   type FeishuReplyDeliveryResultWithFinalization,
   type FeishuReplyDeliverySource,
 } from "./reply-delivery-result.js";
-import { streamingStartBackoffUntilByAccount } from "./reply-dispatcher-state.js";
+import {
+  activeFeishuReplySenders,
+  streamingStartBackoffUntilByAccount,
+  type FeishuActiveReplySender,
+} from "./reply-dispatcher-state.js";
 import { getFeishuRuntime } from "./runtime.js";
 import {
   chunkFeishuCardMarkdown,
   sendCardFeishu,
   sendMessageFeishu,
   sendStructuredCardFeishu,
-  type CardHeaderConfig,
 } from "./send.js";
-import {
-  FeishuStreamingFinalizationError,
-  FeishuStreamingSession,
-  mergeStreamingText,
-} from "./streaming-card.js";
+import { FeishuStreamingSession } from "./streaming-card.js";
 import { queueFeishuStreamingUpdate } from "./streaming-update.js";
-import { resolveReceiveIdType } from "./targets.js";
+import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
 function mergeStreamingFinalText(
@@ -81,19 +81,19 @@ function mergeStreamingFinalText(
 }
 
 /** Maximum age (ms) for a message to receive a typing indicator reaction.
- * Messages older than this are likely replays after context compaction (#30418). */
+ * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
 const NO_VISIBLE_REPLY_FALLBACK_TEXT =
   "⚠️ This reply completed without visible content. The turn may have been interrupted; please retry or ask me to recover from recent context.";
 
-function isStreamingStartBackedOff(accountId: string, now = Date.now()): boolean {
+function isStreamingStartBackedOff(accountId: string): boolean {
   const backoffUntil = streamingStartBackoffUntilByAccount.get(accountId);
   if (backoffUntil === undefined) {
     return false;
   }
-  if (backoffUntil <= now) {
+  if (backoffUntil <= performance.now()) {
     streamingStartBackoffUntilByAccount.delete(accountId);
     return false;
   }
@@ -109,44 +109,13 @@ function normalizeEpochMs(timestamp: number | undefined): number | undefined {
   return timestamp < MS_EPOCH_MIN ? timestamp * 1000 : timestamp;
 }
 
-function resolveCardHeader(
-  agentId: string,
-  identity: OutboundIdentity | undefined,
-): CardHeaderConfig | undefined {
-  const name = identity?.name?.trim() || (agentId === "main" ? "" : agentId);
-  const emoji = resolveFeishuIdentityEmoji(identity?.emoji);
-  const title = (emoji ? `${emoji} ${name}` : name).trim();
-  if (!title) {
-    return undefined;
-  }
-  return {
-    title,
-    template: identity?.theme ?? "blue",
-  };
-}
-
-function resolveCardNote(
-  agentId: string,
-  identity: OutboundIdentity | undefined,
-  prefixCtx: { model?: string; provider?: string },
-): string {
-  const name = identity?.name?.trim() || agentId;
-  const parts: string[] = [`Agent: ${name}`];
-  if (prefixCtx.model) {
-    parts.push(`Model: ${prefixCtx.model}`);
-  }
-  if (prefixCtx.provider) {
-    parts.push(`Provider: ${prefixCtx.provider}`);
-  }
-  return parts.join(" | ");
-}
-
 type CreateFeishuReplyDispatcherParams = {
   cfg: ClawdbotConfig;
   agentId: string;
   runtime: RuntimeEnv;
   chatId: string;
   sendTarget: string;
+  sourceTarget?: string;
   allowReasoningPreview?: boolean;
   replyToMessageId?: string;
   typingTargetMessageId?: string;
@@ -162,7 +131,7 @@ type CreateFeishuReplyDispatcherParams = {
   /** Mentions required on every mention-capable text/card reply, used for bot-authored ingress. */
   requiredMentionTargets?: MentionTarget[];
   /** Epoch ms when the inbound message was created. Used to suppress typing
-   *  indicators on old/replayed messages after context compaction (#30418). */
+   *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
 };
@@ -213,14 +182,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       accountId,
       typing: {
         start: async () => {
-          if (!(account.config.typingIndicator ?? true)) {
+          if (!account.config.typingIndicator) {
             return;
           }
           if (!typingTargetMessageId) {
             return;
           }
           // Skip typing indicator for old messages — likely replays after context
-          // compaction that would flood users with stale notifications (#30418).
+          // compaction that would flood users with stale notifications.
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
           if (
             messageCreateTimeMs !== undefined &&
@@ -230,7 +199,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
           // Feishu reactions persist until explicitly removed, so skip keepalive
           // re-adds when a reaction already exists. Re-adding the same emoji
-          // triggers a new push notification for every call (#28660).
+          // triggers a new push notification for every call.
           if (typingState?.reactionId) {
             return;
           }
@@ -255,14 +224,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         },
         onStartError: (err) =>
           logTypingFailure({
-            log: (message) => params.runtime.log?.(message),
+            log: (message) => params.runtime.log(message),
             channel: "feishu",
             action: "start",
             error: err,
           }),
         onStopError: (err) =>
           logTypingFailure({
-            log: (message) => params.runtime.log?.(message),
+            log: (message) => params.runtime.log(message),
             channel: "feishu",
             action: "stop",
             error: err,
@@ -295,10 +264,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let streaming: FeishuStreamingSession | null = null;
   let streamText = "";
   let lastPartial = "";
+  let previewText = "";
+  let previewBlockOffset = 0;
   let reasoningText = "";
   let statusLine = "";
+  let modelWaitLine = "";
   let snapshotBaseText = "";
-  let lastSnapshotTextLength = 0;
+  const snapshotPrefixLengths = new Map<number, number>();
   // Partial previews are replaceable; only committed final text may precede an error notice.
   let hasStreamingFinalText = false;
   const deliveredFinalTexts = new Set<string>();
@@ -346,7 +318,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     const content = [thinking ? formatReasoningPrefix(thinking) : "", answer]
       .filter(Boolean)
       .join("\n\n---\n\n");
-    return [content, statusLine].filter(Boolean).join("\n\n");
+    return [content, modelWaitLine || statusLine].filter(Boolean).join("\n\n");
   };
 
   const flushStreamingCardUpdate = (combined: string) => {
@@ -360,41 +332,32 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     });
   };
 
-  const queueStreamingUpdate = (
-    nextText: string,
-    options?: {
-      dedupeWithLastPartial?: boolean;
-      mode?: "snapshot" | "delta";
-    },
-  ) => {
+  const queueStreamingUpdate = (nextText: string, mode: "snapshot" | "delta") => {
     if (!nextText) {
       return;
     }
-    if (options?.dedupeWithLastPartial && nextText === lastPartial) {
+    if (mode === "snapshot" && nextText === lastPartial) {
       return;
     }
-    if (options?.dedupeWithLastPartial) {
-      lastPartial = nextText;
-    }
-    const mode = options?.mode ?? "snapshot";
     if (mode === "delta") {
+      // Consume completed blocks in preview order, never by suffix overlap.
+      let offset = previewBlockOffset;
+      // Sentence chunks can omit the gap retained in the cumulative preview.
+      if (!previewText.startsWith(nextText, offset)) {
+        while (/\s/u.test(previewText.charAt(offset))) {
+          offset++;
+        }
+      }
+      if (previewText.startsWith(nextText, offset)) {
+        previewBlockOffset = offset + nextText.length;
+        return;
+      }
       streamText = `${streamText}${nextText}`;
     } else {
-      const currentSnapshotText = snapshotBaseText
-        ? streamText.slice(snapshotBaseText.length)
-        : streamText;
-      const startsNewSnapshotBlock =
-        lastSnapshotTextLength >= 20 &&
-        nextText.length < lastSnapshotTextLength * 0.5 &&
-        !currentSnapshotText.includes(nextText);
-      if (startsNewSnapshotBlock) {
-        snapshotBaseText = streamText;
-        streamText = `${snapshotBaseText}${nextText}`;
-      } else {
-        streamText = `${snapshotBaseText}${mergeStreamingText(currentSnapshotText, nextText)}`;
-      }
-      lastSnapshotTextLength = nextText.length;
+      previewText = nextText;
+      streamText = `${snapshotBaseText}${nextText}`;
     }
+    lastPartial = nextText;
     flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
   };
 
@@ -422,7 +385,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
 
       const session = new FeishuStreamingSession(createFeishuClient(account), creds, (message) =>
-        params.runtime.log?.(`feishu[${account.accountId}] ${message}`),
+        params.runtime.log(`feishu[${account.accountId}] ${message}`),
       );
       streaming = session;
       try {
@@ -443,9 +406,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       } catch (error) {
         streamingStartBackoffUntilByAccount.set(
           account.accountId,
-          Date.now() + STREAMING_START_FAILURE_BACKOFF_MS,
+          performance.now() + STREAMING_START_FAILURE_BACKOFF_MS,
         );
-        params.runtime.error?.(
+        params.runtime.error(
           `feishu[${account.accountId}]: streaming start failed; using non-streaming card fallback for ${
             STREAMING_START_FAILURE_BACKOFF_MS / 1000
           }s: ${String(error)}`,
@@ -466,8 +429,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     lastPartial = "";
     reasoningText = "";
     statusLine = "";
+    modelWaitLine = "";
     snapshotBaseText = "";
-    lastSnapshotTextLength = 0;
+    snapshotPrefixLengths.clear();
     hasStreamingFinalText = false;
   };
 
@@ -497,7 +461,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       if (streamingToClose?.isActive()) {
         statusLine = "";
         const text = buildCombinedStreamText(finalizedReasoningText, finalizedAnswerText);
-        let closed;
+        let closed: FeishuReplyDeliveryResult;
         try {
           if (disposition === "discarded") {
             closed = await streamingToClose.discard();
@@ -506,21 +470,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             closed = await streamingToClose.closeWithResult(text, { note: finalNote });
           }
         } catch (error: unknown) {
-          if (!(error instanceof FeishuStreamingFinalizationError)) {
+          if (!isChannelPartialDeliveryError(error)) {
             throw error;
           }
-          closed = error.result;
+          closed = error.deliveryResult;
           finalizationError = error;
         }
-        result = {
-          ...createFeishuReplyDeliveryResult({
-            results: [closed],
-            visibleReplySent: closed.visibleReplySent,
-            content: closed.content,
-            kind: "card",
-          }),
-          ...(closed.finalTextAccepted === false ? { finalTextAccepted: false } : {}),
-        };
+        result = closed;
         if (result.visibleReplySent) {
           visibleReplySent = true;
         }
@@ -533,15 +489,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           (finalizationError === undefined || result.content === text)
         ) {
           deliveredFinalTexts.add(finalizedAnswerText);
-        }
-        if (
-          finalizationError instanceof FeishuStreamingFinalizationError &&
-          result.visibleReplySent
-        ) {
-          finalizationError = createFeishuPartialReplyDeliveryError(
-            finalizationError.cause ?? finalizationError,
-            result,
-          );
         }
       }
       return {
@@ -589,7 +536,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     });
     if (idleRequestedForReply) {
       void queueIdleSideEffects().catch((error: unknown) =>
-        params.runtime.error?.(
+        params.runtime.error(
           `feishu[${account.accountId}] late reply finalization failed: ${String(error)}`,
         ),
       );
@@ -709,13 +656,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     });
   };
 
-  const sendPostReply = (text: string, infoKind?: string, firstChunkMentions?: MentionTarget[]) =>
-    sendChunkedTextReply({
-      text,
-      useCard: false,
-      infoKind,
-      firstChunkMentions,
-    });
+  const sendTextReply = (
+    text: string,
+    infoKind?: string,
+    firstChunkMentions?: MentionTarget[],
+    useCard = false,
+  ) => sendChunkedTextReply({ text, useCard, infoKind, firstChunkMentions });
 
   const sendMediaReplies = async (
     payload: ReplyPayload,
@@ -733,6 +679,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
+            mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
             ...(payload.audioAsVoice === true ? { audioAsVoice: true } : {}),
           });
           results.push(
@@ -761,11 +708,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                   mediaUrl,
                 });
                 sentFallbackText = true;
-                results.push(await sendPostReply(fallbackText, "final"));
+                results.push(await sendTextReply(fallbackText, "final"));
               },
       });
       if (degradedVoiceFallbackText && !sentFallbackText) {
-        results.push(await sendPostReply(degradedVoiceFallbackText, "final"));
+        results.push(await sendTextReply(degradedVoiceFallbackText, "final"));
       }
     } catch (error: unknown) {
       const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
@@ -926,9 +873,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             if (deliveryError !== undefined) {
               completion.reject(
                 createFeishuPartialReplyDeliveryError(
-                  (isChannelPartialDeliveryError(deliveryError) &&
-                    deliveryError instanceof Error) ||
-                    deliveryError instanceof FeishuStreamingFinalizationError
+                  isChannelPartialDeliveryError(deliveryError) && deliveryError instanceof Error
                     ? (deliveryError.cause ?? deliveryError)
                     : deliveryError,
                   settledResult,
@@ -954,7 +899,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
       if (pendingStreamingDeliveries.length > 0) {
         void queueIdleSideEffects().catch((error: unknown) =>
-          params.runtime.error?.(
+          params.runtime.error(
             `feishu[${account.accountId}] queued reply finalization failed: ${String(error)}`,
           ),
         );
@@ -1025,7 +970,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       ? new AggregateError(
           [
             mediaCause,
-            finalizationError instanceof Error
+            finalizationError instanceof Error &&
+            (isChannelPartialDeliveryError(finalizationError) || settlement.error === undefined)
               ? (finalizationError.cause ?? finalizationError)
               : finalizationError,
           ],
@@ -1103,11 +1049,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       // when their normal success bookkeeping could not run.
       visibleReplySent = true;
     }
-    params.runtime.error?.(
+    params.runtime.error(
       `feishu[${account.accountId}] ${info.kind} reply failed: ${String(error)}`,
     );
     await queueIdleSideEffects().catch((cleanupError: unknown) =>
-      params.runtime.error?.(
+      params.runtime.error(
         `feishu[${account.accountId}] reply error cleanup failed: ${String(cleanupError)}`,
       ),
     );
@@ -1153,11 +1099,18 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       const payloadText =
         payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText;
       const reply = resolveSendableOutboundReplyParts({ ...payload, text: payloadText });
+      // A retained final belongs to the earlier answer, not to its silent continuation.
+      const prefixLength =
+        info.assistantMessageIndex === undefined
+          ? undefined
+          : snapshotPrefixLengths.get(info.assistantMessageIndex);
       const text =
         info?.kind === "final" && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
-              reply.text,
+              payload.isError
+                ? reply.text
+                : `${snapshotBaseText.slice(0, prefixLength)}${reply.text}`,
               payload.isError === true && hasStreamingFinalText,
             )
           : reply.text;
@@ -1275,12 +1228,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         // Later finals replace stream text. Each presentation fallback owns a
         // separate message; ordinary blocks retain their streaming policy.
         if (hasPresentationFallback || (info?.kind === "block" && !useStreamingCard)) {
-          if (hasPresentationFallback || coreBlockStreamingEnabled) {
+          if (hasPresentationFallback || coreBlockStreamingEnabled || hasMedia) {
             const firstChunkMentions =
               info?.kind === "final" || (info?.kind === "block" && !sentIndependentBlockText)
                 ? mentionTargets
                 : undefined;
-            await collectDelivery(sendPostReply(text, info?.kind, firstChunkMentions));
+            // Explicit card mode renders completed blocks like non-streaming finals.
+            const useCard = !hasPresentationFallback && renderMode === "card" && useStaticCard;
+            await collectDelivery(sendTextReply(text, info?.kind, firstChunkMentions, useCard));
             if (info?.kind === "block") {
               sentIndependentBlockText = true;
             }
@@ -1308,15 +1263,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             if (info?.kind === "block") {
               // Some runtimes emit block payloads without onPartial/final callbacks.
               // Mirror block text into streamText so onIdle close still sends content.
-              queueStreamingUpdate(text, { mode: "delta", dedupeWithLastPartial: true });
+              queueStreamingUpdate(text, "delta");
             }
             if (info?.kind === "final") {
               // Final payloads can be cumulative snapshots or independent
               // notices. Preserve both when the latter arrives after an answer.
               streamText = text;
               hasStreamingFinalText = true;
-              snapshotBaseText = "";
-              lastSnapshotTextLength = text.length;
               flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
             }
           }
@@ -1352,7 +1305,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         } else {
           const firstChunkMentions =
             info?.kind === "final" && mentionTargets?.length ? mentionTargets : undefined;
-          deliveredResults.push(await sendPostReply(text, info?.kind, firstChunkMentions));
+          deliveredResults.push(await sendTextReply(text, info?.kind, firstChunkMentions));
         }
       }
 
@@ -1383,12 +1336,70 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     onError: handleDeliveryError as NonNullable<ChannelInboundTurnPlan["delivery"]["onError"]>,
   };
 
+  const activeReplyKey = params.sessionKey
+    ? JSON.stringify([account.accountId, params.sessionKey])
+    : undefined;
+  const currentSendTarget = normalizeFeishuTarget(sendTarget) ?? sendTarget;
+  const sourceTarget = normalizeFeishuTarget(params.sourceTarget ?? sendTarget);
+  const sendMessageToolReply: FeishuActiveReplySender = async (send) => {
+    const target = normalizeFeishuTarget(send.to);
+    const implicitSourceReply =
+      send.replyToIdSource === "implicit" &&
+      !send.replyInThread &&
+      send.replyToMessageId === replyToMessageId;
+    if (
+      (target !== currentSendTarget && target !== chatId && target !== sourceTarget) ||
+      (!implicitSourceReply &&
+        (send.replyToMessageId !== sendReplyToMessageId ||
+          send.replyInThread !== Boolean(effectiveReplyInThread)))
+    ) {
+      return undefined;
+    }
+    // Claim before any await so parallel final sends cannot overwrite one another.
+    if (activeReplyKey) {
+      activeFeishuReplySenders.delete(activeReplyKey);
+    }
+    let result = await delivery.deliver({ text: send.text }, { kind: "final" });
+    if (result?.finalization) {
+      const finalization = result.finalization;
+      // The tool needs the finalized provider receipt before it can complete the run.
+      // Close errors are retained in that receipt, not replaced with a second send.
+      void queueIdleSideEffects().catch(() => {});
+      result = await finalization;
+    }
+    if (!result?.visibleReplySent || !result.receipt?.primaryPlatformMessageId) {
+      throw createFeishuPartialReplyDeliveryError(
+        new Error("Feishu reply did not return an accepted message receipt"),
+        result ?? noVisibleFeishuReplyDelivery,
+      );
+    }
+    return {
+      messageId: result.receipt.primaryPlatformMessageId,
+      chatId: target ?? currentSendTarget,
+      receipt: result.receipt,
+    };
+  };
+
   return {
     dispatcherOptions,
     delivery,
     replyOptions: {
+      onPreparedAgentRunStart: () => {
+        if (streamingEnabled && activeReplyKey) {
+          activeFeishuReplySenders.set(activeReplyKey, sendMessageToolReply);
+        }
+      },
+      onAgentRunTerminalOutcome: () => {
+        if (
+          activeReplyKey &&
+          activeFeishuReplySenders.get(activeReplyKey) === sendMessageToolReply
+        ) {
+          activeFeishuReplySenders.delete(activeReplyKey);
+        }
+      },
       onModelSelected,
       disableBlockStreaming: !coreBlockStreamingEnabled,
+      preserveProgressCallbackStartOrder: previewStreamingEnabled ? true : undefined,
       onPartialReply: previewStreamingEnabled
         ? (payload: ReplyPayload) => {
             if (!payload.text) {
@@ -1402,10 +1413,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               return false;
             }
             startStreaming();
-            queueStreamingUpdate(cleaned, {
-              dedupeWithLastPartial: true,
-              mode: "snapshot",
-            });
+            queueStreamingUpdate(cleaned, "snapshot");
             return false;
           }
         : undefined,
@@ -1433,6 +1441,16 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             ) {
               return false;
             }
+            if (payload.kind === "model-wait") {
+              if (payload.phase === "end" && !modelWaitLine) {
+                return false;
+              }
+              modelWaitLine = payload.phase === "end" ? "" : (payload.progressText ?? "");
+              if (!modelWaitLine && !buildCombinedStreamText(reasoningText, streamText)) {
+                return discardStreamingPreview().then(() => false);
+              }
+              return updateStreamingStatusLine(statusLine, payload.phase !== "end");
+            }
             const { kind: itemKind, ...item } = payload;
             const statusLineLocal = formatChannelProgressDraftLineForEntry(account.config, {
               event: "item",
@@ -1446,7 +1464,19 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
         : undefined,
       onAssistantMessageStart: previewStreamingEnabled
-        ? () => updateStreamingStatusLine("", false)
+        ? (assistantMessageIndex?: number) => {
+            // Snapshots cover one assistant message. Freeze earlier prose at the
+            // source boundary so tool continuations cannot replace it.
+            snapshotBaseText = streamText ? `${streamText}\n\n` : "";
+            if (assistantMessageIndex !== undefined) {
+              snapshotPrefixLengths.set(assistantMessageIndex, snapshotBaseText.length);
+            }
+            lastPartial = "";
+            previewText = "";
+            previewBlockOffset = 0;
+            modelWaitLine = "";
+            return updateStreamingStatusLine("", false);
+          }
         : undefined,
       onCompactionStart: previewStreamingEnabled
         ? () => updateStreamingStatusLine("📦 **Compacting context...**")
@@ -1456,4 +1486,3 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     ensureNoVisibleReplyFallback,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -3,12 +3,13 @@ import {
   getAiTransportHost,
   type AiProviderRequestPolicyInput,
   type AiTransportHost,
+  type ModelFetchOptions,
 } from "../host.js";
 
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
-  options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+  options?: ModelFetchOptions,
 ): typeof fetch {
   const host = getAiTransportHost();
   if (options !== undefined) {
@@ -24,11 +25,14 @@ export function buildGuardedModelFetch(
 export function buildManagedModelFetch(
   model: Model,
   host: AiTransportHost = getAiTransportHost(),
+  options?: ModelFetchOptions,
 ): typeof fetch | undefined {
-  if (!host.requiresManagedTransport(model)) {
+  if (!host.requiresManagedTransport(model, "fetch")) {
     return undefined;
   }
-  const fetcher = host.buildModelFetch(model);
+  const fetcher = options
+    ? host.buildModelFetch(model, undefined, options)
+    : host.buildModelFetch(model);
   if (!fetcher) {
     throw new Error("The embedding host requires a managed provider transport");
   }

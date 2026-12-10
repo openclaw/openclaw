@@ -23,6 +23,10 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { chatOutboxDeliveryKey, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import {
+  removePrivateChatDisplay,
+  retainPrivateChatEntries,
+} from "../../lib/chat/private-command-display.ts";
+import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
@@ -82,10 +86,9 @@ function isInitialSubmissionReceipt(
     submission?.kind === "initial" &&
     identity?.role === "user" &&
     !identity.isImported &&
-    ((submission.consumedByEventId && identity.id === submission.consumedByEventId) ||
-      ((identity.id !== null || identity.sequence !== null) &&
-        (identity.idempotencyKey === submission.pendingRunId ||
-          identity.idempotencyKey === `${submission.pendingRunId}:user`)))
+    (identity.id !== null || identity.sequence !== null) &&
+    (identity.idempotencyKey === submission.pendingRunId ||
+      identity.idempotencyKey === `${submission.pendingRunId}:user`)
   );
 }
 
@@ -272,11 +275,6 @@ export function getChatRunOwner(owner: object): string | undefined {
   return chatSessionProjections.get(owner)?.runId;
 }
 
-export function getChatRunOwnerSessionKey(owner: object): string | undefined {
-  const current = chatSessionProjections.get(owner);
-  return current?.runId ? current.projection?.scope.sessionKey : undefined;
-}
-
 export function setChatRunOwner(
   owner: object & ChatReasoningHost,
   runId: string | undefined,
@@ -294,9 +292,29 @@ export function setChatRunOwner(
 /** The only mutation boundary for the reducer and its rendered message array. */
 export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
-  projection: SessionProjectionState,
+  incomingProjection: SessionProjectionState,
+  retainPrivateDisplay = true,
 ): void {
+  let projection = incomingProjection;
   const current = chatSessionProjections.get(owner);
+  const previous = current?.projection;
+  if (
+    retainPrivateDisplay &&
+    previous &&
+    previous.messages !== projection.messages &&
+    !chatProjectionScopeChanged(previous.scope, projection.scope, [
+      "sessionKey",
+      "sessionId",
+      "agentId",
+      "lifecycleRevision",
+    ])
+  ) {
+    // A leaf advance can still contain the same reply; never retain private display across sessions.
+    const entries = retainPrivateChatEntries(previous.entries, projection.entries);
+    if (entries !== projection.entries) {
+      projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
+    }
+  }
   const runId = current?.runId;
   const previousScope = current?.projection?.scope;
   const scopeChanged = previousScope && chatProjectionScopeChanged(previousScope, projection.scope);
@@ -339,6 +357,38 @@ export function publishChatSessionProjection(
   ) {
     owner.chatMessages = [...projection.messages];
   }
+}
+
+/** A retired connection cannot lend private command text or pairing credentials to its replacement's history. */
+export function retireChatPrivateDisplay(owner: ChatSessionProjectionOwner): void {
+  const projection = getChatSessionProjection(owner);
+  const retireEntry = (entry: SessionProjectionEntry): SessionProjectionEntry => {
+    const message = removePrivateChatDisplay(entry.message);
+    return message === entry.message ? entry : { ...entry, message };
+  };
+  const entries = projection.entries.map(retireEntry);
+  const runs = Object.fromEntries(
+    Object.entries(projection.runs).map(([runId, run]) => {
+      const message = removePrivateChatDisplay(run.message);
+      const terminal = run.inferredSnapshotTerminal;
+      const entry = terminal ? retireEntry(terminal.entry) : undefined;
+      return [
+        runId,
+        message === run.message && entry === terminal?.entry
+          ? run
+          : {
+              ...run,
+              message,
+              ...(terminal && entry ? { inferredSnapshotTerminal: { ...terminal, entry } } : {}),
+            },
+      ];
+    }),
+  );
+  publishChatSessionProjection(
+    owner,
+    { ...projection, entries, messages: entries.map((entry) => entry.message), runs },
+    false,
+  );
 }
 
 /** Publish one exact live transcript order without dropping reducer-owned entry identity. */
@@ -447,9 +497,13 @@ export function selectChatInputDisplay(
           !sendKeys.has(`${item.sendRunId}:user`)),
     ),
     pendingInputs: unseenInputs.filter(
-      (input) => !input.queued && asNullableRecord(input.message)?.display !== false,
+      (input) =>
+        (!input.queued || input.steerNow) && asNullableRecord(input.message)?.display !== false,
     ),
-    queuedInputs: unseenInputs.filter((input) => input.queued),
+    queuedInputs: unseenInputs.filter(
+      (input) =>
+        input.queued && !input.steerNow && asNullableRecord(input.message)?.display !== false,
+    ),
   };
 }
 
@@ -465,17 +519,18 @@ export function reconcileChatInputCustody(
       .filter((runId) => typeof runId === "string"),
   );
   retireChatSubmissionDisplay(owner, acceptedRunIds, { awaitTranscriptReceipt: true });
-  const stoppedRunIds = new Set(
+  // Deferred custody supersedes optimistic steering; acceptance alone does not.
+  const retiredDisplayRunIds = new Set(
     [
       ...(page?.items ?? [])
-        .filter((input) => input.state !== "queued")
+        .filter((input) => input.state !== "queued" || input.queued)
         .map((input) => input.runId),
       ...receipts
-        .filter((receipt) => receipt.state === "pending" && receipt.cancelled)
+        .filter((receipt) => receipt.state === "pending" && (receipt.cancelled || receipt.queued))
         .map((receipt) => receipt.runId),
     ].filter((runId) => typeof runId === "string"),
   );
-  retireChatSubmissionDisplay(owner, stoppedRunIds);
+  retireChatSubmissionDisplay(owner, retiredDisplayRunIds);
   return {
     acceptedRunIds,
     page: page ?? { items: [], total: 0 },
@@ -555,8 +610,12 @@ export function admitChatSubmission(
   // A pane can receive custody before the sender hands off its local display.
   if (
     submission &&
-    ((pendingInputs?.some((input) => input.runId === submission.pendingRunId) &&
-      !(submission.kind === "delivered" && persistedSteerTargetRunId(submission.message))) ||
+    (pendingInputs?.some(
+      (input) =>
+        input.runId === submission.pendingRunId &&
+        (input.queued ||
+          !(submission.kind === "delivered" && persistedSteerTargetRunId(submission.message))),
+    ) ||
       (submission.kind === "initial" &&
         owner.chatMessages.some((message) =>
           isInitialSubmissionReceipt(submission, readSessionMessageIdentity(message)),

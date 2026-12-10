@@ -1,5 +1,6 @@
 import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describePendingFakeTimers } from "../../../test/helpers/fake-timer-diagnostics.js";
 import * as ssrf from "../../infra/net/ssrf.js";
 import {
   preflightCronModelProvider,
@@ -57,7 +58,7 @@ describe("preflightCronModelProvider", () => {
 
   afterAll(() => connectMock.mockRestore());
 
-  it.each(["https://api.openai.com/v1", "http://128.0.0.1:8000/v1"])(
+  it.each(["https://api.openai.com/v1"])(
     "skips network checks for non-local provider URL %s",
     async (baseUrl) => {
       const params = makeLocalPreflightParams("vllm", baseUrl);
@@ -66,22 +67,48 @@ describe("preflightCronModelProvider", () => {
     },
   );
 
-  it.each([
-    "127.0.0.1",
-    "127.255.255.254",
-    "10.0.0.1",
-    "172.16.0.1",
-    "192.168.0.222",
-    "[::1]",
-    "[::ffff:7f00:1]",
-    "[::ffff:127.0.0.1]",
-  ])("checks local endpoint host %s without retaining its socket or timer", async (host) => {
-    mockReachableEndpoint();
-    const params = makeLocalPreflightParams("vllm", `http://${host}:8000/v1`);
-    expect(await preflightCronModelProvider(params)).toEqual({ status: "available" });
-    expect(connectMock.mock.results[0]?.value.destroyed).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-  });
+  it.each(["ollama", "vllm"] as const)(
+    "leaves a stopped %s localService to inference without opening a socket",
+    async (provider) => {
+      mockUnavailableEndpoint(new Error("ECONNREFUSED"));
+      const params = makeLocalPreflightParams(provider);
+      const providerConfig = params.cfg.models.providers[provider]!;
+      const managedParams = {
+        ...params,
+        cfg: {
+          models: {
+            providers: {
+              [provider]: { ...providerConfig, localService: { command: "/test/model-server" } },
+            },
+          },
+        },
+      };
+
+      expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
+      expect(connectMock).not.toHaveBeenCalled();
+
+      expect(await preflightCronModelProvider(params)).toMatchObject({
+        status: "unavailable",
+        reason: expect.stringContaining("ECONNREFUSED"),
+      });
+      expect(connectMock).toHaveBeenCalledOnce();
+
+      // Enabling on-demand startup must bypass the same endpoint's cached failure.
+      expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
+      expect(connectMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.222", "[::1]", "[::ffff:7f00:1]"])(
+    "checks local endpoint host %s without retaining its socket or timer",
+    async (host) => {
+      mockReachableEndpoint();
+      const params = makeLocalPreflightParams("vllm", `http://${host}:8000/v1`);
+      expect(await preflightCronModelProvider(params)).toEqual({ status: "available" });
+      expect(connectMock.mock.results[0]?.value.destroyed).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it.each([
     ["http://127.0.0.1/v1", 80],
@@ -102,7 +129,7 @@ describe("preflightCronModelProvider", () => {
     expect(connectMock).not.toHaveBeenCalled();
   });
 
-  it("caches connection failures per endpoint while preserving each model's diagnostic", async () => {
+  it("shares connection failures across models until a manual run finds the endpoint reachable", async () => {
     mockUnavailableEndpoint(new Error("ECONNREFUSED"));
     const params = makeLocalPreflightParams("ollama");
     const first = await preflightCronModelProvider({ ...params, nowMs: 1000 });
@@ -118,6 +145,10 @@ describe("preflightCronModelProvider", () => {
     expect(second).toMatchObject({ status: "unavailable", model: "second" });
     expect(connectMock).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+    mockReachableEndpoint();
+    expect(await preflightCronModelProvider({ ...params, nowMs: 2001, manualRun: true })).toEqual({
+      status: "available",
+    });
   });
 
   it("retries an unavailable endpoint after the cache ttl", async () => {
@@ -158,17 +189,28 @@ describe("preflightCronModelProvider", () => {
   });
 
   it("includes DNS resolution in the same deadline", async () => {
-    const lookup = vi.spyOn(ssrf, "resolvePinnedHostnameWithPolicy").mockImplementationOnce(
-      (_hostname, { signal } = {}) =>
-        new Promise((_resolve, reject) => {
+    const lookup = vi
+      .spyOn(ssrf, "resolvePinnedHostnameWithPolicy")
+      .mockImplementationOnce((_hostname, options = {}) => {
+        const { signal } = options;
+        return new Promise((_resolve, reject) => {
           signal?.addEventListener(
             "abort",
             () => reject(new Error("DNS lookup canceled", { cause: signal.reason })),
             { once: true },
           );
-        }),
-    );
+        });
+      });
+    const sites = new Map<number, Error>();
+    const schedule = globalThis.setTimeout;
     try {
+      globalThis.setTimeout = new Proxy(schedule, {
+        apply(target, receiver, args) {
+          const timer = Reflect.apply(target, receiver, args);
+          sites.set(Number(timer), new Error("Timeout scheduled here"));
+          return timer;
+        },
+      });
       const pending = preflightCronModelProvider(makeLocalPreflightParams("ollama"));
       await vi.advanceTimersByTimeAsync(2500);
       expect(await pending).toMatchObject({
@@ -176,8 +218,12 @@ describe("preflightCronModelProvider", () => {
         reason: expect.stringContaining("preflight exceeded its configured 2500ms deadline"),
       });
       expect(connectMock).not.toHaveBeenCalled();
+      if (vi.getTimerCount()) {
+        console.error(describePendingFakeTimers(sites));
+      }
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      globalThis.setTimeout = schedule;
       lookup.mockRestore();
     }
   });

@@ -1,15 +1,13 @@
 import { ensureRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isRecord } from "./legacy-config-record-shared.js";
-import {
-  migrateLegacyXSearchConfig,
-  resolveLegacyXSearchModelTarget,
-} from "./legacy-web-tools-migrate.js";
+import { migrateLegacyXSearchConfig } from "./legacy-web-tools-migrate.js";
 
 const LEGACY_OPENAI_CODEX_PLUGIN_ID = "openai-codex";
 const OPENAI_PLUGIN_ID = "openai";
 const LEGACY_CODEX_SUPERVISOR_PLUGIN_ID = "codex-supervisor";
 const CODEX_PLUGIN_ID = "codex";
+const RETIRED_ACCESS_PLUGIN_ID = "openclaw-id-access";
 
 function normalizePluginIdForMigration(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim().toLowerCase() : undefined;
@@ -179,6 +177,33 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
   return changes;
 }
 
+// 2026.12.1 shipped the Access page as this bundled plugin, and turning on OpenClaw ID added
+// it to plugins.allow. The page is now part of the Control UI, so its policy names nothing.
+function removeRetiredOpenClawIdAccessPolicy(raw: Record<string, unknown>): string[] {
+  const plugins = isRecord(raw.plugins) ? raw.plugins : undefined;
+  if (!plugins) {
+    return [];
+  }
+  const isAccessPlugin = (value: unknown) =>
+    normalizePluginIdForMigration(value) === RETIRED_ACCESS_PLUGIN_ID;
+  const changes: string[] = [];
+  for (const key of ["allow", "deny"] as const) {
+    const list = plugins[key];
+    if (Array.isArray(list) && list.some(isAccessPlugin)) {
+      plugins[key] = list.filter((entry) => !isAccessPlugin(entry));
+      changes.push(
+        `Removed openclaw-id-access from plugins.${key}; the Access page is part of the Control UI.`,
+      );
+    }
+  }
+  const entries = isRecord(plugins.entries) ? plugins.entries : undefined;
+  for (const key of Object.keys(entries ?? {}).filter(isAccessPlugin)) {
+    delete entries![key];
+    changes.push(`Removed plugins.entries.${key}; the Access page is part of the Control UI.`);
+  }
+  return changes;
+}
+
 function pluginPolicyMigration(
   id: string,
   message: string,
@@ -207,6 +232,11 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSp
     migrateLegacyCodexSupervisorPlugin,
   ),
   pluginPolicyMigration(
+    "plugins.openclaw-id-access->removed",
+    'plugins.openclaw-id-access references are retired; the Access page is part of the Control UI. Run "openclaw doctor --fix".',
+    removeRetiredOpenClawIdAccessPolicy,
+  ),
+  pluginPolicyMigration(
     "plugins.openai-codex->plugins.openai",
     'plugins.openai-codex references are retired; use the openai plugin id. Run "openclaw doctor --fix".',
     rewriteLegacyOpenAICodexPluginPolicy,
@@ -218,13 +248,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSp
         path: ["tools", "web", "x_search", "apiKey"],
         message:
           'tools.web.x_search.apiKey moved to the xAI plugin; use plugins.entries.xai.config.webSearch.apiKey instead. Run "openclaw doctor --fix".',
-      },
-      {
-        path: ["tools", "web", "x_search", "model"],
-        message:
-          'tools.web.x_search.model uses a retired xAI model; run "openclaw doctor --fix" to repair it.',
-        requireSourceLiteral: true,
-        match: (value) => resolveLegacyXSearchModelTarget(value) !== undefined,
       },
     ],
     apply: (raw, changes) => {

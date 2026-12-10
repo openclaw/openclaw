@@ -9,8 +9,6 @@ title: "Worker-owned cron"
 
 **Staged redesign.** Put scheduling and reservation decisions in one
 cron worker. Commit a run request, release the writer, then launch the task.
-Target approximately **26,000 production lines**, down from **43,960**: about
-**18,000 lines (41%) removed**, without moving the same machinery elsewhere.
 Keep ordinary reliability; accept a missed occurrence in a narrow crash window
 and an occasional launch racing a disable. Do not build distributed scheduling.
 
@@ -30,8 +28,7 @@ The writer stall is structural: `store/run-admission.worker.ts:68` opens the
 transaction before calling host preparation at line 76. The worker posts to the
 host and blocks in `Atomics.wait`
 (`src/infra/sqlite-worker-operation-admission.ts:670`). Host preparation and the
-second commit check run in `service/runtime-mutation.ts:130`. The #168291 fix
-sets a one-second deadline on each exchange
+second commit check run in `service/runtime-mutation.ts:130`. The worker sets a one-second deadline on each exchange
 (`store/runtime-mutation.worker.ts:15`, `:38`, `:72`); it bounds the dependency
 instead of removing it. Scheduling itself has no inherent main-thread need:
 Gateway dependencies enter as callbacks at `src/gateway/server-cron.ts:502`.
@@ -86,10 +83,10 @@ transactions run on the worker side. No second database owner. The existing
 transaction helper itself is synchronous (`src/state/openclaw-state-db.ts:485`).
 
 **Host:** authenticate RPC/tool requests, publish normalized config snapshots
-`{version, config}` on startup/change, and expose committed job/status views.
-Version orders snapshots only; it is not a revocation generation. Job CRUD and
-declarative reconciliation go through the cron worker. The worker installs a
-snapshot between commands, never pulls host policy during a transaction.
+`{config}` on startup/change, and expose committed job/status views. Job CRUD and
+declarative reconciliation go through the cron worker. The worker installs
+snapshots in command arrival order between commands, never pulls host policy
+during a transaction.
 
 **Launcher/run execution:** consume committed requests, perform one cheap final
 live-Gateway/launch-eligibility check, then dispatch to the existing task/session
@@ -176,7 +173,7 @@ pending-delivery state machine is needed.
 ## Delete and consolidate
 
 Delete `store/receipt-authority-*` (838 LOC), the host/worker runtime mutation
-handshake and preparation types (489), and the cron deadline opt-in from #168291.
+handshake and preparation types (489), and the cron deadline opt-in.
 Replace admission/reservation orchestration (1,885), receipt settlement/binding/
 observation plumbing (717), receipt persistence helpers (933), and recovery
 orchestration (1,050) with the queue and short worker-local transitions above.
@@ -191,11 +188,8 @@ Remove obsolete registrations, private types, mocks and protocol tests together;
 retain behavioral proof at the new owner. Do not delete the general SQLite
 admission mechanism used by other subsystems.
 
-Size budget: reduce `service/` + `store/` from **24,279** to roughly **6,300** lines,
-including replacement worker/launcher code. Retaining the other **19,681** cron
-lines puts the target near **26,000**. This is a redesign budget, not a verified
-patch size. Payload/delivery breadth is the largest risk to that estimate; do not
-hide growth by moving cron coordination to Gateway files.
+Keep cron coordination in the worker; moving the old orchestration into Gateway
+files would preserve the same dependency.
 
 **Keep permission provenance:** `store/runtime-authority-store.ts:57` and `:97`
 maintain scheduled-tool permissions and recovery, unlike receipt custody. Keep

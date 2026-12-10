@@ -111,6 +111,36 @@ product failure. Advisory requirements remain diagnostic. Profiles without
 explicit declarations keep their existing behavior: primary coverage alone does
 not create a release requirement.
 
+### Scorecard gap report
+
+Inspect an existing artifact without starting QA:
+
+```bash
+pnpm openclaw qa coverage --evidence path/to/qa-evidence.json
+pnpm openclaw qa coverage --evidence path/to/qa-evidence.json --json --output gaps.json
+```
+
+The report lists every active taxonomy coverage ID, including unmapped and
+secondary-only catalog entries. JSON keeps catalog mappings, selected and excluded
+scenarios, missing execution cells, recorded outcomes, attempt source identities,
+and explicit proof checks separate. It does not treat a catalog mapping as a run.
+The supplied artifact is read without modification. `--evidence` cannot be
+combined with `--tools`, `--summary`, or `--match`.
+
+Qualification is report-only. It requires an explicit required declaration,
+matching taxonomy identity, the declaration's existing receipt and retry checks,
+and complete passing assertions in one terminal passing attempt. An enclosing
+attempt must also pass. Passing rows from different attempts cannot fill each
+other's gaps. Containment caps still limit child claims. Absent, empty, or
+advisory-only declarations leave qualification `UNKNOWN`; advisory results remain
+visible. Historical v2 evidence keeps its observations without invented bindings.
+
+The generated maturity scorecard shows the same report for its selected current
+taxonomy evidence: `all` before `release`, then the latest run within that profile.
+Gap and `UNKNOWN` results do not change scores, release requirements, exit status,
+or the renderer's existing input gates. JSON retains detailed diagnostics that
+the Markdown table summarizes.
+
 ### Evidence previews
 
 The QA Lab evidence gallery uses recognized file suffixes to select image,
@@ -122,7 +152,15 @@ extensionless files and unknown suffixes; the complete kind label is preserved.
 own Markdown table cells, collapsing whitespace for display. The JSON summary
 preserves the annotation values, including internal line breaks.
 
-For JSONL replay lanes, every transcript must report a nonnegative integer user-turn count, with matching numbers of drift entries and results for both runtimes. Missing or mismatched evidence is classified as `unknown`, so both strict confidence modes reject it. Zero-turn transcripts are allowed alongside complete replayed turns; a report with no replayed user turns remains unknown.
+`qa jsonl-replay` writes a transcript inventory with `status: "not-executed"`. It
+does not start either runtime or measure drift. The confidence report treats
+this inventory and older summaries that lack an execution status as `unknown`.
+
+For JSONL replay lanes, confidence requires `status: "executed"` and a
+nonnegative integer user-turn count for every transcript, with matching drift
+entries and results for both runtimes. Both strict confidence modes reject
+missing or mismatched evidence. Zero-turn transcripts are allowed alongside
+complete replayed turns; a report with no replayed user turns remains unknown.
 
 Treat coverage output as a discovery aid, not a gate replacement; the
 selected scenario still needs the right provider mode, live transport,

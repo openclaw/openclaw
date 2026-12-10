@@ -1,142 +1,135 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import type { SessionPatch, SessionPatchResult } from "../../lib/sessions/patch.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   resolveUiDefaultAgentId,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { prepareArchiveOutcome } from "./archive-outcome.ts";
+import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 
-type SessionPageArchiveHost = {
-  captureScope: () => SessionsPageRequestScope | null;
+/** Page lifetime adapts to the same archive owner used by sidebar and chat. */
+export function createSessionsArchive(host: {
+  captureScope: (
+    options?: Pick<SessionsPageRequestScope, "allowDeferred">,
+  ) => SessionsPageRequestScope | null;
+  clearError: () => void;
   isCurrent: (scope: SessionsPageRequestScope) => boolean;
-  publishError: (scope: SessionsPageRequestScope, error: unknown) => unknown;
+  publishError: (scope: SessionsPageRequestScope, error: unknown) => SessionsPageMutationResult;
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
-  patch: (
-    key: string,
-    patch: SessionPatch,
-    scope: SessionsPageRequestScope,
-    expectedSessionId: string | undefined,
-    options: { onConfirmed?: (result: SessionPatchResult) => void; sessionScope?: boolean },
-  ) => Promise<unknown>;
-};
+}) {
+  const loadOperations = () =>
+    retryControlUiImport(() => import("../../components/session-organizer-archive.runtime.ts"));
 
-/** Page lifetime adapts to the same archive owner used by sidebar and chat. */
-export class SessionsPageArchive {
-  constructor(private readonly host: SessionPageArchiveHost) {}
-
-  private async loadOperations(scope: SessionsPageRequestScope) {
-    try {
-      return await import("../../components/session-organizer-archive.runtime.ts");
-    } catch (error) {
-      if (this.host.isCurrent(scope)) {
-        this.host.publishError(scope, error);
-      }
-      return null;
-    }
-  }
-  async archiveTree(row: GatewaySessionRow) {
-    const scope = this.host.captureScope();
-    if (!scope) {
-      return;
-    }
-    const operations = await this.loadOperations(scope);
-    if (!operations || !this.host.isCurrent(scope)) {
-      return;
-    }
-    await operations.archiveSessionTreeWithUndo(
-      {
-        sessionData: {
-          isSessionMutationScopeCurrent: () => this.host.isCurrent(scope),
-          publishSessionMutationError: (_candidate, error) => {
-            this.host.publishError(scope, error);
-          },
-          refreshSidebarSessions: async () => {
-            await this.host.refresh(scope);
-          },
+  function actionHost(scope: SessionsPageRequestScope) {
+    return {
+      sessionData: {
+        isSessionMutationScopeCurrent: () => host.isCurrent(scope),
+        publishSessionMutationError: (_candidate: unknown, error: unknown) => {
+          host.publishError(scope, error);
         },
-        pruneSidebarSessionEntry: (key) => {
-          scope.context.navigation.update({
-            sidebarEntries: scope.context.navigation.snapshot.sidebarEntries.filter(
-              (entry) => entry !== "session:" + key,
-            ),
-          });
+        refreshSidebarSessions: async () => {
+          await host.refresh(scope);
         },
-        selectSession: (key) => {
-          selectApplicationSession({
-            selection: scope.context.agentSelection,
-            gateway: scope.gateway,
-            sessionKey: key,
-            agentId: this.host.agentId(key, scope.context),
-          });
-        },
-        sidebarSessionStatusFilter: () => "all",
       },
-      {
-        key: row.key,
-        agentId: row.agentId,
-        sessionId: row.sessionId,
-        label: row.label ?? row.displayName ?? row.key,
-        pinned: row.pinned === true,
-        archived: row.archived,
-        category: row.category,
-        sharingRole: row.sharingRole,
-        active: false,
+      pruneSidebarSessionEntry: (key: string) => {
+        scope.context.navigation.update({
+          sidebarEntries: scope.context.navigation.snapshot.sidebarEntries.filter(
+            (entry) => entry !== "session:" + key,
+          ),
+        });
       },
-      {
-        ...scope,
-        selectedAgentId: resolveUiSessionRowAgentId(
-          row,
-          scope.context.agentSelection.state.selectedId ??
-            resolveUiDefaultAgentId({
-              agentsList: scope.context.agents.state.agentsList,
-              hello: scope.gateway.snapshot.hello,
-            }),
-        ),
+      selectSession: (key: string) => {
+        selectApplicationSession({
+          selection: scope.context.agentSelection,
+          gateway: scope.gateway,
+          sessionKey: key,
+          agentId: host.agentId(key, scope.context),
+        });
       },
-    );
+      sidebarSessionStatusFilter: () => "all" as const,
+    };
   }
 
-  async archive(row: GatewaySessionRow) {
-    const scope = this.host.captureScope();
-    if (!scope) {
-      return;
-    }
-    const operations = await this.loadOperations(scope);
-    if (!operations || !this.host.isCurrent(scope)) {
-      return;
-    }
-    if (
-      !(await operations.confirmRunningSessionsArchive(
-        [{ ...row, label: row.label ?? row.displayName ?? row.key }],
-        scope.signal,
-      )) ||
-      !this.host.isCurrent(scope)
-    ) {
-      return;
-    }
-    const onConfirmed = prepareArchiveOutcome(
-      scope.sessions,
-      row,
-      this.host.agentId(row.key, scope.context),
-    );
-    if (!onConfirmed) {
-      return;
-    }
-    const finishArchive = scope.sessions.beginArchive(row.key, row.sessionId);
-    if (!finishArchive) {
-      return;
-    }
-    try {
-      await this.host.patch(row.key, { archived: true }, scope, row.sessionId, {
-        onConfirmed,
-        sessionScope: true,
+  function actionRow(row: GatewaySessionRow, hasDescendants = false) {
+    return {
+      ...row,
+      label: resolveSessionDisplayName(row.key, row),
+      pinned: row.pinned === true,
+      active: false,
+      hasArchiveDescendants: hasDescendants,
+    };
+  }
+
+  function mutationScopeFor(scope: SessionsPageRequestScope, row?: GatewaySessionRow) {
+    const fallbackAgentId =
+      scope.context.agentSelection.state.selectedId ??
+      resolveUiDefaultAgentId({
+        agentsList: scope.context.agents.state.agentsList,
+        hello: scope.gateway.snapshot.hello,
       });
-    } finally {
-      finishArchive();
+    return {
+      ...scope,
+      selectedAgentId: row ? resolveUiSessionRowAgentId(row, fallbackAgentId) : fallbackAgentId,
+    };
+  }
+
+  async function archive(
+    row: GatewaySessionRow,
+    hasDescendants = false,
+  ): Promise<SessionsPageMutationResult | void> {
+    const scope = host.captureScope({ allowDeferred: true });
+    if (!scope) {
+      return;
+    }
+    host.clearError();
+    try {
+      const operations = await loadOperations();
+      if (!host.isCurrent(scope)) {
+        return "stale";
+      }
+      const session = actionRow(row, hasDescendants);
+      const mutationScope = mutationScopeFor(scope, row);
+      const choice = await operations.confirmSessionArchive(session, mutationScope, () =>
+        host.isCurrent(scope),
+      );
+      if (!choice) {
+        return;
+      }
+      return operations.archiveConfirmedSessionsWithUndo(
+        actionHost(scope),
+        choice.kind === "tree" ? choice.rows : [session],
+        mutationScope,
+      );
+    } catch (error) {
+      return host.publishError(scope, error);
     }
   }
+
+  async function archiveMany(
+    rows: readonly GatewaySessionRow[],
+  ): Promise<SessionsPageMutationResult | void> {
+    const scope = host.captureScope({ allowDeferred: true });
+    if (!scope || rows.length === 0) {
+      return;
+    }
+    host.clearError();
+    try {
+      const operations = await loadOperations();
+      if (!host.isCurrent(scope)) {
+        return "stale";
+      }
+      return operations.archiveSessionsWithUndo(
+        actionHost(scope),
+        rows.map((row) => actionRow(row)),
+        mutationScopeFor(scope),
+      );
+    } catch (error) {
+      return host.publishError(scope, error);
+    }
+  }
+  return { archive, archiveMany };
 }

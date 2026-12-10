@@ -1,10 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  CRABBOX_NONBLOCKING_CAPTURE_VERSION,
-  isCrabboxVersionAtLeast,
-} from "./crabbox-managed-binary.js";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { leaseRunArgs } from "./crabbox-worker-command.js";
 import {
   resolveCrabboxWarmImageProfileKey,
@@ -19,25 +16,54 @@ import {
   CrabboxCheckpointCreateError,
   parseCreatedCheckpoint,
   type CheckpointContext,
-  type createCheckpointCommands,
+  checkpointCommand,
   type parseCheckpointAvailability,
 } from "./crabbox-worker-warm-image-checkpoint.js";
 import type { CrabboxWarmImagePolicy } from "./crabbox-worker-warm-image-policy.js";
+import {
+  crabboxWarmImageRecoveryHint,
+  withoutCrabboxWarmImageOperation,
+  type WarmProfileRecord,
+  type WarmAllocationRecord,
+  type WarmImageRecord,
+} from "./crabbox-worker-warm-image-records.js";
 import { SCRUB_WORKER_STATE } from "./crabbox-worker-warm-image-scrub.js";
 import {
   clearCrabboxWarmImageCapture,
   crabboxCaptureUnsupportedSentence,
-  crabboxWarmImageRecoveryHint,
   isCrabboxCaptureRefusalRetained,
   sameCrabboxWarmImageGeneration,
-  withoutCrabboxWarmImageOperation,
   type openCrabboxWarmImageStore,
-  type WarmProfileRecord,
 } from "./crabbox-worker-warm-image-store.js";
 
 type CrabboxProfile = ReturnType<typeof parseCrabboxProfile>;
 type LeaseContext = CheckpointContext & { id: string; provider: string };
 type WarmImageStore = ReturnType<typeof openCrabboxWarmImageStore>;
+
+/** A successful foreground fork may consume its selected image without publishing another. */
+export function skipsCrabboxForkCapture(params: {
+  owner: WarmAllocationRecord;
+  image: WarmImageRecord;
+  forkedCheckpointId?: string;
+  baseCommit?: string;
+  captureRequired?: boolean;
+  captureReplay?: boolean;
+  refreshAfterMs: number;
+}): boolean {
+  const { owner, image } = params;
+  return Boolean(
+    owner.purpose === "session" &&
+    !params.captureReplay &&
+    owner.choice.kind === "checkpoint" &&
+    owner.choice.checkpointId === image.checkpointId &&
+    params.forkedCheckpointId === image.checkpointId &&
+    (image.pinned || Date.now() - image.createdAtMs < params.refreshAfterMs) &&
+    owner.cacheKey !== null &&
+    image.cacheKey === owner.cacheKey &&
+    (!params.captureRequired ||
+      (image.baseCommit && params.baseCommit && image.baseCommit !== params.baseCommit)),
+  );
+}
 
 export function createCrabboxWarmImageCapture(dependencies: {
   policy: CrabboxWarmImagePolicy;
@@ -49,11 +75,14 @@ export function createCrabboxWarmImageCapture(dependencies: {
   verifyImage: (
     context: LeaseContext,
     checkpointId: string,
+    timeoutMs?: number,
   ) => Promise<ReturnType<typeof parseCheckpointAvailability>>;
   held: (record: WarmProfileRecord, checkpointId: string) => boolean;
   deleteImage: (context: LeaseContext, key: string, record: WarmProfileRecord) => Promise<void>;
   retireImage: (context: LeaseContext, key: string, record: WarmProfileRecord) => Promise<void>;
-  checkpointCommand: ReturnType<typeof createCheckpointCommands>["checkpointCommand"];
+  prepareCapture: (
+    context: LeaseContext & { profile: CrabboxProfile; sourcePreparationTimeoutMs: number },
+  ) => Promise<void>;
 }) {
   const {
     openStore,
@@ -65,7 +94,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
     held,
     deleteImage,
     retireImage,
-    checkpointCommand,
   } = dependencies;
   const warnUnsupported = (message: string) =>
     warnOnce(
@@ -77,7 +105,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
   return async function capture(
     context: LeaseContext & {
       profile: CrabboxProfile;
-      cliVersion?: string;
       teardown?: true;
       forkedCheckpointId?: string;
       projectCaptureRequired?: true;
@@ -85,7 +112,10 @@ export function createCrabboxWarmImageCapture(dependencies: {
       onCaptureStart?: () => void;
       onCaptureEnd?: () => void;
     },
-    prepareAndScrubSource?: (scrubScript: string) => Promise<void>,
+    prepareSource?: () => Promise<{
+      timeoutMs: number;
+      run: (scrubScript: string) => Promise<void>;
+    }>,
   ): Promise<boolean | "source-running"> {
     assertCurrent(context);
     const captureId = randomUUID();
@@ -97,6 +127,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
     let claimed = false;
     let creating = false;
     let preparing = false;
+    let preparingLifetime = false;
     let captured: boolean | "source-running" = false;
     let captureError: string | undefined;
     const attemptCapture = async () => {
@@ -170,19 +201,15 @@ export function createCrabboxWarmImageCapture(dependencies: {
           // Age refresh and interrupted preparation retain their capture boundary.
           if (
             state === "available" &&
-            owner.purpose === "session" &&
-            !context.projectCaptureReplay &&
-            owner.choice.kind === "checkpoint" &&
-            owner.choice.checkpointId === existing.image.checkpointId &&
-            context.forkedCheckpointId === existing.image.checkpointId &&
-            (existing.image.pinned ||
-              Date.now() - existing.image.createdAtMs < dependencies.policy.refreshAfterMs) &&
-            owner.cacheKey !== null &&
-            existing.image.cacheKey === owner.cacheKey &&
-            (!context.projectCaptureRequired ||
-              (existing.image.baseCommit &&
-                owner.baseCommit &&
-                existing.image.baseCommit !== owner.baseCommit))
+            skipsCrabboxForkCapture({
+              owner,
+              image: existing.image,
+              forkedCheckpointId: context.forkedCheckpointId,
+              baseCommit: owner.baseCommit,
+              captureRequired: context.projectCaptureRequired,
+              captureReplay: context.projectCaptureReplay,
+              refreshAfterMs: dependencies.policy.refreshAfterMs,
+            })
           ) {
             return;
           }
@@ -215,8 +242,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
           owner.projectKey &&
           owner.purpose !== "reserve" &&
           !existing.image &&
-          !existing.previous &&
-          isCrabboxVersionAtLeast(context.cliVersion ?? "", CRABBOX_NONBLOCKING_CAPTURE_VERSION),
+          !existing.previous,
         );
         const now = Date.now();
         assertCurrent(context);
@@ -245,12 +271,33 @@ export function createCrabboxWarmImageCapture(dependencies: {
           return;
         }
         context.onCaptureStart?.();
+        preparing = true;
+        const source = await prepareSource?.();
+        preparing = false;
+        assertCurrent(context);
+        if (source) {
+          const current = await openStore().lookup(key);
+          if (current?.operation?.type !== "capture" || current.operation.id !== captureId) {
+            return;
+          }
+        }
+        preparingLifetime = true;
+        await dependencies.prepareCapture({
+          ...context,
+          sourcePreparationTimeoutMs: source?.timeoutMs ?? 0,
+        });
+        preparingLifetime = false;
+        assertCurrent(context);
+        const prepared = await openStore().lookup(key);
+        if (prepared?.operation?.type !== "capture" || prepared.operation.id !== captureId) {
+          return;
+        }
         // Runtime preparation belongs only to a claimed capture. Scrub its forwarded
         // credential artifacts afterward, before any native image can include them.
         assertCurrent(context);
-        if (prepareAndScrubSource) {
+        if (source) {
           preparing = true;
-          await prepareAndScrubSource(SCRUB_WORKER_STATE);
+          await source.run(SCRUB_WORKER_STATE);
           preparing = false;
         } else {
           await checkpointCommand(
@@ -280,7 +327,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
           await clearCrabboxWarmImageCapture(openStore(), key, captureId);
           return;
         }
-        const created = parseCreatedCheckpoint(
+        const { captureEstablished, ...created } = parseCreatedCheckpoint(
           await checkpointCommand(
             context,
             "create",
@@ -305,15 +352,30 @@ export function createCrabboxWarmImageCapture(dependencies: {
             resolveCrabboxCheckpointCaptureTimeoutMs(context.provider),
           ),
           context.id,
-          nonBlocking,
         );
-        if (!nonBlocking && created.state === "pending") {
-          if ((await verifyImage(context, created.checkpointId)) !== "available") {
-            throw new Error("Crabbox waited checkpoint is not available");
+        const sourceRunning = nonBlocking && captureEstablished;
+        if (!sourceRunning && created.state === "pending") {
+          // Without a capture-point attestation, keep enrollment credentials out of
+          // the source until this exact checkpoint is available, as for a waited create.
+          const deadline = performance.now() + WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS;
+          while (created.state === "pending") {
+            assertCurrent(context);
+            const remainingMs = deadline - performance.now();
+            if (remainingMs <= 0) {
+              throw new Error("Crabbox waited checkpoint is not available");
+            }
+            const state = await verifyImage(context, created.checkpointId, remainingMs);
+            assertCurrent(context);
+            if (state === "available") {
+              created.state = "available";
+            } else if (!nonBlocking) {
+              throw new Error("Crabbox waited checkpoint is not available");
+            } else {
+              await sleepWithAbort(Math.min(5_000, deadline - performance.now()), context.signal);
+            }
           }
-          created.state = "available";
         }
-        captured = nonBlocking ? "source-running" : true;
+        captured = sourceRunning ? "source-running" : true;
         const published = await openStore().update(key, (current) => {
           if (current?.operation?.type !== "capture" || current.operation.id !== captureId) {
             return undefined;
@@ -358,13 +420,13 @@ export function createCrabboxWarmImageCapture(dependencies: {
             ...next,
             image: {
               ...created,
-              state: nonBlocking ? "pending" : created.state,
+              state: sourceRunning ? "pending" : created.state,
               createdAtMs: now,
               preparationKey: owner.preparationKey,
               cacheKey: owner.cacheKey,
               purpose: owner.purpose,
               lastDemandAtMs: owner.purpose === "session" ? null : owner.demandAtMs,
-              runtimeIdentity: structuredClone(owner.runtimeIdentity),
+              runtimeIdentity: owner.runtimeIdentity,
               ...(owner.baseCommit ? { baseCommit: owner.baseCommit } : {}),
             },
             ...(retiredCheckpointId
@@ -435,6 +497,15 @@ export function createCrabboxWarmImageCapture(dependencies: {
         }
         // Required project captures must fail before enrollment. Optional teardown
         // captures can warn and let source deletion complete.
+        if (preparingLifetime) {
+          if (context.projectCaptureRequired || (!context.teardown && owner?.projectKey)) {
+            throw new Error(`Crabbox project image preparation failed: ${captureError}`, {
+              cause: error,
+            });
+          }
+          warnOnce("capture skipped", error, false);
+          return;
+        }
         if (preparing || (notSubmitted && owner?.projectKey)) {
           throw error;
         }

@@ -30,26 +30,54 @@ it("selects node-worker process proofs for their owners without static test impo
     "src/worker/worker-process.ts",
     "src/gateway/node-registry.ts",
     "src/cli/node-cli/register.ts",
+    "src/agents/openclaw-plugin-tools.ts",
   ];
-  for (const file of [...owners, ...expectedFiles, "docs/ci.md"]) {
+  const helper = "src/gateway/worker-environments/worker-turn-launcher.test-support.ts";
+  const nestedHelper = "src/node-host/test-support/worker-fixture.ts";
+  const consumer = "src/infra/node-worker-fixture.test.ts";
+  for (const file of [...owners, ...expectedFiles, helper, nestedHelper, consumer, "docs/ci.md"]) {
     mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    writeFileSync(path.join(cwd, file), "export {};\n");
+    writeFileSync(
+      path.join(cwd, file),
+      file === consumer
+        ? 'import "../gateway/worker-environments/worker-turn-launcher.test-support.js";\n'
+        : "export {};\n",
+    );
   }
-  for (const owner of owners) {
-    const options = {
-      cwd,
-      selectionMode: "aggressive" as const,
-      includePrExemptRuntimeTests: false,
-      includeReleaseOnlyRuntimeTests: false,
-    };
-    const targets = resolveChangedNodeTestTargets([owner], options);
-    const rows = createChangedNodeTestShards([owner], { ...options, selectedTestTargets: targets });
-    expect(rows, owner).not.toBeNull();
+  const options = {
+    cwd,
+    selectionMode: "aggressive" as const,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyRuntimeTests: false,
+  };
+  for (const changedPaths of [
+    ...owners.map((owner) => [owner]),
+    [owners[0]!, helper],
+    ["src/node-host/removed-worker.ts", nestedHelper],
+  ]) {
+    const targets = resolveChangedNodeTestTargets(changedPaths, options);
+    const rows = createChangedNodeTestShards(changedPaths, {
+      ...options,
+      selectedTestTargets: targets,
+    });
+    expect(rows, changedPaths.join(", ")).not.toBeNull();
     expect(
       selectedFiles(rows)
         .filter((file) => file.startsWith(runtimeRoot))
         .toSorted(),
     ).toEqual(expectedFiles);
+  }
+  for (const changedPaths of [[helper], [nestedHelper], [helper, nestedHelper], [consumer]]) {
+    const rows = createChangedNodeTestShards(changedPaths, options);
+    expect(rows, changedPaths.join(", ")).not.toBeNull();
+    const files = selectedFiles(rows);
+    expect(
+      files.filter((file) => file.startsWith(runtimeRoot)),
+      changedPaths.join(", "),
+    ).toEqual([]);
+    if (changedPaths.includes(helper) || changedPaths.includes(consumer)) {
+      expect(files).toContain(consumer);
+    }
   }
   expect(
     resolveChangedNodeTestTargets(["docs/ci.md"], { cwd, selectionMode: "aggressive" }),
@@ -57,10 +85,14 @@ it("selects node-worker process proofs for their owners without static test impo
   expect(NODE_WORKER_E2E_TEST_FILES.toSorted()).toEqual(expectedFiles);
 });
 
-it("reserves hourly main capacity for the complete node-worker E2E group", () => {
+it("balances hourly node-worker E2Es inside the existing matrix capacity", () => {
   const rows = createNodeWorkerE2eTestShards();
-  expect(rows).toHaveLength(1);
-  expect(rows[0]?.planConcurrency).toBe(1);
+  expect(rows).toHaveLength(2);
+  expect(rows.every((row) => row.planConcurrency === 1)).toBe(true);
+  expect(rows.every((row) => row.runner === "blacksmith-8vcpu-ubuntu-2404")).toBe(true);
+  expect(Math.max(...rows.map((row) => row.predictedSeconds ?? Infinity))).toBeLessThanOrEqual(
+    1_260,
+  );
   expect(rows.flatMap((row) => row.targets ?? []).toSorted()).toEqual(expectedFiles);
   expect(rows.every((row) => row.pretestBuildMode === "private-qa")).toBe(true);
   const result = runCiManifestFixture({
@@ -76,9 +108,11 @@ it("reserves hourly main capacity for the complete node-worker E2E group", () =>
   });
   expect(result.status, result.output).toBe(0);
   const matrix = JSON.parse(result.outputs.checks_node_core_nondist_matrix!);
-  expect(
-    matrix.include.find((row: { targets?: string[] }) => row.targets?.length)?.plan_concurrency,
-  ).toBe(1);
+  const workerRows = matrix.include.filter((row: { targets?: string[] }) => row.targets?.length);
+  expect(workerRows).toHaveLength(2);
+  expect(workerRows.every((row: { plan_concurrency?: number }) => row.plan_concurrency === 1)).toBe(
+    true,
+  );
   const selected = matrix.include.flatMap((row: { targets?: string[] }) => row.targets ?? []);
   expect(selected.toSorted()).toEqual(expectedFiles);
   const optionsLine = result.output

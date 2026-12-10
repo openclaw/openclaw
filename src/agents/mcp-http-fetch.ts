@@ -4,27 +4,25 @@
  * and same-origin header handling around the MCP SDK fetch contract.
  */
 import fs from "node:fs";
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import type { FetchLike } from "@modelcontextprotocol/client";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
   type PinnedDispatcherPolicy,
 } from "../infra/net/ssrf.js";
+import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
-
-/** Default MCP HTTP fetch backed by lazy-loaded undici runtime deps. */
-const fetchWithUndici: FetchLike = async (url, init) =>
-  (await loadUndiciRuntimeDeps().fetch(
-    url,
-    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
-  )) as unknown as Response;
+import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
 const fetchWithUndiciGuard = async (
   input: RequestInfo | URL,
   init?: RequestInit,
-): Promise<Response> => await fetchWithUndici(input instanceof Request ? input.url : input, init);
+): Promise<Response> =>
+  (await loadUndiciRuntimeDeps().fetch(
+    input instanceof Request ? input.url : input,
+    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
+  )) as unknown as Response;
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
@@ -34,7 +32,9 @@ type McpHttpFetchParams = {
   clientKey?: string;
   resourceUrl?: string;
   timeoutMs?: number;
+  requestTimeoutMs?: number;
   beforeRequest?: () => void;
+  observeAuthorization?: (value: string) => void;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -92,7 +92,17 @@ function buildMcpHttpFetchWithRedirectPolicy(
 
   return async (url, init) => {
     const request = resolveFetchRequest(url, init);
+    const headers = request.init?.headers;
+    if (params.observeAuthorization && headers) {
+      const authorization = (headers instanceof Headers ? headers : new Headers(headers)).get(
+        "authorization",
+      );
+      if (authorization) {
+        params.observeAuthorization(authorization);
+      }
+    }
     const guardedFetchOptions = {
+      outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
       fetchImpl: fetchWithUndiciGuard,
@@ -103,12 +113,18 @@ function buildMcpHttpFetchWithRedirectPolicy(
       auditContext: "mcp-http",
       useEnvProxyForEligibleUrls: true,
       beforeRequest: params.beforeRequest,
+      // Keep Undici's existing stream default unless the MCP request needs longer.
+      streamTimeoutMs:
+        params.requestTimeoutMs === undefined
+          ? undefined
+          : Math.max(params.requestTimeoutMs, globalUndiciStreamTimeoutMs ?? 300_000),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const { response, release, refreshTimeout } = await fetchWithSsrFGuard(guardedFetchOptions);
+    const { response, release, refreshTimeout } =
+      await fetchWithProviderHttpGuard(guardedFetchOptions);
     if (!response.body) {
       void release();
     }

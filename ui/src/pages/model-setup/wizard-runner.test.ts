@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardNextResult } from "../../api/types.ts";
@@ -20,6 +20,100 @@ function createRunner(options: Pick<RunnerOptions, "getClient"> & Partial<Runner
 }
 
 describe("ModelSetupWizardRunner", () => {
+  it.each(["clicked", "inactive", "secret", "restored"] as const)(
+    "hands off one HTTP(S) URL only for a clicked browser sign-in in WebKit (%s)",
+    async (source) => {
+      const activation = { isActive: source !== "inactive" };
+      const postMessage = vi.fn();
+      vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
+      vi.stubGlobal("navigator", { userActivation: activation });
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+        open.mockRestore();
+      });
+      const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+      const request = vi.spyOn(client, "request");
+      const runner = createRunner({ getClient: () => client });
+      onTestFinished(() => runner.close());
+      if (source === "restored") {
+        runner.restore({ sessionId: "saved", authChoice: "docs", authKind: "oauth" }, () => {});
+      } else {
+        runner.prepareSignIn(source === "secret" ? "secret" : "oauth", "Docs");
+        request.mockResolvedValueOnce({ done: false, status: "running" });
+      }
+      // WebKit's click activation expires before the Gateway supplies its URL.
+      activation.isActive = false;
+      const url = "https://issuer.example.test/authorize";
+      const urls =
+        source === "clicked"
+          ? ["blob:https://gateway.example.test/id", url, url + "?later"]
+          : [url];
+      for (const externalUrl of urls) {
+        request.mockResolvedValueOnce({
+          done: false,
+          status: "running",
+          step: { id: "authorize", type: "note", externalUrl },
+        });
+      }
+      request.mockResolvedValueOnce({ done: true, status: "done" });
+      await (source === "restored" ? runner.resume() : runner.startMcpLogin("docs"));
+      expect(postMessage.mock.calls).toEqual(
+        source === "clicked" ? [[{ type: "open-link", target: "external", url }]] : [],
+      );
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
+  it("binds runtime enablement to its explicit agent and cancels late admission on the original client", async () => {
+    const sessionId = "00000000-0000-4000-8000-000000000002";
+    const generateUUID = vi.spyOn(uuid, "generateUUID").mockReturnValue(sessionId);
+    const admission = createDeferred<WizardNextResult>();
+    const original = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+    const replacement = new GatewayBrowserClient({ url: "ws://gateway-b.example.test" });
+    const originalRequest = vi
+      .spyOn(original, "request")
+      .mockReturnValueOnce(admission.promise)
+      .mockResolvedValue({ status: "cancelled" });
+    const replacementRequest = vi.spyOn(replacement, "request");
+    let client = original;
+    const getAgentId = vi.fn(() => "wrong-agent");
+    const runner = createRunner({ getClient: () => client, getAgentId });
+    const params = {
+      agentId: "research",
+      runtimeId: "acp-opencode",
+      configPatch: {
+        plugins: { entries: { acpx: { config: { nativeAgents: { opencode: true } } } } },
+      },
+    };
+    try {
+      const start = runner.startRuntime(params, "OpenCode");
+      expect(originalRequest).toHaveBeenCalledWith(
+        "openclaw.setup.runtime.start",
+        { ...params, sessionId },
+        { timeoutMs: null },
+      );
+      expect(getAgentId).not.toHaveBeenCalled();
+      client = replacement;
+      await runner.cancel();
+      admission.resolve({ done: false, status: "running" });
+      await expect(start).resolves.toBeNull();
+      expect(originalRequest).toHaveBeenCalledTimes(3);
+      expect(originalRequest.mock.calls.slice(1)).toEqual([
+        ["wizard.cancel", { sessionId, closeInput: true }, { timeoutMs: 30_000 }],
+        ["wizard.cancel", { sessionId, closeInput: true }, { timeoutMs: 30_000 }],
+      ]);
+      expect(replacementRequest).not.toHaveBeenCalled();
+      expect(runner.state).toEqual({ phase: "idle" });
+    } finally {
+      admission.resolve({ done: true, status: "cancelled" });
+      await runner.cancel();
+      originalRequest.mockRestore();
+      replacementRequest.mockRestore();
+      generateUUID.mockRestore();
+    }
+  });
+
   it("cleans a late MCP admission on the captured client without replaying or selecting an agent", async () => {
     const sessionId = "00000000-0000-4000-8000-000000000001";
     const generateUUID = vi.spyOn(uuid, "generateUUID").mockReturnValue(sessionId);

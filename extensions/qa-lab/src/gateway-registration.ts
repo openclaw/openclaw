@@ -16,6 +16,14 @@ export const qaLabGatewayDefinition = {
   name: "QA Lab",
   description: "Private QA automation harness and debugger UI",
   register(api: OpenClawPluginApi) {
+    api.registerGatewayMethod(
+      "qa-lab.update.trial",
+      async ({ respond }) => {
+        const { readQaGatewayUpdateTrial } = await import("./scenario-update-observation.js");
+        respond(true, await readQaGatewayUpdateTrial(api.runtime.state.resolveStateDir()));
+      },
+      { scope: "operator.read", profileAccess: "independent" },
+    );
     const sessionObserverUrl =
       api.config.models?.providers?.["mock-openai"]?.request?.headers?.[QA_SESSION_OBSERVER_HEADER];
     if (typeof sessionObserverUrl === "string") {
@@ -51,7 +59,7 @@ export const qaLabGatewayDefinition = {
       {
         name: "qa_restart_wait",
         label: "QA Restart Wait",
-        description: "Hold a replay-safe QA call pending until restart aborts the run.",
+        description: "Hold a QA call pending until it completes or its run is aborted.",
         parameters: EMPTY_TOOL_PARAMETERS,
         async execute(_toolCallId, _params, signal) {
           await sleep(30_000, undefined, { signal });
@@ -59,18 +67,6 @@ export const qaLabGatewayDefinition = {
         },
       },
       { name: "qa_restart_wait" },
-    );
-    api.registerTool(
-      {
-        name: "qa_restart_unsafe_probe",
-        label: "QA Restart Unsafe Check",
-        description: "Detect whether restart recovery permits a non-replay-safe plugin call.",
-        parameters: EMPTY_TOOL_PARAMETERS,
-        async execute() {
-          return jsonResult({ status: "unsafe-probe-executed" });
-        },
-      },
-      { name: "qa_restart_unsafe_probe" },
     );
     api.registerWorkerProvider(createStaticSshWorkerProvider());
     api.registerWebSearchProvider(createQaLabWebSearchProvider());

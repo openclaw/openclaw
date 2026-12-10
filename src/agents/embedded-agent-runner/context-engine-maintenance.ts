@@ -13,10 +13,7 @@ import {
 } from "../../process/command-queue.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import {
-  createSessionMaintenanceOwner,
-  waitForSessionMaintenance,
-} from "../session-maintenance/coordinator.js";
+import { createSessionMaintenanceOwner } from "../session-maintenance/coordinator.js";
 import { executeContextEngineMaintenance } from "./context-engine-maintenance-execution.js";
 import {
   disposeDeferredMaintenanceContextEngine,
@@ -42,7 +39,6 @@ type DeferredTurnMaintenanceRunState = {
   activeEngine: ContextEngine;
   pendingParams?: DeferredTurnMaintenanceScheduleParams;
   engines: DeferredTurnMaintenanceScheduleParams[];
-  disposedEngines: WeakRef<ContextEngine>[];
   disposals: Set<Promise<void>>;
   closing: boolean;
 };
@@ -93,24 +89,6 @@ function createDeferredTurnMaintenanceAbortSignal() {
   };
 }
 
-function resetDeferredTurnMaintenanceStateForTest(): void {
-  activeDeferredTurnMaintenanceRuns.clear();
-  maintenanceAbortControllers.clear();
-  unregisterDeferredTurnMaintenanceAbortSignalHandlers();
-}
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("openclaw.contextEngineMaintenanceTestApi")
-  ] = {
-    resetDeferredTurnMaintenanceStateForTest,
-  };
-}
-
-export async function waitForDeferredTurnMaintenanceForSession(sessionKey?: string): Promise<void> {
-  await waitForSessionMaintenance(sessionKey);
-}
-
 function scheduleDeferredTurnMaintenance(
   params: DeferredTurnMaintenanceScheduleParams,
 ): Promise<void> | undefined {
@@ -122,23 +100,9 @@ function scheduleDeferredTurnMaintenance(
 
   const activeRun = activeDeferredTurnMaintenanceRuns.get(sessionKey);
   if (activeRun) {
-    if (activeRun.closing) {
+    if (activeRun.closing || activeRun.maintenance.signal.aborted) {
       params.onDeferredMaintenanceFailure?.(
         new Error("Deferred maintenance is finishing cleanup; try again on the next turn"),
-      );
-      return undefined;
-    }
-    activeRun.disposedEngines = activeRun.disposedEngines.filter(
-      (ref) => ref.deref() !== undefined,
-    );
-    if (
-      activeRun.disposedEngines.some((ref) => {
-        const engine = ref.deref();
-        return engine !== undefined && hasSameContextEngineInstance(engine, params.contextEngine);
-      })
-    ) {
-      params.onDeferredMaintenanceFailure?.(
-        new Error("Context engine was disposed before deferred maintenance could be scheduled"),
       );
       return undefined;
     }
@@ -160,6 +124,7 @@ function scheduleDeferredTurnMaintenance(
   const schedulerAbort = createDeferredTurnMaintenanceAbortSignal();
   const maintenance = createSessionMaintenanceOwner({
     sessionKey,
+    preemptible: true,
     abortSignal: schedulerAbort.abortSignal,
   });
   const completion = createDeferredCore();
@@ -168,7 +133,6 @@ function scheduleDeferredTurnMaintenance(
     promise: maintenance.track(completion.promise),
     activeEngine: params.contextEngine,
     engines: [params],
-    disposedEngines: [],
     disposals: new Set(),
     closing: false,
   };
@@ -229,9 +193,12 @@ function scheduleDeferredTurnMaintenance(
       );
     } catch (error) {
       params.onDeferredMaintenanceFailure?.(error);
-      log.warn(
-        "Failed to schedule deferred context engine maintenance: " + formatErrorMessage(error),
-      );
+      // Yielding to a foreground turn is routine, not a scheduling failure.
+      if (!isContextEngineAbortRejection(error, maintenance.signal)) {
+        log.warn(
+          "Failed to schedule deferred context engine maintenance: " + formatErrorMessage(error),
+        );
+      }
     }
   };
   void (async () => {
@@ -267,8 +234,6 @@ async function disposeRetainedEngine(
   }
   const [entry] = state.engines.splice(index, 1);
   if (entry?.disposeContextEngineAfterMaintenance) {
-    state.disposedEngines = state.disposedEngines.filter((ref) => ref.deref() !== undefined);
-    state.disposedEngines.push(new WeakRef(entry.contextEngine));
     await disposeDeferredMaintenanceContextEngine(entry, state.maintenance);
   }
 }

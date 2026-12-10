@@ -1,6 +1,7 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { BROWSER_ACT_KIND_FACTS, isActKind } from "../act-kinds.js";
 import { resolveExistingSessionActTimeouts } from "../act-policy.js";
 import type { ChromeMcpTargetOperation } from "../chrome-mcp-contracts.js";
 import {
@@ -17,13 +18,12 @@ import {
   type ChromeMcpOperationOptions,
 } from "../chrome-mcp.js";
 import type { BrowserActRequest } from "../client-actions.types.js";
-import { BROWSER_ACT_ERROR_CODES } from "../errors.js";
+import { BROWSER_ACT_ERROR_CODES, type BrowserActErrorCode } from "../errors.js";
 import { normalizeBrowserEvaluateFunctionSource } from "../evaluate-source.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { clearSnapshotKeysForTab } from "../snapshot-delta-cache.js";
 import { registerBrowserAgentActDownloadRoutes } from "./agent.act.download.js";
-import { browserEvaluateDisabledMessage, jsonActError } from "./agent.act.errors.js";
 import {
   assertExistingSessionPostInteractionNavigationAllowed,
   createExistingSessionDeadline,
@@ -31,7 +31,6 @@ import {
 } from "./agent.act.existing-session.js";
 import { registerBrowserAgentActHookRoutes } from "./agent.act.hooks.js";
 import { canonicalizeActTargetIds, normalizeActRequest } from "./agent.act.normalize.js";
-import { isActKind } from "./agent.act.shared.js";
 import { createTabRouteRegistrar } from "./agent.prepared.js";
 import {
   browserNavigationPolicyForProfile,
@@ -48,19 +47,26 @@ import {
 } from "./agent.snapshot-target.js";
 import { EXISTING_SESSION_LIMITS, admitExistingSessionAction } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
-import type { BrowserRouteRegistrar } from "./types.js";
-import { jsonError, toStringOrEmpty } from "./utils.js";
+import type { BrowserResponse, BrowserRouteRegistrar } from "./types.js";
+import { jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
 
-const SELECTOR_ALLOWED_KINDS: ReadonlySet<string> = new Set([
-  "batch",
-  "click",
-  "drag",
-  "hover",
-  "scrollIntoView",
-  "select",
-  "type",
-  "wait",
-]);
+function jsonActError(
+  res: BrowserResponse,
+  status: number,
+  code: BrowserActErrorCode,
+  message: string,
+) {
+  res.status(status).json({ error: message, code });
+}
+
+function browserEvaluateDisabledMessage(action: "wait" | "evaluate"): string {
+  return [
+    action === "wait"
+      ? "wait --fn is disabled by config (browser.evaluateEnabled=false)."
+      : "act:evaluate is disabled by config (browser.evaluateEnabled=false).",
+    "Docs: /tools/browser/configuration#configuration",
+  ].join("\n");
+}
 
 export function registerBrowserAgentActRoutes(
   app: BrowserRouteRegistrar,
@@ -84,7 +90,7 @@ export function registerBrowserAgentActRoutes(
       );
     }
     const targetId = normalizeOptionalString(body.targetId);
-    if (Object.hasOwn(body, "selector") && !SELECTOR_ALLOWED_KINDS.has(kind)) {
+    if (Object.hasOwn(body, "selector") && !BROWSER_ACT_KIND_FACTS[kind].selector) {
       return jsonActError(
         res,
         400,
@@ -125,9 +131,20 @@ export function registerBrowserAgentActRoutes(
         ctx,
         profileCtx,
         targetId,
+        preserveWarmup:
+          (action.kind === "resize" || action.kind === "evaluate") &&
+          toBoolean(req.query.operatorInput) === false,
         // Batch stays guarded because nested actions can read or return page data.
         enforceCurrentUrlAllowed: action.kind !== "resize" && action.kind !== "close",
-        run: async ({ cdpUrl, tab, signal, resolveTabUrl, assertCurrent }) => {
+        run: async ({
+          cdpUrl,
+          cdpPolicy,
+          tab,
+          signal,
+          resolveTabUrl,
+          assertCurrent,
+          assertCurrentUrlAllowed,
+        }) => {
           const evaluateEnabled = ctx.state().resolved.evaluateEnabled;
           const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
           let verificationDeadline: ReturnType<typeof createExistingSessionDeadline> | undefined;
@@ -254,7 +271,11 @@ export function registerBrowserAgentActRoutes(
                 try {
                   checkDeadline();
                   const result = await execute(
-                    { ...existingSessionTarget, signal: bodyDeadline?.signal ?? signal },
+                    {
+                      ...existingSessionTarget,
+                      signal: bodyDeadline?.signal ?? signal,
+                      assertCurrentUrlAllowed,
+                    },
                     checkDeadline,
                   );
                   checkDeadline();
@@ -403,6 +424,7 @@ export function registerBrowserAgentActRoutes(
             }
             const result = await pw.executeActViaPlaywright({
               cdpUrl,
+              cdpPolicy,
               action,
               targetId: tab.targetId,
               evaluateEnabled,
@@ -471,7 +493,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "url is required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
         return jsonError(res, 501, EXISTING_SESSION_LIMITS.responseBody);
       }
@@ -481,11 +511,13 @@ export function registerBrowserAgentActRoutes(
       }
       const result = await pw.responseBodyViaPlaywright({
         cdpUrl,
+        cdpPolicy,
         targetId: tab.targetId,
         signal,
+        assertCurrentUrlAllowed,
         url,
-        timeoutMs: timeoutMs ?? undefined,
-        maxChars: maxChars ?? undefined,
+        timeoutMs,
+        maxChars,
       });
       signal.throwIfAborted();
       const currentUrl = await resolveTabUrl(tab.url);
@@ -504,7 +536,15 @@ export function registerBrowserAgentActRoutes(
       return jsonError(res, 400, "ref is required");
     }
 
-    return async ({ profileCtx, cdpUrl, tab, signal, resolveTabUrl }) => {
+    return async ({
+      profileCtx,
+      cdpUrl,
+      cdpPolicy,
+      tab,
+      signal,
+      resolveTabUrl,
+      assertCurrentUrlAllowed,
+    }) => {
       const jsonOk = async () => {
         const currentUrl = await resolveTabUrl(tab.url);
         return res.json({
@@ -521,6 +561,7 @@ export function registerBrowserAgentActRoutes(
           args: [ref],
           timeoutMs: ctx.state().resolved.actionTimeoutMs,
           signal,
+          assertCurrentUrlAllowed,
           fn: `(el) => {
               if (!(el instanceof Element)) {
                 return false;
@@ -545,6 +586,7 @@ export function registerBrowserAgentActRoutes(
       }
       await pw.highlightViaPlaywright({
         cdpUrl,
+        cdpPolicy,
         targetId: tab.targetId,
         ref,
       });

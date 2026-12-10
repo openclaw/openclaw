@@ -2,9 +2,8 @@ import type { TranscriptsGetResult } from "@openclaw/gateway-protocol";
 import MarkdownIt from "markdown-it";
 import { Show } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
+import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
-import { sanitizedHtml } from "../../lib/solid-dom.ts";
-import type { TranscriptsViewProps } from "./view-types.ts";
 
 const summaryParser = new MarkdownIt("commonmark");
 
@@ -40,11 +39,7 @@ function summaryNotesMarkdown(markdown: string): string {
   return notes.join("\n");
 }
 
-export function MeetingSummary(props: {
-  page: TranscriptsGetResult;
-  generation: TranscriptsViewProps["summaryGeneration"];
-  onRetry: TranscriptsViewProps["onSummaryRetry"];
-}) {
+export function MeetingSummary(props: { page: TranscriptsGetResult; generating: boolean }) {
   const markdown = () => {
     const summary = props.page.summary;
     const titleLine = `# ${props.page.session.title || props.page.session.sessionId}\n`;
@@ -57,7 +52,7 @@ export function MeetingSummary(props: {
     );
   };
   return (
-    <section class="transcripts-summary">
+    <section class="transcripts-summary" aria-busy={props.generating ? "true" : "false"}>
       {props.page.summary ? (
         <>
           {props.page.session.active ? (
@@ -84,29 +79,18 @@ export function MeetingSummary(props: {
           </p>
           <Show when={markdown()} keyed>
             {(content) => (
-              <div
+              <SanitizedHtml
                 class="meetings-notes markdown"
-                ref={sanitizedHtml(() =>
-                  toSanitizedMarkdownHtml(content, { mode: "document", remoteImages: false }),
-                )}
+                html={toSanitizedMarkdownHtml(content, { mode: "document", remoteImages: false })}
               />
             )}
           </Show>
           <p class="transcripts-caption">{t("transcripts.summaryHint")}</p>
         </>
-      ) : props.generation?.kind === "loading" ? (
+      ) : props.generating ? (
         <div class="meetings-loading" role="status" aria-live="polite">
           <span class="btn__spinner" aria-hidden="true" />
           <span>{t("transcripts.generatingSummary")}</span>
-        </div>
-      ) : props.generation?.kind === "error" ? (
-        <div role="alert">
-          <p>
-            {t("transcripts.summaryError")} {props.generation.message}
-          </p>
-          <button class="btn" onClick={() => props.onRetry?.()}>
-            {t("common.retry")}
-          </button>
         </div>
       ) : (
         <p role="status">

@@ -4,8 +4,8 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { buildTypingThreadParams } from "./bot/helpers.js";
 import { isRecoverableTelegramNetworkError } from "./network-errors.js";
-import { resolveTelegramSendThreadSpec } from "./reply-parameters.js";
 import {
+  isTelegramMessageAlreadyDeletedError,
   isTelegramMessageDeleteNoopError,
   withTelegramApiContext,
   type TelegramApi,
@@ -21,6 +21,7 @@ import {
   resolveTelegramReactionEmoji,
 } from "./status-reaction-variants.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type TelegramReactionOpts = Omit<TelegramMessageActionOpts, "notify"> & {
   remove?: boolean;
@@ -93,7 +94,7 @@ export async function sendTypingTelegram(
         );
         return { ok: true };
       },
-      (err) => isRecoverableTelegramNetworkError(err, { context: "action" }),
+      isRecoverableTelegramNetworkError,
       "internal",
     );
   } finally {
@@ -138,7 +139,7 @@ export async function reactMessageTelegram(
       }
       return { ok: true };
     },
-    (err) => isRecoverableTelegramNetworkError(err, { context: "react" }),
+    isRecoverableTelegramNetworkError,
   );
 }
 
@@ -164,15 +165,18 @@ export async function deleteMessageTelegram(
         logVerbose(
           `[telegram] Delete skipped for message ${messageId} in chat ${chatId}: ${detail}`,
         );
+        // A retry after a lost success response also lands here.
+        if (isTelegramMessageAlreadyDeletedError(err)) {
+          return { ok: true };
+        }
         return {
           ok: false,
           warning: `Message ${messageId} was not deleted: ${detail}`,
         };
       }
-      logVerbose(`[telegram] Deleted message ${messageId} from chat ${chatId}`);
       return { ok: true };
     },
-    (err) => isRecoverableTelegramNetworkError(err, { context: "delete" }),
+    isRecoverableTelegramNetworkError,
   );
 }
 
@@ -193,7 +197,6 @@ export async function pinMessageTelegram(
           }),
         "pinChatMessage",
       );
-      logVerbose(`[telegram] Pinned message ${messageId} in chat ${chatId}`);
       return { ok: true, messageId: String(messageId), chatId };
     },
   );
@@ -210,9 +213,6 @@ export async function unpinMessageTelegram(
     opts,
     async ({ api, chatId, messageId, request }) => {
       await request(() => api.unpinChatMessage(chatId, messageId), "unpinChatMessage");
-      logVerbose(
-        `[telegram] Unpinned ${messageId != null ? `message ${messageId}` : "active message"} in chat ${chatId}`,
-      );
       return {
         ok: true,
         chatId,

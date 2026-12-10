@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,9 +18,28 @@ import {
   parseShardRunnerArgs,
 } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { copyOxlintConfigFixture } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const scriptsConfig = "config/tsconfig/oxlint.scripts.json";
+const coreConfig = "config/tsconfig/oxlint.core.json";
+const rootTestConfig = "test/tsconfig/tsconfig.test.root.json";
+const centralLintSelection = {
+  files: [],
+  coreStripes: [],
+  extensionStripes: [],
+  groups: [],
+  fullGroups: ["scripts"],
+  central: true,
+} satisfies NonNullable<Parameters<typeof createChangedCheckPlan>[1]>["lintSelection"];
+const controllerCommand = (file: string, base: string, staged = false) =>
+  createChangedCheckPlan(detectChangedLanes([file]), {
+    lintOnly: true,
+    staged,
+    env: { ...process.env, CHECKOUT_BASE_SHA: base },
+    lintSelection: centralLintSelection,
+  }).commands.find(({ args }) => args[0] === "check:control-ui-controllers");
 
 function fixture(prefix: string) {
   const cwd = tempDirs.make(prefix);
@@ -49,6 +68,33 @@ vi.mock("../../scripts/test-projects.test-support.mts", async (importOriginal) =
 });
 
 describe("CI changed lint", () => {
+  it("keeps root-test config discovery on the central row", () => {
+    const { cwd, write } = fixture("ci-lint-row-owner-");
+    write(rootTestConfig, "{ invalid config");
+    const location = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+    try {
+      const changed = detectChangedLanes(["src/utils.ts", "test/scripts/ci-changed-lint.test.ts"]);
+      const selection = {
+        files: ["src/utils.ts"],
+        rootTestFiles: ["test/scripts/ci-changed-lint.test.ts"],
+        coreStripes: [1],
+        extensionStripes: [],
+        groups: [],
+        central: false,
+      };
+      const plan = createChangedCheckPlan(changed, { lintOnly: true, lintSelection: selection });
+      expect(plan.commands.map(({ name }) => name)).toEqual(["lint core file stripe 1"]);
+      expect(() =>
+        createChangedCheckPlan(changed, {
+          lintOnly: true,
+          lintSelection: { ...selection, central: true },
+        }),
+      ).toThrow(/Invalid TypeScript config/);
+    } finally {
+      location.mockRestore();
+    }
+  });
+
   it("includes transitive and aliased type consumers without widening to their packages", async () => {
     const { cwd, write } = fixture("ci-file-lint-");
     write("pnpm-workspace.yaml", "packages:\n  - .\n  - ui\n  - packages/*\n  - extensions/*\n");
@@ -142,12 +188,60 @@ describe("CI changed lint", () => {
     );
   });
 
+  it.each(["unshared", "shared", "helper"])(
+    "keeps complete root-test lint consumers for %s tests",
+    async (kind) => {
+      const { cwd, write } = fixture("ci-test-lint-consumers-");
+      const directory = kind === "helper" ? "test/helpers" : "test";
+      const leaf = `${directory}/shared.test.ts`;
+      const consumer = `${directory}/consumer.test.ts`;
+      write(leaf, "export const fixture = 1;\n");
+      if (kind !== "unshared") {
+        write(consumer, 'import { fixture } from "./shared.test.js"; void fixture;\n');
+      }
+      for (const args of [
+        ["init", "--quiet"],
+        ["add", "."],
+      ]) {
+        execFileSync("git", args, { cwd, env: createNestedGitEnv(), stdio: "pipe" });
+      }
+      const scope = await resolveChangedOxlintFileScope([leaf], cwd);
+      expect(scope?.files).toEqual([]);
+      expect(scope?.rootTestFiles).toEqual(kind === "unshared" ? [leaf] : [consumer, leaf]);
+    },
+  );
+
+  it("keeps comment and literal mentions of declare on the affected-file lint path", async () => {
+    const { cwd, write } = fixture("ci-nonambient-consumer-");
+    write("package.json", '{"type":"module"}');
+    write(
+      "src/value.ts",
+      '// π: consumers declare their own result type.\r\nexport const value = "declare global";\r\n',
+    );
+    write(
+      "src/reader.ts",
+      'import { value } from "./value.js"; export const text = `declare ${value}`;\n',
+    );
+    expect((await resolveChangedOxlintFileScope(["src/value.ts"], cwd))?.files).toEqual([
+      "src/reader.ts",
+      "src/value.ts",
+    ]);
+  });
+
   it.each([
     [
       "globals.ts",
       'import type { Work } from "./value.js"; declare global { interface Window { work: Work; } }',
     ],
     ["globals.d.ts", 'interface Window { work: import("./value.js").Work; }'],
+    [
+      "generic-globals.ts",
+      'import type { Work } from "./value.js"; const text = "declare"; const n = generic<number> / denominator; declare /* contract */ global { interface Window { work: Work; } }',
+    ],
+    [
+      "unparsed.tsx",
+      'import type { Work } from "./value.js"; export const text = <div>declare</div>;',
+    ],
   ])(
     "retains full lint when an affected consumer augments globals through %s",
     async (file, source) => {
@@ -160,140 +254,186 @@ describe("CI changed lint", () => {
     },
   );
 
-  it("runs native rules on a changed file and unchanged consumers of its changed type", () => {
-    const { cwd, write } = fixture("ci-file-lint-native-");
-    write("package.json", '{"private":true,"type":"module"}');
-    write("pnpm-workspace.yaml", "packages: [.]\n");
-    write(
-      "tsconfig.json",
-      JSON.stringify({
-        compilerOptions: {
-          strict: true,
-          noEmit: true,
-          module: "nodenext",
-          target: "es2022",
-          types: [],
-          paths: { "@fixture/work": ["./src/barrel.ts"] },
-        },
-        include: ["src/**/*.ts"],
-      }),
-    );
-    mkdirSync(path.join(cwd, "config/tsconfig"), { recursive: true });
-    copyOxlintConfigFixture(cwd);
-    copyFileSync(
-      "config/tsconfig/oxlint.core.json",
-      path.join(cwd, "config/tsconfig/oxlint.core.json"),
-    );
-    symlinkSync(path.resolve("node_modules"), path.join(cwd, "node_modules"), "junction");
-    mkdirSync(path.join(cwd, "scripts"));
-    symlinkSync(path.resolve("scripts/lib"), path.join(cwd, "scripts/lib"), "junction");
-    for (const file of [
-      "run-oxlint.mjs",
-      "run-oxlint.mts",
-      "run-oxlint-shards.mts",
-      "generate-kysely-types.mts",
-      "tsx.mjs",
-      "windows-cmd-helpers.mjs",
-    ]) {
-      copyFileSync(path.join("scripts", file), path.join(cwd, "scripts", file));
-    }
-    write("src/contract.ts", "export type Work = () => number;\n");
-    write("src/contract.js", "export const compiled = true;\n");
-    write("src/barrel.ts", 'export type { Work } from "./contract.js";\n');
-    write(
-      "src/caller.ts",
-      'import type { Work } from "@fixture/work"; export function invoke(work: Work): void { work(); }\n',
-    );
-    write("src/changed.ts", "export const changed = 1;\n");
-    mkdirSync(path.join(cwd, "ui"));
-    mkdirSync(path.join(cwd, "packages"));
-    // This preexisting violation belongs to the full lane, outside the changed dependency graph.
-    write("src/unrelated.ts", "Promise.resolve(1);\n");
-    const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
-    const driver = `
+  it.each(["core", "scripts", "root-js"] as const)(
+    "lints changed types in native %s consumers",
+    (owner) => {
+      const { cwd, write } = fixture("ci-file-lint-native-");
+      const sourceDir = owner === "core" ? "src" : "test";
+      const consumerDir = owner === "core" ? "src" : "scripts";
+      const contract = `${sourceDir}/contract.${owner === "root-js" ? "mjs" : "ts"}`;
+      const caller = `${consumerDir}/caller.ts`;
+      const changedPaths = owner === "core" ? [contract, "src/changed.ts"] : [contract];
+      const selectedFiles =
+        owner === "core"
+          ? ["src/barrel.ts", caller, "src/changed.ts", contract].toSorted()
+          : [caller];
+      write("package.json", '{"private":true,"type":"module"}');
+      write("pnpm-workspace.yaml", "packages: [.]\n");
+      write(
+        "tsconfig.json",
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            noEmit: true,
+            module: "nodenext",
+            target: "es2022",
+            types: [],
+            allowJs: true,
+            paths: { "@fixture/work": [`./${sourceDir}/barrel.ts`] },
+          },
+          include: ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts"],
+        }),
+      );
+      mkdirSync(path.join(cwd, "config/tsconfig"), { recursive: true });
+      copyOxlintConfigFixture(cwd);
+      const config = owner === "core" ? coreConfig : scriptsConfig;
+      copyFileSync(config, path.join(cwd, config));
+      write(
+        rootTestConfig,
+        JSON.stringify({ extends: "../../tsconfig.json", include: ["../../test/**/*.ts"] }),
+      );
+      symlinkSync(path.resolve("node_modules"), path.join(cwd, "node_modules"), "junction");
+      mkdirSync(path.join(cwd, "scripts"), { recursive: true });
+      symlinkSync(path.resolve("scripts/lib"), path.join(cwd, "scripts/lib"), "junction");
+      for (const file of [
+        "run-oxlint.mjs",
+        "run-oxlint.mts",
+        "run-oxlint-shards.mts",
+        "generate-kysely-types.mts",
+        "tsx.mjs",
+        "windows-cmd-helpers.mjs",
+      ]) {
+        copyFileSync(path.join("scripts", file), path.join(cwd, "scripts", file));
+      }
+      write(
+        contract,
+        owner === "root-js"
+          ? "export function work() { return 1; }\n"
+          : "export type Work = () => number;\n",
+      );
+      write(`${sourceDir}/contract.js`, "export const compiled = true;\n");
+      write(
+        `${sourceDir}/barrel.ts`,
+        owner === "root-js"
+          ? 'export { work } from "./contract.mjs";\n'
+          : 'export type { Work } from "./contract.js";\n',
+      );
+      write(
+        caller,
+        owner === "root-js"
+          ? 'import { work } from "@fixture/work"; export function invoke(): void { work(); }\n'
+          : 'import type { Work } from "@fixture/work"; export function invoke(work: Work): void { work(); }\n',
+      );
+      write("src/changed.ts", "export const changed = 1;\n");
+      mkdirSync(path.join(cwd, "ui"));
+      mkdirSync(path.join(cwd, "packages"));
+      // This preexisting violation belongs to the full lane, outside the changed dependency graph.
+      write(`${consumerDir}/unrelated.ts`, "Promise.resolve(1);\n");
+      const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
+      const driver = `
       import { spawnSync } from "node:child_process";
       import { detectChangedLanes } from ${sourceUrl("scripts/changed-lanes.mts")};
       import { createChangedCiLintPlan, createChangedCheckPlan } from ${sourceUrl("scripts/check-changed.mts")};
-      const changed = detectChangedLanes(["src/contract.ts", "src/changed.ts"]);
+      const changed = detectChangedLanes(${JSON.stringify(changedPaths)});
       const plan = await createChangedCiLintPlan(changed, { runnerProfile: "blacksmith" });
       if (!plan) throw new Error("Expected a changed-file lint plan");
       const selections = [plan.central, ...[...plan.core, ...plan.extensions].map(row => JSON.parse(row.lint_selection_json))];
       console.error("CI_LINT_SELECTED_FILES=" + JSON.stringify(selections.flatMap(selection => selection.files).sort()));
       const commands = selections.flatMap(lintSelection =>
         createChangedCheckPlan(changed, { lintOnly: true, lintSelection, lintThreads: 1 }).commands
-      ).filter(command => command.args[2] === "scripts/run-oxlint-shards.mts");
+      ).filter(command => command.args[0] === "scripts/run-oxlint.mjs" ||
+        (command.args[2] === "scripts/run-oxlint-shards.mts" &&
+        !command.args.includes("--only=scripts:resource-safety")));
       if (commands.length === 0) throw new Error("PR planner omitted semantic lint");
+      if (commands.some(command => command.args[0] !== "scripts/run-oxlint.mjs" && !command.args.includes("--files-json"))) {
+        throw new Error("Changed lint must keep explicit file selection");
+      }
+      const diagnostics = [];
       for (const command of commands) {
         const result = spawnSync(process.execPath, [...command.args, "--format", "json"], {
           encoding: "utf8", env: { ...process.env, ...command.env }
         });
         if (result.error) throw result.error;
-        process.stdout.write(result.stdout);
+        diagnostics.push(...JSON.parse(result.stdout).diagnostics);
         process.stderr.write(result.stderr);
         if (result.status !== 0) process.exitCode = result.status ?? 1;
       }
+      process.stdout.write(JSON.stringify({ diagnostics }));
     `;
-    const lintChanged = () => {
-      const result = spawnSync(
-        process.execPath,
-        ["--import", path.resolve("scripts/tsx.mjs"), "--input-type=module", "--eval", driver],
-        { cwd, encoding: "utf8", env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" } },
-      );
-      expect(result.error).toBeUndefined();
-      expect(result.stderr).toContain(
-        `CI_LINT_SELECTED_FILES=${JSON.stringify(["src/barrel.ts", "src/caller.ts", "src/changed.ts", "src/contract.ts"])}`,
-      );
-      return result;
-    };
-    const full = createOxlintShards({
-      cwd,
-      platform: "linux",
-      hostResources: { logicalCpuCount: 16, totalMemoryBytes: 32 * 1024 ** 3 },
-    });
-    const lint = (args: string[]) => {
-      const result = spawnSync(
-        process.execPath,
-        [path.resolve("scripts/run-oxlint.mjs"), ...args, "--format", "json", "--threads=1"],
-        { cwd, encoding: "utf8", env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" } },
-      );
-      expect(result.error).toBeUndefined();
-      return result;
-    };
-    const before = lintChanged();
-    expect(before.status, before.stderr + before.stdout).toBe(0);
-    write("src/contract.ts", "export type Work = () => Promise<number>;\n");
-    write("src/changed.ts", "export function changed(): void { Promise.resolve(1); }\n");
-    const after = lintChanged();
-    expect(after.status, after.stderr + after.stdout).toBe(1);
-    const diagnosticFiles = (output: string) => {
-      const report = JSON.parse(output) as {
-        diagnostics: Array<{ filename: string; code: string }>;
+      const lintChanged = () => {
+        const result = spawnSync(
+          process.execPath,
+          ["--import", path.resolve("scripts/tsx.mjs"), "--input-type=module", "--eval", driver],
+          { cwd, encoding: "utf8", env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" } },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.stderr).toContain(`CI_LINT_SELECTED_FILES=${JSON.stringify(selectedFiles)}`);
+        return result;
       };
-      expect(
-        report.diagnostics.every(({ code }) => code === "typescript(no-floating-promises)"),
-      ).toBe(true);
-      return report.diagnostics.map(({ filename }) => filename.replaceAll("\\", "/")).toSorted();
-    };
-    expect(diagnosticFiles(after.stdout)).toEqual(["src/caller.ts", "src/changed.ts"]);
-    const complete = lint(full.find(({ name }) => name === "core")!.args);
-    expect(complete.status, complete.stderr + complete.stdout).toBe(1);
-    expect(diagnosticFiles(complete.stdout)).toEqual([
-      "src/caller.ts",
-      "src/changed.ts",
-      "src/unrelated.ts",
-    ]);
-  });
+      const lint = (args: string[]) => {
+        const result = spawnSync(
+          process.execPath,
+          [path.resolve("scripts/run-oxlint.mjs"), ...args, "--format", "json", "--threads=1"],
+          { cwd, encoding: "utf8", env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" } },
+        );
+        expect(result.error).toBeUndefined();
+        return result;
+      };
+      const before = lintChanged();
+      expect(before.status, before.stderr + before.stdout).toBe(0);
+      write(
+        contract,
+        owner === "root-js"
+          ? "export function work() { Promise.resolve(1); return Promise.resolve(1); }\n"
+          : "export type Work = () => Promise<number>;\n",
+      );
+      write("src/changed.ts", "export function changed(): void { Promise.resolve(1); }\n");
+      const after = lintChanged();
+      expect(after.status, after.stderr + after.stdout).toBe(1);
+      const diagnosticFiles = (output: string) => {
+        const report = JSON.parse(output) as {
+          diagnostics: Array<{ filename: string; code: string }>;
+        };
+        expect(
+          report.diagnostics.every(({ code }) => code === "typescript(no-floating-promises)"),
+        ).toBe(true);
+        return report.diagnostics.map(({ filename }) => filename.replaceAll("\\", "/")).toSorted();
+      };
+      expect(diagnosticFiles(after.stdout)).toEqual(
+        owner === "core"
+          ? [caller, "src/changed.ts"]
+          : owner === "scripts"
+            ? [caller]
+            : [caller, contract],
+      );
+      if (owner === "core") {
+        const full = createOxlintShards({
+          cwd,
+          platform: "linux",
+          hostResources: { logicalCpuCount: 16, totalMemoryBytes: 32 * 1024 ** 3 },
+        });
+        const complete = lint(full.find(({ name }) => name === "core")!.args);
+        expect(complete.status, complete.stderr + complete.stdout).toBe(1);
+        expect(diagnosticFiles(complete.stdout)).toEqual([
+          "src/caller.ts",
+          "src/changed.ts",
+          "src/unrelated.ts",
+        ]);
+      }
+    },
+  );
 
   it.each(["hybrid", "github", "blacksmith"])(
     "keeps complete selected-file lint with the existing %s owners",
     async (runnerProfile) => {
-      const paths = [
+      const lintPaths = [
         "src/utils.ts",
         "ui/src/app-navigation.ts",
         "extensions/telegram/src/send.ts",
         "scripts/lib/arg-utils.mts",
         "test/scripts/ci-check-plan.test.ts",
       ];
+      const paths = [...lintPaths, "docs/ci/scope-and-routing/selection.md"];
       const result = detectChangedLanes(paths);
       const plan = await createChangedCiLintPlan(result, { runnerProfile });
       expect(plan).not.toBeNull();
@@ -312,21 +452,17 @@ describe("CI changed lint", () => {
         ...paths.toSorted(),
       ]);
       expect(central.some(({ args }) => args[0] === "lint:ui:i18n")).toBe(true);
-      expect(central.some(({ args }) => args[0] === "check:control-ui-lit-ratchet")).toBe(true);
+      expect(central.some(({ args }) => args[0] === "check:control-ui-controllers")).toBe(true);
       expect(
-        central.some(
-          ({ args }) =>
-            args[0] === "scripts/run-oxlint.mjs" &&
-            args.includes("test/tsconfig/tsconfig.test.root.json"),
+        central.some(({ args }) =>
+          ["lint", "lint:core", "lint:extensions", "lint:scripts"].includes(args[0] ?? ""),
         ),
-      ).toBe(true);
-      expect(
-        central.find(
-          ({ args }) =>
-            args[0] === "scripts/run-oxlint.mjs" &&
-            args.includes("test/tsconfig/tsconfig.test.root.json"),
-        )?.args,
-      ).toContain(`--threads=${runnerProfile === "blacksmith" ? 8 : 1}`);
+      ).toBe(false);
+      const rootLint = central.find(
+        ({ args }) => args[0] === "scripts/run-oxlint.mjs" && args.includes(rootTestConfig),
+      );
+      expect(rootLint).toBeDefined();
+      expect(rootLint?.args).toContain(`--threads=${runnerProfile === "blacksmith" ? 8 : 1}`);
       const selections = [
         plan.central,
         ...[...plan.core, ...plan.extensions].map(
@@ -334,17 +470,20 @@ describe("CI changed lint", () => {
         ),
       ];
       const selectedFiles = selections.flatMap(({ files }) => files).toSorted();
-      expect(selectedFiles).toEqual(paths.filter((file) => !file.startsWith("test/")).toSorted());
-      const full = createOxlintShards({
-        splitCore: true,
-        splitExtensions: true,
-        platform: "linux",
-      });
-      const fileScope = createOxlintFileScope(selectedFiles);
-      const expected = fileScope
-        .selectShards(full)
-        .flatMap(({ args }) => args.slice(2).map((target) => `${args[1]}:${target}`))
-        .toSorted();
+      expect(
+        plan.core.find((row) =>
+          JSON.parse(row.lint_selection_json).files.includes("ui/src/app-navigation.ts"),
+        )?.stripe,
+      ).toBe(runnerProfile === "github" ? 4 : runnerProfile === "hybrid" ? 2 : undefined);
+      expect(selectedFiles).toEqual(
+        lintPaths.filter((file) => !file.startsWith("test/")).toSorted(),
+      );
+      const expected = [
+        `${coreConfig}:src/utils.ts`,
+        `${coreConfig}:ui/src/app-navigation.ts`,
+        "extensions/tsconfig.json:extensions/telegram/src/send.ts",
+        `${scriptsConfig}:scripts/lib/arg-utils.mts`,
+      ].toSorted();
       const actual = selections.flatMap((selection) => {
         const commands = createChangedCheckPlan(result, {
           lintOnly: true,
@@ -352,7 +491,11 @@ describe("CI changed lint", () => {
           lintThreads: 1,
         }).commands;
         return commands
-          .filter(({ args }) => args[2] === "scripts/run-oxlint-shards.mts")
+          .filter(
+            ({ args }) =>
+              args[2] === "scripts/run-oxlint-shards.mts" &&
+              !args.includes("--only=scripts:resource-safety"),
+          )
           .flatMap(({ args }) => {
             const parsed = parseShardRunnerArgs(args.slice(3));
             const shards = createOxlintShards({
@@ -385,11 +528,11 @@ describe("CI changed lint", () => {
           expect(plan.central.extensionStripes).toEqual([]);
         }
       } else {
-        expect(plan.core).toEqual([]);
-        expect(plan.extensions).toEqual([]);
-        expect(actual).toContain("config/tsconfig/oxlint.core.json:src/utils.ts");
-        expect(actual).toContain("config/tsconfig/oxlint.scripts.json:scripts/lib/arg-utils.mts");
-        expect(plan.central.groups).toEqual(["core", "extensions", "scripts"]);
+        expect(plan).toMatchObject({
+          core: [],
+          extensions: [],
+          central: { groups: ["core", "extensions", "scripts"] },
+        });
       }
       for (const row of [...plan.core, ...plan.extensions]) {
         const selection = JSON.parse(row.lint_selection_json) as typeof plan.central;
@@ -422,47 +565,104 @@ describe("CI changed lint", () => {
     ).toBeNull(),
   );
 
+  it.each([
+    "ui/src/app.ts",
+    ".oxlintrc.json",
+    "extensions/workboard/browser/pages/workboard/view.tsx",
+    "extensions/memory-core/browser/index.tsx",
+    "extensions/nostr/browser/controller.ts",
+    "extensions/whatsapp/browser/settings.tsx",
+    "extensions/clawrouter/src/control-ui.tsx",
+    "extensions/x/src/control-ui.tsx",
+    "config/plugin-ui-createEffect-baseline.txt",
+  ])("retains the controller guard and staged scope when CI splits lint for %s", (file) => {
+    for (const staged of [false, true]) {
+      expect(controllerCommand(file, "unavailable-base", staged)?.args).toEqual([
+        "check:control-ui-controllers",
+        ...(staged ? ["--staged"] : ["--base", "unavailable-base", "--no-merge-base"]),
+      ]);
+    }
+  });
+
   it.each(["ui/src/app.ts", ".oxlintrc.json"])(
-    "retains the Lit ratchet and its Git scope when CI splits lint for %s",
+    "executes the generated controller guard against a depth-one merge checkout for %s",
     (file) => {
-      const result = detectChangedLanes([file]);
-      for (const { base, staged, expectedBase } of [
-        { base: "fixture-base", staged: false, expectedBase: "fixture-base" },
-        { base: "fixture-base", staged: true, expectedBase: "fixture-base" },
-        { base: undefined, staged: false, expectedBase: "ci-base" },
-        { base: undefined, staged: true, expectedBase: "HEAD" },
-      ]) {
-        if (file === ".oxlintrc.json") {
-          expect(
-            createChangedCheckPlan(detectChangedLanes(["pnpm-lock.yaml"]), {
-              base,
-              staged,
-            }).commands.find(({ args }) => args[0] === "lint")?.args,
-          ).toEqual(["lint", ...(staged ? ["--staged"] : []), ...(base ? ["--base", base] : [])]);
-        }
-        const commands = createChangedCheckPlan(result, {
-          lintOnly: true,
-          base,
-          staged,
-          env: { ...process.env, CHECKOUT_BASE_SHA: "ci-base" },
-          lintSelection: {
-            files: [],
-            coreStripes: [],
-            extensionStripes: [],
-            groups: [],
-            fullGroups: ["scripts"],
-            central: true,
+      const { cwd: source, write } = fixture("ci-controller-merge-source-");
+      const env = createNestedGitEnv();
+      const git = (cwd: string, args: string[]) =>
+        execFileSync(
+          "git",
+          ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args],
+          {
+            cwd,
+            env,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
           },
-        }).commands;
-        expect(
-          commands.find(({ args }) => args[0] === "check:control-ui-lit-ratchet")?.args,
-        ).toEqual([
-          "check:control-ui-lit-ratchet",
-          ...(staged ? ["--staged"] : []),
-          "--base",
-          expectedBase,
-        ]);
+        ).trim();
+      write("ui/src/view.ts", "export {};\n");
+      for (const pattern of [
+        "createEffect",
+        "untrack",
+        "addEventListener",
+        "querySelector",
+        "flush",
+        "getOwner",
+        "runWithOwner",
+        "onCleanup",
+        "manualImport",
+      ]) {
+        for (const surface of ["control-ui", "plugin-ui"]) {
+          write(`config/${surface}-${pattern}-baseline.txt`, "");
+        }
       }
+      git(source, ["init"]);
+      git(source, ["add", "."]);
+      git(source, ["commit", "-m", "base"]);
+      const base = git(source, ["rev-parse", "HEAD"]);
+      git(source, ["checkout", "-b", "candidate"]);
+      write("candidate.txt", "candidate\n");
+      git(source, ["add", "."]);
+      git(source, ["commit", "-m", "candidate"]);
+      git(source, ["checkout", "-b", "merge", base]);
+      write("main.txt", "main\n");
+      git(source, ["add", "."]);
+      git(source, ["commit", "-m", "main"]);
+      const checkoutBase = git(source, ["rev-parse", "HEAD"]);
+      git(source, ["merge", "--no-ff", "candidate", "-m", "PR merge"]);
+      const cwd = tempDirs.make("ci-controller-merge-shallow-");
+      git(cwd, ["clone", "--depth=1", "--branch=merge", pathToFileURL(source).href, "."]);
+      git(cwd, ["fetch", "--depth=1", "origin", checkoutBase]);
+      const ancestry = spawnSync("git", ["merge-base", "HEAD", checkoutBase], { cwd, env });
+      expect(ancestry.error).toBeUndefined();
+      expect(ancestry.status).toBe(1);
+      const run = (preparedBase: string) => {
+        const command = controllerCommand(file, preparedBase);
+        expect(command).toBeDefined();
+        return spawnSync(
+          process.execPath,
+          [
+            "--import",
+            path.resolve("scripts/tsx.mjs"),
+            path.resolve("scripts/check-control-ui-controllers.mts"),
+            ...command!.args.slice(1),
+          ],
+          { cwd, env, encoding: "utf8" },
+        );
+      };
+      const retained = run(checkoutBase);
+      expect(retained.error).toBeUndefined();
+      expect(retained.status, retained.stderr).toBe(0);
+      expect(retained.stdout).toContain("Control UI controller guard OK");
+      writeFileSync(path.join(cwd, "ui/src/new.ts"), "class NewController {}\n");
+      const added = run(checkoutBase);
+      expect(added.error).toBeUndefined();
+      expect(added.status, added.stderr).toBe(1);
+      expect(added.stderr).toContain("ui/src/new.ts");
+      const missing = run("missing-comparison-base");
+      expect(missing.error).toBeUndefined();
+      expect(missing.status, missing.stderr).toBe(1);
+      expect(missing.stderr).toContain("ui/src/new.ts");
     },
   );
 
@@ -482,21 +682,14 @@ describe("CI changed lint", () => {
     const semantic = commands.filter(
       ({ bin, args }) => bin === "node" && args[0] === "scripts/run-oxlint.mjs",
     );
-    expect(semantic.map(({ args }) => args)).toEqual([
-      ["scripts/run-oxlint.mjs", "--tsconfig", "config/tsconfig/oxlint.core.json", "src/utils.ts"],
-      [
+    expect(semantic.map(({ args }) => args)).toEqual(
+      [coreConfig, "extensions/tsconfig.json", scriptsConfig].map((config, i) => [
         "scripts/run-oxlint.mjs",
         "--tsconfig",
-        "extensions/tsconfig.json",
-        "extensions/telegram/src/send.ts",
-      ],
-      [
-        "scripts/run-oxlint.mjs",
-        "--tsconfig",
-        "config/tsconfig/oxlint.scripts.json",
-        "scripts/lib/ci-check-family-scope.mts",
-      ],
-    ]);
+        config,
+        paths[i],
+      ]),
+    );
     expect(commands.some(({ args }) => args.some((arg) => arg.startsWith("tsgo:")))).toBe(false);
     expect(
       commands.some(({ args }) =>

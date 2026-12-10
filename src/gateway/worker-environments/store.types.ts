@@ -1,5 +1,11 @@
-import type { Selectable } from "kysely";
-import type { WorkerEnvironments } from "../../state/openclaw-state-db.generated.js";
+import type {
+  WorkerProfile,
+  WorkerResourceReceipt,
+} from "../../plugins/capability-provider.types.js";
+import type {
+  WorkerRetentionOperation,
+  WorkerRetentionObservation,
+} from "../../plugins/worker-retention.types.js";
 import type { WorkerCredentialRecord } from "./credential.js";
 import type {
   WorkerEnvironmentIntentInput,
@@ -20,9 +26,20 @@ import type {
   TransitionInput,
 } from "./store-write-types.js";
 
+export type UnreadableWorkerEnvironment = {
+  kind: "unreadable";
+  environmentId: string;
+  reason: string;
+};
+
+export type WorkerEnvironmentRowResult =
+  | { kind: "readable"; record: WorkerEnvironmentRecord }
+  | UnreadableWorkerEnvironment;
+
 export type WorkerEnvironmentFacts = {
   ids: string[];
   environments: WorkerEnvironmentRecord[];
+  unreadable?: UnreadableWorkerEnvironment[];
   credentials: WorkerCredentialRecord[];
   attachments: WorkerEnvironmentAttachmentRecord[];
   placements?: WorkerSessionPlacementRecord[];
@@ -34,25 +51,35 @@ export type WorkerEnvironmentCommitAdmission = Array<{
   transferAuthority: string;
   attachmentAuthority: string;
 }>;
-export type WorkerEnvironmentPruneCursor = { changedAtMs: number; environmentId: string };
-export type WorkerEnvironmentPruneObservation = Selectable<WorkerEnvironments>;
-export type WorkerEnvironmentPruneReadInput = {
-  nowMs: number;
-  limit?: number;
-  cursor?: WorkerEnvironmentPruneCursor;
-};
-export type WorkerEnvironmentPrunePage = {
-  candidates: Array<{
-    observed: WorkerEnvironmentPruneObservation;
-    record: WorkerEnvironmentRecord;
-  }>;
-  nextCursor?: WorkerEnvironmentPruneCursor;
-  limit: number;
-};
 
 /** Native mutation signatures own the host callbacks and the worker's serializable contract. */
 export type WorkerEnvironmentMutationMethods = {
   createIntent(input: WorkerEnvironmentIntentInput): WorkerEnvironmentRecord;
+  recordResourceReceipt(input: {
+    environmentId: string;
+    provisionOperationId: string;
+    receipt: WorkerResourceReceipt;
+    assertCurrent: () => void;
+  }): WorkerEnvironmentRecord;
+  beginRetentionOperation(input: {
+    environmentId: string;
+    expectedOwnerEpoch: number;
+    operation: WorkerRetentionOperation;
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord;
+  recordRetentionObservation(input: {
+    environmentId: string;
+    expectedOwnerEpoch: number;
+    observation: WorkerRetentionObservation;
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord;
+  setRetentionRuntimeAdmission(input: {
+    ready: boolean;
+    environmentId: string;
+    expectedOwnerEpoch: number;
+    expectedClaimRevision: string;
+    assertCurrent: () => void;
+  }): WorkerEnvironmentRecord;
   ensureNodeEnrollment(environmentId: string): WorkerEnvironmentRecord;
   revokeEnvironmentCredential(input: CredentialRevocationInput): void;
   reconcileSharedHost(input: {
@@ -103,6 +130,23 @@ export type WorkerEnvironmentMutationMethods = {
     maxTotal: number;
     assertCurrent: () => void;
   }): WorkerEnvironmentRecord | undefined;
+  refreshPreparedProject(input: {
+    environmentId: string;
+    ownerEpoch: number;
+    preparationKey: string;
+    sessionId: string;
+    expectedGeneration: number;
+    profileSnapshot: WorkerProfile;
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord;
+  refreshIdlePreparedProject(input: {
+    environmentId: string;
+    ownerEpoch: number;
+    preparationKey: string;
+    profileSnapshot: WorkerProfile;
+    phase: "begin" | "complete";
+    assertCurrent?: () => void;
+  }): WorkerEnvironmentRecord | undefined;
   requestPreparedDestroy(input: {
     environmentId: string;
     ownerEpoch: number;
@@ -123,7 +167,11 @@ export type WorkerEnvironmentMutationMethods = {
     record: WorkerEnvironmentAttachmentRecord,
     assertCurrent: () => void,
   ): void;
-  pruneTerminalEnvironments(input: { approved: WorkerEnvironmentPruneObservation[] }): number;
+  pruneTerminalEnvironments(input: {
+    environmentIds: string[];
+    cutoffMs: number;
+    limit: number;
+  }): number;
 };
 type WorkerEnvironmentMutationMethod = keyof WorkerEnvironmentMutationMethods;
 

@@ -1,5 +1,6 @@
 import path from "node:path";
-import { resolveIdentityPathViaExistingAncestorSync } from "./boundary-path.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import { isPathInside } from "./path-guards.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 
@@ -31,9 +32,27 @@ export function buildUpdateRehearsalPathEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
-/** Candidate-internal: one validation command's budget anchor, handed from its CLI to workers. */
-export const UPDATE_REHEARSAL_COMMAND_STARTED_AT_ENV =
-  "OPENCLAW_UPDATE_REHEARSAL_COMMAND_STARTED_AT_MS";
+/**
+ * Rehearsal copies are private SQLite images, never live PostgreSQL anchors.
+ * Current drivers already write this projection into the rehearsal config
+ * (update-candidate-rehearsal.ts isolatedConfig); 2026.11.3 and older drivers
+ * copy PostgreSQL selections unchanged, so the candidate's config read applies
+ * it too. Removable once those drivers are no longer supported update sources.
+ */
+export function projectUpdateRehearsalDatabaseConfig(
+  raw: unknown,
+  env: NodeJS.ProcessEnv,
+): unknown {
+  if (!isRecord(raw) || !isRecord(raw.database) || !resolveUpdateRehearsalRoot(env)) {
+    return raw;
+  }
+  const { engine, families } = raw.database;
+  const postgres =
+    engine === "postgres" ||
+    (isRecord(families) &&
+      Object.values(families).some((family) => isRecord(family) && family.engine === "postgres"));
+  return postgres ? { ...raw, database: { engine: "sqlite" } } : raw;
+}
 
 /** Recognize the complete 9.3+ driver contract; update-in-progress alone is also used by live Doctor. */
 export function resolveUpdateRehearsalRoot(env: NodeJS.ProcessEnv): string | undefined {

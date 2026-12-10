@@ -15,13 +15,6 @@ const LIFECYCLE_BY_HEALTH_STATE = {
   stopped: "blocked", // Retry exhaustion is terminal; manual stops bypass this mapping.
 } satisfies Record<WebChannelHealthState, NonNullable<WebChannelStatus["lifecycle"]>>;
 
-function cloneStatus(status: WebChannelStatus): WebChannelStatus {
-  return {
-    ...status,
-    lastDisconnect: status.lastDisconnect ? { ...status.lastDisconnect } : null,
-  };
-}
-
 function isTerminalHealthState(healthState: WebChannelHealthState | undefined): boolean {
   return healthState === "conflict" || healthState === "logged-out" || healthState === "stopped";
 }
@@ -35,6 +28,7 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
     lastConnectedAt: null,
     lastDisconnect: null,
     lastInboundAt: null,
+    lastDirectDispatchAt: null,
     lastMessageAt: null,
     lastEventAt: null,
     lastError: null,
@@ -45,12 +39,11 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
   };
 
   const emit = () => {
-    statusSink?.(cloneStatus(status));
+    statusSink?.({ ...status });
   };
 
   return {
     emit,
-    snapshot: () => status,
     noteConnected(at = Date.now()) {
       Object.assign(status, channelReadyPatch({ lastConnectedAt: at, lastEventAt: at }));
       Object.assign(status, createTransportActivityStatusPatch(at));
@@ -71,6 +64,10 @@ export function createWebChannelStatusController(statusSink?: (status: WebChanne
         status.healthState = "healthy";
         status.lifecycle = "ready";
       }
+      emit();
+    },
+    noteDirectDispatch(at = Date.now()) {
+      status.lastDirectDispatchAt = at;
       emit();
     },
     noteTransportActivity(at: number, authAgeMs: number | null) {

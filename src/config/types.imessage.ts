@@ -7,6 +7,7 @@ import type {
   ChannelReadReceiptConfig,
   CommonChannelGroupConfig,
   CommonChannelMessagingConfig,
+  MultiAccountChannelConfig,
 } from "./types.channel-messaging-common.js";
 
 /** Private-API and helper actions the iMessage runtime may expose to agents. */
@@ -67,7 +68,6 @@ export type IMessageAccountConfig = Omit<
     /**
      * Catchup: replay inbound messages that arrived in `chat.db` while the
      * gateway was offline (crash, restart, mac sleep). Disabled by default.
-     * See https://github.com/openclaw/openclaw/issues/78649.
      */
     catchup?: {
       /** Master switch. Default `false`. */
@@ -75,7 +75,7 @@ export type IMessageAccountConfig = Omit<
       /**
        * Maximum age of replayable messages in minutes. Messages older than
        * `now - maxAgeMinutes` are skipped even when the cursor is older.
-       * Defense against runaway replay (the inverse of #62761). Default
+       * Defense against runaway replay. Default
        * `120` (2 h). Clamp `[1, 720]`.
        */
       maxAgeMinutes?: number;
@@ -100,8 +100,4 @@ export type IMessageAccountConfig = Omit<
   };
 
 /** Top-level iMessage config, with optional account map layered over default account fields. */
-export type IMessageConfig = {
-  accounts?: Record<string, IMessageAccountConfig>;
-  /** Optional default account id when multiple accounts are configured. */
-  defaultAccount?: string;
-} & IMessageAccountConfig;
+export type IMessageConfig = MultiAccountChannelConfig<IMessageAccountConfig>;

@@ -264,15 +264,18 @@ extension GatewayProcessManager {
         self.hostingRevision &+= 1
     }
 
-    func appHostedEnvironment(
+    func bundledGatewayEnvironment(
         runtime: BundledRuntime,
+        hosting: GatewayHosting,
         capturedServiceEnvironment: [String: String] = [:]) throws -> [String: String]
     {
         let profile = AppProfile.current
-        let retained = try GatewayLaunchAgentManager.retainedServiceEnvironment(
-            stateDirectory: profile.stateDirectoryURL(), profile: profile)
-        return Self.appHostedEnvironment(
+        let retained = hosting == .service || OpenClawPaths.current.usesServicePaths(for: profile)
+            ? try GatewayLaunchAgentManager.retainedServiceEnvironment(
+                stateDirectory: profile.stateDirectoryURL(), profile: profile) : [:]
+        return Self.bundledGatewayEnvironment(
             runtime: runtime,
+            hosting: hosting,
             profile: profile,
             processEnvironment: ProcessInfo.processInfo.environment,
             retainedEnvironment: retained,
@@ -280,28 +283,49 @@ extension GatewayProcessManager {
             capturedServiceEnvironment: capturedServiceEnvironment)
     }
 
-    static func appHostedEnvironment(
+    static func bundledGatewayEnvironment(
         runtime: BundledRuntime,
+        hosting: GatewayHosting,
         profile: AppProfile,
         processEnvironment: [String: String],
         retainedEnvironment: [String: String],
         searchPaths: [String],
         capturedServiceEnvironment: [String: String] = [:]) -> [String: String]
     {
-        var environment = processEnvironment.merging(retainedEnvironment) { _, retained in retained }
-            .merging(capturedServiceEnvironment) { _, captured in captured }
+        let standard = OpenClawPaths(profile: profile, environment: [:])
+        let selected = hosting == .app ? OpenClawPaths(profile: profile, environment: processEnvironment) : standard
+        let usesServicePaths = hosting == .service || selected.usesServicePaths(for: profile)
+        let paths = usesServicePaths ? standard : selected
+        var environment = processEnvironment
+        // Only the standard profile paths own the service's retained settings and credentials.
+        if usesServicePaths {
+            environment.merge(retainedEnvironment) { _, retained in retained }
+            environment.merge(capturedServiceEnvironment) { _, captured in captured }
+        }
         let servicePaths = environment["PATH"]?.split(separator: ":").map(String.init) ?? []
         environment.merge(runtime.environment) { _, runtimeValue in runtimeValue }
         var seen = Set<String>()
         environment["PATH"] = ([runtime.bun.deletingLastPathComponent().path] + servicePaths + searchPaths)
             .filter { seen.insert($0).inserted }.joined(separator: ":")
         environment["OPENCLAW_PROFILE"] = profile.name ?? "default"
-        environment["OPENCLAW_STATE_DIR"] = profile.stateDirectoryURL().path
-        environment["OPENCLAW_CONFIG_PATH"] = profile.stateDirectoryURL().appendingPathComponent("openclaw.json").path
+        environment["OPENCLAW_STATE_DIR"] = paths.childStateDirectory(for: profile).path
+        environment["OPENCLAW_CONFIG_PATH"] = paths.config.path
         return environment
     }
 
-    func startAppHostedGateway(startGeneration: UInt64) async {
+    func currentBundledRuntime() async throws -> BundledRuntime {
+        self.appendLog("[gateway] Pin migration pending; runtime preserved. Run openclaw doctor.\n")
+        if self.gatewayHosting == .service,
+           let cli = GatewayLaunchAgentManager.installedServiceCLI() ?? self.retainedServiceCLI,
+           let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:))
+        {
+            if cli.matchesBundledRuntime(runtime) { return runtime }
+        }
+        if let runtime = try BundledRuntime.seeded() { return runtime }
+        return try await BundledRuntime.seed()
+    }
+
+    func startAppHostedGateway(startGeneration: UInt64, runtime selectedRuntime: BundledRuntime? = nil) async {
         guard self.isCurrentGatewayStart(startGeneration) else { return }
         guard self.installation == .managed else {
             let reason = self.installation == .unreadable
@@ -311,7 +335,15 @@ extension GatewayProcessManager {
             return
         }
         do {
-            let runtime = try await BundledRuntime.seed()
+            let pin = try await GatewayLaunchAgentManager.runtimePinRecord(
+                stateDirectory: AppProfile.current.stateDirectoryURL(), profile: .current)
+            let runtime: BundledRuntime = if let selectedRuntime {
+                selectedRuntime
+            } else if pin?.status == .migrationPending {
+                try await self.currentBundledRuntime()
+            } else {
+                try await BundledRuntime.seed()
+            }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let port = GatewayEnvironment.gatewayPort()
             if await PortGuardian.shared.describe(port: port) != nil {
@@ -319,7 +351,7 @@ extension GatewayProcessManager {
                 return
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
-            let environment = try self.appHostedEnvironment(runtime: runtime)
+            let environment = try self.bundledGatewayEnvironment(runtime: runtime, hosting: .app)
             try OpenClawConfigFile.ensureAppHostedGatewayAuth(environment: environment)
             let pid = try await self.childSupervisor.start(configuration: .init(
                 bun: runtime.bun,
@@ -549,6 +581,9 @@ extension GatewayProcessManager {
         let port = GatewayEnvironment.gatewayPort()
         let allowUnconfigured = self.hostsLocalGatewayWithRemotePrimary
         let custody = try await ManagedNodeGatewayMigration.captureServiceCustody(requireService: false)
+        let preservedRuntime = custody.runtimePin?.status == .migrationPending ? try await self
+            .currentBundledRuntime() : nil
+        if preservedRuntime != nil, AppStateStore.shared.isPaused { return completion(.deferred) }
         let pausedUpdate = AppStateStore.shared.isPaused ? try self.preparePausedServiceUpdate() : nil
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
@@ -572,6 +607,6 @@ extension GatewayProcessManager {
             selection: (hosting, port, allowUnconfigured),
             expectedService: custody) { return completion(activation) }
         return try await self.repairPreparedBundledRuntime(
-            runtime: runtime, source: source, expectedService: custody)
+            runtime: runtime, source: source, expectedService: custody, preservedRuntime: preservedRuntime)
     }
 }

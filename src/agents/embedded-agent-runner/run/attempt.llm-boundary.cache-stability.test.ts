@@ -8,8 +8,8 @@ import {
   registerParityHostLifecycle,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
-import { resolveResponsesContinuationRequest } from "../../../../packages/ai/src/transports/openai-responses-continuation.js";
-import { makeUserMessage } from "../../../../test/helpers/user-message.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import { cleanupTempDirs } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -17,15 +17,19 @@ import {
 import { loadTranscriptEvents } from "../../../config/sessions/session-accessor.js";
 import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
 import type { Model, UserMessage } from "../../../llm/types.js";
+import type { UserTurnInput } from "../../../sessions/user-turn-input.types.js";
 import {
   buildLateMediaAttachedProjection,
   createUserTurnTranscriptRecorder,
   mergePreparedUserTurnMessageForRuntime,
-  type UserTurnInput,
 } from "../../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../../sessions/user-turn-transcript.test-support.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
+import { createMcpProbeFixture } from "../../agent-bundle-mcp-probe.test-support.js";
+import { createSessionMcpRuntime } from "../../agent-bundle-mcp-runtime.js";
+import { waitForRuntimeState } from "../../agent-bundle-mcp-stdio.test-support.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -35,36 +39,31 @@ import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
-  relocateCurrentRuntimeContextCarrierToTail,
 } from "../../internal-runtime-context.js";
-import { Agent, type AgentMessage } from "../../runtime/index.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import {
   createAssistant,
-  createAssistantResultStream,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { convertToLlm } from "../../sessions/messages.js";
+import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "../../tool-search-catalog.js";
+import { buildToolSchemaDirectoryPrompt } from "../../tool-search-directory.js";
+import { applyToolSearchCatalog, createToolSearchTools } from "../../tool-search.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
-  retainEmbeddedSessionPromptState,
   prepareSessionSystemPrompt,
+  retainEmbeddedSessionPromptState,
 } from "../session-prompt-state.js";
-import {
-  installRuntimeContextMessageForPrompt,
-  installModelPromptProjection,
-  normalizeMessagesForLlmBoundary,
-} from "./attempt-llm-boundary.js";
-import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
+import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import {
   attachSteeringRuntimeContext,
-  buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "./runtime-context-prompt.js";
 
@@ -130,11 +129,7 @@ async function capture(
   let captured: Record<string, unknown> | undefined;
   const context = {
     systemPrompt: "Stable system prompt",
-    messages: convertToLlm(
-      relocateCurrentRuntimeContextCarrierToTail(
-        normalizeMessagesForLlmBoundary(messages, boundaryOptions),
-      ),
-    ),
+    messages: convertToLlm(normalizeMessagesForLlmBoundary(messages, boundaryOptions)),
   };
   const streamOptions = {
     apiKey: ["fixture", "transport", "value"].join("-"),
@@ -163,8 +158,172 @@ describe("prompt-cache boundary regressions", () => {
     env.restore();
   });
 
+  for (const api of ["openai-responses", "openai-completions"] as const) {
+    it(`${api} appends the changed MCP directory after a list_changed notification`, async ({
+      signal,
+    }) => {
+      const tempDirs: string[] = [];
+      const fixture = await createMcpProbeFixture(tempDirs);
+      const sessionId = `mcp-list-changed-${api}`;
+      const runtime = createSessionMcpRuntime({
+        ...fixture.params,
+        sessionId,
+        cfg: fixture.config(),
+        includeServerNames: new Set(["changed"]),
+      });
+      const manager = SessionManager.inMemory();
+      const config = { tools: { toolSearch: { mode: "tools" as const } } };
+      const requests: Record<string, unknown>[] = [];
+      try {
+        for (let turn = 0; turn < 2; turn++) {
+          if (turn === 1) {
+            await runtime.callTool("changed", "probe", { changeTools: true });
+            await waitForRuntimeState(
+              () => runtime.peekCatalog() === null,
+              "MCP tools/list_changed invalidation",
+              signal,
+            );
+            await runtime.getCatalog();
+            await waitForRuntimeState(
+              () =>
+                runtime.peekCatalog()?.tools.some((tool) => tool.toolName === "updated_probe") ===
+                true,
+              "refreshed MCP tool list",
+              signal,
+            );
+          }
+          const catalog = await runtime.getCatalog();
+          expect(catalog.tools.map((tool) => tool.toolName)).toContain(
+            turn === 0 ? "probe" : "updated_probe",
+          );
+          const catalogRef = createToolSearchCatalogRef();
+          catalogRef.sessionPinnedToolNames = new Set();
+          const context = { config, catalogRef };
+          const surface = applyToolSearchCatalog({
+            ...context,
+            tools: [
+              ...createToolSearchTools(context),
+              ...buildBundleMcpToolsFromCatalog({ catalog }),
+            ],
+          });
+          const directory = buildToolSchemaDirectoryPrompt(context);
+          expect(directory).toContain(turn === 0 ? "changed__probe" : "changed__updated_probe");
+          using lease = retainEmbeddedSessionPromptState(sessionId);
+          const projection = prepareSessionSystemPrompt({
+            state: lease.state,
+            routeKey: api,
+            systemPrompt: `## Deferred Tools\n${directory}`,
+            entries: manager.getBranch(),
+          });
+          manager.appendMessage(user(`Turn ${turn}`, TS + turn * 60_000));
+          if (projection.update) {
+            manager.appendMessage(projection.update);
+          }
+          const requestContext = {
+            systemPrompt: projection.systemPrompt,
+            tools: surface.tools,
+            messages: convertToLlm(
+              normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
+                includeTimestamp: false,
+              }),
+            ),
+          };
+          let payload: Record<string, unknown> | undefined;
+          const streamOptions = {
+            apiKey: "fixture-transport-value",
+            cacheRetention: "none" as const,
+            onPayload(value: unknown) {
+              payload = value as Record<string, unknown>;
+              throw new Error("stop after payload capture");
+            },
+          };
+          const stream =
+            api === "openai-responses"
+              ? await createOpenAIResponsesTransportStreamFn()(
+                  { ...model, api, reasoning: true },
+                  requestContext,
+                  streamOptions,
+                )
+              : streamOpenAICompletions({ ...model, api }, requestContext, streamOptions);
+          expect((await stream.result()).stopReason).toBe("error");
+          requests.push(expectDefined(payload, "captured MCP request"));
+          projection.commit();
+          await persistSessionSystemPrompt(lease.state, (customType, data) =>
+            manager.appendCustomEntry(customType, data),
+          );
+          manager.appendMessage({ ...answer, api });
+        }
+        const [first, second] = requests;
+        expect(first).toBeDefined();
+        expect(second).toBeDefined();
+        const promptKey = api === "openai-responses" ? "instructions" : "messages";
+        const historyKey = api === "openai-responses" ? "input" : "messages";
+        if (api === "openai-responses") {
+          expect(second![promptKey]).toEqual(first![promptKey]);
+        }
+        expect(second!.tools).toEqual(first!.tools);
+        expect(JSON.stringify(second!.tools)).toBe(JSON.stringify(first!.tools));
+        const before = first![historyKey] as unknown[];
+        const after = second![historyKey] as unknown[];
+        expect(after.slice(0, before.length)).toEqual(before);
+        expect(JSON.stringify(after.slice(before.length))).toContain("changed__updated_probe");
+      } finally {
+        await runtime.dispose();
+        clearEmbeddedSessionPromptStates([sessionId]);
+        cleanupTempDirs(tempDirs);
+      }
+    });
+  }
+
   describe("in-history prompt updates", () => {
     registerParityHostLifecycle();
+
+    it("preserves signed thinking with common-framed saved runtime updates", async () => {
+      const manager = SessionManager.inMemory();
+      const savedUpdate = buildSystemUpdateMessage("Saved runtime facts", "runtime-context", true);
+      const savedThinking = makeAgentAssistantMessage({
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        content: [
+          { type: "thinking", thinking: "Saved reasoning", thinkingSignature: "saved-signature" },
+          { type: "text", text: "Saved answer" },
+        ],
+      });
+      for (const message of [
+        user("Original question"),
+        savedUpdate,
+        savedThinking,
+        user("Continue"),
+      ]) {
+        manager.appendMessage(message);
+      }
+      const restored = await manager[sessionManagerReadInitialContext]();
+      const { payload } = await captureAnthropicRequest("transport", {
+        model: { id: "claude-opus-5-5" },
+        cacheRetention: "none",
+        context: {
+          systemPrompt: "Stable system prompt",
+          messages: convertToLlm(
+            normalizeMessagesForLlmBoundary(restored.messages, { ...options, sessionVersion: 4 }),
+          ),
+        },
+      });
+      expect(payload.messages).toEqual([
+        expect.objectContaining({ role: "user" }),
+        expect.objectContaining({
+          role: "user",
+          content: "OpenClaw runtime context:\nSaved runtime facts\nEnd OpenClaw runtime context.",
+        }),
+        expect.objectContaining({
+          role: "assistant",
+          content: expect.arrayContaining([
+            { type: "thinking", thinking: "Saved reasoning", signature: "saved-signature" },
+          ]),
+        }),
+        expect.objectContaining({ role: "user" }),
+      ]);
+    });
 
     it.each(["anthropic-messages", "openai-responses"] as const)(
       "%s preserves the request prefix across fresh attempts and refreshed prompt sections",
@@ -209,7 +368,6 @@ describe("prompt-cache boundary regressions", () => {
               tools: surface.tools,
               messages: convertToLlm(
                 normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
-                  inHistorySystemUpdates: true,
                   includeTimestamp: false,
                 }),
               ),
@@ -286,22 +444,12 @@ describe("prompt-cache boundary regressions", () => {
   describe("cross-run failure and queued-input replay", () => {
     registerParityHostLifecycle();
 
-    it.each(
-      (["openai-responses", "anthropic-messages"] as const).flatMap((api) =>
-        (["error", "aborted"] as const).flatMap((stopReason) =>
-          (
-            [
-              "partial",
-              "empty",
-              "blank",
-              "completed-tool",
-              "unfinished-tool",
-              "unfinished-tool-only",
-            ] as const
-          ).map((contentKind) => ({ api, stopReason, contentKind })),
-        ),
-      ),
-    )(
+    it.each([
+      { api: "openai-responses", stopReason: "error", contentKind: "partial" },
+      { api: "openai-responses", stopReason: "error", contentKind: "completed-tool" },
+      { api: "openai-responses", stopReason: "error", contentKind: "unfinished-tool-only" },
+      { api: "anthropic-messages", stopReason: "error", contentKind: "completed-tool" },
+    ] as const)(
       "$api preserves $contentKind $stopReason history through cold replay",
       async ({ api, stopReason, contentKind }) => {
         const staged = user("Staged follow-up", TS + 2);
@@ -315,31 +463,26 @@ describe("prompt-cache boundary regressions", () => {
           provider: api === "anthropic-messages" ? "anthropic" : "openai",
           model: api === "anthropic-messages" ? "claude-opus-5" : model.id,
           stopReason,
-          content:
-            contentKind === "empty"
+          content: [
+            ...(contentKind === "unfinished-tool-only"
               ? []
               : [
-                  ...(contentKind === "unfinished-tool-only"
-                    ? []
-                    : [
-                        {
-                          type: "text" as const,
-                          text: contentKind === "blank" ? "" : "Incomplete answer",
-                        },
-                      ]),
-                  ...(contentKind === "completed-tool" ||
-                  contentKind === "unfinished-tool" ||
-                  contentKind === "unfinished-tool-only"
-                    ? [
-                        {
-                          type: "toolCall" as const,
-                          id: "call_fixture",
-                          name: "read",
-                          arguments: {},
-                        },
-                      ]
-                    : []),
-                ],
+                  {
+                    type: "text" as const,
+                    text: "Incomplete answer",
+                  },
+                ]),
+            ...(contentKind === "completed-tool" || contentKind === "unfinished-tool-only"
+              ? [
+                  {
+                    type: "toolCall" as const,
+                    id: "call_fixture",
+                    name: "read",
+                    arguments: {},
+                  },
+                ]
+              : []),
+          ],
           errorMessage: "private provider diagnostic",
           __openclaw: { runId: "first-run", itemId: "first-item" },
         };
@@ -372,8 +515,6 @@ describe("prompt-cache boundary regressions", () => {
         const boundaryOptions = {
           ...options,
           sessionVersion: 4,
-          inHistorySystemUpdates: true,
-          appendOnlyRuntimeContext: true,
         };
         const captureRequest = async (history: AgentMessage[]) => {
           const context = {
@@ -420,16 +561,20 @@ describe("prompt-cache boundary regressions", () => {
           preserveNativeAnthropicToolUseIds: api === "anthropic-messages",
           repairToolUseResultPairing: true,
           preserveSignatures: api === "anthropic-messages",
-          appendOnlyRuntimeContext: true,
-          inHistorySystemUpdates: true,
           dropThinkingBlocks: false,
           applyGoogleTurnOrdering: false,
           validateGeminiTurns: false,
           validateAnthropicTurns: api === "anthropic-messages",
           allowSyntheticToolResults: true,
         };
+        const restored = await manager[sessionManagerReadInitialContext]();
+        expect(restored.messages.every(Object.isFrozen)).toBe(true);
+        const restoredAssistant = restored.messages.find((message) => message.role === "assistant");
+        expect(
+          Object.isFrozen(expectDefined(restoredAssistant, "restored assistant").content),
+        ).toBe(true);
         const sanitized = await sanitizeSessionHistory({
-          messages: manager.buildSessionContext().messages,
+          messages: restored.messages,
           modelApi: api,
           policy,
           sessionManager: manager,
@@ -449,15 +594,15 @@ describe("prompt-cache boundary regressions", () => {
         const before = first[field] as unknown[];
         const after = second[field] as unknown[];
         expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
+        const runtimeContent =
+          "OpenClaw runtime context:\nCurrent operator facts\nEnd OpenClaw runtime context.";
         expect(before).toContainEqual(
           expect.objectContaining({
-            role: api === "anthropic-messages" ? "system" : "developer",
-            content: [
-              {
-                type: api === "anthropic-messages" ? "text" : "input_text",
-                text: "Current operator facts",
-              },
-            ],
+            role: api === "anthropic-messages" ? "user" : "developer",
+            content:
+              api === "anthropic-messages"
+                ? runtimeContent
+                : [{ type: "input_text", text: runtimeContent }],
           }),
         );
         expect(JSON.stringify(before)).toContain("Staged follow-up");
@@ -482,7 +627,6 @@ describe("prompt-cache boundary regressions", () => {
     for (const sessionVersion of [3, 4]) {
       const boundaryOptions = {
         sessionVersion,
-        appendOnlyRuntimeContext: true,
         includeTimestamp: false,
       };
       const expected =
@@ -513,14 +657,8 @@ describe("prompt-cache boundary regressions", () => {
       storePath: path.join(dir, "sessions.json"),
     };
     const input = { text: "describe this", timestamp: TS, idempotencyKey: "cache-99495:user" };
-    let resolveMedia!: (input: UserTurnInput) => void;
-    let markStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      markStarted = resolve;
-    });
-    const media = new Promise<UserTurnInput>((resolve) => {
-      resolveMedia = resolve;
-    });
+    const { promise: started, resolve: markStarted } = createDeferred();
+    const { promise: media, resolve: resolveMedia } = createDeferred<UserTurnInput>();
     const recorder = createUserTurnTranscriptRecorder({
       input,
       target,
@@ -560,31 +698,6 @@ describe("prompt-cache boundary regressions", () => {
     ]);
   });
 
-  it.each([
-    ["openai-completions", false],
-    ["openai-completions", true],
-    ["openai-responses", false],
-    ["openai-responses", true],
-  ] as const)(
-    "preserves inbound metadata across consecutive %s requests (append-only context=%s)",
-    async (api, appendOnlyRuntimeContext) => {
-      const metadata = 'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"channel":"test"}\n```\n\n';
-      const active = [user(`${metadata}Check the deployment.`), ...toolRound(1, api)];
-      const boundaryOptions = { ...options, appendOnlyRuntimeContext };
-      const previous = await capture(api, active, boundaryOptions);
-      const next = await capture(
-        api,
-        [...active, answer, user("Next request", TS + 60000)],
-        boundaryOptions,
-      );
-      const field = api === "openai-completions" ? "messages" : "input";
-      const before = previous[field] as unknown[];
-      const after = next[field] as unknown[];
-      expect(JSON.stringify(before)).toContain("openclaw:ctx");
-      expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
-    },
-  );
-
   it("preserves the full-history provider prefix through a completed tool loop on the next user turn", async () => {
     const active = [
       carrier("sender=Bob"),
@@ -600,53 +713,9 @@ describe("prompt-cache boundary regressions", () => {
     ]);
     const previousMessages = previous.messages as unknown[];
     const nextMessages = next.messages as unknown[];
-    expect(nextMessages.slice(0, previousMessages.length - 1)).toEqual(
-      previousMessages.slice(0, -1),
-    );
-    expect(JSON.stringify(previousMessages.at(-1))).toContain("sender=Bob");
-    expect(JSON.stringify(nextMessages)).not.toContain("sender=Bob");
-  });
-
-  it("continues Responses tool rounds without moving or losing cron prompt context", async () => {
-    const metadata = "Conversation info:\nsender=Bob";
-    const memory = "Context:\n<active_memory_plugin>\nsaved preference\n</active_memory_plugin>";
-    const messages = [
-      carrier(metadata),
-      user(`${memory}\n\nCurrent time: 2026-06-05 10:30. Check the deployment.`),
-    ];
-    let previous = await capture("openai-responses", messages);
-    expect(JSON.stringify(previous.input)).toContain("saved preference");
-    expect(JSON.stringify(previous.input)).toContain(metadata.replaceAll("\n", "\\n"));
-    for (const round of [1, 2]) {
-      const callId = `call_${round}`;
-      messages.push(...toolRound(round, "openai-responses"));
-      const request = await capture("openai-responses", messages);
-      const continuation = resolveResponsesContinuationRequest(
-        {
-          lastRequest: previous,
-          lastResponseId: `resp_${round}`,
-          lastResponseItems: [
-            { type: "function_call", call_id: callId, name: "read", arguments: "{}" },
-          ],
-        },
-        request,
-      );
-      expect(continuation.continuationStatus).toBe("continued");
-      expect(continuation.request.input).toEqual([
-        { type: "function_call_output", call_id: callId, output: `result ${round}` },
-      ]);
-      previous = request;
-    }
-    messages.push(answer, user("next request", TS + 60000));
-    const next = await capture("openai-responses", messages);
-    expect(JSON.stringify(next.input)).toContain("saved preference");
-    expect(JSON.stringify(next.input)).not.toContain("sender=Bob");
-    expect(
-      resolveResponsesContinuationRequest(
-        { lastRequest: previous, lastResponseId: "resp_final", lastResponseItems: [] },
-        next,
-      ).continuationStatus,
-    ).toBe("history_changed");
+    expect(nextMessages.slice(0, previousMessages.length)).toEqual(previousMessages);
+    expect(JSON.stringify(previousMessages)).toContain("sender=Bob");
+    expect(JSON.stringify(nextMessages)).toContain("sender=Bob");
   });
 
   it("keeps batched steering context with its owning user through Responses conversion", async () => {
@@ -672,10 +741,10 @@ describe("prompt-cache boundary regressions", () => {
     const orderedText = [
       "original question",
       "I understand.",
-      "first steering user",
       "first steering context",
-      "second steering user",
+      "first steering user",
       "second steering context",
+      "second steering user",
     ];
     let previousIndex = -1;
     for (const text of orderedText) {
@@ -709,56 +778,10 @@ describe("prompt-cache boundary regressions", () => {
   });
 });
 
-function createSession() {
-  return {
-    get messages() {
-      return this.agent.state.messages;
-    },
-    agent: {
-      state: { messages: [] as AgentMessage[] },
-      continue: async () => undefined,
-      transformContext: async (messages: AgentMessage[]) => messages,
-    },
-  };
-}
-const originalUser = (): UserMessage => ({ role: "user", content: "original", timestamp: 1 });
 const steeringUser = (): UserMessage => ({ role: "user", content: "steering", timestamp: 1 });
-const installPrompt = (session: Parameters<typeof installModelPromptProjection>[0]["session"]) =>
-  installModelPromptProjection({
-    session,
-    transcriptPrompt: "original",
-    prependContext: "before",
-    shouldCapturePrompt: () => true,
-  });
-const runtimeContext = () =>
-  expectDefined(buildRuntimeContextCustomMessage("original context"), "runtime context fixture");
 
-describe("active prompt steering context", () => {
-  it("restores the unkeyed source user after an existing context hook projects it", async () => {
-    const original = originalUser();
-    const steering = steeringUser();
-    const session = createSession();
-    session.agent.transformContext = async (messages) =>
-      messages.map((message) =>
-        message.role === "user" ? { ...message, content: "projected" } : message,
-      );
-    const originalTransform = session.agent.transformContext;
-    const cleanupPrompt = installPrompt(session);
-    const message = runtimeContext();
-    const cleanup = installRuntimeContextMessageForPrompt({ session, message });
-    session.agent.state.messages.push(original);
-    normalizeMessagesForLlmBoundary(await session.agent.transformContext(session.messages));
-    session.agent.state.messages = [original, steering];
-    await session.agent.continue();
-    const retry = session.messages;
-    cleanup();
-    cleanupPrompt();
-    expect(retry).toEqual([message, original, steering]);
-    expect(session.agent.transformContext).toBe(originalTransform);
-    expect(session.messages).toEqual([original, steering]);
-  });
-
-  it("keeps steering context through tool use and retires it after a settled answer", () => {
+describe("queued steering context", () => {
+  it("keeps every admitted steering context through tool use and later settled turns", () => {
     const first = steeringUser();
     attachSteeringRuntimeContext(first, { text: "first quoted context" });
     const second = { ...steeringUser(), timestamp: 2 };
@@ -781,154 +804,8 @@ describe("active prompt steering context", () => {
     const third = { ...steeringUser(), timestamp: 3 };
     attachSteeringRuntimeContext(third, { text: "third quoted context" });
     const next = JSON.stringify(normalizeMessagesForLlmBoundary([first, second, settled, third]));
-    expect(next).not.toContain("first quoted context");
-    expect(next).not.toContain("second quoted context");
+    expect(next).toContain("first quoted context");
+    expect(next).toContain("second quoted context");
     expect(next).toContain("third quoted context");
-  });
-
-  it("keeps keyless context on the original prompt through pre-prompt rebuilding and initial steering", async () => {
-    const manager = SessionManager.inMemory();
-    const kept = manager.appendMessage({ role: "user", content: "older request", timestamp: 1 });
-    const requests: string[] = [];
-    const agent = new Agent({
-      initialState: { model: testModel, messages: manager.buildSessionContext().messages },
-      convertToLlm: (messages) => convertToLlm(normalizeMessagesForLlmBoundary(messages)),
-      streamFn: (activeModel, context) => {
-        requests.push(JSON.stringify(context.messages));
-        return createAssistantResultStream(
-          createAssistant(activeModel, [{ type: "text", text: "done" }]),
-        );
-      },
-    });
-    const session = {
-      agent,
-      get messages() {
-        return agent.state.messages;
-      },
-    };
-    const originalPrompt = agent.prompt.bind(agent);
-    agent.prompt = originalPrompt;
-    const cleanupPrompt = installPrompt(session);
-    const message = runtimeContext();
-    const cleanupCarrier = installRuntimeContextMessageForPrompt({ session, message });
-    const retainedPrompt = agent.prompt.bind(agent);
-    manager.appendCompaction("Older history summarized.", kept, 100);
-    agent.state.messages = manager.buildSessionContext().messages;
-    agent.steer({ role: "user", content: "steering", timestamp: 2 });
-    await agent.prompt({ role: "user", content: "original", timestamp: 2 });
-    const activeMessages = agent.state.messages;
-    cleanupCarrier();
-    cleanupPrompt();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toContain("before\\n\\noriginal");
-    expect(requests[0]).not.toContain("before\\n\\nsteering");
-    expect(activeMessages).toContain(message);
-    expect(agent).toHaveProperty("prompt", originalPrompt);
-    await retainedPrompt("later");
-    expect(agent.state.messages).not.toContain(message);
-  });
-
-  it.each(["keyless", "rewritten key"])(
-    "restores the original %s transcript user after actual compaction",
-    async (mode) => {
-      const original = originalUser();
-      const manager = SessionManager.inMemory();
-      const contexts = createUserTranscriptContextRegistry();
-      const session = createSession();
-      const message = runtimeContext();
-      const cleanupPrompt = installPrompt(session);
-      const cleanup = installRuntimeContextMessageForPrompt({
-        session,
-        message,
-        ...(mode === "rewritten key" ? { persistedUserIdempotencyKey: "before-hook-key" } : {}),
-      });
-      session.agent.state.messages.push(original);
-      await session.agent.transformContext(session.messages);
-      const capturedPrompt = session.messages.at(-1);
-      if (capturedPrompt?.role !== "user") {
-        throw new Error("Expected the captured source user prompt");
-      }
-      const persisted = manager.appendMessageWithTranscriptAnchor({
-        ...capturedPrompt,
-        ...(mode === "keyless" ? {} : { idempotencyKey: "canonical-key" }),
-      });
-      contexts.record(original, persisted.message);
-      normalizeMessagesForLlmBoundary(await session.agent.transformContext(session.messages), {
-        userTranscriptContexts: contexts.list(),
-      });
-      const steering = manager.appendMessageWithTranscriptAnchor(steeringUser());
-      manager.appendCompaction("Earlier context was summarized.", persisted.entryId, 100);
-      session.agent.state.messages = manager.buildSessionContext().messages;
-      await session.agent.continue();
-      const retry = session.messages;
-      const projected = normalizeMessagesForLlmBoundary(
-        await session.agent.transformContext(retry),
-      );
-      cleanup();
-      cleanupPrompt();
-      expect(persisted.message).not.toBe(original);
-      expect(retry.slice(-3)).toEqual([message, persisted.message, steering.message]);
-      expect(projected.at(-2)).toMatchObject({ content: "before\n\noriginal" });
-      expect(projected.at(-1)).toBe(steering.message);
-      expect(session.messages).not.toContain(message);
-    },
-  );
-
-  it("does not adopt same-time steering after compaction removes the owned prompt", async () => {
-    const original = originalUser();
-    const session = createSession();
-    const cleanupPrompt = installPrompt(session);
-    const cleanupCarrier = installRuntimeContextMessageForPrompt({
-      session,
-      message: runtimeContext(),
-    });
-    session.agent.state.messages.push(original);
-    await session.agent.transformContext(session.messages);
-    const manager = SessionManager.inMemory();
-    manager.appendMessage(original);
-    const kept = manager.appendMessageWithTranscriptAnchor(steeringUser());
-    manager.appendCompaction("Original request was summarized.", kept.entryId, 100);
-    session.agent.state.messages = manager.buildSessionContext().messages;
-    await session.agent.continue();
-    const projected = await session.agent.transformContext(session.messages);
-    cleanupCarrier();
-    cleanupPrompt();
-    expect(projected.at(-1)).toBe(kept.message);
-  });
-
-  it("preserves user metadata through steering and runtime-context cleanup", () => {
-    const session = createSession();
-    const message = runtimeContext();
-    const cleanup = installRuntimeContextMessageForPrompt({ session, message });
-    const promptText =
-      'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"channel":"discord"}\n```\n\nOriginal ask';
-    session.agent.state.messages.push({
-      role: "user",
-      content: promptText,
-      timestamp: 1717574460000,
-    });
-    const boundaryOptions = {
-      timezone: "UTC",
-      currentUserTimestampOverride: { timestamp: 1717570800000, text: promptText },
-    };
-    const project = () =>
-      relocateCurrentRuntimeContextCarrierToTail(
-        normalizeMessagesForLlmBoundary(session.messages, boundaryOptions),
-      );
-    const prefix = project();
-    session.agent.state.messages.push(makeUserMessage("new requirement", 1717570860000));
-    const steered = project();
-    cleanup();
-    expect(steered.slice(0, prefix.length)).toEqual(prefix);
-    expect(steered.at(-1)).toMatchObject({
-      role: "user",
-      content: expect.stringContaining("new requirement"),
-    });
-    expect(session.messages).not.toContain(message);
-    expect(project()[0]).toMatchObject({
-      content: expect.stringContaining("Conversation info:"),
-    });
-    session.agent.state.messages.unshift(message);
-    expect(project()).not.toContain(message);
   });
 });

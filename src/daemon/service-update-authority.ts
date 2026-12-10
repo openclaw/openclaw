@@ -5,6 +5,7 @@ import {
   hasCommandProcessCleanupError,
 } from "../process/exec-result.js";
 import type { CommandOptions, SpawnResult } from "../process/exec.js";
+import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import {
   getServiceInspectionClock,
@@ -77,14 +78,7 @@ export async function withGatewayServiceUpdateAuthority<T>(
   let tail: Promise<unknown> = Promise.resolve();
   const pending = new Set<Promise<SpawnResult>>();
   const nativeCommand = options?.nativeCommand;
-  const track = (work: Promise<SpawnResult>) => {
-    pending.add(work);
-    void work.then(
-      () => pending.delete(work),
-      () => pending.delete(work),
-    );
-    return work;
-  };
+  const track = createPendingPromiseTracker(pending);
   const assertScope = (compensating = false) => {
     if (!active) {
       throw closedError();
@@ -140,7 +134,7 @@ export async function withGatewayServiceUpdateAuthority<T>(
           baseEnv: { ...commandOptions.baseEnv },
           env: { ...commandOptions.env },
         };
-        const now = getServiceInspectionClock(() => Date.now());
+        const now = getServiceInspectionClock();
         const deadline =
           selected.timeoutMs === undefined
             ? undefined
@@ -287,10 +281,13 @@ function retainServiceAuthorityFailure(error: unknown): unknown {
 export async function withGatewayServiceInstallationRecovery<T>(
   install: () => Promise<T>,
   restore: () => Promise<boolean>,
+  commit?: () => void,
 ): Promise<T> {
   try {
     const result = await install();
     assertGatewayServiceUpdateCurrent();
+    // Commit companion state after the final check so it stays in sync with the published files.
+    commit?.();
     return result;
   } catch (cause) {
     if (hasCommandProcessCleanupError(cause)) {

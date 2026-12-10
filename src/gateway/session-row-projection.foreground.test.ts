@@ -1,38 +1,41 @@
-import { StatementSync } from "node:sqlite";
+import { symlinkSync } from "node:fs";
+import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
-import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import { updateSessionEntry } from "../config/sessions/session-accessor.entry-mutation.js";
 import * as sessions from "../config/sessions/session-accessor.js";
 import {
   addSessionMember,
   removeSessionMember,
 } from "../config/sessions/session-sharing-store.native.js";
-import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  openOpenClawAgentDatabase,
+  resolveOpenClawAgentSqlitePath,
+} from "../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "./server-methods.js";
 import {
   identifiedClient,
   listSessions,
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
-import * as projectionWork from "./session-projection-work.js";
-import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import {
   clearStoredSessionRowTranscriptForTest,
   observeSessionRowBackfill,
 } from "./session-row-backfill.test-support.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as records from "./session-row-projection-record.js";
-import { createSessionRowProjection } from "./session-row-projection.js";
-import * as transcriptBackfill from "./session-row-transcript-backfill.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
+import { watchRowFacts as observeRowFacts } from "./session-row-projection.read-fixture.test-support.js";
+import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => {
@@ -40,351 +43,200 @@ afterEach(() => {
   resetGatewayWorkAdmission();
 });
 
-function holdBackfillPublication(signal?: AbortSignal) {
-  const backfill = transcriptBackfill.backfillSessionRowTranscriptFields;
-  const prepared = createDeferredCore<Awaited<ReturnType<typeof backfill>>>();
-  const publish = createDeferredCore();
-  const settled = createDeferredCore();
-  const releaseLater = createDeferredCore();
-  const accepted = createDeferredCore();
-  const pending: Promise<unknown>[] = [];
-  let first = true;
-  function wait<T>(work: Promise<T>): Promise<T> {
-    if (!signal) {
-      return work;
-    }
-    signal.throwIfAborted();
-    return new Promise<T>((resolve, reject) => {
-      const abort = () => reject(new Error("Backfill wait aborted", { cause: signal.reason }));
-      signal.addEventListener("abort", abort, { once: true });
-      void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-    });
-  }
-  const publishTranscriptFields = records.publishTranscriptFields;
-  vi.spyOn(records, "publishTranscriptFields").mockImplementation((...args) => {
-    const changed = publishTranscriptFields(...args);
-    accepted.resolve();
-    return changed;
+const cfg = { agents: { entries: { main: {} } } };
+async function seedPreview(sessionId: string, content: string, config?: OpenClawConfig) {
+  const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
+  sessions.replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+  await sessions.persistSessionTranscriptTurn(scope, {
+    ...(config ? { config } : {}),
+    messages: [{ message: { role: "user", content } }],
+    touchSessionEntry: false,
+    updateMode: "none",
   });
-  vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields").mockImplementation(
-    (params) => {
-      const initial = first;
-      first = false;
-      const work = (async () => {
-        if (!initial) {
-          // A queued successor must not conceal the held publication's observable result.
-          await releaseLater.promise;
-          return backfill(params);
-        }
-        try {
-          const fields = await backfill(params);
-          prepared.resolve(fields);
-          await publish.promise;
-          return fields;
-        } catch (error) {
-          prepared.reject(error);
-          throw error;
-        } finally {
-          settled.resolve();
-        }
-      })();
-      pending.push(work);
-      return work;
-    },
-  );
-  return {
-    get prepared() {
-      return wait(prepared.promise);
-    },
-    async publish() {
-      publish.resolve();
-      await wait(settled.promise.then(nextTurn));
-    },
-    async publishAvailable() {
-      releaseLater.resolve();
-      await wait(accepted.promise);
-    },
-    async close() {
-      publish.resolve();
-      releaseLater.resolve();
-      await Promise.allSettled(pending);
-      await nextTurn();
-    },
-  };
+  return { scope, query: { agentId: scope.agentId, key: scope.sessionKey } };
 }
+const snapshot = (
+  projection: SessionRowProjection,
+  query: Parameters<SessionRowProjection["snapshot"]>[0],
+) => projection.snapshot(query, { includeLastMessage: true }).row;
+const preview = (...args: Parameters<typeof snapshot>) => snapshot(...args)?.lastMessagePreview;
 
-it("publishes legacy transcript previews without acquiring stored row facts again", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:preview-only-backfill",
-      sessionId: "preview-only-backfill",
+it("prepares a sidebar page's linked child from another agent before disclosure", ({ signal }) =>
+  withSessionRowProjectionState(async (create) => {
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { main: {}, other: {} } },
+      gateway: {
+        roles: {
+          default: "guest",
+          definitions: {
+            guest: { agents: "*", scopes: ["operator.read"], sessions: { others: "invited" } },
+          },
+        },
+      },
     };
-    const query = { agentId: scope.agentId, key: scope.sessionKey };
-    sessions.replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    await sessions.persistSessionTranscriptTurn(scope, {
-      messages: [{ message: { role: "user", content: "Read-only transcript preview" } }],
-      touchSessionEntry: false,
-      updateMode: "none",
+    setRuntimeConfigSnapshot(config);
+    const viewer = ensureProfileForEmail("viewer@linked.test");
+    const owner = ensureProfileForEmail("owner@linked.test");
+    const parent = { agentId: "main", sessionKey: "agent:main:parent" };
+    const child = { agentId: "other", sessionKey: "agent:other:subagent:child" };
+    sessions.replaceSessionEntrySync(parent, {
+      sessionId: "parent",
+      updatedAt: 1,
+      createdActor: { type: "human", source: "profile", id: viewer.id },
     });
-    const reads = vi.fn();
-    const readDatabases = history.withSessionHistoryWorkerDatabases;
-    vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
-      (databases, consume) =>
-        readDatabases(databases, (owners) =>
-          consume(
-            owners.map((owner) => ({
-              ...owner,
-              async readRowFacts(input) {
-                const reply = await owner.readRowFacts(input);
-                reads();
-                return reply;
-              },
-            })),
-          ),
-        ),
+    sessions.replaceSessionEntrySync(child, {
+      sessionId: "child",
+      updatedAt: 1,
+      createdActor: { type: "human", source: "profile", id: owner.id },
+    });
+    addSessionMember(child, { identityId: viewer.id, addedBy: owner.id, addedAt: 1 });
+    const projection = await create({ cfg: config, modelCatalog: [] });
+    const client = identifiedClient(viewer.id);
+    const list = () =>
+      listProjectedSessions({
+        projection,
+        client,
+        opts: {
+          source: "sidebar",
+          rowMode: "sidebar",
+          configuredAgentsOnly: true,
+          agentId: parent.agentId,
+          limit: 200,
+        },
+      });
+    await projection.ensureMaterialized();
+    expect((await list()).sessions[0]?.childSessions).toBeUndefined();
+    await projection.withSelectionPreparation(async () => {
+      await updateSessionEntry(child, () => ({ spawnedBy: parent.sessionKey }));
+      expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+    });
+    expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    observeRowFacts((worker) => async (input) => {
+      if (input.sessionKeys?.includes(child.sessionKey)) {
+        entered.resolve();
+        await release.promise;
+      }
+      return worker.readRowFacts(input);
+    });
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: child.agentId });
+    sessionChanges.emit({ ...child, storePath, factsInvalidated: true });
+    const reading = list();
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, reading, "Sidebar replied before linked read"),
+        signal,
+      );
+    } finally {
+      release.resolve();
+      await reading.catch(() => {});
+    }
+    expect((await reading).sessions[0]?.childSessions).toEqual([child.sessionKey]);
+  }));
+
+it("serves a legacy transcript preview from the page's exact read without a background publication", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    setRuntimeConfigSnapshot(cfg);
+    const { scope, query } = await seedPreview(
+      "preview-exact-read",
+      "Read-only transcript preview",
     );
     clearStoredSessionRowTranscriptForTest(scope);
-    const backfill = holdBackfillPublication();
-    const releaseForeground = retainSessionListForegroundWork();
-    let projection: Awaited<ReturnType<typeof createSessionRowProjection>> | undefined;
-    try {
-      projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-      await projection.ensureMaterialized();
-      releaseForeground();
-      await backfill.prepared;
-      await sessions.patchSessionEntryCore(scope, () => ({ displayName: "Renamed while reading" }));
-      await projection.ensureMaterialized();
-      const stored = structuredClone(sessions.loadSessionEntry(scope));
-      expect(projection.dirtyRowCount).toBe(0);
-      expect(reads).toHaveBeenCalled();
-      const before = projection.snapshot(query, { includeLastMessage: true }).row;
-      expect(before?.lastMessagePreview).toBeUndefined();
-      const resident = projection.describe(query)!;
-      const membership = [...resident.membership];
-      const hasBoard = resident.hasBoard;
-      await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
-      const select = vi.spyOn(projection, "selectEntries");
-      const materializedCount = projection.materializedCount;
-      const sequence = resident.materializedSequence;
-      reads.mockClear();
-      // Join the actual producer publication before a synchronous snapshot can consume dirty work.
-      const hostReads = observeSqliteReadSql(StatementSync.prototype);
-      try {
-        await backfill.publish();
-        await projection.ensureMaterialized();
-        expect(
-          hostReads.queries.filter((sql) =>
-            /session_nodes|session_members|board_tabs|transcript_rewrite_watermarks/.test(sql),
-          ),
-        ).toEqual([]);
-      } finally {
-        hostReads.restore();
-      }
-      const after = projection.snapshot(query, { includeLastMessage: true }).row;
-      expect(after?.lastMessagePreview).toBe("Read-only transcript preview");
-      expect(after?.activitySummary).toEqual(before?.activitySummary);
-      expect(sessions.loadSessionEntry(scope)).toEqual(stored);
-      expect(projection.describe(query)?.hasBoard).toBe(hasBoard);
-      expect([...projection.describe(query)!.membership]).toEqual(membership);
-      expect(reads).not.toHaveBeenCalled();
-      const current = projection.describe(query)!;
-      expect(current.materialized.source.lastMessagePreview).toBe(after?.lastMessagePreview);
-      expect(current.materialized.row.lastMessagePreview).toBe(after?.lastMessagePreview);
-      const list = await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
-      expect(list.sessions[0]?.lastMessagePreview).toBe("Read-only transcript preview");
-      expect(select).not.toHaveBeenCalled();
-      expect(projection.materializedCount).toBe(materializedCount);
-      expect(current.materializedSequence).toBe(sequence);
-    } finally {
-      projection?.dispose();
-      releaseForeground();
-      await backfill.close();
-    }
+    const stored = structuredClone(sessions.loadSessionEntry(scope));
+    const publications = vi.spyOn(records, "publishTranscriptFields");
+    const projection = await create({ cfg, modelCatalog: [] });
+    const list = await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
+    expect(list.sessions[0]?.lastMessagePreview).toBe("Read-only transcript preview");
+    expect(preview(projection, query)).toBe("Read-only transcript preview");
+    // The row and its preview install in the same materialization; nothing publishes later.
+    const calls = publications.mock.calls.length;
+    await nextTurn();
+    await projection.ensureMaterialized();
+    expect(publications.mock.calls.length).toBe(calls);
+    expect(sessions.loadSessionEntry(scope)).toEqual(stored);
   });
 });
 
-it("retains transcript previews across metadata edits and consumes committed appends without reads", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
+it("retains transcript previews across metadata edits and consumes committed alias appends without reads", async () => {
+  await withSessionRowProjectionState(async (create, state) => {
     setRuntimeConfigSnapshot(cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:metadata-preview",
-      sessionId: "metadata-preview",
-    };
-    const query = { agentId: scope.agentId, key: scope.sessionKey };
-    sessions.replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    await sessions.persistSessionTranscriptTurn(scope, {
-      config: cfg,
-      messages: [{ message: { role: "user", content: "Original preview" } }],
-      touchSessionEntry: false,
-      updateMode: "none",
-    });
-    const initial = observeSessionRowBackfill([scope.sessionKey]);
-    const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
-    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-    try {
-      await initial;
-      backfill.mockClear();
-      for (let edit = 0; edit < 10; edit++) {
-        await sessions.patchSessionEntryCore(scope, () => ({
-          displayName: `Renamed ${edit}`,
-          pinnedAt: edit % 2 === 0 ? edit + 1 : undefined,
-          sidebarRoot: edit % 2 === 0 ? true : undefined,
-          updatedAt: edit + 2,
-        }));
-        await projection.ensureMaterialized();
-        // Let the background owner reach its next admission boundary after each edit.
-        await nextTurn();
-        expect(projection.snapshot(query, { includeLastMessage: true }).row).toMatchObject({
-          displayName: `Renamed ${edit}`,
-          sidebarRoot: edit % 2 === 0,
-          lastMessagePreview: "Original preview",
-        });
-      }
-      expect(backfill.mock.calls.length).toBe(0);
-      const appended = observeSessionRowBackfill([scope.sessionKey]);
-      await sessions.persistSessionTranscriptTurn(scope, {
-        config: cfg,
-        messages: [{ message: { role: "assistant", content: "Appended preview" } }],
-        touchSessionEntry: false,
-      });
-      await appended;
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Appended preview",
-      );
-      await sessions.patchSessionEntryCore(scope, () => ({ displayName: "After append" }));
+    const { scope, query } = await seedPreview("metadata-preview", "Original preview", cfg);
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: scope.agentId, env: state.env });
+    const aliasDirectory = state.path("transcript-alias");
+    symlinkSync(
+      path.dirname(storePath),
+      aliasDirectory,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const aliasPath = path.join(aliasDirectory, path.basename(storePath));
+    openOpenClawAgentDatabase({ agentId: scope.agentId, path: aliasPath });
+    const projection = await create({ cfg, modelCatalog: [] });
+
+    await projection.ensureMaterialized();
+    projection.describe(query);
+    await listProjectedSessions({ projection, opts: { includeLastMessage: true } });
+    for (let edit = 0; edit < 10; edit++) {
+      await sessions.patchSessionEntryCore(scope, () => ({
+        displayName: `Renamed ${edit}`,
+        pinnedAt: edit % 2 === 0 ? edit + 1 : undefined,
+        sidebarRoot: edit % 2 === 0 ? true : undefined,
+        updatedAt: edit + 2,
+      }));
       await projection.ensureMaterialized();
+      // Let the background owner reach its next admission boundary after each edit.
       await nextTurn();
-      expect(projection.snapshot(query, { includeLastMessage: true }).row).toMatchObject({
-        displayName: "After append",
-        lastMessagePreview: "Appended preview",
+      expect(snapshot(projection, query)).toMatchObject({
+        displayName: `Renamed ${edit}`,
+        sidebarRoot: edit % 2 === 0,
+        lastMessagePreview: "Original preview",
       });
-      expect(backfill).not.toHaveBeenCalled();
-    } finally {
-      projection.dispose();
     }
-  });
-});
-
-it("reuses an unknown preview until a committed transcript watermark changes", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:preview-notifications",
-      sessionId: "preview-notifications",
-    };
-    const query = { agentId: scope.agentId, key: scope.sessionKey };
-    sessions.replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    await sessions.persistSessionTranscriptTurn(scope, {
-      config: cfg,
-      messages: [{ message: { role: "user", content: "Original preview" } }],
-      touchSessionEntry: false,
-      updateMode: "none",
+    const reads = vi.fn();
+    observeRowFacts((owner) => async (input) => {
+      reads();
+      return owner.readRowFacts(input);
     });
-    clearStoredSessionRowTranscriptForTest(scope);
-    const initial = observeSessionRowBackfill([scope.sessionKey]);
-    const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
-    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-    try {
-      await initial;
-      expect(projection.capture(query)?.retainedDatabaseFacts?.transcriptPreview).toBeUndefined();
-      expect(backfill).toHaveBeenCalledTimes(1);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-
-      emitSessionTranscriptUpdate({ target: scope });
-      emitSessionTranscriptUpdate({
-        target: scope,
-        message: { role: "user", content: "Original preview" },
-      });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await projection.ensureMaterialized();
-      await nextTurn();
-      expect(backfill).toHaveBeenCalledTimes(1);
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Original preview",
-      );
-
-      const refreshed = observeSessionRowBackfill([scope.sessionKey], projection);
-      await sessions.persistSessionTranscriptTurn(scope, {
-        config: cfg,
-        messages: [
-          { message: { role: "assistant", content: "Updated preview" } },
-          { message: { role: "assistant", content: "Hidden append", display: false } },
-        ],
-        touchSessionEntry: false,
-      });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await refreshed;
-      expect(backfill).toHaveBeenCalledTimes(2);
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Updated preview",
-      );
-    } finally {
-      projection.dispose();
-      vi.useRealTimers();
-    }
-  });
-});
-
-it("keeps a committed append preview when an older background read finishes", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:preview-receipt",
-      sessionId: "preview-receipt",
-    };
-    const query = { agentId: scope.agentId, key: scope.sessionKey };
-    sessions.replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    await sessions.persistSessionTranscriptTurn(scope, {
-      config: cfg,
-      messages: [{ message: { role: "user", content: "Older preview" } }],
-      touchSessionEntry: false,
-      updateMode: "none",
+    const appended = observeSessionRowBackfill([scope.sessionKey]);
+    const append = sessions.appendTranscriptMessageSync(
+      { ...scope, storePath: aliasPath },
+      { config: cfg, message: { role: "assistant", content: "Appended preview" } },
+    );
+    expect(append).toMatchObject({ ok: true, value: { appended: true } });
+    const aliasQuery = { ...query, storePath: aliasPath };
+    await appended;
+    expect(preview(projection, query)).toBe("Appended preview");
+    const refreshed = vi.fn();
+    projection.onFactsChange(refreshed);
+    emitSessionTranscriptUpdate({ target: { ...scope, storePath: aliasPath } });
+    await projection.ensureMaterialized();
+    await nextTurn();
+    expect(refreshed).toHaveBeenCalledWith({ kind: "row", key: scope.sessionKey });
+    expect(preview(projection, aliasQuery)).toBe("Appended preview");
+    expect(reads).not.toHaveBeenCalled();
+    await sessions.patchSessionEntryCore(scope, () => ({ displayName: "After append" }));
+    await projection.ensureMaterialized();
+    await nextTurn();
+    expect(snapshot(projection, query)).toMatchObject({
+      displayName: "After append",
+      lastMessagePreview: "Appended preview",
     });
-    clearStoredSessionRowTranscriptForTest(scope);
-    const backfill = holdBackfillPublication();
-    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-    try {
-      expect((await backfill.prepared).lastMessagePreview).toBe("Older preview");
-      await sessions.persistSessionTranscriptTurn(scope, {
-        config: cfg,
-        messages: [{ message: { role: "assistant", content: "Committed preview" } }],
-        touchSessionEntry: false,
-      });
-      await projection.ensureMaterialized();
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Committed preview",
-      );
-      await backfill.publish();
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Committed preview",
-      );
-    } finally {
-      projection.dispose();
-      await backfill.close();
-    }
+    expect(reads).not.toHaveBeenCalled();
   });
 });
 
-it("keeps pending Worker metadata, membership, and summary facts across optional publication", ({
-  signal,
+it("keeps pending Worker metadata, membership, and summary facts across a pending row read", ({
   onTestFinished,
 }) => {
-  const run = withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = {
+  const run = withSessionRowProjectionState(async (create, _, cleanup) => {
+    const summaryConfig = {
       agents: {
         entries: { main: {} },
         defaults: { utilityModel: "unit-test/small" },
       },
     };
-    setRuntimeConfigSnapshot(cfg);
+    setRuntimeConfigSnapshot(summaryConfig);
     const scope = {
       agentId: "main",
       sessionKey: "agent:main:backfill-facts",
@@ -409,186 +261,91 @@ it("keeps pending Worker metadata, membership, and summary facts across optional
     });
     const watermark = sessions.readSessionTranscriptWatermark(scope);
     clearStoredSessionRowTranscriptForTest(scope);
-    const backfill = holdBackfillPublication(signal);
     const captured = createDeferredCore();
     const release = createDeferredCore();
-    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const projection = await create({ cfg: summaryConfig, modelCatalog: [] });
+    const context = bindSessionRowProjection(requestContext(summaryConfig), () => projection);
     const client = identifiedClient(viewer.id);
     const request = {
       agentId: scope.agentId,
       includeActivitySummary: true,
       includeLastMessage: true,
     };
-    let reading: ReturnType<typeof listSessions> | undefined;
-    try {
-      await backfill.prepared;
-      await projection.ensureMaterialized();
-      expect((await listSessions({ client, context, request })).sessions[0]).toMatchObject({
-        label: "Original label",
-        sharingRole: "member",
-      });
-      const readDatabases = history.withSessionHistoryWorkerDatabases;
-      let reads = 0;
-      vi.spyOn(history, "withSessionHistoryWorkerDatabases").mockImplementation(
-        (databases, consume) =>
-          readDatabases(databases, (owners) =>
-            consume(
-              owners.map((database) => ({
-                ...database,
-                async readRowFacts(input) {
-                  const reply = await database.readRowFacts(input);
-                  reads++;
-                  if (reads === 1) {
-                    captured.resolve();
-                    await release.promise;
-                  }
-                  return reply;
-                },
-              })),
-            ),
-          ),
-      );
-      sessions.replaceSessionEntrySync(scope, {
-        ...entry,
-        updatedAt: 2,
-        label: "Intermediate label",
-      });
-      sessionChanges.emit({ ...scope, factsInvalidated: true });
-      reading = listSessions({ client, context, request });
-      await Promise.race([
-        captured.promise,
-        reading.then(() => {
-          throw new Error("List bypassed pending row facts");
-        }),
-      ]);
-      sessions.replaceSessionEntrySync(scope, {
-        ...entry,
+    await projection.ensureMaterialized();
+    expect((await listSessions({ client, context, request })).sessions[0]).toMatchObject({
+      label: "Original label",
+      sharingRole: "member",
+    });
+    let reads = 0;
+    observeRowFacts((database) => async (input) => {
+      const reply = await database.readRowFacts(input);
+      if (++reads === 1) {
+        captured.resolve();
+        await release.promise;
+      }
+      return reply;
+    });
+    sessions.replaceSessionEntrySync(scope, {
+      ...entry,
+      updatedAt: 2,
+      label: "Intermediate label",
+    });
+    sessionChanges.emit({ ...scope, factsInvalidated: true });
+    const reading = listSessions({ client, context, request });
+    cleanup.defer(async () => {
+      release.resolve();
+      await Promise.allSettled([reading]);
+    });
+    await Promise.race([
+      captured.promise,
+      reading.then(() => {
+        throw new Error("List bypassed pending row facts");
+      }),
+    ]);
+    sessions.replaceSessionEntrySync(scope, {
+      ...entry,
+      updatedAt: 3,
+      label: "Current label",
+      activitySummary: {
+        version: 1,
+        formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
+        text: "Current summary",
         updatedAt: 3,
-        label: "Current label",
-        activitySummary: {
-          version: 1,
-          formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
-          text: "Current summary",
-          updatedAt: 3,
-          sessionId: scope.sessionId,
-          generation: watermark.generation,
-          maxSeq: watermark.maxSeq,
-          leafEntryId: null,
-          coveredMessages: 1,
-          totalMessages: 1,
-          omittedContent: false,
-        },
-      });
-      expect(removeSessionMember(scope, viewer.id)).not.toBeNull();
-      await backfill.publish();
-      expect(projection.dirtyRowCount).toBe(1);
-      release.resolve();
-      const result = await reading;
-      expect(reads).toBe(2);
-      expect(result.sessions).toEqual([
-        expect.objectContaining({
-          key: scope.sessionKey,
-          label: "Current label",
-          sharingRole: "viewer",
-          activitySummary: expect.objectContaining({
-            text: "Current summary",
-            updatedAt: 3,
-            state: "current",
-          }),
-        }),
-      ]);
-      // The metadata reload also carries the completed durable backfill, even while
-      // its original optional publication is held.
-      expect(result.sessions[0]?.lastMessagePreview).toBe("Read-only preview");
-      expect(projection.dirtyRowCount).toBe(0);
-      await backfill.publishAvailable();
-      expect(projection.snapshot(query, { includeLastMessage: true }).row).toMatchObject({
-        label: "Current label",
-        lastMessagePreview: "Read-only preview",
-        activitySummary: { text: "Current summary", updatedAt: 3, state: "current" },
-      });
-      expect(projection.describe(query)?.membership.has(viewer.id)).toBe(false);
-      expect(reads).toBe(2);
-    } finally {
-      release.resolve();
-      await Promise.allSettled(reading ? [reading] : []);
-      projection.dispose();
-      await backfill.close();
-    }
+        sessionId: scope.sessionId,
+        generation: watermark.generation,
+        maxSeq: watermark.maxSeq,
+        leafEntryId: null,
+        coveredMessages: 1,
+        totalMessages: 1,
+        omittedContent: false,
+      },
+    });
+    expect(removeSessionMember(scope, viewer.id)).not.toBeNull();
+    expect(projection.dirtyRowCount).toBe(1);
+    release.resolve();
+    // The in-flight list serves after its selection read and one exact read of the page row;
+    // the write and member removal made during them reach the next request.
+    const inFlight = await reading;
+    expect(reads).toBe(2);
+    expect(inFlight.sessions.map((row) => row.key)).toEqual([scope.sessionKey]);
+    const result = await listSessions({ client, context, request });
+    expect(result.sessions).toHaveLength(1);
+    expect(result.sessions[0]).toMatchObject({
+      key: scope.sessionKey,
+      label: "Current label",
+      sharingRole: "viewer",
+      activitySummary: { text: "Current summary", updatedAt: 3, state: "current" },
+    });
+    expect(result.sessions[0]?.lastMessagePreview).toBe("Read-only preview");
+    expect(projection.dirtyRowCount).toBe(0);
+    expect(snapshot(projection, query)).toMatchObject({
+      label: "Current label",
+      lastMessagePreview: "Read-only preview",
+      activitySummary: { text: "Current summary", updatedAt: 3, state: "current" },
+    });
+    expect(projection.describe(query)?.membership.has(viewer.id)).toBe(false);
+    expect(reads).toBe(2);
   });
   onTestFinished(() => run);
   return run;
-});
-
-it("gives an in-flight Gateway request priority before starting legacy preview backfill", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    resetGatewayWorkAdmission();
-    const cfg = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:foreground-backfill",
-      sessionId: "foreground-backfill",
-    };
-    const query = { agentId: scope.agentId, key: scope.sessionKey };
-    sessions.replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    await sessions.persistSessionTranscriptTurn(scope, {
-      messages: [{ message: { role: "user", content: "Preview the legacy session" } }],
-      touchSessionEntry: false,
-      updateMode: "none",
-    });
-    clearStoredSessionRowTranscriptForTest(scope);
-    const entered = createDeferredCore();
-    const response = createDeferredCore();
-    const backgroundWaiting = createDeferredCore();
-    const yieldBackground = projectionWork.yieldSessionListBackgroundWork;
-    vi.spyOn(projectionWork, "yieldSessionListBackgroundWork").mockImplementation(() => {
-      const pending = yieldBackground();
-      backgroundWaiting.resolve();
-      return pending;
-    });
-    const before = sessions.loadSessionEntry(scope);
-    const request = () =>
-      handleGatewayRequest({
-        req: { type: "req", id: "foreground-read", method: "health", params: {} },
-        context: requestContext(cfg),
-        client: identifiedClient("owner@example.com"),
-        isWebchatConnect: () => false,
-        respond: vi.fn(),
-        extraHandlers: {
-          health: async ({ respond }) => {
-            entered.resolve();
-            await response.promise;
-            respond(true, {});
-          },
-        },
-      });
-    const foreground = request();
-    await entered.promise;
-    const backfilled = observeSessionRowBackfill([scope.sessionKey]);
-    const projection = await createSessionRowProjection({ cfg });
-    // Observe the row at completion, before a later retry can conceal a premature signal.
-    const observedPreview = backfilled.then(
-      () => projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview,
-    );
-    try {
-      await backgroundWaiting.promise;
-      expect(sessions.loadSessionEntry(scope)).toEqual(before);
-      expect(
-        projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview,
-      ).toBeUndefined();
-      response.resolve();
-      await foreground;
-      expect(await observedPreview).toBe("Preview the legacy session");
-      expect(projection.snapshot(query, { includeLastMessage: true }).row?.lastMessagePreview).toBe(
-        "Preview the legacy session",
-      );
-      expect(sessions.loadSessionEntry(scope)).toEqual(before);
-    } finally {
-      response.resolve();
-      await foreground;
-      projection.dispose();
-    }
-  });
 });

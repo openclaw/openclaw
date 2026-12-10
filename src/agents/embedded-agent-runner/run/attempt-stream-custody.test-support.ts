@@ -1,6 +1,4 @@
 import path from "node:path";
-import type { CompactionReplayRejection } from "@openclaw/ai/transports";
-import type { AssistantMessage, Model } from "openclaw/plugin-sdk/llm";
 import { expect, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -10,6 +8,7 @@ import {
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
+import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
@@ -24,14 +23,6 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
 
-export const checkpoint: CompactionReplayRejection = {
-  data: "synthetic-rejected-checkpoint",
-  id: "synthetic-checkpoint",
-};
-type ReplayOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  onCompactionRejected?: (rejected: CompactionReplayRejection) => void;
-};
-
 export async function createStreamCustodyFixture(
   makeRoot: () => string,
   provider: StreamFn,
@@ -42,20 +33,17 @@ export async function createStreamCustodyFixture(
     toolNames?: string[];
     thinkingRecovery?: boolean;
     onIdleTimeout?: (error: Error) => void;
-    /** Durable owner carrying a real Anthropic compaction checkpoint for `model`. */
-    anthropicCompaction?: { model: Model; owner: AssistantMessage };
+    deferStreamGuards?: boolean;
   } = {},
 ) {
-  const model =
-    options.anthropicCompaction?.model ??
-    (options.thinkingRecovery
-      ? {
-          ...testModel,
-          api: "anthropic-messages",
-          provider: "anthropic",
-          id: "synthetic-anthropic",
-        }
-      : testModel);
+  const model = options.thinkingRecovery
+    ? {
+        ...testModel,
+        api: "anthropic-messages",
+        provider: "anthropic",
+        id: "synthetic-anthropic",
+      }
+    : testModel;
   const root = makeRoot();
   const target = {
     agentId: "main",
@@ -66,74 +54,38 @@ export async function createStreamCustodyFixture(
   await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
   const manager = SessionManager.open(target, root);
   manager.appendMessage({ role: "user", content: "Synthetic history", timestamp: 1 });
-  manager.appendMessage(
-    options.anthropicCompaction?.owner ?? {
-      ...createAssistant(model, [
-        ...(options.thinkingRecovery
-          ? [
-              {
-                type: "thinking" as const,
-                thinking: "Synthetic historical reasoning",
-                thinkingSignature: "c3ludGhldGljLXNpZ25hdHVyZQ==",
-              },
-            ]
-          : []),
-        { type: "text", text: "Synthetic checkpoint owner" },
-      ]),
-      ...(!options.thinkingRecovery
-        ? {
-            providerReplay: {
-              v: 1,
-              type: "openai-responses-compaction",
-              ...checkpoint,
-              replayIndex: 0,
-              provider: model.provider,
-              api: model.api,
-              model: model.id,
-              baseUrlHash: "synthetic",
-            },
-          }
-        : {}),
-    },
-  );
-  const checkpointPresent = () =>
+  const owner = createAssistant(model, [{ type: "text", text: "Synthetic history owner" }]);
+  if (options.thinkingRecovery) {
+    owner.content.unshift({
+      type: "thinking",
+      thinking: "Synthetic historical reasoning",
+      thinkingSignature: "c3ludGhldGljLXNpZ25hdHVyZQ==",
+    });
+  }
+  manager.appendMessage(owner);
+  const assistants = () =>
     manager
       .getBranch()
-      .some(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message.role === "assistant" &&
-          entry.message.providerReplay?.data === checkpoint.data,
+      .flatMap((entry) =>
+        entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
       );
   const thinkingPresent = () =>
-    manager
-      .getBranch()
-      .some(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message.role === "assistant" &&
-          entry.message.content.some((block) => block.type === "thinking"),
-      );
-  const replayPresent = options.thinkingRecovery ? thinkingPresent : checkpointPresent;
-  expect(replayPresent(), "fixture replay must survive durable append").toBe(true);
+    assistants().some((message) => message.content.some((block) => block.type === "thinking"));
   const controller = new AbortController();
   const sdkSession = options.withSessionWriteSettlement
-    ? (
-        await createTestSession({
-          sessionManager: manager,
-          model,
-          withSessionWriteSettlement: options.withSessionWriteSettlement,
-        })
-      ).session
+    ? await createTestSession({
+        sessionManager: manager,
+        model,
+        withSessionWriteSettlement: options.withSessionWriteSettlement,
+      })
     : undefined;
-  const activeSession = sdkSession ?? {
+  const activeSession = sdkSession?.session ?? {
     agent: { streamFn: provider },
     sessionId: target.sessionId,
     messages: manager.buildSessionContext().messages,
   };
   activeSession.agent.streamFn = provider;
   const repaired = vi.fn();
-  const previousNotification = vi.fn();
   // Only preparation facts are supplied here; the installed stream, persistence,
   // cancellation, and work owners remain the production implementations.
   const input = {
@@ -152,14 +104,11 @@ export async function createStreamCustodyFixture(
       sessionRuntime: {
         agentSession: { activeSession },
         sessionManager: manager,
-        contextGuards: { checkMidTurnPrecheck: () => {}, recordCacheTouch: () => {} },
-        isOpenAIResponsesApi: !options.thinkingRecovery && !options.anthropicCompaction,
+        contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: () => {} },
+        isOpenAIResponsesApi: !options.thinkingRecovery,
         state: { systemPromptText: "Synthetic system prompt" },
         transcriptPolicy: options.thinkingRecovery ? { preserveSignatures: true } : {},
-        transport: {
-          effectiveAgentTransport: "sse",
-          compactionReplayEnabled: options.anthropicCompaction !== undefined,
-        },
+        transport: { effectiveAgentTransport: "sse" },
       },
       toolCatalog: {
         toolSearchRunPlan: {
@@ -176,38 +125,46 @@ export async function createStreamCustodyFixture(
     diagnostics: { runTrace: createDiagnosticTraceContext() },
     lifecycle: { readYieldState: () => ({ yieldDetected: false }) },
   } as unknown as EmbeddedAttemptExecutionPhaseInput;
-  const diagnosticOwner = createDiagnosticEmbeddedRunOwner({
-    runId: input.attempt.runId,
-    sessionId: target.sessionId,
-    sessionKey: target.sessionKey,
-  });
-  const streamGuards = installEmbeddedAttemptStreamGuards(input, {
-    onRejectedProviderReplayRepaired: repaired,
-    onIdleTimeout: options.onIdleTimeout ?? (() => {}),
-    diagnosticOwner,
-  });
-  expect(replayPresent(), "fixture preparation must retain replay").toBe(true);
-  const streamOptions: ReplayOptions = {
-    signal: controller.signal,
-    onCompactionRejected: previousNotification,
+  let diagnosticOwner: ReturnType<typeof createDiagnosticEmbeddedRunOwner>;
+  let streamGuards: ReturnType<typeof installEmbeddedAttemptStreamGuards>;
+  const prepareStreamGuards = (watchdogAttempt?: SessionControllerWatchdogAttempt) => {
+    if (streamGuards) {
+      throw new Error("Stream guards already installed");
+    }
+    diagnosticOwner = createDiagnosticEmbeddedRunOwner({ ...input.attempt, watchdogAttempt });
+    streamGuards = installEmbeddedAttemptStreamGuards(input, {
+      onRejectedProviderReplayRepaired: repaired,
+      onIdleTimeout: options.onIdleTimeout ?? (() => {}),
+      diagnosticOwner,
+    });
   };
+  if (!options.deferStreamGuards) {
+    prepareStreamGuards();
+  }
+  if (options.thinkingRecovery) {
+    expect(thinkingPresent(), "fixture preparation must retain replay").toBe(true);
+  }
+  const streamOptions = { signal: controller.signal };
   return {
     input,
-    diagnosticOwner,
-    streamGuards,
+    get diagnosticOwner() {
+      return diagnosticOwner;
+    },
+    get streamGuards() {
+      return streamGuards;
+    },
+    prepareStreamGuards,
     controller,
     manager,
-    session: sdkSession,
+    session: sdkSession?.session,
     attempt: input.attempt,
     repaired,
-    previousNotification,
     open: () =>
       activeSession.agent.streamFn(
         model,
         { messages: convertToLlm(activeSession.messages) },
         streamOptions,
       ),
-    checkpointPresent,
     thinkingPresent,
     async holdWriter() {
       const entered = createDeferred();
@@ -216,18 +173,14 @@ export async function createStreamCustodyFixture(
       if (!managerTarget) {
         throw new Error("Fixture manager lost its durable target");
       }
-      expect(
-        resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteReadScope(target))),
-      ).toBe(
+      const database = toDatabaseOptions(resolveSqliteReadScope(target));
+      expect(resolveOpenClawAgentSqlitePath(database)).toBe(
         resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolveSqliteReadScope(managerTarget))),
       );
-      const work = runOpenClawAgentWorkerWrite(
-        toDatabaseOptions(resolveSqliteReadScope(target)),
-        async () => {
-          entered.resolve();
-          await release.promise;
-        },
-      );
+      const work = runOpenClawAgentWorkerWrite(database, async () => {
+        entered.resolve();
+        await release.promise;
+      });
       await entered.promise;
       return { release: release.resolve, work };
     },

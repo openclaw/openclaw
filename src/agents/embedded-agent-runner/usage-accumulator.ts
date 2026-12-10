@@ -1,6 +1,7 @@
+import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
-import type { EmbeddedAgentMeta } from "./types.js";
+import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
 export type UsageAccumulator = {
   input: number;
@@ -9,16 +10,20 @@ export type UsageAccumulator = {
   cacheWrite: number;
   cacheReadReported?: true;
   cacheWriteReported?: true;
-  cacheWrite1h: number;
+  cacheWrite1h?: number;
+  cacheWrite5m?: number;
   reasoningTokens: number;
   total: number;
   usageReport?: NormalizedUsage["usageReport"];
   /** Undefined means unobserved; any missing call price makes the complete sum unavailable. */
   cost: NormalizedUsage["cost"] | "unavailable";
+  costStatus?: NormalizedUsage["costStatus"];
   /** Counts every attempt, including retries. */
   assistantTurns: number;
   /** Omitted until an attempt reports a tool-search/code-mode catalog. */
   bridgeCalls?: EmbeddedAgentMeta["bridgeCalls"];
+  /** Tool terminals observed across retries within the selected model attempt. */
+  toolSummary?: { calls: number; tools: string[]; failures: number };
 };
 
 export const createUsageAccumulator = (): UsageAccumulator => ({
@@ -26,7 +31,6 @@ export const createUsageAccumulator = (): UsageAccumulator => ({
   output: 0,
   cacheRead: 0,
   cacheWrite: 0,
-  cacheWrite1h: 0,
   reasoningTokens: 0,
   total: 0,
   cost: undefined,
@@ -37,6 +41,12 @@ export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
+  if (usage?.costStatus) {
+    target.costStatus = usage.costStatus;
+    if (usage.costStatus === "unavailable") {
+      target.cost = "unavailable";
+    }
+  }
   if (usage?.usageReport?.state === "unavailable") {
     target.usageReport = usage.usageReport;
     target.cost = "unavailable";
@@ -57,7 +67,11 @@ export const mergeUsageIntoAccumulator = (
   for (const key of USAGE_COST_COMPONENTS) {
     target[key] += usage[key] ?? 0;
   }
-  target.cacheWrite1h += usage.cacheWrite1h ?? 0;
+  for (const key of ["cacheWrite1h", "cacheWrite5m"] as const) {
+    if (usage[key] !== undefined) {
+      target[key] = (target[key] ?? 0) + usage[key];
+    }
+  }
   target.reasoningTokens += usage.reasoningTokens ?? 0;
   target.total += callTotal;
   if (target.cost === "unavailable" || !usage.cost) {
@@ -104,6 +118,38 @@ export const mergeAttemptRunStatsIntoAccumulator = (
   target.bridgeCalls = bridgeCalls;
 };
 
+export const mergeAttemptToolSummaryIntoAccumulator = (
+  target: UsageAccumulator,
+  summary: ToolSummaryTrace | undefined,
+) => {
+  if (!summary) {
+    return;
+  }
+  const previous = target.toolSummary;
+  target.toolSummary = {
+    calls: (previous?.calls ?? 0) + summary.calls,
+    tools: normalizeUniqueTrimmedStringList([...(previous?.tools ?? []), ...summary.tools]),
+    failures: (previous?.failures ?? 0) + (summary.failures ?? 0),
+  };
+};
+
+/** Run totals retain only the terminal attempt's unresolved error. */
+export const buildRunToolSummary = (
+  target: UsageAccumulator,
+  terminal: ToolSummaryTrace | undefined,
+): ToolSummaryTrace | undefined => {
+  const run = target.toolSummary;
+  if (!run) {
+    return terminal;
+  }
+  return {
+    calls: run.calls,
+    tools: [...run.tools],
+    failures: run.failures,
+    ...(terminal?.unresolvedError ? { unresolvedError: { ...terminal.unresolvedError } } : {}),
+  };
+};
+
 export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | undefined => {
   if (usage.usageReport?.state === "unavailable") {
     return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
@@ -123,9 +169,13 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     output: usage.usageReport ? usage.output : usage.output || undefined,
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
-    ...(usage.cacheWrite1h > 0 ? { cacheWrite1h: usage.cacheWrite1h } : {}),
+    ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),
+    ...(usage.cacheWrite5m !== undefined ? { cacheWrite5m: usage.cacheWrite5m } : {}),
     ...(usage.reasoningTokens > 0 ? { reasoningTokens: usage.reasoningTokens } : {}),
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
+    ...(usage.costStatus
+      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
+      : {}),
   };
 };

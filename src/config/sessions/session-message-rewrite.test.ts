@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
@@ -9,30 +10,43 @@ import {
   enrichAssistantTranscriptMediaForRun,
   publishAssistantTranscriptRewrite,
 } from "../../gateway/server-methods/chat-transcript-persistence.js";
+import { withSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { runWithSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
-import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import {
+  readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+} from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
+import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.js";
+import { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-suffix-write.js";
+import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import {
   rewriteAssistantTranscriptMessageForRun,
   rewriteTranscriptMessageAtAnchor,
 } from "./session-accessor.transcript.js";
-import { createSessionWorkerOperationContext } from "./session-entry-patch.worker.js";
+import { bindSessionWorkerBackend } from "./session-entry-patch.worker.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "./session-message-rewrite.js";
 import {
   applySessionMessageRewrite,
+  bindSqliteWorkerBackend,
   prepareSessionMessageRewrite,
+  type LockedTranscriptCommitted,
 } from "./session-message-rewrite.worker.js";
+import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
+import { retainCompletedTurnTranscriptAnchor } from "./session-transcript-authority.js";
+import type { SessionMessageRewriteCommitted } from "./session-transcript-mutation.types.js";
 import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
@@ -81,8 +95,105 @@ function fixture(agentId = "main", storePath?: string) {
   };
 }
 
-it("returns the exact committed rewrite generation without selecting it again", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+it("refreshes a locked append snapshot without rereading its unchanged prefix", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const f = fixture();
+    const scope = resolveSqliteTranscriptScope(f.scope);
+    const before = f.rows();
+    const beforeDigest = readTranscriptEventRowsDigest(f.database, scope.sessionId);
+    let committed: LockedTranscriptCommitted | undefined;
+    let collector = createSqliteWorkerTransferCollector("patch", (value) => {
+      assert(isRecord(value) && value.kind === "session-transcript-locked");
+      // The real transfer owner decoded this worker operation's private receipt.
+      committed = value as LockedTranscriptCommitted;
+    });
+    const backend = runWithSqliteWorkerStateContext(
+      { environment: { ...state.env, OPENCLAW_STATE_DIR: state.stateDir } },
+      () =>
+        bindSqliteWorkerBackend(
+          { agentId: "main" },
+          {
+            database: f.database.db,
+            databasePath: f.database.path,
+            admit(stage, restriction) {
+              restriction?.({ stage, facts: {} }, ({ facts }) => {
+                assert(isRecord(facts));
+                const publication = facts.publication;
+                if (isRecord(publication) && publication.transfer) {
+                  collector.accept(publication.transfer);
+                }
+              });
+            },
+          },
+        ),
+    );
+    const { port1, port2 } = new MessageChannel();
+    const message = { role: "assistant", content: "appended", idempotencyKey: "locked-tail" };
+    const input = {
+      kind: "message" as const,
+      scope,
+      fence: {},
+      sources: [],
+      freshSources: [],
+      freshAuthorityPrepared: true,
+      sequenced: false,
+      snapshot: { kind: "current" as const, digest: beforeDigest },
+      options: {
+        message: { idempotencyKey: message.idempotencyKey },
+        eventId: "locked-tail",
+        now: 1234,
+      },
+      preparedMessageJson: JSON.stringify(message),
+    };
+    const sql = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(f.database.db),
+      ["payload"],
+      (query) =>
+        query.startsWith(
+          'select "event_json", "event_zstd", "event_utf8_bytes", "seq" from "transcript_events"',
+        )
+          ? "payload"
+          : null,
+    );
+    try {
+      withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+        backend.execute({
+          type: "session.transcript.lock.commit",
+          input,
+        }),
+      );
+      // One full conflict check and one tail row.
+      expect(sql.rowCounts.payload).toBe(before.length + 1);
+      expect(committed?.snapshot).toEqual({
+        kind: "current",
+        digest: readTranscriptEventRowsDigest(f.database, scope.sessionId),
+      });
+      expect(f.rows().slice(0, before.length)).toEqual(before);
+      const snapshot = committed?.snapshot;
+      assert(snapshot?.kind === "current");
+      collector = createSqliteWorkerTransferCollector("patch", (value) => {
+        assert(isRecord(value) && value.kind === "session-transcript-locked");
+        committed = value as LockedTranscriptCommitted;
+      });
+      withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+        backend.execute({
+          type: "session.transcript.lock.commit",
+          input: { ...input, snapshot },
+        }),
+      );
+      expect(committed?.result?.appended).toBe(false);
+      expect(committed?.snapshot).toEqual(snapshot);
+    } finally {
+      sql.restore();
+      await backend.close();
+      port1.close();
+      port2.close();
+    }
+  });
+});
+
+it("commits the exact prepared rewrite without rereading its payload or generation", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = fixture();
     const selection = {
       scope: resolveSqliteTranscriptScope(f.scope),
@@ -90,28 +201,43 @@ it("returns the exact committed rewrite generation without selecting it again", 
     };
     const expected = prepareSessionMessageRewrite(selection, { open: () => f.database });
     assert(expected);
-    const sql = trackSqliteStatementExecutions(f.database.db, ["generation"], (query) =>
-      query.startsWith('select "generation" from "transcript_rewrite_watermarks"')
-        ? "generation"
-        : null,
+    const backend = runWithSqliteWorkerStateContext(
+      { environment: { ...state.env, OPENCLAW_STATE_DIR: state.stateDir } },
+      () =>
+        bindSessionWorkerBackend<{
+          rewrite: { input: null; output: SessionMessageRewriteCommitted };
+        }>(
+          { agentId: "main" },
+          { database: f.database.db, databasePath: f.database.path, admit() {} },
+          "Rewrite fixture",
+          (context) => () =>
+            applySessionMessageRewrite(
+              { ...selection, expected, message: { role: "user", content: "rewritten" } },
+              context,
+              (_database, candidate) => candidate,
+            ),
+        ),
+    );
+    const sql = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(f.database.db),
+      ["generation", "payload"],
+      (query) =>
+        query.startsWith('select "generation" from "transcript_rewrite_watermarks"')
+          ? "generation"
+          : query.startsWith("select ") &&
+              query.includes('as "event_json" from "transcript_events"')
+            ? "payload"
+            : null,
     );
     let committedGeneration: string | undefined;
     try {
-      const result = applySessionMessageRewrite(
-        { ...selection, expected, message: { role: "user", content: "rewritten" } },
-        createSessionWorkerOperationContext(
-          f.database,
-          { agentId: "main", path: f.database.path },
-          { admit() {} },
-          "Rewrite fixture",
-        ),
-        (_database, candidate) => candidate,
-      );
+      const result = backend.execute({ type: "rewrite", input: null });
       committedGeneration = result.result?.generation;
       expect(committedGeneration).toEqual(expect.any(String));
-      expect(sql.counts.generation).toBe(0);
+      expect(sql.counts).toEqual({ generation: 0, payload: 0 });
     } finally {
       sql.restore();
+      await backend.close();
     }
     expect(
       f.database.db
@@ -170,51 +296,58 @@ it.each([
   },
 );
 
-it.each(["payload", "lifecycle"] as const)(
-  "refuses a stale %s after preparation with the original error class",
-  async (change) => {
+it.each([
+  { change: "payload", replace: true },
+  { change: "lifecycle", replace: true },
+  { change: "payload", replace: false },
+] as const)(
+  "settles a prepared rewrite after a $change change (replacement: $replace)",
+  async ({ change, replace }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const f = fixture();
       const source = f.rows().find((row) => JSON.parse(row.eventJson).id === "admission")!;
-      await expect(
-        rewritePreparedTranscriptMessageAtAnchor(
-          f.anchor,
-          (message) => {
-            if (!isRecord(message)) {
-              throw new Error("invalid fixture message");
-            }
-            if (change === "lifecycle") {
-              replaceSessionEntrySync(f.scope, {
-                sessionId: f.scope.sessionId,
-                updatedAt: 2,
-                lifecycleRevision: "successor",
-              });
-            } else {
-              runOpenClawAgentWriteTransaction(
-                (database) => {
-                  rewriteSqliteTranscriptEventRowsInTransaction(
-                    database,
-                    resolveSqliteTranscriptScope(f.scope),
-                    [
-                      {
-                        seq: source.seq,
-                        expectedEventJson: source.eventJson,
-                        event: {
-                          ...JSON.parse(source.eventJson),
-                          message: { ...message, content: "successor" },
-                        },
+      const rewrite = rewritePreparedTranscriptMessageAtAnchor(
+        f.anchor,
+        (message) => {
+          if (!isRecord(message)) {
+            throw new Error("invalid fixture message");
+          }
+          if (change === "lifecycle") {
+            replaceSessionEntrySync(f.scope, {
+              sessionId: f.scope.sessionId,
+              updatedAt: 2,
+              lifecycleRevision: "successor",
+            });
+          } else {
+            runOpenClawAgentWriteTransaction(
+              (database) => {
+                rewriteSqliteTranscriptEventRowsInTransaction(
+                  database,
+                  resolveSqliteTranscriptScope(f.scope),
+                  [
+                    {
+                      seq: source.seq,
+                      expectedEventJson: source.eventJson,
+                      event: {
+                        ...JSON.parse(source.eventJson),
+                        message: { ...message, content: "successor" },
                       },
-                    ],
-                  );
-                },
-                { agentId: "main", path: f.database.path },
-              );
-            }
-            return { ...message, content: "stale replacement" };
-          },
-          { expectedEntry: { lifecycleRevision: null } },
-        ),
-      ).rejects.toBeInstanceOf(SessionTranscriptWriterClaimReboundError);
+                    },
+                  ],
+                );
+              },
+              { agentId: "main", path: f.database.path },
+            );
+          }
+          return replace ? { ...message, content: "stale replacement" } : undefined;
+        },
+        { expectedEntry: { lifecycleRevision: null } },
+      );
+      if (replace) {
+        await expect(rewrite).rejects.toBeInstanceOf(SessionTranscriptWriterClaimReboundError);
+      } else {
+        await expect(rewrite).resolves.toBeNull();
+      }
       const current = f.rows().find((row) => row.seq === source.seq)!;
       expect(JSON.parse(current.eventJson).message.content).toBe(
         change === "payload" ? "successor" : "original",
@@ -222,6 +355,44 @@ it.each(["payload", "lifecycle"] as const)(
     });
   },
 );
+
+it("keeps a fork across later row corrections and refuses an edit to its earlier evidence", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture();
+    const anchor = (entryId: string) => {
+      const current = readActiveTranscriptEntryAnchor({ ...f.scope, entryId });
+      assert(current);
+      return current;
+    };
+    const source = anchor("answer");
+    const retained = retainCompletedTurnTranscriptAnchor(
+      source,
+      readOpenClawAgentDatabaseIdentity(f.database).identity,
+    );
+    const validate = () =>
+      readSessionTranscriptAnchorsAsync(f.scope, {
+        entryIds: [],
+        contextValidation: { through: retained.through },
+      });
+    const correct = (entryId: string, content: string) =>
+      rewritePreparedTranscriptMessageAtAnchor(anchor(entryId), (message) => {
+        assert(isRecord(message));
+        return { ...message, content };
+      });
+    try {
+      const events = () => f.rows().map(({ eventJson }): unknown => JSON.parse(eventJson));
+      const original = events();
+      await correct("later", "first correction");
+      expect(replaceTranscriptSuffixEventsSync(f.scope, events(), original)).toBe(true);
+      await expect(validate()).resolves.toMatchObject({ contextValidated: true });
+      await correct("admission", "corrected original question");
+      await correct("later", "second correction");
+      await expect(validate()).rejects.toThrow("Completed-turn transcript anchor changed");
+    } finally {
+      retained.release();
+    }
+  });
+});
 
 it("preserves an inherited lifecycle fence when enriching a completion", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

@@ -1,5 +1,6 @@
 // Slack plugin module implements system event test harness behavior.
 import type { AllMiddlewareArgs } from "@slack/bolt";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { installSlackTestRuntime } from "../../test-runtime.test-support.js";
 import type { SlackMonitorContext } from "../context.js";
 
@@ -25,12 +26,18 @@ export function createSlackSystemEventTestHarness(overrides?: SlackSystemEventTe
   const handlers: Record<string, SlackSystemEventHandler> = {};
   const channelType = overrides?.channelType ?? "im";
   const app = {
+    action: () => {},
+    shortcut: () => {},
+    view: () => {},
     event: (name: string, handler: SlackSystemEventHandler) => {
       handlers[name] = handler;
     },
   };
   const ctx = {
     app,
+    buildContext: buildChannelInboundEventContext,
+    cfg: {},
+    accountId: "default",
     runtime: { error: () => {} },
     botUserId: "U_BOT",
     botId: "B_BOT",

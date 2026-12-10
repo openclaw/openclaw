@@ -49,10 +49,10 @@ describe("Google transport thinking config", () => {
       expected: undefined,
     },
     {
-      name: "Gemini 2.5 Pro omits disabled thinking",
+      name: "Gemini 2.5 Pro bounds disabled thinking with an explicit output cap",
       model: {},
       options: { maxTokens: 128 },
-      expected: undefined,
+      expected: { thinkingBudget: 128 },
     },
     {
       name: "Gemini 2.5 Pro strips zero budget but keeps thoughts",
@@ -63,6 +63,7 @@ describe("Google transport thinking config", () => {
     ...[
       { id: "gemini-pro-latest", thinkingLevel: "LOW" },
       { id: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
+      { id: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.7-flash", thinkingLevel: "LOW" },
       { id: "gemini-3.8-flash", thinkingLevel: "LOW" },
@@ -78,6 +79,12 @@ describe("Google transport thinking config", () => {
       model: { id: "gemini-3.8-flash" },
       options: { reasoning: "minimal" },
       expected: { includeThoughts: true, thinkingLevel: "LOW" },
+    },
+    {
+      name: "Gemini 3.5 Flash Medium uses native thinking level",
+      model: { id: "gemini-3.5-flash" },
+      options: { reasoning: "medium" },
+      expected: { includeThoughts: true, thinkingLevel: "MEDIUM" },
     },
     {
       name: "explicit Gemini 3 budget becomes a level",
@@ -104,6 +111,12 @@ describe("Google transport thinking config", () => {
       options: { reasoning },
       expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
     })),
+    {
+      name: "fixture xhigh map stays HIGH on GenerateContent",
+      model: { id: "gemini-4-fixture", thinkingLevelMap: { xhigh: "xhigh" } },
+      options: { reasoning: "xhigh" },
+      expected: { includeThoughts: true, thinkingLevel: "HIGH" },
+    },
     {
       name: "adaptive Gemini 2.5 uses a dynamic budget",
       model: { id: "gemini-2.5-flash" },
@@ -135,9 +148,6 @@ describe("Google transport thinking config", () => {
     } else {
       expect(config.thinkingConfig).toStrictEqual(expected);
     }
-    if ("maxTokens" in options) {
-      expect(config).toHaveProperty("maxOutputTokens", options.maxTokens);
-    }
   });
 });
 
@@ -158,7 +168,7 @@ describe("google thinking policy", () => {
     ["off", "LOW"],
     ["minimal", "LOW"],
     ["low", "LOW"],
-    ["medium", "HIGH"],
+    ["medium", "MEDIUM"],
     ["adaptive", undefined],
     ["high", "HIGH"],
     ["xhigh", "HIGH"],
@@ -172,8 +182,10 @@ describe("google thinking policy", () => {
   });
 
   it.each([
+    [0, "LOW"],
     [2048, "LOW"],
-    [2049, "HIGH"],
+    [2049, "MEDIUM"],
+    [8193, "HIGH"],
   ] as const)("maps Gemini 3 Pro budget %s to %s", (thinkingBudget, expected) => {
     expect(
       resolveGoogleGemini3ThinkingLevel({

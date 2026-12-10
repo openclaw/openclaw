@@ -9,7 +9,9 @@ import {
 import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import type { AssistantMessage, Context } from "../llm/types.js";
+import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import {
@@ -35,20 +37,6 @@ const providerReplay = {
   sessionHash: "171dzdv17gum5g",
   authProfileHash: "oe8bkr3r8947",
 };
-
-it("round-trips runtime context metadata through worker inference", () => {
-  const context: Context = {
-    messages: [
-      {
-        role: "user",
-        content: [{ type: "text", text: "OpenClaw runtime context:\ncurrent facts" }],
-        timestamp: 1,
-        runtimeContext: { retained: true },
-      },
-    ],
-  };
-  expect(toWorkerInferenceContext(context)).toEqual({ kind: "complete", context });
-});
 
 it.each([
   { name: "canonical", marker: { runtimeContext: {} } },
@@ -86,34 +74,49 @@ function assistantWithReplay(
     provider: "openai",
     model: "gpt-5.6-luna",
     ...(replay ? { providerReplay: replay } : {}),
-    usage: {
-      input: 1,
-      output: 1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 2,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: createUsageFixture(1, 1, 2),
     stopReason: "stop",
     timestamp: 1,
   };
 }
 
 describe("worker transcript provider replay", () => {
-  it.each(["available", "unavailable"] as const)(
-    "preserves %s usage through the closed worker contract",
-    (state) => {
-      const message = assistantWithReplay();
-      message.usage.usageReport = { state };
-      const projected = toWorkerTranscriptMessage(message, "transcript");
-      expect(projected?.kind).toBe("complete");
-      if (projected?.kind !== "complete") {
-        throw new Error("Expected complete worker projection");
-      }
-      expect(Value.Check(WorkerTranscriptMessageSchema, projected.message)).toBe(true);
-      expect(projected.message).toMatchObject({ usage: { usageReport: { state } } });
-    },
-  );
+  it("holds completed model output until pipelined input is acknowledged", async () => {
+    const acknowledged = createDeferredCore();
+    const started = createDeferredCore();
+    const runtime = createWorkerTranscriptRuntime({
+      commit: (_messages, submitted) => {
+        submitted?.();
+        return acknowledged.promise;
+      },
+    });
+    const stream = createAssistantMessageEventStream();
+    await runtime.withPipelinedInput(async () => {
+      await runtime.withSessionWriteSettlement(() =>
+        runtime.onMessagePersisted({
+          role: "user",
+          content: "fixture input",
+          timestamp: 1,
+        }),
+      );
+      const inference = runtime.startInference(() => {
+        started.resolve();
+        return stream;
+      });
+      let exposed = false;
+      void inference.then(() => {
+        exposed = true;
+      });
+      await started.promise;
+      stream.push({ type: "done", reason: "stop", message: assistantWithReplay() });
+      stream.end();
+      await stream.result();
+      expect(exposed).toBe(false);
+      acknowledged.resolve();
+      expect(await inference).toBe(stream);
+    });
+  });
+
   it.each([true, false])(
     "correlates identical assistant occurrences through guarded persistence (previews=%s)",
     async (previews) => {
@@ -218,7 +221,7 @@ describe("worker transcript provider replay", () => {
     },
   );
 
-  it("preserves tool image bytes while retaining the non-image transcript budget", async () => {
+  it("preserves mixed image and text bytes within the transcript transport budget", async () => {
     const message = {
       role: "toolResult" as const,
       toolCallId: "capture",
@@ -238,7 +241,7 @@ describe("worker transcript provider replay", () => {
         ...message,
         details: { text: "x".repeat(64 * 1024) },
       }),
-    ).toBe(false);
+    ).toBe(true);
     const oversized = {
       ...message,
       content: [
@@ -277,15 +280,19 @@ describe("worker transcript provider replay", () => {
     {
       name: "raw UTF-8 data over the replay field budget",
       replay: { ...providerReplay, data: "x".repeat(WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES + 1) },
+      text: "visible",
       reason: "provider-replay-data-budget" as const,
     },
     {
-      name: "multibyte data whose complete frame is over budget",
-      replay: { ...providerReplay, data: "€".repeat(21_845) },
+      name: "message and replay whose complete frame is over budget",
+      replay: providerReplay,
+      text: "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES),
       reason: "transcript-commit-frame-budget" as const,
     },
-  ])("degrades without ciphertext for $name", ({ replay, reason }) => {
-    const result = toWorkerTranscriptMessage(assistantWithReplay(replay), "transcript");
+  ])("degrades without ciphertext for $name", ({ replay, text, reason }) => {
+    const message = assistantWithReplay(replay);
+    message.content = [{ type: "text", text }];
+    const result = toWorkerTranscriptMessage(message, "transcript");
 
     if (!result || result.kind !== "provider-replay-unavailable") {
       throw new Error("expected degraded replay projection");
@@ -297,8 +304,18 @@ describe("worker transcript provider replay", () => {
   it("redacts diagnostic media while preserving conversation text and replay ciphertext", () => {
     const ciphertext = `cipher-${"x".repeat(60 * 1024)}-€`;
     const message = assistantWithReplay({ ...providerReplay, data: ciphertext });
+    Object.assign(message.providerReplay!, { providerScratch: "private" });
+    const terminal = projectProviderError({
+      message: "provider failed",
+      code: "c".repeat(320),
+      type: "t".repeat(320),
+    });
+    expect(terminal.errorCode?.length).toBeLessThanOrEqual(256);
+    expect(terminal.errorType?.length).toBeLessThanOrEqual(256);
+    Object.assign(message, terminal);
+    message.usage.usageReport = { state: "available" };
     message.content = [
-      { type: "text", text: "keep data:video/mp4;base64,QUJDRA== byte-identical" },
+      { type: "text", text: "keep data:video/mp4;base64,QUJDRA== byte-identical".repeat(2_000) },
     ];
     message.diagnostics = [
       {
@@ -315,7 +332,9 @@ describe("worker transcript provider replay", () => {
     }
 
     expect(result.message.content[0]).toEqual(message.content[0]);
-    expect(result.message.providerReplay?.data).toBe(ciphertext);
+    expect(result.message.providerReplay).toEqual({ ...providerReplay, data: ciphertext });
+    expect(result.message).toMatchObject({ usage: { usageReport: { state: "available" } } });
+    expect(JSON.stringify(result.message)).not.toContain("providerScratch");
     expect(isWorkerTranscriptMessageFrameSafe(result.message)).toBe(true);
     expect(JSON.stringify(result.message.diagnostics)).not.toContain("QUJDRA==");
     expect(Value.Check(WorkerTranscriptMessageSchema, result.message)).toBe(true);
@@ -323,6 +342,7 @@ describe("worker transcript provider replay", () => {
 
   it("keeps assistant projection valid when one optional diagnostic leaf is unreadable", () => {
     const message = assistantWithReplay();
+    message.usage.usageReport = { state: "unavailable" };
     const details = new Proxy(
       { type: "video", data: "QUJDRA==" },
       {
@@ -346,6 +366,7 @@ describe("worker transcript provider replay", () => {
     }
 
     expect(Array.isArray(result.message.diagnostics)).toBe(true);
+    expect(result.message).toMatchObject({ usage: { usageReport: { state: "unavailable" } } });
     expect(Value.Check(WorkerTranscriptMessageSchema, result.message)).toBe(true);
   });
 
@@ -373,34 +394,5 @@ describe("worker transcript provider replay", () => {
     expect(JSON.stringify(result.message.details)).not.toContain("QUJDRA==");
     expect(JSON.stringify(result.message.details)).not.toMatch(/"[0-9]+":(?:[0-9]+|\{)/u);
     expect(Value.Check(WorkerTranscriptMessageSchema, result.message)).toBe(true);
-  });
-
-  it("caps provider terminal fields through schema-valid transcript settlement", async () => {
-    const terminal = projectProviderError({
-      message: "provider failed",
-      code: "c".repeat(320),
-      type: "t".repeat(320),
-    });
-    expect(terminal.errorCode?.length).toBeLessThanOrEqual(256);
-    expect(terminal.errorType?.length).toBeLessThanOrEqual(256);
-
-    const message = Object.assign(assistantWithReplay(), terminal);
-    const projected = toWorkerTranscriptMessage(message, "transcript");
-    if (!projected || projected.kind !== "complete") {
-      throw new Error("expected projected assistant message");
-    }
-    expect(Value.Check(WorkerTranscriptMessageSchema, projected.message)).toBe(true);
-    expect(projected.message).toMatchObject({ providerReplay });
-
-    const commit = vi.fn(async ([entry]) => {
-      if (!entry || !Value.Check(WorkerTranscriptMessageSchema, entry)) {
-        throw new Error("invalid worker transcript message");
-      }
-    });
-    const runtime = createWorkerTranscriptRuntime({ commit });
-    runtime.onMessagePersisted(message);
-
-    await expect(runtime.withSessionWriteSettlement(() => undefined)).resolves.toBeUndefined();
-    expect(commit).toHaveBeenCalledTimes(1);
   });
 });

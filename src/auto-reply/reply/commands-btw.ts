@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { runBtwSideQuestion } from "../../agents/btw.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
@@ -17,8 +18,9 @@ import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 
-const BTW_USAGE = "Usage: /btw [side question]";
+const BTW_USAGE = "Type your side question after /btw.";
 
 const log = createSubsystemLogger("auto-reply/commands-btw");
 
@@ -33,7 +35,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
 
     if (!targetSessionEntry?.sessionId) {
-      return commandReply("⚠️ /btw requires an active session with existing context.");
+      return commandReply("There’s no active session for this side question.");
     }
 
     const sessionAgentId = params.agentId;
@@ -41,10 +43,22 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const rejectQuestion = (text: string) =>
       commandReply({ text, btw: { question }, isError: true });
+    const model = params.model;
+    if (!model) {
+      return rejectQuestion(NO_MODEL_CONFIGURED_MESSAGE);
+    }
 
-    if (toolPolicyRestrictsTools(params.ctx.ConversationToolPolicy)) {
+    if (
+      toolPolicyRestrictsTools(
+        resolveInboundConversationToolPolicy({
+          ctx: params.ctx,
+          config: params.cfg,
+          sessionKey: params.sessionKey,
+        }),
+      )
+    ) {
       return rejectQuestion(
-        "⚠️ /btw cannot enforce this conversation's tool policy. Ask in the main conversation or switch this session to the embedded runtime.",
+        "Side questions can’t follow this chat’s tool restrictions. Ask your question in the chat without /btw.",
       );
     }
 
@@ -100,16 +114,14 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           agentId: sessionAgentId,
           agentDir,
           provider: params.provider,
-          model: params.model,
+          model,
           question,
           images,
           sessionEntry: targetSessionEntry,
           sessionStore: params.sessionStore,
           sessionKey: params.sessionKey,
           allowGatewaySubagentBinding: true,
-          ...(params.ctx.RuntimePolicySessionKey
-            ? { sandboxSessionKey: params.ctx.RuntimePolicySessionKey }
-            : {}),
+          sandboxSessionKey: params.runtimePolicySessionKey,
           storePath: params.storePath,
           // BTW is intentionally a quick side question, so do not inherit slower
           // session-level think/reasoning settings from the main run.
@@ -164,7 +176,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     } catch (error) {
       log.warn(`Side question failed: ${formatErrorMessage(error)}`);
       return rejectQuestion(
-        "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+        "⚠️ Couldn't answer that side question. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       );
     }
   },

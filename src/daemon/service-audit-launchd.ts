@@ -1,4 +1,8 @@
 import { resolveGatewayLaunchAgentLabel } from "./constants.js";
+import {
+  buildLaunchAgentEnvironmentWrapper,
+  isGeneratedLaunchAgentEnvironmentWrapper,
+} from "./launchd-env-wrapper.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import {
   LAUNCH_AGENT_ENV_WRAPPER_SHELL,
@@ -7,8 +11,6 @@ import {
   decodeLaunchdPlistMetadata,
 } from "./launchd-plist.js";
 import {
-  buildLaunchAgentEnvironmentWrapper,
-  isGeneratedLaunchAgentEnvironmentWrapper,
   readExistingLaunchAgentPlist,
   resolveLaunchAgentEnvFilePath,
   resolveLaunchAgentEnvWrapperPath,
@@ -70,13 +72,15 @@ export async function auditLaunchdDefinition(
   if (content === null) {
     return;
   }
-  // Keep existing repair predicates while deriving both outputs from one capture.
-  const text = content.toString("utf8");
+  const installed = await decodeLaunchdPlistMetadata(content, timeoutMs);
+  if (!installed) {
+    throw new Error("LaunchAgent definition could not be decoded.");
+  }
   for (const [key, code] of [
     ["RunAtLoad", "launchd-run-at-load"],
     ["KeepAlive", "launchd-keep-alive"],
   ] as const) {
-    if (!new RegExp(`<key>${key}</key>\\s*<true\\s*/>`, "i").test(text)) {
+    if (installed[key] !== true) {
       issues.push({
         code,
         message: `LaunchAgent is missing ${key}=true`,
@@ -84,10 +88,6 @@ export async function auditLaunchdDefinition(
         level: "recommended",
       });
     }
-  }
-  const installed = await decodeLaunchdPlistMetadata(content, timeoutMs);
-  if (!installed) {
-    throw new Error("LaunchAgent definition could not be decoded.");
   }
   const wrapperPath = resolveLaunchAgentEnvWrapperPath(env, resolveLaunchAgentLabel(env));
   const args = installed.ProgramArguments;

@@ -1,10 +1,11 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, it, vi, type TestContext } from "vitest";
 import * as managedChild from "../../scripts/lib/managed-child-process.mts";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
-import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
 import { createVitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { resolveVitestSpawnParams, spawnWatchedVitestProcess } from "../../scripts/run-vitest.mts";
 import { forceKillVitestProcessGroup } from "../../scripts/vitest-process-group.mts";
@@ -14,12 +15,19 @@ import {
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
-import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
+import { createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
-import { createControlledWorkerCompiler } from "./vitest-worker-artifacts.test-support.js";
+import { fixtureReadyBeforeSettlement } from "./run-process.test-support.js";
+import {
+  captureOutput,
+  captureWatchdog,
+  cleanRunnerEnv,
+  repoRoot,
+  scriptFiles,
+  waitAtGate,
+} from "./run-vitest.test-support.js";
 
-const repoRoot = path.resolve(import.meta.dirname, "../..");
 const posixDescribe = process.platform === "win32" ? describe.skip : describe.concurrent;
 const posixSerialDescribe = process.platform === "win32" ? describe.skip : describe;
 const silenceMs = 1_000;
@@ -54,46 +62,22 @@ function cleanupAfterProgressBody(cleanup: () => void) {
   });
 }
 
-function fixtureReadyBeforeSettlement(
-  readyPath: string,
-  operation: PromiseLike<unknown>,
-  description: string,
-) {
-  // The worker publishes its PID before reporting readiness. Receipt delivery
-  // can trail completion on the independently owned output pipes.
-  const settled = Promise.resolve(operation).then(
-    () => {
-      if (!fs.existsSync(readyPath)) {
-        throw new Error(`Timed out waiting for ${description}`);
-      }
-    },
-    (error: unknown) => {
-      if (!fs.existsSync(readyPath)) {
-        throw error;
-      }
-    },
-  );
-  return Promise.race([receipts.waitFor(readyPath, "ready"), settled]);
-}
-
 posixDescribe.each([false, true])(
   "keeps real case progress alive across watchdog windows, then stall=%s",
   (stall) => {
     const tempDirs = useAutoCleanupTempDirTracker(cleanupAfterProgressBody);
     const testProgress = joinedProgressTest(async ({ expect, signal }) => {
       const root = tempDirs.make("oc-vt-progress-");
-      fs.symlinkSync(
-        path.join(repoRoot, "node_modules"),
-        path.join(root, "node_modules"),
-        "junction",
-      );
-      const configPath = path.join(root, "vitest.config.mjs");
+      const files = scriptFiles(root);
+      files.linkModules();
+      const configPath = files.path("vitest.config.mjs");
+      const transformGate = files.path("first-transform");
       // Vitest can batch a case result until later task activity. A file boundary
       // explicitly flushes updates, so waiting for its case line cannot deadlock
       // against the next case's release barrier.
       for (let index = 0; index < 5; index++) {
-        fs.writeFileSync(
-          path.join(root, `progress-${index}.test.ts`),
+        files.write(
+          `progress-${index}.test.ts`,
           `import fs from "node:fs";
 import { expect, it } from "vitest";
 ${fixtureReceiptClientSource(receipts.endpoint)}
@@ -116,8 +100,25 @@ import { BaseSequencer } from "vitest/node";
 class OrderedFixtures extends BaseSequencer {
   async sort(files) { return [...files].sort((a, b) => a.moduleId.localeCompare(b.moduleId)); }
 }
+${fixtureReceiptClientSource(receipts.endpoint)}
+let configured = false;
+let firstTransform;
+const holdTransforms = {
+  name: "hold-first-transform",
+  enforce: "pre",
+  configureVitest() { configured = true; },
+  transform: { order: "pre", handler() {
+    if (!configured) return null;
+    return firstTransform ??= (async () => {
+      sendReceipt(${JSON.stringify(transformGate)}, "ready");
+      await awaitRelease(${JSON.stringify(transformGate)}, "transform");
+      return null;
+    })();
+  } },
+};
 export default {
   ...tooling,
+  plugins: ${stall ? "tooling.plugins" : "[holdTransforms, ...tooling.plugins]"},
   root: ${JSON.stringify(root)},
   cacheDir: ${JSON.stringify(path.join(root, ".vite"))},
   test: {
@@ -130,13 +131,7 @@ export default {
 };
 `,
       );
-      const env = testRunnerFixtureEnv();
-      for (const key of Object.keys(env)) {
-        if (key.startsWith("VITEST") || key.startsWith("OPENCLAW_")) {
-          delete env[key];
-        }
-      }
-      Object.assign(env, {
+      const env = cleanRunnerEnv({
         AI_AGENT: "vitest-progress-test",
         GITHUB_ACTIONS: "false",
         NO_COLOR: "1",
@@ -147,15 +142,11 @@ export default {
         OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: path.join(root, "diagnostics"),
       });
 
-      // Register and uninstall without awaiting so each watchdog captures its
-      // own Sinon clock. Transport, readiness, diagnostics and process-group
-      // joins must use real timers while the watchdog retains its fake clock.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const { clock } = setTimeout as typeof setTimeout & { clock: { tick(ms: number): void } };
+      const workers = stall ? undefined : createVitestWorkerRun(env);
       const onNoOutputTimeout = vi.fn();
-      let watched: ReturnType<typeof spawnWatchedVitestProcess>;
-      try {
-        watched = spawnWatchedVitestProcess({
+      const { handle: watched, clock } = captureWatchdog(() =>
+        spawnWatchedVitestProcess({
+          workerRun: workers,
           pnpmArgs: [
             "exec",
             "node",
@@ -168,10 +159,8 @@ export default {
           spawnParams: { cwd: repoRoot, ...resolveVitestSpawnParams(env) },
           env,
           onNoOutputTimeout,
-        });
-      } finally {
-        vi.useRealTimers();
-      }
+        }),
+      );
       let output = "";
       const caseCompletions = Array.from({ length: 5 }, () => createDeferred());
       const casePassed = (index: number) =>
@@ -188,41 +177,53 @@ export default {
       };
       watched.child.stdout!.on("data", observeOutput);
       watched.child.stderr!.on("data", observeOutput);
+      const waitForReady = (index: number) =>
+        withinTest(
+          fixtureReadyBeforeSettlement(receipts, files.path(`ready-${index}`), watched.completion),
+          signal,
+        );
       let workerPid: number | undefined;
       try {
-        for (let index = 0; index < 4; index++) {
-          const readyPath = path.join(root, `ready-${index}`);
-          await withinTest(
-            fixtureReadyBeforeSettlement(
-              readyPath,
-              watched.completion,
-              `case ${index} readiness\n${output}`,
-            ),
+        if (workers) {
+          // Every transform is held before its post hook. The first receipt
+          // after release therefore belongs to new work, with no older batch pending.
+          await waitAtGate(
+            receipts.waitFor(transformGate, "ready"),
+            watched.completion,
             signal,
+            "waiting for first transform",
           );
+          const before = output;
+          clock.tick(silenceMs - 1);
+          const activity = once(watched.child, "message", { signal });
+          receipts.release(transformGate, "transform");
+          const [receipt] = await waitAtGate(
+            activity,
+            watched.completion,
+            signal,
+            "waiting for transform progress",
+          );
+          expect(receipt).toEqual({ vitestWorkCompleted: 1 });
+          expect(output).toBe(before);
+          clock.tick(1);
+          expect(onNoOutputTimeout).not.toHaveBeenCalled();
+        }
+        for (let index = 0; index < 4; index++) {
+          const readyPath = files.path(`ready-${index}`);
+          await waitForReady(index);
           workerPid = Number(fs.readFileSync(readyPath, "utf8"));
           clock.tick(600);
           expect(onNoOutputTimeout, output).not.toHaveBeenCalled();
           receipts.release(readyPath, "continue");
-          // Release receipts never enter the watched pipes. Only Vitest's completed
-          // case output can reset the watchdog before the next 600ms advance.
-          await withinTest(
-            awaitGateBeforeSettlement(
-              caseCompletions[index]!.promise,
-              watched.completion,
-              `Timed out waiting for Vitest completion for case ${index}\n${output}`,
-            ),
+          // Release receipts never enter the watched pipes.
+          await waitAtGate(
+            caseCompletions[index]!.promise,
+            watched.completion,
             signal,
+            `Timed out waiting for Vitest completion for case ${index}\n${output}`,
           );
         }
-        await withinTest(
-          fixtureReadyBeforeSettlement(
-            path.join(root, "ready-4"),
-            watched.completion,
-            "final case readiness",
-          ),
-          signal,
-        );
+        await waitForReady(4);
         expect(isProcessAlive(watched.child.pid!)).toBe(true);
         expect(onNoOutputTimeout).not.toHaveBeenCalled();
         if (stall) {
@@ -231,7 +232,7 @@ export default {
           clock.tick(1);
           expect(onNoOutputTimeout).toHaveBeenCalledOnce();
         } else {
-          receipts.release(path.join(root, "ready-4"), "continue");
+          receipts.release(files.path("ready-4"), "continue");
         }
         const result = await withinTest(watched.completion, signal);
         // Vitest's logger handles SIGTERM and exits with 128 + 15, rather than
@@ -242,12 +243,7 @@ export default {
         expect(isProcessAlive(workerPid!)).toBe(false);
         const reports = fs.readdirSync(path.join(root, "diagnostics"));
         expect(reports).toHaveLength(1);
-        const diagnostic = JSON.parse(
-          fs.readFileSync(
-            path.join(root, "diagnostics", reports[0]!, "failure.public.json"),
-            "utf8",
-          ),
-        );
+        const diagnostic = files.json(`diagnostics/${reports[0]!}/failure.public.json`);
         expect(diagnostic.kind).toBe("vitest-progress");
         if (stall) {
           expect(diagnostic.active).toEqual([
@@ -261,12 +257,17 @@ export default {
           expect(diagnostic).toMatchObject({ reason: "passed", active: [] });
         }
       } finally {
+        receipts.release(transformGate, "transform");
         for (let index = 0; index < 5; index++) {
           receipts.release(path.join(root, `ready-${index}`), "continue");
         }
         watched.teardown();
         forceKillVitestProcessGroup(watched.child);
-        await watched.completion;
+        try {
+          await watched.completion;
+        } finally {
+          await workers?.dispose();
+        }
       }
     });
     it("reports the expected outcome and stops its process group", testProgress);
@@ -283,10 +284,18 @@ posixSerialDescribe("compiled subprocess preparation progress", { concurrent: fa
         OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "120000",
         OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS: "30000",
       });
-      const controlled = createControlledWorkerCompiler(directory, env);
+      // A single verified input renews the watchdog. The only output remains
+      // behind the gate, so no sibling read can renew the clock after it advances.
+      const compiler = path.join(directory, "compiler.mjs");
+      fs.writeFileSync(
+        compiler,
+        `import fs from "node:fs";
+import { writeWorkerFixtureManifest } from ${JSON.stringify(new URL("./fixtures/vitest-worker-compiler.mjs", import.meta.url).href)};
+writeWorkerFixtureManifest(process.argv[2], { [process.argv[1]]: fs.readFileSync(process.argv[1]) }, { "worker.js": "export {};" });`,
+      );
       const owner = createVitestWorkerRun(env);
       const generation = owner.descriptor.directory;
-      const heldOutput = path.join(generation, "dist/infra/runtime-process-entrypoints.js");
+      const heldOutput = path.join(generation, "dist/worker.js");
       const compilerStarted = createDeferred();
       const releaseCompiler = createDeferred();
       const verificationStarted = createDeferred();
@@ -303,7 +312,7 @@ posixSerialDescribe("compiled subprocess preparation progress", { concurrent: fa
           }
           compilerStarted.resolve();
           await releaseCompiler.promise;
-          return runManaged({ ...options, args: controlled.args(generation) });
+          return runManaged({ ...options, args: [compiler, generation] });
         });
       const readFile = fs.readFile.bind(fs);
       const verificationRead = vi.spyOn(fs, "readFile").mockImplementation((...args) => {
@@ -337,12 +346,8 @@ process.send({event:"ready"});
       let watched: ReturnType<typeof spawnWatchedVitestProcess> | undefined;
       let disposalFailure: unknown;
       try {
-        // Capture only this watchdog's clock. Native IPC, compiler exit, artifact
-        // verification, diagnostics and process joins keep their real timers.
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        const { clock } = setTimeout as typeof setTimeout & { clock: { tick(ms: number): void } };
-        try {
-          watched = spawnWatchedVitestProcess({
+        const { handle, clock } = captureWatchdog(() =>
+          spawnWatchedVitestProcess({
             workerRun: owner,
             homeMode: "tooling",
             pnpmArgs: ["exec", "node", borrower],
@@ -354,17 +359,15 @@ process.send({event:"ready"});
             },
             env,
             onNoOutputTimeout,
-          });
-        } finally {
-          vi.useRealTimers();
-        }
-        const handle = watched;
+          }),
+        );
+        watched = handle;
         const ready = createDeferred();
         let duplicateAcknowledged = createDeferred();
         let duplicates = 0;
         const replied = createDeferred();
         const replies: unknown[] = [];
-        let output = "";
+        const output = captureOutput(handle.child.stdout!, handle.child.stderr!);
         handle.child.on("message", (message: unknown) => {
           if (!message || typeof message !== "object" || !("event" in message)) {
             return;
@@ -381,21 +384,8 @@ process.send({event:"ready"});
             replied.resolve();
           }
         });
-        handle.child.stdout!.on("data", (chunk: string) => {
-          output += chunk;
-        });
-        handle.child.stderr!.on("data", (chunk: string) => {
-          output += chunk;
-        });
         const waitForBorrower = (gate: PromiseLike<unknown>, description: string) =>
-          withinTest(
-            awaitGateBeforeSettlement(
-              gate,
-              handle.completion,
-              `Timed out waiting for ${description}`,
-            ),
-            signal,
-          );
+          waitAtGate(gate, handle.completion, signal, `Timed out waiting for ${description}`);
         const duplicate = async () => {
           const expected = duplicates + 1;
           duplicateAcknowledged = createDeferred();
@@ -410,14 +400,14 @@ process.send({event:"ready"});
         clock.tick(100_000);
         // No watched pipe output exists: only accepted owner work can keep
         // this real borrower alive past its original 120-second deadline.
-        expect(output).toBe("");
+        expect(output.text).toBe("");
         expect(onNoOutputTimeout).not.toHaveBeenCalled();
         expect(isProcessAlive(handle.child.pid!)).toBe(true);
         await duplicate();
         releaseCompiler.resolve();
         await waitForBorrower(verificationStarted.promise, "artifact verification");
-        expect(controlled.read()).toHaveLength(1);
-        clock.tick(10_000);
+        // Inputs have verified, but the output handoff has not finished.
+        clock.tick(30_000);
         expect(onNoOutputTimeout).not.toHaveBeenCalled();
         if (verification === "tampered") {
           fs.appendFileSync(heldOutput, "\nchanged after compilation\n");
@@ -425,23 +415,26 @@ process.send({event:"ready"});
         releaseVerification.resolve();
         await waitForBorrower(replied.promise, "verified borrower reply");
         expect(replies).toHaveLength(1);
-        expect(output).toBe("");
+        expect(output.text).toBe("");
+        expect(fs.existsSync(generation)).toBe(true);
         if (verification === "valid") {
           expect(replies[0]).toEqual({ event: "reply", ok: true });
           clock.tick(60_000);
           await duplicate();
           clock.tick(59_999);
+          expect(onNoOutputTimeout).not.toHaveBeenCalled();
+          clock.tick(1);
         } else {
           expect(replies[0]).toMatchObject({
             event: "reply",
             ok: false,
             error: expect.stringContaining("Compiled subprocess artifact changed"),
           });
-          clock.tick(9_999);
+          // The earlier verified input owns this deadline. A renewal from the
+          // rejected output would incorrectly leave another 30 seconds here.
+          expect(onNoOutputTimeout).not.toHaveBeenCalled();
+          clock.tick(90_000);
         }
-        expect(onNoOutputTimeout).not.toHaveBeenCalled();
-        expect(fs.existsSync(generation)).toBe(true);
-        clock.tick(1);
         expect(onNoOutputTimeout).toHaveBeenCalledOnce();
         const result = await withinTest(handle.completion, signal);
         expect(handle.child.exitCode).toBe(0);
@@ -457,14 +450,10 @@ process.send({event:"ready"});
             await watched.completion;
           }
         } finally {
-          try {
-            await owner.dispose();
-          } catch (error) {
-            disposalFailure = error;
-          } finally {
-            verificationRead.mockRestore();
-            compilerLaunch.mockRestore();
-          }
+          const [disposal] = await Promise.allSettled([owner.dispose()]);
+          disposalFailure = disposal.status === "rejected" ? disposal.reason : undefined;
+          verificationRead.mockRestore();
+          compilerLaunch.mockRestore();
         }
       }
       if (verification === "tampered") {

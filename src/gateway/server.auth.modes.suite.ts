@@ -113,7 +113,9 @@ export function registerAuthModesSuite(): void {
           },
         });
         expect(res.ok).toBe(false);
-        expect(res.error?.message ?? "").toContain("Control UI settings");
+        expect(res.error?.message ?? "").toContain(
+          "run openclaw dashboard on the Gateway host for a one-time sign-in link",
+        );
         ws.close();
       });
 

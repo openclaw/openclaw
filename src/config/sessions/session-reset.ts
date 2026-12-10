@@ -57,7 +57,6 @@ export function resetSessionEntryInWorker(
             }
           },
           beforeWrite: () => source.assertCurrent(),
-          release: async () => {},
         })
       : undefined,
     async run(worker, commit) {
@@ -83,6 +82,7 @@ export function resetSessionEntryInWorker(
             target: params.target,
             prepared,
             nextEntry,
+            creationOperation: params.creationOperation,
             resetBoundary: params.resetBoundary,
           },
         }),
@@ -118,6 +118,13 @@ export function resetSessionEntryInWorker(
         });
       }
       emitSessionIdentityMutation(event);
+      if (candidate.publicShareRevoked) {
+        emitSessionLifecycleEvent({
+          agentId,
+          sessionKey: params.target.canonicalKey,
+          reason: "sharing",
+        });
+      }
       await params.afterEntryMutation?.(structuredClone(mutation), {
         ...context,
         source: { agentId: database.agentId ?? agentId, path: database.path },

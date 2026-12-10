@@ -1,22 +1,20 @@
+import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import {
-  createSubsystemLogger,
-  danger,
-  logVerbose,
-  shouldLogVerbose,
-  sleepWithAbort,
-} from "openclaw/plugin-sdk/runtime-env";
+import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { TelegramBotDeps } from "./bot-deps.js";
+import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { createTelegramDirectAvatarResolver } from "./bot-message-avatar.js";
 import {
   buildTelegramMessageContext,
   type BuildTelegramMessageContextParams,
 } from "./bot-message-context.js";
+import { telegramSessionStoreRuntime as sessionStore } from "./bot-message-context.session.runtime.js";
 import { dispatchTelegramMessage } from "./bot-message-dispatch.js";
 import {
   createTelegramSpooledReplayParticipant,
@@ -30,12 +28,11 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/helpers.js";
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
+import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import { resolveSpooledUpdatePersistenceRetryDelayMs } from "./telegram-ingress-spool.js";
-
-const telegramInboundLog = createSubsystemLogger("gateway/channels/telegram").child("inbound");
 
 function abortedProcessingResult(
   signal: AbortSignal,
@@ -48,6 +45,7 @@ function abortedProcessingResult(
 
 type TelegramMessageProcessorDeps = Omit<
   BuildTelegramMessageContextParams,
+  | "sessionRuntime"
   | "primaryCtx"
   | "allMedia"
   | "storeAllowFrom"
@@ -61,8 +59,7 @@ type TelegramMessageProcessorDeps = Omit<
   | "ackReactionScope"
 > & {
   runtime: RuntimeEnv;
-  telegramDeps: TelegramBotDeps;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   telegramTransport?: TelegramTransport;
   opts: Pick<
     TelegramBotOptions,
@@ -117,41 +114,12 @@ export function resolveTelegramMessageTurnSettings(params: {
     ),
   };
 }
-
 export const createTelegramMessageProcessor = (
   deps: TelegramMessageProcessorDeps,
 ): RegisterTelegramHandlerParams["processMessage"] => {
-  const { runtime, telegramDeps, buildContext, opts, ...contextOptions } = deps;
+  const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
-  const sessionRuntime = {
-    ...((buildContext ?? telegramDeps.buildChannelInboundEventContext)
-      ? {
-          buildChannelInboundEventContext:
-            buildContext ?? telegramDeps.buildChannelInboundEventContext,
-        }
-      : {}),
-    ...(telegramDeps.readSessionUpdatedAtAsync
-      ? { readSessionUpdatedAtAsync: telegramDeps.readSessionUpdatedAtAsync }
-      : {}),
-    ...(telegramDeps.readAmbientTranscriptWatermarkAsync
-      ? { readAmbientTranscriptWatermarkAsync: telegramDeps.readAmbientTranscriptWatermarkAsync }
-      : {}),
-    ...(telegramDeps.recordInboundSession
-      ? { recordInboundSession: telegramDeps.recordInboundSession }
-      : {}),
-    ...(telegramDeps.resolveAmbientTranscriptWatermarkKey
-      ? { resolveAmbientTranscriptWatermarkKey: telegramDeps.resolveAmbientTranscriptWatermarkKey }
-      : {}),
-    ...(telegramDeps.resolveInboundLastRouteSessionKey
-      ? { resolveInboundLastRouteSessionKey: telegramDeps.resolveInboundLastRouteSessionKey }
-      : {}),
-    ...(telegramDeps.resolvePinnedMainDmOwnerFromAllowlist
-      ? {
-          resolvePinnedMainDmOwnerFromAllowlist: telegramDeps.resolvePinnedMainDmOwnerFromAllowlist,
-        }
-      : {}),
-    resolveStorePath: telegramDeps.resolveStorePath,
-  };
+  const sessionRuntime = { ...sessionStore, buildChannelInboundEventContext: buildContext };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
     abortSignal: opts.fetchAbortSignal,
@@ -159,9 +127,7 @@ export const createTelegramMessageProcessor = (
     token: opts.token,
     transport: deps.telegramTransport,
   });
-  const contextRuntime = telegramDeps.recordChannelActivity
-    ? { recordChannelActivity: telegramDeps.recordChannelActivity }
-    : undefined;
+  const contextRuntime = { recordChannelActivity };
 
   return async ({
     ctx: primaryCtx,
@@ -172,6 +138,8 @@ export const createTelegramMessageProcessor = (
     replyMedia,
     replyChain,
     promptContext,
+    resolveSenderMedia,
+    resolveBufferedReplyMedia,
   }) => {
     const turnCfg = turnContext.cfg;
     const turnTelegramCfg = turnContext.telegramCfg;
@@ -182,12 +150,6 @@ export const createTelegramMessageProcessor = (
       telegramCfg: turnTelegramCfg,
       opts,
     });
-    const ingressReceivedAtMs =
-      typeof options?.receivedAtMs === "number" && Number.isFinite(options.receivedAtMs)
-        ? options.receivedAtMs
-        : undefined;
-    const ingressDebugEnabled = shouldLogVerbose();
-    const ingressContextStartMs = ingressReceivedAtMs ? Date.now() : undefined;
     const context = await buildTelegramMessageContext({
       ...contextOptions,
       resolveDirectAvatar,
@@ -197,6 +159,8 @@ export const createTelegramMessageProcessor = (
       replyMedia,
       replyChain,
       promptContext,
+      resolveSenderMedia,
+      resolveBufferedReplyMedia,
       storeAllowFrom,
       options,
       cfg: turnCfg,
@@ -204,40 +168,44 @@ export const createTelegramMessageProcessor = (
       ...turnSettings,
       runtime: contextRuntime,
       sessionRuntime,
-      upsertPairingRequest: telegramDeps.upsertChannelPairingRequest,
+      upsertPairingRequest: upsertChannelPairingRequest,
     });
     if (!context) {
-      if (ingressDebugEnabled && ingressReceivedAtMs && ingressContextStartMs) {
-        logVerbose(
-          `telegram ingress: chatId=${primaryCtx.message.chat.id} dropped after ${Date.now() - ingressReceivedAtMs}ms` +
-            (options?.ingressBuffer ? ` buffer=${options.ingressBuffer}` : ""),
-        );
-      }
       return { kind: "skipped" };
     }
-    if (ingressDebugEnabled && ingressReceivedAtMs && ingressContextStartMs) {
-      logVerbose(
-        `telegram ingress: chatId=${context.chatId} contextReadyMs=${Date.now() - ingressReceivedAtMs}` +
-          ` preDispatchMs=${Date.now() - ingressContextStartMs}` +
-          (options?.ingressBuffer ? ` buffer=${options.ingressBuffer}` : ""),
-      );
-    }
     if (
-      context.ctxPayload.InboundEventKind !== "room_event" &&
-      context.initialTypingCueSent !== true
+      isTelegramForumTopicTitleUpdate(context.primaryCtx.message) &&
+      !context.isGroup &&
+      context.threadSpec.scope === "dm"
     ) {
-      void context.sendTyping().catch((err: unknown) => {
-        logVerbose(`telegram early typing cue failed for chat ${context.chatId}: ${String(err)}`);
+      if (context.threadSpec.id == null) {
+        // A malformed or incomplete title event has no safe session target.
+        return { kind: "completed" };
+      }
+      let metadataTask: Promise<unknown> | undefined;
+      let metadataError: unknown;
+      await context.turn.recordInboundSession({
+        storePath: context.turn.storePath,
+        sessionKey: context.ctxPayload.SessionKey,
+        ctx: context.ctxPayload,
+        createIfMissing: false,
+        onRecordError: (err) => {
+          metadataError = err;
+        },
+        trackSessionMetaTask: (task) => {
+          metadataTask = task;
+        },
       });
+      await metadataTask;
+      if (metadataError !== undefined) {
+        throw metadataError instanceof Error
+          ? metadataError
+          : new Error("Telegram topic metadata update failed", { cause: metadataError });
+      }
+      // Topic create/edit service messages update an existing title; they are
+      // metadata events, not user turns that should invoke an agent response.
+      return { kind: "completed" };
     }
-    const logTo = context.primaryCtx.me?.username
-      ? `@${context.primaryCtx.me.username}`
-      : context.ctxPayload.To;
-    const mediaType = allMedia[0]?.contentType ?? allMedia[0]?.kind;
-    const kindLabel = mediaType ? `, ${mediaType}` : "";
-    telegramInboundLog.info(
-      `Inbound message ${context.ctxPayload.From} -> ${logTo} (${context.ctxPayload.ChatType}${kindLabel}, ${context.ctxPayload.RawBody.length} chars)`,
-    );
     const spooledReplay =
       options?.spooledReplay === true || isTelegramSpooledReplayUpdate(primaryCtx.update);
     if (!spooledReplay) {
@@ -256,7 +224,6 @@ export const createTelegramMessageProcessor = (
           streamMode: turnSettings.streamMode,
           textLimit: turnSettings.textLimit,
           telegramCfg: turnTelegramCfg,
-          telegramDeps,
           opts,
           retryDispatchErrors: spooledReplay,
           suppressFailureFallback: spooledReplay,
@@ -267,12 +234,6 @@ export const createTelegramMessageProcessor = (
             kind: "failed-retryable",
             error: dispatchResult.error,
           };
-        }
-        if (ingressDebugEnabled && ingressReceivedAtMs) {
-          logVerbose(
-            `telegram ingress: chatId=${context.chatId} dispatchCompleteMs=${Date.now() - ingressReceivedAtMs}` +
-              (options?.ingressBuffer ? ` buffer=${options.ingressBuffer}` : ""),
-          );
         }
         return { kind: "completed" };
       } catch (err) {
@@ -404,6 +365,18 @@ export const createTelegramMessageProcessor = (
             // owner-local resource teardown gated on core claim release.
             void drainLifecycle?.onAbandoned();
           },
+          onDropped: async (reason) => {
+            if (adopted) {
+              return;
+            }
+            const dropped = await settle({ kind: "dropped", reason }, "terminal");
+            if (dropped.kind !== "dropped") {
+              throw dropped.kind === "failed-retryable"
+                ? dropped.error
+                : new Error("telegram spooled queue drop was not completed");
+            }
+            await drainLifecycle?.onDropped?.(reason);
+          },
         });
         if (adopted) {
           return { kind: "completed" } satisfies TelegramMessageProcessingResult;
@@ -473,9 +446,10 @@ export const createTelegramMessageProcessor = (
         }
         return await settle(result, "terminal");
       };
-      // The participant is the ingress ownership boundary. Direct and buffered
-      // callers both return when it is durably adopted or terminally rejected.
-      void run();
+      // Ingress returns at adoption; dispatch still owns draft cleanup and fallback delivery.
+      void runDetachedWebhookWork(run).catch((error: unknown) =>
+        settle({ kind: "failed-retryable", error }, "terminal"),
+      );
       return await participant.task;
     }
 

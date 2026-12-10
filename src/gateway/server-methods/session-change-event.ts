@@ -20,6 +20,10 @@ import {
 import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
+import {
+  resolveSessionSubscriptionKey,
+  resolveSessionSubscriptionKeys,
+} from "../session-subscription-keys.js";
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -35,10 +39,11 @@ type SessionChangedPayload = {
 type SessionChangeContext = Pick<
   GatewayRequestContext,
   | "broadcastToConnIds"
-  | "chatAbortControllers"
   | "getRuntimeConfig"
+  | "resolveGatewayContext"
   | "sessionRowProjectionOwner"
   | "getSessionEventSubscriberConnIds"
+  | "getSessionMessageSubscriberConnIds"
   | "workerSessionPlacementService"
   | "mentionInbox"
 >;
@@ -123,20 +128,39 @@ function snapshotTarget(payload: SessionChangedPayload, scope: SessionEventAgent
     : undefined;
 }
 
+function resolveSessionDrain(
+  context: SessionChangeContext,
+  payload: SessionChangedPayload,
+  scope: SessionEventAgentScope | null,
+  eventReceivers: ReadonlySet<string>,
+): { connIds: ReadonlySet<string>; subscriptionKey: string } | undefined {
+  if (!payload.sessionKey || !scope?.[1] || !["reset", "delete", "new"].includes(payload.reason)) {
+    return undefined;
+  }
+  const key = resolveSessionStoreKey({
+    cfg: context.getRuntimeConfig(),
+    sessionKey: payload.sessionKey,
+    storeAgentId: scope[1],
+  });
+  const subscriptionKey = resolveSessionSubscriptionKey(key, scope[1]);
+  const messageReceivers = context.getSessionMessageSubscriberConnIds?.(subscriptionKey);
+  return {
+    connIds: new Set([...eventReceivers, ...(messageReceivers ?? [])]),
+    subscriptionKey,
+  };
+}
+
 function broadcastSessionsChanged(
   context: SessionChangeContext,
   payload: SessionChangedPayload,
   scope: SessionEventAgentScope | null,
-  includeSnapshot = true,
+  mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
-  const connIds = context.getSessionEventSubscriberConnIds();
-  if (!hasSessionChangeReceivers(connIds)) {
-    return;
-  }
   if (scope === null) {
     return;
   }
+  const connIds = context.getSessionEventSubscriberConnIds();
   const [eventAgentId, routingAgentId, compatibilityOwnerAgentId] = scope;
   const routingOptions = {
     ...(routingAgentId ? { agentId: routingAgentId } : {}),
@@ -147,7 +171,24 @@ function broadcastSessionsChanged(
     ...(eventAgentId ? { agentId: eventAgentId } : {}),
     ts: Date.now(),
   };
-  if (!includeSnapshot) {
+  const drain = resolveSessionDrain(context, payload, scope, connIds);
+  if (drain && drain.connIds.size > 0) {
+    // Publish in row order; a slow recipient must reconnect instead of missing eviction.
+    context.broadcastToConnIds(
+      "socket.drain",
+      { ...eventPayload, agentId: routingAgentId },
+      drain.connIds,
+      {
+        ...routingOptions,
+        sessionKeys: [drain.subscriptionKey],
+        dropIfSlow: false,
+      },
+    );
+  }
+  if (!hasSessionChangeReceivers(connIds)) {
+    return;
+  }
+  const broadcastInvalidation = () => {
     // Native plugins need the keyed notice, but a keyed WebSocket payload would
     // ask recipient projection to read the unavailable row again.
     if (payload.sessionKey) {
@@ -181,11 +222,22 @@ function broadcastSessionsChanged(
       connIds,
       routingOptions,
     );
+  };
+  if (mode === "invalidate") {
+    broadcastInvalidation();
     return;
   }
   const projection = getSessionRowProjection(context);
   const broadcastOptions = {
     ...routingOptions,
+    sessionEventSubscriptionKeys:
+      payload.sessionKey && routingAgentId
+        ? resolveSessionSubscriptionKeys(
+            payload.sessionKey,
+            routingAgentId,
+            compatibilityOwnerAgentId,
+          )
+        : [],
     ...resolvePrivateSessionEventBroadcastScope(payload.sessionKey, scope),
     ...(read && projection
       ? { prepareSessionProjection: prepareSessionEventProjection(projection, read) }
@@ -197,22 +249,37 @@ function broadcastSessionsChanged(
     context.broadcastToConnIds("sessions.changed", eventPayload, connIds, broadcastOptions);
     return;
   }
-  const preparedRow = read?.describe(query);
-  const currentRow = read
-    ? preparedRow && read.present(preparedRow)
-    : projection?.snapshot(query).row;
+  let preparedRow: ReturnType<SessionRowReadView["describe"]>;
+  let currentRow: ReturnType<SessionRowReadView["present"]> | undefined;
+  try {
+    preparedRow = read ? read.describe(query) : projection?.describe(query);
+    currentRow = preparedRow
+      ? read
+        ? read.present(preparedRow)
+        : projection?.present(preparedRow)
+      : undefined;
+  } catch (error) {
+    if (mode === "caller-prepared") {
+      throw error;
+    }
+    log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
+    broadcastInvalidation();
+    return;
+  }
   const sessionRow =
     payload.sessionId && payload.sessionId !== currentRow?.sessionId ? null : currentRow;
   const activeRunState =
-    sessionRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
+    sessionRow && preparedRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
       ? resolveVisibleActiveSessionRunState({
-          context,
+          storePath: preparedRow.storeTarget.storePath,
+          resolveGatewayContext: context.resolveGatewayContext,
           requestedKey: payload.sessionKey ?? sessionRow.key,
           canonicalKey: sessionRow.key,
           sessionId: sessionRow.sessionId,
           agentId: routingAgentId,
           defaultAgentId: compatibilityOwnerAgentId,
           projectedAgentRunIndex: projection?.state.rowContext.projectedAgentRuns,
+          physicalPaths: read?.physicalPaths ?? projection?.physicalPaths,
         })
       : null;
   context.broadcastToConnIds(
@@ -223,9 +290,11 @@ function broadcastSessionsChanged(
         ? {
             ...buildGatewaySessionSnapshot({
               sessionRow,
-              includeSession: true,
               agentId: eventAgentId,
               activeRunState,
+              // A send publication is the producer's current running fact; a queued
+              // source must not downgrade it using an older preparation phase.
+              status: payload.reason === "send" ? "running" : undefined,
             }),
             ...(context.workerSessionPlacementService
               ? {
@@ -258,17 +327,15 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const projection = getSessionRowProjection(context);
   const query = snapshotTarget(payload, scope);
   let publicationStarted = false;
-  const broadcast = (includeSnapshot = true, read?: SessionRowReadView) => {
+  const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
-    broadcastSessionsChanged(context, payload, scope, includeSnapshot, read);
+    broadcastSessionsChanged(context, payload, scope, "snapshot-or-invalidate", read);
   };
   try {
     if (query && projection) {
       await sessionEventPublicationRows(projection).withPreparedExactRows(
         () => [query],
-        (read) => {
-          broadcast(true, read);
-        },
+        broadcast,
         { includeAncestors: true },
       );
     } else {
@@ -279,7 +346,7 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       throw error;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
-    broadcast(false);
+    broadcastSessionsChanged(context, payload, scope, "invalidate");
   }
 }
 
@@ -379,20 +446,33 @@ export function emitSessionsChanged(
   if (!catalogOnly && options.accessChanged !== false) {
     bumpGatewayAccessRevision();
   }
-  if (!catalogOnly) {
+  if (!catalogOnly && options.rowScope !== "runtime") {
     // Inbox subscriptions are independent of session-list subscriptions, including a closed sidebar.
     void context.mentionInbox?.invalidateAsync(payload.sessionKey);
   }
   const connIds = context.getSessionEventSubscriberConnIds();
-  if (!hasSessionChangeReceivers(connIds)) {
+  // Lightweight contexts without either kind of listener need no routing config.
+  if (!hasSessionChangeReceivers(connIds) && !context.getSessionMessageSubscriberConnIds) {
     return;
   }
   const cfg = context.getRuntimeConfig();
   const scope: SessionEventAgentScope | null = payload.sessionKey
     ? resolveSessionEventAgentScope(cfg, payload.sessionKey, payload.agentId)
     : [payload.agentId, payload.agentId, undefined];
+  if (
+    !hasSessionChangeReceivers(connIds) &&
+    !resolveSessionDrain(context, payload, scope, connIds)?.connIds.size
+  ) {
+    return;
+  }
   if (options.preparedPublication && payload.sessionKey) {
-    return broadcastSessionsChanged(context, payload, scope, true, options.sessionRows);
+    return broadcastSessionsChanged(
+      context,
+      payload,
+      scope,
+      "caller-prepared",
+      options.sessionRows,
+    );
   }
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);
@@ -417,8 +497,7 @@ export function emitSessionsChanged(
     pending.timer = setTimeout(
       () => finishPendingSessionChange(pending),
       Math.max(0, Math.min(SESSIONS_CHANGED_DEBOUNCE_MS, maxWaitRemaining)),
-    );
-    pending.timer.unref?.();
+    ).unref();
     return;
   }
   try {
@@ -437,7 +516,29 @@ export function emitSessionsChanged(
   };
   owner.pending.set(publicationKey, next);
   pendingSessionChanges.add(next);
-  next.timer = setTimeout(() => finishPendingSessionChange(next), SESSIONS_CHANGED_DEBOUNCE_MS);
-  next.timer.unref?.();
+  next.timer = setTimeout(
+    () => finishPendingSessionChange(next),
+    SESSIONS_CHANGED_DEBOUNCE_MS,
+  ).unref();
   startPendingSessionChange(next, { payload, scope });
+}
+
+/** Naming changes runtime presentation without changing access or stored session facts. */
+export function emitSessionTitleChanged(
+  context: SessionChangeContext,
+  target: { sessionKey: string; sessionId?: string; agentId: string },
+): void {
+  try {
+    emitSessionsChanged(
+      context,
+      { ...target, reason: "chat.title" },
+      { accessChanged: false, rowScope: "runtime" },
+    );
+    // Title completion follows a metadata commit even though naming state is runtime-only.
+    void context.mentionInbox?.invalidateAsync(target.sessionKey);
+  } catch (error) {
+    log.warn("Session title state publication failed", {
+      error: formatErrorMessageWithCode(error),
+    });
+  }
 }

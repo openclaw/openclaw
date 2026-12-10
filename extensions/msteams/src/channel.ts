@@ -20,10 +20,7 @@ import {
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import { createLazyRuntimeNamedExport } from "openclaw/plugin-sdk/lazy-runtime";
 import { createComputedAccountStatusAdapter } from "openclaw/plugin-sdk/status-helpers";
-import {
-  normalizeOptionalString,
-  normalizeStringEntries,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { msteamsDirectoryContractPlugin } from "../directory-contract-api.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../runtime-api.js";
@@ -58,6 +55,7 @@ import {
 } from "./approval-native.js";
 import { collectMSTeamsSecurityWarnings, type ResolvedMSTeamsAccount } from "./channel-config.js";
 import { describeMSTeamsMessageTool } from "./channel-message-tool.js";
+import { msteamsMessagingAdapter } from "./channel-messaging.js";
 import { msteamsSetupPlugin } from "./channel.setup.js";
 import { msteamsDoctor } from "./doctor.js";
 import {
@@ -76,13 +74,11 @@ import {
 import {
   normalizeMSTeamsMessagingTarget,
   normalizeMSTeamsUserInput,
-  looksLikeMSTeamsTargetId,
   parseMSTeamsConversationId,
   parseMSTeamsTeamChannelInput,
   resolveMSTeamsChannelAllowlist,
   resolveMSTeamsUserAllowlist,
 } from "./resolve-allowlist.js";
-import { inferMSTeamsTargetChatType, resolveMSTeamsOutboundSessionRoute } from "./session-route.js";
 const TEAMS_GRAPH_PERMISSION_HINTS: Record<string, string> = {
   "ChannelMessage.Read.All": "channel history",
   "Chat.Read.All": "chat history",
@@ -168,7 +164,7 @@ function resolveMSTeamsActionMessage(
   const canUseCurrentMessageId =
     allowCurrentMessageIdFallback &&
     msteamsContextTargetsMatch(to, {
-      currentChannelId: ctx.toolContext?.currentChannelId ?? undefined,
+      currentChannelId: ctx.toolContext?.currentChannelId,
       currentMessagingTarget:
         normalizeOptionalString(ctx.toolContext?.currentGraphChannelId) ??
         normalizeOptionalString(ctx.toolContext?.currentMessagingTarget),
@@ -176,7 +172,7 @@ function resolveMSTeamsActionMessage(
   const resolved = canUseCurrentMessageId
     ? resolveReactionMessageId({
         args: ctx.params,
-        toolContext: { currentMessageId: ctx.toolContext?.currentMessageId ?? undefined },
+        toolContext: { currentMessageId: ctx.toolContext?.currentMessageId },
       })
     : (normalizeOptionalString(ctx.params.messageId) ?? "");
   const messageId = resolved == null ? "" : String(resolved).trim();
@@ -245,17 +241,7 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
       },
       approvalCapability: msTeamsApprovalCapability,
       doctor: msteamsDoctor,
-      messaging: {
-        targetPrefixes: ["msteams", "teams"],
-        directTargetStyle: "user-prefixed",
-        normalizeTarget: normalizeMSTeamsMessagingTarget,
-        inferTargetChatType: ({ to }) => inferMSTeamsTargetChatType(to),
-        resolveOutboundSessionRoute: resolveMSTeamsOutboundSessionRoute,
-        targetResolver: {
-          looksLikeId: looksLikeMSTeamsTargetId,
-          hint: "<conversationId|user:ID|conversation:ID>",
-        },
-      },
+      messaging: msteamsMessagingAdapter,
       message: msteamsMessageAdapter,
       directory: createChannelDirectoryAdapter({
         ...msteamsDirectoryContractPlugin.directory,
@@ -747,8 +733,8 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
           }
           const graph = probe?.graph;
           if (graph) {
-            const roles = Array.isArray(graph.roles) ? normalizeStringEntries(graph.roles) : [];
-            const scopes = Array.isArray(graph.scopes) ? normalizeStringEntries(graph.scopes) : [];
+            const roles = graph.roles ?? [];
+            const scopes = graph.scopes ?? [];
             const formatPermission = (permission: string) => {
               const hint = TEAMS_GRAPH_PERMISSION_HINTS[permission];
               return hint ? `${permission} (${hint})` : permission;
@@ -866,4 +852,3 @@ export const msteamsPlugin: ChannelPlugin<ResolvedMSTeamsAccount, ProbeMSTeamsRe
     },
     outbound: msteamsChannelOutbound,
   });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

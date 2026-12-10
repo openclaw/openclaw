@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { TuiBackend } from "./tui-backend.js";
+import { createEventHandlers } from "./tui-event-handlers.js";
+import { createMockBtwPresenter, createMockChatLog } from "./tui-event-test-support.js";
 import {
   createBaseState,
   createTestSessionActions,
@@ -8,11 +10,8 @@ import {
   makeTui,
   makeTuiBackend,
 } from "./tui-session-actions-test-support.js";
-import {
-  getPendingSubmitAcceptedRunId,
-  getPendingSubmitDraft,
-  type TuiPendingSubmit,
-} from "./tui-submit-state.js";
+import { TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
+import type { TuiPendingSubmit } from "./tui-submit-state.js";
 
 const acceptedSubmit = (runId: string, draftText: string | null = "pending"): TuiPendingSubmit => ({
   phase: "accepted",
@@ -20,284 +19,403 @@ const acceptedSubmit = (runId: string, draftText: string | null = "pending"): Tu
   draftText,
 });
 
-function abortHarness(
-  overrides: Parameters<typeof createBaseState>[0],
+function abortHarness({
   aborted = true,
   local = false,
-) {
-  const abortChat = vi.fn().mockResolvedValue({ ok: true, aborted });
-  const loadHistory = vi.fn().mockResolvedValue({ sessionInfo: { hasActiveRun: false } });
-  const addSystem = vi.fn();
-  const dropPendingUser = vi.fn();
-  const setActivityStatus = vi.fn();
-  const requestRender = vi.fn();
-  const invalidateRunOwnership = vi.fn();
+  ...overrides
+}: Parameters<typeof createBaseState>[0] & { aborted?: boolean; local?: boolean }) {
+  const backend = {
+    abortChat: vi.fn<TuiBackend["abortChat"]>().mockResolvedValue({ ok: true, aborted }),
+    loadHistory: vi
+      .fn<TuiBackend["loadHistory"]>()
+      .mockResolvedValue({ sessionInfo: { hasActiveRun: false } }),
+    listSessions: vi
+      .fn<TuiBackend["listSessions"]>()
+      .mockResolvedValue({ ts: 0, path: "", count: 0, sessions: [] }),
+    // The embedded (--local) backend has no whole-session Stop.
+    abortSession: local
+      ? undefined
+      : vi
+          .fn<NonNullable<TuiBackend["abortSession"]>>()
+          .mockResolvedValue({ ok: true, aborted, runIds: [] }),
+  };
+  const chatLog = { addSystem: vi.fn(), clearAll: vi.fn(), dropPendingUser: vi.fn() };
+  const tui = { requestRender: vi.fn() };
+  const effects = {
+    setActivityStatus: vi.fn(),
+    invalidateRunOwnership: vi.fn(),
+  };
   const state = createBaseState({ historyLoaded: true, ...overrides });
   const actions = createTestSessionActions({
-    client: makeTuiBackend({ loadHistory, abortChat }),
-    chatLog: makeChatLog({ addSystem, clearAll: vi.fn(), dropPendingUser }),
-    tui: makeTui({ requestRender }),
+    client: makeTuiBackend({ describeSession: vi.fn(), ...backend }),
+    chatLog: makeChatLog(chatLog),
+    tui: makeTui(tui),
     opts: { local },
     state,
-    setActivityStatus,
-    invalidateRunOwnership,
+    ...effects,
+    resolveSessionSelection: (raw = state.currentSessionKey, agentId = state.currentAgentId) => ({
+      key: raw,
+      agentId,
+    }),
   });
-  return {
-    ...actions,
-    abortChat,
-    loadHistory,
-    addSystem,
-    dropPendingUser,
-    setActivityStatus,
-    requestRender,
-    invalidateRunOwnership,
-    state,
-  };
+  return { ...actions, ...backend, ...chatLog, ...tui, ...effects, state };
 }
 
-describe("TUI selected-session abort", () => {
-  it.each([
-    { name: "registered pending run", draft: null, active: null, global: false, aborted: true },
-    { name: "optimistic pending run", draft: "hello", active: null, global: false, aborted: true },
-    { name: "selected global run", draft: null, active: null, global: true, aborted: true },
-    { name: "queued gateway run", draft: null, active: "run-active", global: false, aborted: true },
-    { name: "missing backend run", draft: "hello", active: null, global: false, aborted: false },
-    {
-      name: "completed active run",
-      draft: null,
-      active: "run-active",
-      global: false,
-      aborted: false,
-    },
-  ])(
-    "reconciles $name after a session-scoped abort",
-    async ({ draft, active, global, aborted }) => {
-      const sessionKey = global ? "global" : "agent:main:main";
-      const h = abortHarness(
-        {
-          currentSessionKey: sessionKey,
-          currentAgentId: global ? "work" : "main",
-          activeChatRunId: active,
-          pendingSubmit: acceptedSubmit("run-pending", draft),
-          activityStatus: active ? "waiting" : "idle",
-        },
-        aborted,
-      );
-      await h.abortActive();
-      expect(h.abortChat).toHaveBeenCalledWith({
-        sessionKey,
-        ...(global ? { agentId: "work" } : {}),
-      });
-      expect(h.state.pendingSubmit).toBeNull();
-      expect(h.setActivityStatus).toHaveBeenCalledWith(aborted ? "aborted" : "idle");
-      if (!aborted) {
-        expect(h.state.activeChatRunId).toBeNull();
-        expect(h.invalidateRunOwnership).toHaveBeenCalledOnce();
-        expect(h.addSystem).toHaveBeenCalledWith("no active run", { coalesceConsecutive: true });
-        expect(h.requestRender).toHaveBeenCalledOnce();
-      }
-      if (draft !== null) {
-        expect(h.dropPendingUser).toHaveBeenCalledWith("run-pending");
-      } else {
-        expect(h.dropPendingUser).not.toHaveBeenCalled();
-      }
-    },
-  );
+function pendingAbort(overrides: Parameters<typeof abortHarness>[0] = {}) {
+  const result = createDeferred<Awaited<ReturnType<TuiBackend["abortChat"]>>>();
+  const h = abortHarness({ activeChatRunId: "run-old", ...overrides });
+  h.abortChat.mockImplementation(() => result.promise);
+  return { ...h, result, pending: h.abortActive() };
+}
 
-  it("drops a queued row that terminalizes while session abort is pending", async () => {
-    const abort = createDeferred<{ ok: boolean; aborted: boolean; runIds: string[] }>();
-    const abortChat = vi.fn(() => abort.promise);
-    const dropPendingUser = vi.fn();
-    const state = createBaseState({
-      historyLoaded: true,
-      activeChatRunId: "run-active",
-      pendingSubmit: acceptedSubmit("run-queued", "queued"),
-    });
-    const { abortActive } = createTestSessionActions({
-      client: makeTuiBackend({ describeSession: vi.fn(), abortChat }),
-      chatLog: makeChatLog({
-        addSystem: vi.fn(),
-        clearAll: vi.fn(),
-        dropPendingUser,
-      }),
-      state,
-    });
+const child = (rest: string, row: Record<string, unknown>) => ({
+  key: `agent:main:${rest}`,
+  ...row,
+});
 
-    const pendingAbort = abortActive();
-    expect(abortChat).toHaveBeenCalledOnce();
-    state.pendingSubmit = null;
-    abort.resolve({ ok: true, aborted: true, runIds: ["run-active", "run-queued"] });
-    await pendingAbort;
-
-    expect(dropPendingUser).toHaveBeenCalledTimes(1);
-    expect(dropPendingUser).toHaveBeenCalledWith("run-queued");
-  });
-
-  it.each([true, undefined])(
-    "preserves a non-abortable run until the session is idle (hasActiveRun=%s)",
-    async (hasActiveRun) => {
-      const h = abortHarness(
-        {
-          activeChatRunId: "run-finalizing",
-          pendingSubmit: acceptedSubmit("run-pending"),
-          activityStatus: "finishing context",
-        },
-        false,
-      );
-      h.loadHistory.mockResolvedValue({ sessionInfo: { hasActiveRun } });
-
-      await h.abortActive();
-
-      expect(h.state.activeChatRunId).toBe("run-finalizing");
-      expect(getPendingSubmitAcceptedRunId(h.state)).toBe("run-pending");
-      expect(h.invalidateRunOwnership).not.toHaveBeenCalled();
-      expect(h.dropPendingUser).not.toHaveBeenCalled();
-      expect(h.setActivityStatus).not.toHaveBeenCalled();
-      expect(h.addSystem).toHaveBeenCalledWith("run is still active; waiting for completion", {
-        coalesceConsecutive: true,
-      });
-    },
-  );
-
-  it("preserves a newer run when an older abort reports no active run", async () => {
-    const deferred = createDeferred<Awaited<ReturnType<TuiBackend["abortChat"]>>>();
-    const state = createBaseState({ historyLoaded: true, activeChatRunId: "run-old" });
-    const invalidateRunOwnership = vi.fn();
-    const setActivityStatus = vi.fn();
-    const { abortActive } = createTestSessionActions({
-      state,
-      client: makeTuiBackend({ abortChat: vi.fn(() => deferred.promise) }),
-      invalidateRunOwnership,
-      setActivityStatus,
-    });
-
-    const pendingAbort = abortActive();
-    state.activeChatRunId = "run-new";
-    deferred.resolve({ ok: true, aborted: false });
-    await pendingAbort;
-
-    expect(state.activeChatRunId).toBe("run-new");
-    expect(invalidateRunOwnership).not.toHaveBeenCalled();
-    expect(setActivityStatus).not.toHaveBeenCalled();
-  });
-
-  it.each([
+it.each([
+  [
+    "running and queued subagents",
     [
-      "successful abort after a session switch",
-      "agent:main:first",
-      "agent:main:second",
-      true,
-      false,
+      child("subagent:a", { status: "running" }),
+      child("subagent:b", { status: "queued" }),
+      child("subagent:c", { status: "killed" }),
     ],
-    ["rejected abort after a session switch", "agent:main:first", "agent:main:second", false, true],
-    ["successful global abort after an agent switch", "global", "global", true, false],
-    [
-      "successful abort after the same session is replaced",
-      "agent:main:main",
-      "agent:main:main",
-      true,
-      false,
-    ],
-  ])("ignores a %s", async (_name, initialKey, nextKey, aborted, rejected) => {
-    const deferred = createDeferred<Awaited<ReturnType<TuiBackend["abortChat"]>>>();
-    const abortChat = vi.fn(() => deferred.promise);
-    const loadHistory = vi.fn().mockResolvedValue({
-      sessionInfo: {
-        key: nextKey,
-        sessionId: "second-session",
-        model: "current-model",
-      },
-      messages: [],
-    });
-    const addSystem = vi.fn();
-    const chatLog = makeChatLog({ addSystem });
-    const dropPendingUser = vi.fn();
-    const setActivityStatus = vi.fn();
-    const state = createBaseState({
-      historyLoaded: true,
-      currentSessionKey: initialKey,
-      currentAgentId: "main",
-      currentSessionId: "first-session",
-      sessionGeneration: 4,
-      activeChatRunId: "first-active-run",
-      pendingSubmit: acceptedSubmit("first-pending-run"),
-    });
-    const { abortActive, setSession } = createTestSessionActions({
-      client: makeTuiBackend({ describeSession: vi.fn(), loadHistory, abortChat }),
-      chatLog: Object.assign(chatLog, { dropPendingUser }),
-      state,
-      setActivityStatus,
-      resolveSessionSelection: vi.fn((raw?: string, agentId?: string) => ({
-        key: raw ?? state.currentSessionKey,
-        agentId: agentId ?? state.currentAgentId,
-      })),
-    });
-
-    const pendingAbort = abortActive();
-    expect(abortChat).toHaveBeenCalledWith({
-      sessionKey: initialKey,
-      ...(initialKey === "global" ? { agentId: "main" } : {}),
-    });
-    if (initialKey === nextKey && initialKey !== "global") {
-      state.sessionGeneration = (state.sessionGeneration ?? 0) + 1;
-      state.currentSessionId = "second-session";
+    2,
+  ],
+  [
+    "a paused orchestrator whose children run",
+    [child("subagent:a", { status: "done", hasActiveSubagentRun: true })],
+    1,
+  ],
+  ["a running child that is not a subagent", [child("dashboard:a", { status: "running" })], 0],
+  ["no running subagent", [child("subagent:a", { status: "done" })], 0],
+  ["the list read failing", "error", 0],
+] as const)(
+  "reports earlier background subagents after Esc with %s",
+  async (_name, rows, count) => {
+    const h = abortHarness({ activeChatRunId: "run-active" });
+    if (rows === "error") {
+      h.listSessions.mockRejectedValue(new Error("offline"));
     } else {
-      await setSession(nextKey, initialKey === "global" ? "work" : undefined);
-    }
-    state.activeChatRunId = "second-active-run";
-    state.pendingSubmit = acceptedSubmit("second-pending-run", "second draft");
-    addSystem.mockClear();
-    setActivityStatus.mockClear();
-
-    if (rejected) {
-      deferred.reject(new Error("stale session abort"));
-    } else {
-      deferred.resolve({
-        ok: true,
-        aborted,
-        runIds: ["first-active-run", "first-pending-run"],
+      h.listSessions.mockResolvedValue({
+        ts: 0,
+        path: "",
+        count: rows.length,
+        sessions: [...rows],
       });
     }
-    await pendingAbort;
+    await h.abortActive();
 
-    expect(state.currentSessionKey).toBe(nextKey);
-    expect(state.currentAgentId).toBe(initialKey === "global" ? "work" : "main");
-    expect(state.currentSessionId).toBe("second-session");
-    expect(state.activeChatRunId).toBe("second-active-run");
-    expect(getPendingSubmitAcceptedRunId(state)).toBe("second-pending-run");
-    expect(getPendingSubmitDraft(state)).toEqual({
-      runId: "second-pending-run",
-      text: "second draft",
-    });
-    expect(dropPendingUser).not.toHaveBeenCalled();
-    expect(addSystem).not.toHaveBeenCalled();
-    expect(setActivityStatus).not.toHaveBeenCalled();
+    expect(h.listSessions).toHaveBeenCalledWith({ spawnedBy: "agent:main:main" });
+    expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
+    const notices = h.addSystem.mock.calls.filter(([text]) =>
+      String(text).startsWith("Stopped turn"),
+    );
+    expect(notices).toEqual(
+      count === 0
+        ? []
+        : [
+            [
+              `Stopped turn (${count} background subagent${count === 1 ? "" : "s"} still running; /stop stops all)`,
+            ],
+          ],
+    );
+  },
+);
+
+it("does not read background subagents after a local Esc", async () => {
+  const h = abortHarness({ activeChatRunId: "run-active", local: true });
+  await h.abortActive();
+  expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
+  expect(h.listSessions).not.toHaveBeenCalled();
+});
+
+it("counts background subagents across every page of the child list", async () => {
+  const h = abortHarness({ activeChatRunId: "run-active" });
+  const page = (sessions: ReturnType<typeof child>[], hasMore: boolean) => ({
+    ts: 0,
+    path: "",
+    count: sessions.length,
+    hasMore,
+    sessions,
   });
+  h.listSessions
+    .mockResolvedValueOnce(
+      page(
+        [child("subagent:new", { status: "done" }), child("subagent:a", { status: "running" })],
+        true,
+      ),
+    )
+    .mockResolvedValueOnce(page([child("subagent:old", { status: "running" })], false));
+  await h.abortActive();
 
-  it.each([false, true])(
-    "requires explicit stop during local maintenance (explicit=%s)",
-    async (explicit) => {
-      const h = abortHarness(
-        {
-          activeChatRunId: "run-finishing",
-          pendingSubmit: null,
-          activityStatus: "finishing context",
-        },
-        true,
-        true,
-      );
-      await h.abortActive(explicit ? { preferActive: true } : undefined);
-      if (explicit) {
-        expect(h.abortChat).toHaveBeenCalledWith({ sessionKey: "agent:main:main" });
-        expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
-      } else {
-        expect(h.abortChat).not.toHaveBeenCalled();
-        expect(h.addSystem).toHaveBeenCalledWith(
-          "agent is finishing context; wait for it to finish before aborting",
-        );
-        expect(h.requestRender).toHaveBeenCalled();
-        expect(h.state.activeChatRunId).toBe("run-finishing");
-      }
-    },
+  expect(h.listSessions.mock.calls).toEqual([
+    [{ spawnedBy: "agent:main:main" }],
+    [{ spawnedBy: "agent:main:main", offset: 2 }],
+  ]);
+  expect(h.addSystem).toHaveBeenCalledWith(
+    "Stopped turn (2 background subagents still running; /stop stops all)",
   );
 });
+
+it.each([
+  ["/stop", { wholeSession: true }, "whole session"],
+  ["Esc", undefined, "turn"],
+] as const)("%s stops the %s", async (_key, params, scope) => {
+  const h = abortHarness({ activeChatRunId: "run-active" });
+  await h.abortActive(params);
+
+  const [used, unused] =
+    scope === "whole session" ? [h.abortSession, h.abortChat] : [h.abortChat, h.abortSession];
+  expect(used).toHaveBeenCalledWith({ sessionKey: "agent:main:main" });
+  expect(unused).not.toHaveBeenCalled();
+  expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
+  // Nothing of the session is left to report after a whole-session Stop.
+  expect(h.listSessions).toHaveBeenCalledTimes(scope === "turn" ? 1 : 0);
+});
+
+it.each([
+  ["its own turn stopped", true],
+  ["another person's run still active", false],
+] as const)("says when /stop could stop only the caller's turn (%s)", async (_name, aborted) => {
+  const h = abortHarness({ activeChatRunId: "run-active" });
+  h.abortSession?.mockResolvedValue({ ok: true, aborted, runIds: [], turnOnly: true });
+  h.loadHistory.mockResolvedValue({ sessionInfo: { hasActiveRun: !aborted } });
+  await h.abortActive({ wholeSession: true });
+
+  expect(h.addSystem.mock.calls.map(([text]) => text)).toEqual([TUI_TURN_ONLY_STOP]);
+  expect(h.listSessions).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["registered pending run", null, null, false, true],
+  ["optimistic pending run", "hello", null, false, true],
+  ["selected global run", null, null, true, true],
+  ["queued gateway run", null, "run-active", false, true],
+  ["missing backend run", "hello", null, false, false],
+  ["completed active run", null, "run-active", false, false],
+] as const)(
+  "reconciles %s after a session-scoped abort",
+  async (_name, draft, active, global, aborted) => {
+    const sessionKey = global ? "global" : "agent:main:main";
+    const h = abortHarness({
+      ...(global ? { currentSessionKey: sessionKey, currentAgentId: "work" } : {}),
+      activeChatRunId: active,
+      pendingSubmit: acceptedSubmit("run-pending", draft),
+      aborted,
+    });
+    await h.abortActive();
+    expect(h.abortChat).toHaveBeenCalledWith({
+      sessionKey,
+      ...(global ? { agentId: "work" } : {}),
+    });
+    expect(h.state.pendingSubmit).toBeNull();
+    expect(h.setActivityStatus).toHaveBeenCalledWith(aborted ? "aborted" : "idle");
+    if (!aborted) {
+      expect(h.state.activeChatRunId).toBeNull();
+      expect(h.invalidateRunOwnership).toHaveBeenCalledOnce();
+      expect(h.addSystem).toHaveBeenCalledWith("no active run", { coalesceConsecutive: true });
+    }
+    if (draft !== null) {
+      expect(h.dropPendingUser).toHaveBeenCalledWith("run-pending");
+    } else {
+      expect(h.dropPendingUser).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("drops a queued row that terminalizes while session abort is pending", async () => {
+  const h = pendingAbort({
+    activeChatRunId: "run-active",
+    pendingSubmit: acceptedSubmit("run-queued", "queued"),
+  });
+  h.state.pendingSubmit = null;
+  h.result.resolve({ ok: true, aborted: true, runIds: ["run-active", "run-queued"] });
+  await h.pending;
+
+  expect(h.dropPendingUser).toHaveBeenCalledExactlyOnceWith("run-queued");
+});
+
+it("drops a queued row that terminalizes while a whole-session Stop is pending", async () => {
+  const result = createDeferred<Awaited<ReturnType<NonNullable<TuiBackend["abortSession"]>>>>();
+  const h = abortHarness({
+    activeChatRunId: "run-active",
+    pendingSubmit: acceptedSubmit("run-queued", "queued"),
+  });
+  h.abortSession?.mockImplementation(() => result.promise);
+  const pending = h.abortActive({ wholeSession: true });
+  // The queued run's aborted event clears it before the RPC answers.
+  h.state.pendingSubmit = null;
+  // sessions.abort reports only the first stopped run.
+  result.resolve({ ok: true, aborted: true, runIds: ["run-active"] });
+  await pending;
+
+  expect(h.dropPendingUser).toHaveBeenCalledExactlyOnceWith("run-queued");
+});
+
+it("keeps the terminal event's cancellation notice when the abort acknowledgment arrives", async () => {
+  vi.useFakeTimers();
+  const h = pendingAbort();
+  h.setActivityStatus.mockImplementation((text: string) => {
+    h.state.activityStatus = text;
+  });
+  const handlers = createEventHandlers({
+    state: h.state,
+    setActivityStatus: h.setActivityStatus,
+    chatLog: createMockChatLog(),
+    btw: createMockBtwPresenter(),
+    tui: { requestRender: h.requestRender },
+    updateFooter: vi.fn(),
+    loadHistory: async () => ({ loaded: false }),
+  });
+  onTestFinished(() => {
+    handlers.dispose();
+    vi.useRealTimers();
+  });
+  handlers.handleChatEvent({
+    runId: "run-old",
+    sessionKey: h.state.currentSessionKey,
+    state: "aborted",
+    localModelMayStillBeFinishing: true,
+  });
+  expect(h.state.activityStatus).toBe(
+    "Cancellation requested; the local model may still be finishing.",
+  );
+  h.result.resolve({ ok: true, aborted: true, runIds: ["run-old"] });
+  await h.pending;
+  expect(h.state.activityStatus).toBe(
+    "Cancellation requested; the local model may still be finishing.",
+  );
+  vi.advanceTimersByTime(5_000);
+  expect(h.state.activityStatus).toBe("aborted");
+});
+
+it.each([true, undefined])(
+  "preserves a non-abortable run until the session is idle (hasActiveRun=%s)",
+  async (hasActiveRun) => {
+    const h = abortHarness({
+      activeChatRunId: "run-finalizing",
+      pendingSubmit: acceptedSubmit("run-pending"),
+      aborted: false,
+    });
+    h.loadHistory.mockResolvedValue({ sessionInfo: { hasActiveRun } });
+
+    await h.abortActive();
+
+    expect(h.state).toMatchObject({
+      activeChatRunId: "run-finalizing",
+      pendingSubmit: acceptedSubmit("run-pending"),
+    });
+    expect(h.invalidateRunOwnership).not.toHaveBeenCalled();
+    expect(h.dropPendingUser).not.toHaveBeenCalled();
+    expect(h.setActivityStatus).not.toHaveBeenCalled();
+    expect(h.addSystem).toHaveBeenCalledWith("run is still active; waiting for completion", {
+      coalesceConsecutive: true,
+    });
+  },
+);
+
+it.each([false, true])(
+  "preserves a newer run after an older abort (aborted=%s)",
+  async (aborted) => {
+    const h = pendingAbort();
+    h.loadHistory.mockResolvedValue({ messages: [] });
+
+    h.state.activeChatRunId = "run-new";
+    h.result.resolve({ ok: true, aborted, runIds: ["run-old"] });
+    await h.pending;
+
+    expect(h.state.activeChatRunId).toBe("run-new");
+    expect(h.invalidateRunOwnership).not.toHaveBeenCalled();
+    expect(h.setActivityStatus).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves a newer pending submission after an older abort succeeds", async () => {
+  const h = pendingAbort({
+    pendingSubmit: acceptedSubmit("old-pending"),
+  });
+  const next = { phase: "sending", runId: "run-new", draftText: "Next question" } as const;
+  h.state.pendingSubmit = next;
+  h.result.resolve({ ok: true, aborted: true, runIds: ["run-old", "old-pending"] });
+  await h.pending;
+  expect(h.state.pendingSubmit).toEqual(next);
+  expect(h.setActivityStatus).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["successful session switch", "agent:main:first", "agent:main:second", true, false],
+  ["rejected session switch", "agent:main:first", "agent:main:second", false, true],
+  ["successful global agent switch", "global", "global", true, false],
+  ["successful same-session replacement", "agent:main:main", "agent:main:main", true, false],
+])("ignores a %s", async (_name, initialKey, nextKey, aborted, rejected) => {
+  const h = pendingAbort({
+    currentSessionKey: initialKey,
+    currentSessionId: "first-session",
+    activeChatRunId: "first-active-run",
+    pendingSubmit: acceptedSubmit("first-pending-run"),
+  });
+  h.loadHistory.mockResolvedValue({
+    sessionInfo: { key: nextKey, sessionId: "second-session" },
+    messages: [],
+  });
+  expect(h.abortChat).toHaveBeenCalledWith({
+    sessionKey: initialKey,
+    ...(initialKey === "global" ? { agentId: "main" } : {}),
+  });
+  if (initialKey === nextKey && initialKey !== "global") {
+    h.state.sessionGeneration = (h.state.sessionGeneration ?? 0) + 1;
+    h.state.currentSessionId = "second-session";
+  } else {
+    await h.setSession(nextKey, initialKey === "global" ? "work" : undefined);
+  }
+  h.state.activeChatRunId = "second-active-run";
+  h.state.pendingSubmit = acceptedSubmit("second-pending-run", "second draft");
+  h.addSystem.mockClear();
+  h.setActivityStatus.mockClear();
+
+  if (rejected) {
+    h.result.reject(new Error("stale session abort"));
+  } else {
+    h.result.resolve({
+      ok: true,
+      aborted,
+      runIds: ["first-active-run", "first-pending-run"],
+    });
+  }
+  await h.pending;
+
+  expect(h.state).toMatchObject({
+    currentSessionKey: nextKey,
+    currentAgentId: initialKey === "global" ? "work" : "main",
+    currentSessionId: "second-session",
+    activeChatRunId: "second-active-run",
+    pendingSubmit: acceptedSubmit("second-pending-run", "second draft"),
+  });
+  expect(h.dropPendingUser).not.toHaveBeenCalled();
+  expect(h.addSystem).not.toHaveBeenCalled();
+  expect(h.setActivityStatus).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "requires explicit stop during local maintenance (explicit=%s)",
+  async (explicit) => {
+    const h = abortHarness({
+      activeChatRunId: "run-finishing",
+      activityStatus: "finishing context",
+      local: true,
+    });
+    await h.abortActive(explicit ? { wholeSession: true } : undefined);
+    if (explicit) {
+      expect(h.abortChat).toHaveBeenCalledWith({ sessionKey: "agent:main:main" });
+      expect(h.setActivityStatus).toHaveBeenCalledWith("aborted");
+    } else {
+      expect(h.abortChat).not.toHaveBeenCalled();
+      expect(h.addSystem).toHaveBeenCalledWith(
+        "agent is finishing context; wait for it to finish before aborting",
+      );
+      expect(h.state.activeChatRunId).toBe("run-finishing");
+    }
+  },
+);

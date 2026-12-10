@@ -1,8 +1,4 @@
-/**
- * Codex CLI and app-server bundle MCP projection helpers.
- */
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { normalizeConfiguredMcpServers } from "../../config/mcp-config-normalize.js";
 import type { SessionToolOverrides } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadMcpToolGrants } from "../../infra/exec-approvals-mcp.js";
@@ -10,15 +6,22 @@ import type { BundleMcpConfig, BundleMcpServerConfig } from "../../plugins/bundl
 import { isValidAgentId, normalizeAgentId } from "../../routing/session-key.js";
 import { acquireSessionMcpRuntime } from "../agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime } from "../agent-bundle-mcp-manager-cleanup.js";
+import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import type { PreparedNativeMcpPolicy } from "../agent-bundle-mcp-types.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isRecord } from "../bundle-mcp-adapter.js";
+import { loadStaticBundleMcpConfig } from "../bundle-mcp-config.js";
 import {
   applyCodexSessionMcpToolDenials,
   buildCodexMcpServersConfig,
   normalizeCodexMcpServerConfig,
 } from "../codex-mcp-config.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import {
+  buildConversationToolPolicyPipelineSteps,
+  resolveConversationToolPolicies,
+} from "../conversation-tool-policy-pipeline.js";
+import { shouldCreateBundleMcpRuntimeForAttempt } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "../mcp-auth-profile.js";
 import { partitionMcpServersByConnectionScope } from "../mcp-connection-resolver.js";
 import { applyPreparedNativeMcpPolicy, prepareNativeMcpPolicy } from "../native-mcp-policy.js";
@@ -76,7 +79,7 @@ export function resolveCodexMcpToolOverridesForAgent(
   cfg: OpenClawConfig | undefined,
   options: Pick<CodexUserMcpServersProjectionOptions, "agentId" | "toolOverrides">,
 ): Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny"> | undefined {
-  const deniedServerNames = Object.entries(normalizeConfiguredMcpServers(cfg?.mcp?.servers))
+  const deniedServerNames = Object.entries(cfg?.mcp?.servers ?? {})
     .filter(([, server]) => !isCodexMcpServerAllowedForAgent(server, options))
     .map(([name]) => name);
   if (deniedServerNames.length === 0) {
@@ -101,7 +104,7 @@ function selectCodexProjectableMcpServers(
   cfg: OpenClawConfig | undefined,
   options: CodexUserMcpServersProjectionOptions | undefined,
 ): BundleMcpConfig["mcpServers"] {
-  const userServers = normalizeConfiguredMcpServers(cfg?.mcp?.servers);
+  const userServers = cfg?.mcp?.servers ?? {};
   // Fail-closed: requester-scoped servers never enter harness-native MCP config.
   const { staticServers } = partitionMcpServersByConnectionScope(userServers);
   return Object.fromEntries(
@@ -110,7 +113,7 @@ function selectCodexProjectableMcpServers(
       const allowed =
         serverOverride !== false &&
         (serverOverride === true || server.enabled !== false) &&
-        isCodexMcpServerAllowedForAgent(server as BundleMcpServerConfig, options);
+        isCodexMcpServerAllowedForAgent(server, options);
       if (!allowed) {
         return false;
       }
@@ -127,7 +130,7 @@ function selectCodexProjectableMcpServers(
       }
       return true;
     }),
-  ) as BundleMcpConfig["mcpServers"];
+  );
 }
 
 /** Returns Codex CLI args with TOML MCP server overrides injected. */
@@ -232,7 +235,38 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     onServerUnavailable: params.onServerUnavailable,
     toolOverrides: scopedToolOverrides,
   });
-  if (Object.keys(configuredMcpServers).length === 0) {
+  // Bundle servers pass the same policy as configured ones; configured wins a name collision.
+  const projectableMcpServers = {
+    ...Object.fromEntries(
+      Object.entries(
+        loadStaticBundleMcpConfig({
+          workspaceDir: run.workspaceDir,
+          cfg: run.config,
+          toolOverrides: scopedToolOverrides,
+        }).config.mcpServers,
+      ).filter(([name]) => !Object.hasOwn(run.config?.mcp?.servers ?? {}, name)),
+    ),
+    ...configuredMcpServers,
+  };
+  const mcpNamespaces = [...assignSafeServerNames(Object.keys(projectableMcpServers)).values()].map(
+    (safeName) => safeName + TOOL_NAME_SEPARATOR,
+  );
+  // Do not start servers when no allowlist layer can name an MCP tool; the prepared policy decides the rest.
+  const policyAllowlists = buildConversationToolPolicyPipelineSteps({
+    capabilityProfile,
+    policies: resolveConversationToolPolicies({ capabilityProfile }),
+    includeRuntimeToolPolicy: false,
+  }).flatMap((step) => (step.policy?.allow?.length ? [step.policy.allow] : []));
+  if (
+    mcpNamespaces.length === 0 ||
+    ![run.toolsAllow, ...policyAllowlists].every((toolsAllow) =>
+      shouldCreateBundleMcpRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow,
+        resolveConfiguredMcpNamespaces: () => mcpNamespaces,
+      }),
+    )
+  ) {
     return undefined;
   }
   const projectionConfig: OpenClawConfig = {
@@ -240,6 +274,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
     mcp: { ...run.config?.mcp, servers: configuredMcpServers },
   };
   const acquisition = await acquireSessionMcpRuntime({
+    storeAdmission: run.hostCapabilities,
     sessionId: run.sessionId,
     sessionKey: run.sessionKey,
     agentId,
@@ -262,15 +297,24 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
       runtimeToolsAllow: run.toolsAllow,
       warn: params.warn ?? (() => {}),
     });
-    const prepared = await buildCodexUserMcpServersThreadConfigPatchForRuntime(projectionConfig, {
-      agentId,
-      agentDir: run.agentDir,
-      allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
-      onServerUnavailable: params.onServerUnavailable,
-      toolOverrides: scopedToolOverrides,
-      preparedNativeMcpPolicy,
-    });
-    retainedServerNames = new Set(Object.keys(prepared?.mcp_servers ?? {}));
+    const prepared = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+      { ...run.config, mcp: { ...run.config?.mcp, servers: projectableMcpServers } },
+      {
+        agentId,
+        agentDir: run.agentDir,
+        allowLiteralOAuthProjection: params.allowLiteralOAuthProjection,
+        onServerUnavailable: params.onServerUnavailable,
+        toolOverrides: scopedToolOverrides,
+        preparedNativeMcpPolicy,
+      },
+    );
+    // Only configured servers stay connected for the session; Codex owns bundle server
+    // connections, so a single-client bundle server is free again before Codex starts.
+    retainedServerNames = new Set(
+      Object.keys(prepared?.mcp_servers ?? {}).filter((name) =>
+        Object.hasOwn(configuredMcpServers, name),
+      ),
+    );
     return prepared;
   } finally {
     await releaseSessionMcpRuntime(acquisition, retainedServerNames);

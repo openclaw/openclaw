@@ -1,5 +1,4 @@
 import type { DispatchFromConfigResult } from "../auto-reply/reply/dispatch-from-config.js";
-// Channel inbound contracts define plugin ingress payloads and reply dispatch metadata.
 import {
   buildChannelInboundEventContext,
   finalizeChannelInboundContext,
@@ -40,6 +39,15 @@ import {
   type PublicChannelTurnParams,
   type PublicReplyParams,
 } from "./reply-options.js";
+export {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  projectChannelCommandText,
+  replaceChannelCommandSource,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
+  type CommandSourceRange,
+} from "../auto-reply/command-source.js";
 export {
   hasFinalChannelTurnDispatch as hasFinalInboundReplyDispatch,
   hasVisibleChannelTurnDispatch as hasVisibleInboundReplyDispatch,
@@ -145,8 +153,12 @@ export {
   runChannelFeedbackReflection,
   type ChannelFeedbackReflectionResult,
 } from "../channels/feedback-reflection.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
+export { buildChannelInboundEventContext };
 export {
-  buildChannelInboundEventContext,
   // @deprecated Prefer `buildChannelInboundEventContext`.
   finalizeChannelInboundContext,
   filterChannelInboundQuoteContext,

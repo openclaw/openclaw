@@ -1,9 +1,10 @@
 // Core root-command descriptor catalog used for help placeholders and lazy registration.
-import { isExperimentalClawsEnabled } from "../../claws/experimental.js";
 import { isConfigMachineOutput } from "../config-output-mode.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { hasMachineOutputOption } from "../machine-output-argv.js";
 import type { NamedCommandDescriptor } from "./command-group-descriptors.js";
+
+export const DASHBOARD_COMMAND_DESCRIPTION = "Open the Control UI for the local Gateway";
 
 function command(
   name: string,
@@ -33,13 +34,13 @@ export const CORE_CLI_COMMAND_DESCRIPTORS: readonly NamedCommandDescriptor[] = [
     true,
     { machineOutput: ({ argv }) => isConfigMachineOutput(argv) },
   ),
-  command("claws", "Inspect and add experimental OpenClaw Claws", true, {
+  command("templates", "Author and add OpenClaw Templates", true, {
     parentDefaultHelp: true,
   }),
   command("backup", "Create, verify, and restore backup archives and SQLite snapshots", true),
   command(
     "database",
-    "Inspect database compatibility, manage ownership, and port workboard stores",
+    "Inspect database compatibility, manage ownership, and port database stores",
     true,
     {
       parentDefaultHelp: true,
@@ -62,7 +63,7 @@ export const CORE_CLI_COMMAND_DESCRIPTORS: readonly NamedCommandDescriptor[] = [
       machineOutput: ({ argv }) => hasMachineOutputOption(argv, "--json"),
     },
   ),
-  command("dashboard", "Open the Control UI with your current token", false),
+  command("dashboard", DASHBOARD_COMMAND_DESCRIPTION, false),
   command("reset", "Reset local config/state (keeps the CLI installed)", false),
   command("uninstall", "Uninstall the gateway service + local data", false),
   command("message", "Send, read, and manage messages and channel actions", true),
@@ -79,23 +80,9 @@ export const CORE_CLI_COMMAND_DESCRIPTORS: readonly NamedCommandDescriptor[] = [
 ];
 
 export function getCoreCliCommandDescriptors(): ReadonlyArray<NamedCommandDescriptor> {
-  return isExperimentalClawsEnabled()
-    ? CORE_CLI_COMMAND_DESCRIPTORS
-    : CORE_CLI_COMMAND_DESCRIPTORS.filter((descriptor) => descriptor.name !== "claws");
+  return CORE_CLI_COMMAND_DESCRIPTORS;
 }
 
 export function getCoreCliCommandNamesCore(): string[] {
   return getCoreCliCommandDescriptors().map((descriptor) => descriptor.name);
-}
-
-export function getCoreCliCommandsWithSubcommands(): string[] {
-  return getCoreCliCommandDescriptors()
-    .filter((descriptor) => descriptor.hasSubcommands)
-    .map((descriptor) => descriptor.name);
-}
-
-export function getCoreCliParentDefaultHelpCommands(): string[] {
-  return getCoreCliCommandDescriptors()
-    .filter((descriptor) => descriptor.parentDefaultHelp)
-    .map((descriptor) => descriptor.name);
 }

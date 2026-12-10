@@ -1,5 +1,6 @@
 import { isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import {
+  projectChannelCommandText,
   type BuildChannelInboundEventContextAsyncParams,
   type BuiltChannelInboundEventContext,
   formatMediaPlaceholderText,
@@ -11,15 +12,14 @@ import {
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
-import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeAllowFrom } from "./bot-access.js";
 import type { BuildTelegramInboundContextPayloadParams } from "./bot-message-context.session.types.js";
 import type {
   TelegramMediaRef,
-  TelegramMessageContextSessionRuntimeOverrides,
+  TelegramMessageContextSessionRuntime,
 } from "./bot-message-context.types.js";
 import {
   buildGroupLabel,
@@ -31,21 +31,18 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
-  type TelegramMediaKind,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
 import { resolveTelegramDirectPeerId } from "./dm-session-key.js";
-import {
-  resolveTelegramDirectToolPolicy,
-  resolveTelegramGroupPromptSettings,
-} from "./group-config-helpers.js";
+import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
 import {
   isTelegramChatWindowPromptContext,
   selectTelegramGroupPromptContext,
   telegramPromptContextHistory,
 } from "./group-history-window.js";
 import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
+import { isTelegramMediaKind } from "./message-cache-persistence.js";
 import { TELEGRAM_REPLY_CHAIN_MAX_DEPTH } from "./message-cache.js";
 import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
@@ -62,44 +59,11 @@ type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   ReplyToQuoteSourceEntities?: TelegramReplyTarget["quoteSourceEntities"];
 };
 
-type TelegramMessageContextSessionRuntime =
-  typeof import("./bot-message-context.session.runtime.js");
-
-const sessionRuntimeMethods = [
-  "buildChannelInboundEventContext",
-  "readAmbientTranscriptWatermarkAsync",
-  "readSessionUpdatedAtAsync",
-  "recordInboundSession",
-  "resolveAmbientTranscriptWatermarkKey",
-  "resolveInboundLastRouteSessionKey",
-  "resolvePinnedMainDmOwnerFromAllowlist",
-  "resolveStorePath",
-] as const satisfies readonly (keyof TelegramMessageContextSessionRuntime)[];
-
-function hasCompleteSessionRuntime(
-  runtime: TelegramMessageContextSessionRuntimeOverrides | undefined,
-): runtime is TelegramMessageContextSessionRuntime {
-  return Boolean(
-    runtime && sessionRuntimeMethods.every((method) => typeof runtime[method] === "function"),
-  );
-}
-
-export async function loadTelegramMessageContextSessionRuntime(
-  runtime: TelegramMessageContextSessionRuntimeOverrides | undefined,
-): Promise<TelegramMessageContextSessionRuntime> {
-  if (hasCompleteSessionRuntime(runtime)) {
-    return runtime;
-  }
-  return {
-    ...(await import("./bot-message-context.session.runtime.js")),
-    ...runtime,
-  };
-}
-
 function replyTargetToChainEntry(
   replyTarget: TelegramReplyTarget,
   media?: TelegramMediaRef,
 ): TelegramReplyChainEntry {
+  const { forwardedFrom } = replyTarget;
   return {
     ...(replyTarget.id ? { messageId: replyTarget.id } : {}),
     sender: replyTarget.sender,
@@ -117,16 +81,10 @@ function replyTargetToChainEntry(
         }
       : {}),
     ...(replyTarget.kind === "quote" ? { isQuote: true } : {}),
-    ...(replyTarget.forwardedFrom?.from ? { forwardedFrom: replyTarget.forwardedFrom.from } : {}),
-    ...(replyTarget.forwardedFrom?.fromId
-      ? { forwardedFromId: replyTarget.forwardedFrom.fromId }
-      : {}),
-    ...(replyTarget.forwardedFrom?.fromUsername
-      ? { forwardedFromUsername: replyTarget.forwardedFrom.fromUsername }
-      : {}),
-    ...(replyTarget.forwardedFrom?.date
-      ? { forwardedDate: replyTarget.forwardedFrom.date * 1000 }
-      : {}),
+    ...(forwardedFrom?.from ? { forwardedFrom: forwardedFrom.from } : {}),
+    ...(forwardedFrom?.fromId ? { forwardedFromId: forwardedFrom.fromId } : {}),
+    ...(forwardedFrom?.fromUsername ? { forwardedFromUsername: forwardedFrom.fromUsername } : {}),
+    ...(forwardedFrom?.date ? { forwardedDate: forwardedFrom.date * 1000 } : {}),
   };
 }
 
@@ -165,17 +123,9 @@ function formatReplyChainEntry(entry: TelegramReplyChainEntry, index: number): s
   return `[${labels.join(" ")}]\n${bodyLines.join("\n")}`;
 }
 
-const TELEGRAM_MEDIA_KINDS: TelegramMediaKind[] = [
-  "audio",
-  "document",
-  "image",
-  "sticker",
-  "video",
-];
-
 function resolveReplyChainMediaType(entry: TelegramReplyChainEntry) {
   const mediaType = entry.mediaType;
-  const nativeKind = TELEGRAM_MEDIA_KINDS.find((kind) => kind === mediaType);
+  const nativeKind = isTelegramMediaKind(mediaType) ? mediaType : undefined;
   const kind = entry.mediaKind || nativeKind;
   return {
     ...(kind ? { kind } : {}),
@@ -206,6 +156,7 @@ export async function buildTelegramInboundContextPayload(
     allMedia,
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext,
     isGroup,
     isForum,
@@ -214,6 +165,7 @@ export async function buildTelegramInboundContextPayload(
     senderUsername,
     resolvedThreadId,
     dmThreadId,
+    dmThreadHasOwnSession,
     threadSpec,
     route,
     historyLimit,
@@ -237,6 +189,7 @@ export async function buildTelegramInboundContextPayload(
     groupThread,
     commandSource,
     nativeCommandBody,
+    executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
     commandAuthorized,
@@ -299,15 +252,16 @@ export async function buildTelegramInboundContextPayload(
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
     if (!entry || rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
-      return;
+      return undefined;
     }
     if (entry.messageId !== undefined) {
       if (seenReplyMessageIds.has(entry.messageId)) {
-        return;
+        return undefined;
       }
       seenReplyMessageIds.add(entry.messageId);
     }
     rawReplyChain.push(entry);
+    return entry;
   };
   // The synthetic message already owns the first entry's cached ancestry.
   // Recover only its erased tail; newest direct targets outrank older ancestry.
@@ -321,7 +275,11 @@ export async function buildTelegramInboundContextPayload(
       continue;
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
-    appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && visible && resolveBufferedReplyMedia) {
+      const media = await resolveBufferedReplyMedia(bufferedMessage);
+      Object.assign(entry, replyTargetToChainEntry(visible, media));
+    }
   }
   for (const entry of inheritedReplyChain) {
     if (rawReplyChain.length >= TELEGRAM_REPLY_CHAIN_MAX_DEPTH) {
@@ -331,10 +289,14 @@ export async function buildTelegramInboundContextPayload(
   }
   const visibleReplyChain = rawReplyChain.flatMap((entry) => {
     const selectedReplyEntry =
-      entry.messageId === visibleReplyTargetEntry?.messageId ? visibleReplyTargetEntry : undefined;
+      entry.messageId !== undefined && entry.messageId === visibleReplyTargetEntry?.messageId
+        ? visibleReplyTargetEntry
+        : undefined;
     const visibleEntry = {
       ...entry,
       ...selectedReplyEntry,
+      // The saved file owns classification, including images sent as Telegram documents.
+      ...(entry.mediaPath ? { mediaKind: entry.mediaKind, mediaType: entry.mediaType } : {}),
       // Preserve authenticated identity while Telegram's selected quote body wins.
       sender: entry.sender,
       senderId: entry.senderId,
@@ -413,7 +375,7 @@ export async function buildTelegramInboundContextPayload(
   const conversationLabel = isGroup
     ? buildGroupLabel(msg, chatId, resolvedThreadId)
     : buildSenderLabel(msg, senderId || chatId);
-  const sessionRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntimeOverride);
+  const sessionRuntime = sessionRuntimeOverride;
   const storePath = sessionRuntime.resolveStorePath(cfg.session?.store, {
     agentId: route.agentId,
   });
@@ -438,14 +400,19 @@ export async function buildTelegramInboundContextPayload(
         key: ambientTranscriptWatermarkKey,
       })
     : undefined;
+  // An existing session already replays its own user and assistant turns, so a
+  // window rebuilt from that transcript keeps only delivery mirrors replay omits.
+  // Fresh sessions and explicit replies keep the full transcript window.
+  const replaysPersistedSessionTurns =
+    previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
+  // Plain DMs and DM threads with a session of their own also drop Telegram's native
+  // window: it holds only the same private turns. A DM thread whose session is bound or
+  // shared keeps it to tell its messages apart, and group windows carry room messages
+  // that never became turns, so they stay.
   const shouldSuppressPersistedDmChatWindowContext =
-    !isGroup &&
-    previousTimestamp !== undefined &&
-    dmThreadId == null &&
-    visibleReplyChain.length === 0 &&
-    !visibleReplyTarget;
-  // Existing plain DMs already carry their history through the persistent
-  // transcript. Keep chat windows for fresh DMs, topics, replies, and groups.
+    !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
+  const sessionTranscriptDeliveryOnly =
+    shouldSuppressPersistedDmChatWindowContext || (isGroup && replaysPersistedSessionTurns);
   const baseVisiblePromptContext = shouldSuppressPersistedDmChatWindowContext
     ? promptContext.filter((entry) => !isTelegramChatWindowPromptContext(entry))
     : promptContext;
@@ -463,12 +430,17 @@ export async function buildTelegramInboundContextPayload(
     previousTimestamp,
     envelope: envelopeOptions,
   });
-  const commandBody = normalizeCommandBody(nativeCommandBody ?? rawBody, {
-    botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
-    // Preserve multiline text-directive arguments for the core boundary (#138545);
-    // native strictness is re-derived core-side from the same text.
-    preserveArguments: true,
-  });
+  const commandBody = normalizeCommandBody(
+    commandSource === "native"
+      ? (nativeCommandBody ?? rawBody)
+      : projectChannelCommandText(executableSource),
+    {
+      botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+      // Preserve multiline text-directive arguments for the core boundary;
+      // native strictness is re-derived core-side from the same text.
+      preserveArguments: true,
+    },
+  );
 
   const conversationKind = isGroup ? "group" : "direct";
   const visiblePromptContext = isGroup
@@ -501,11 +473,18 @@ export async function buildTelegramInboundContextPayload(
           ...resolveReplyChainMediaType(entry),
         }
       : undefined;
+  const seenReplyMediaPaths = new Set<string>();
   const replyMediaFacts =
     visibleReplyChain.length > 0
       ? visibleReplyChain.flatMap((entry) => {
           const media = toReplyChainMediaFact(entry);
-          return media ? [media] : [];
+          if (!media || (media.path && seenReplyMediaPaths.has(media.path))) {
+            return [];
+          }
+          if (media.path) {
+            seenReplyMediaPaths.add(media.path);
+          }
+          return [media];
         })
       : visibleReplyTarget
         ? replyMedia.length > 0
@@ -601,25 +580,25 @@ export async function buildTelegramInboundContextPayload(
       inboundHistory,
       sourceModality: msg.voice ? "voice" : undefined,
     },
+    channelContext: {
+      chat: {
+        commandSource: executableSource,
+        commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
+          botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
+          preserveArguments: true,
+        }),
+      },
+    },
     sessionTranscript: {
       chatWindow: true,
+      ...(sessionTranscriptDeliveryOnly ? { deliveryOnly: true } : {}),
       historyLimit: isGroup ? historyLimit : dmHistoryLimit,
       beforeTimestampMs: options?.receivedAtMs ?? messageTimestamp,
       minTimestampMs: options?.promptContextMinTimestampMs,
       senderLabels: { assistant: "OpenClaw", user: "User" },
     },
     access: {
-      commands: {
-        authorized: commandAuthorized,
-      },
-      toolPolicy: isGroup
-        ? undefined
-        : resolveTelegramDirectToolPolicy({
-            directConfig: groupConfig,
-            senderId,
-            senderName,
-            senderUsername,
-          }),
+      commands: { authorized: commandAuthorized },
       mentions: mentionFacts,
     },
     command:
@@ -709,6 +688,7 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
+      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 
@@ -760,28 +740,6 @@ export async function buildTelegramInboundContextPayload(
         }
       : undefined;
 
-  if (visibleReplyTarget && shouldLogVerbose()) {
-    const preview = truncateUtf16Safe((visibleReplyTarget.body ?? "").replace(/\s+/g, " "), 120);
-    logVerbose(
-      `telegram reply-context: replyToId=${visibleReplyTarget.id} replyToSender=${visibleReplyTarget.sender} replyToBody="${preview}"`,
-    );
-  }
-
-  if (visibleForwardOrigin && shouldLogVerbose()) {
-    logVerbose(
-      `telegram forward-context: forwardedFrom="${visibleForwardOrigin.from}" type=${visibleForwardOrigin.fromType}`,
-    );
-  }
-
-  if (shouldLogVerbose()) {
-    const preview = truncateUtf16Safe(body, 200).replace(/\n/g, "\\n");
-    const mediaInfo = allMedia.length > 1 ? ` mediaCount=${allMedia.length}` : "";
-    const topicInfo = resolvedThreadId != null ? ` topic=${resolvedThreadId}` : "";
-    logVerbose(
-      `telegram inbound: chatId=${chatId} from=${ctxPayload.From} len=${body.length}${mediaInfo}${topicInfo} preview="${preview}"`,
-    );
-  }
-
   return {
     ctxPayload,
     skillFilter,
@@ -797,4 +755,3 @@ export async function buildTelegramInboundContextPayload(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

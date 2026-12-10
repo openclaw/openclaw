@@ -1,3 +1,4 @@
+import { isStringArray, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type {
   PreservedSessionWorktree,
@@ -6,6 +7,7 @@ import type {
   SessionsPatchResult,
   WorktreePreservationReason,
 } from "../../packages/gateway-protocol/src/index.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-output.js";
@@ -35,6 +37,7 @@ type SessionsLifecycleStatus =
   | "archived"
   | "already_archived"
   | "deleted"
+  | "archive_recovered"
   | "would_archive"
   | "would_delete"
   | "not_found"
@@ -95,6 +98,7 @@ async function listRequestedSessions(
   rpcOptions: SessionsLifecycleRpcOptions,
 ) {
   const targets: Array<{ index: number; session: SessionsListRow }> = [];
+  const missing: number[] = [];
   const results = keys.map((key): SessionsLifecycleResult | undefined =>
     notFoundResult(key, agent),
   );
@@ -115,6 +119,8 @@ async function listRequestedSessions(
       if (response.session) {
         targets.push({ index, session: response.session });
         results[index] = undefined;
+      } else {
+        missing.push(index);
       }
     } catch (error) {
       rethrowExpectedCliError(error);
@@ -122,7 +128,7 @@ async function listRequestedSessions(
     }
   }
 
-  return { targets, results };
+  return { targets, missing, results };
 }
 
 function outputLifecycleResults(
@@ -150,45 +156,54 @@ function outputLifecycleResults(
     );
   } else {
     for (const result of results) {
+      const key = sanitizeTerminalText(result.key);
       switch (result.status) {
         case "archived":
-          runtime.log(`Archived session ${result.key}.`);
+          runtime.log(`Archived session ${key}.`);
           break;
         case "already_archived":
-          runtime.log(`Session ${result.key} is already archived.`);
+          runtime.log(`Session ${key} is already archived.`);
+          break;
+        case "archive_recovered":
+          runtime.log(`Recovered pending transcript archives for session ${key}.`);
+          for (const archived of result.archived ?? []) {
+            runtime.log(`Archived transcript: ${sanitizeTerminalText(archived)}`);
+          }
           break;
         case "deleted": {
-          runtime.log(`Deleted session ${result.key}.`);
+          runtime.log(`Deleted session ${key}.`);
           const archivedTranscripts = result.archived ?? [];
           for (const archived of archivedTranscripts) {
-            runtime.log(`Archived transcript: ${archived}`);
+            runtime.log(`Archived transcript: ${sanitizeTerminalText(archived)}`);
           }
           if (archivedTranscripts.length > 0) {
             const agentId = deletedSessions?.get(result)?.agentId;
             runtime.log("Archived transcripts can remain eligible for memory search.");
             runtime.log(
               agentId
-                ? `To remove indexed memories for this session, run openclaw memory forget --agent ${quoteCliArg(agentId)} --session ${quoteCliArg(result.key)} on the Gateway host or container using its state and configuration.`
+                ? `To remove indexed memories for this session, run openclaw memory forget --agent ${quoteCliArg(sanitizeTerminalText(agentId))} --session ${quoteCliArg(key)} on the Gateway host or container using its state and configuration.`
                 : "Run openclaw memory forget on the Gateway host or container using its state and configuration; select the owning agent with --agent and this session with --session.",
             );
           }
           if (result.worktreePreserved) {
             const preserved = result.worktreePreserved;
             runtime.error(
-              `Worktree ${preserved.branch} at ${preserved.path} needs attention: ${WORKTREE_PRESERVATION_REASON_COPY[preserved.reason]}. Inspect it with ${formatCliCommand("openclaw worktrees list")}.`,
+              `Worktree ${sanitizeTerminalText(preserved.branch)} at ${sanitizeTerminalText(preserved.path)} needs attention: ${WORKTREE_PRESERVATION_REASON_COPY[preserved.reason]}. Inspect it with ${formatCliCommand("openclaw worktrees list")}.`,
             );
           }
           break;
         }
         case "would_archive":
-          runtime.log(`[dry-run] archive session ${result.key}`);
+          runtime.log(`[dry-run] archive session ${key}`);
           break;
         case "would_delete":
-          runtime.log(`[dry-run] delete session ${result.key} and its live transcript state`);
+          runtime.log(`[dry-run] delete session ${key} and its live transcript state`);
           break;
         case "not_found":
         case "failed":
-          runtime.error(`${operation} ${result.key}: ${result.error ?? "Unknown failure."}`);
+          runtime.error(
+            `${operation} ${key}: ${sanitizeTerminalText(result.error ?? "Unknown failure.")}`,
+          );
           break;
       }
     }
@@ -272,6 +287,40 @@ export async function sessionsLifecycleCommand(
     }
   }
 
+  const mutationTarget = (index: number, sessionId: string | null | undefined) => ({
+    key: keys[index]!,
+    ...(agent ? { agentId: agent } : {}),
+    expectedSessionId: sessionId,
+  });
+  if (operation === "delete" && !opts.dryRun && (opts.yes || (!opts.json && process.stdin.isTTY))) {
+    // Ordinary deletions can drain the store's pending exports. Resolve explicit retries first.
+    for (const index of requested.missing) {
+      const key = keys[index]!;
+      try {
+        const response = await callGatewayFromCliWithTransport(
+          "sessions.delete",
+          rpcOptions,
+          mutationTarget(index, null),
+          { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
+        );
+        const archived = response?.archived ?? [];
+        if (response?.ok !== true || response.deleted !== false || !isStringArray(archived)) {
+          throw new Error("Gateway did not confirm an archive-only recovery.");
+        }
+        if (archived.length) {
+          results[index] = {
+            key: readStringField(response, "key") ?? key,
+            ok: true,
+            status: "archive_recovered",
+            archived,
+          };
+        }
+      } catch (error) {
+        results[index] = { key, ok: false, status: "failed", error: formatErrorMessage(error) };
+      }
+    }
+  }
+
   for (const { index, session } of validTargets) {
     if (operation === "archive" && session.archived === true) {
       results[index] = { key: session.key, ok: true, status: "already_archived" };
@@ -298,9 +347,7 @@ export async function sessionsLifecycleCommand(
         operation === "archive" ? "sessions.patch" : "sessions.delete",
         rpcOptions,
         {
-          key: keys[index],
-          ...(agent ? { agentId: agent } : {}),
-          ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
+          ...mutationTarget(index, session.sessionId),
           ...(operation === "archive"
             ? { archived: true }
             : {

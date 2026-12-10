@@ -101,6 +101,7 @@ export function prepareSessionTranscriptArchivePublishPlans(
   params: {
     archiveDirectory: string;
     requested: readonly Pick<TranscriptArchivePublishPlan, "sessionId" | "generation">[];
+    recoverySessionKeys?: readonly string[];
   },
 ): TranscriptArchivePublishPlan[] {
   const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
@@ -115,6 +116,11 @@ export function prepareSessionTranscriptArchivePublishPlans(
       .selectFrom("session_transcript_archives")
       .select(["archive_name", "created_at", "encoding", "generation", "reason", "session_id"])
       .where("published_at", "is", null)
+      .$if(params.recoverySessionKeys !== undefined, (query) =>
+        query
+          .where("session_key", "in", params.recoverySessionKeys!)
+          .where("reason", "=", "deleted"),
+      )
       .orderBy("created_at", "asc")
       .orderBy("session_id", "asc")
       .orderBy("generation", "asc")
@@ -173,7 +179,6 @@ export function recordSessionTranscriptArchivePublishResults(
   results: readonly TranscriptArchivePublishResult[],
   nowMs: number,
 ): void {
-  ensureSessionTranscriptArchiveSchema(database.db);
   const db = getNodeSqliteKysely<TranscriptArchiveDatabase>(database.db);
   for (const result of results) {
     withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(result.sessionId)], () =>

@@ -22,6 +22,7 @@ import {
   QA_FRONTIER_PARITY_BASELINE_LABEL,
   QA_FRONTIER_PARITY_CANDIDATE_LABEL,
 } from "./providers/live-frontier/parity.js";
+import type { ReleaseDifferentialOptions } from "./release-differential.runtime.js";
 import type { QaProviderModeInput } from "./run-config.js";
 import { hasQaScenarioPack } from "./scenario-catalog.js";
 
@@ -65,9 +66,11 @@ type QaSuiteCliOptions = QaScenarioRunCliOptions & {
   preflight?: QaSuiteCommandOptions["preflight"];
   runtimePair?: QaSuiteCommandOptions["runtimePair"];
   runtimePairLane?: QaSuiteCommandOptions["runtimePairLane"];
+  tokenEfficiency?: boolean;
 };
 
 const loadQaLabCliRuntime = createLazyRuntimeModule(() => import("./cli.runtime.js"));
+const loadQaLabReportRuntime = createLazyRuntimeModule(() => import("./cli-report.runtime.js"));
 
 function tcpPort(flag: string) {
   return (value: string) => {
@@ -241,6 +244,23 @@ export function registerQaLabCli(program: Command) {
     }),
   );
 
+  qa.command("differential")
+    .description("Compare packaged update, onboarding, and Doctor behavior with the last release")
+    .requiredOption("--candidate <tarball>", "Packed OpenClaw build to test")
+    .option(
+      "--baseline <version-or-tarball>",
+      "Use a pinned release or a known-good .tgz for replay (default: latest stable)",
+    )
+    .option("--driver-version <version>", "Start both update journeys on this published release")
+    .option("--lane <name>", "Replay only update, onboard, or doctor (default: all three)")
+    .option("--output-dir <path>", "Empty repository-relative directory for evidence")
+    .action(
+      qaCliAction(async (opts: ReleaseDifferentialOptions) => {
+        const { runReleaseDifferential } = await import("./release-differential.runtime.js");
+        await runReleaseDifferential(opts);
+      }),
+    );
+
   qa.command("suite")
     .description("Run repo-backed QA scenarios against the QA gateway lane")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
@@ -287,6 +307,10 @@ export function registerQaLabCli(program: Command) {
     .option("--disk <size>", "Multipass disk size")
     .option("--runtime-pair <pair>", "Run each scenario under both runtimes, e.g. openclaw,codex")
     .option(
+      "--token-efficiency",
+      "Collect paired token usage with each runtime selected by model config",
+    )
+    .option(
       "--runtime-pair-lane <lane>",
       "Add scenarios in a runtimePairLane (core, extended, soak; repeatable or comma-separated)",
       collectString,
@@ -322,6 +346,7 @@ export function registerQaLabCli(program: Command) {
           preflight: opts.preflight,
           runtimePair: opts.runtimePair,
           runtimePairLane: opts.runtimePairLane,
+          tokenEfficiency: opts.tokenEfficiency,
         });
       }),
     );
@@ -346,7 +371,7 @@ export function registerQaLabCli(program: Command) {
     .option("--baseline-label <label>", "Baseline display label", QA_FRONTIER_PARITY_BASELINE_LABEL)
     .option("--output-dir <path>", "Artifact directory for the parity report")
     .action(
-      qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaParityReportCommand(opts)),
+      qaCliAction(async (opts) => (await loadQaLabReportRuntime()).runQaParityReportCommand(opts)),
     );
 
   qa.command("coverage")
@@ -357,13 +382,19 @@ export function registerQaLabCli(program: Command) {
     .option("--tools", "Print runtime tool fixture coverage instead of scenario coverage", false)
     .option("--summary <path>", "Runtime qa-suite-summary.json to overlay on --tools coverage")
     .option(
+      "--evidence <path>",
+      "Report scorecard gaps from an existing qa-evidence.json without running QA",
+    )
+    .option(
       "--match <query>",
       "Search scenario metadata and print matching scenario refs (repeatable)",
       collectString,
       [],
     )
     .action(
-      qaCliAction(async (opts) => (await loadQaLabCliRuntime()).runQaCoverageReportCommand(opts)),
+      qaCliAction(async (opts) =>
+        (await loadQaLabReportRuntime()).runQaCoverageReportCommand(opts),
+      ),
     );
 
   qa.command("confidence-report")
@@ -397,7 +428,7 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("jsonl-replay")
-    .description("Replay curated JSONL transcripts through the runtime parity replay harness")
+    .description("List curated JSONL transcripts and user turns without running either runtime")
     .option("--repo-root <path>", "Repository root to target when running from a neutral cwd")
     .option(
       "--transcripts <path>",

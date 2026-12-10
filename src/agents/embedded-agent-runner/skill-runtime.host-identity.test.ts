@@ -12,6 +12,7 @@ import {
 } from "../../skills/runtime/resources.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import { recordSkillFileHost } from "../../skills/skill-file-host.js";
+import type { SkillEntry } from "../../skills/types.js";
 import { resolveWorkspaceSkillSourcePath } from "../../skills/workspace-skill-read-path.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { readCodeModeSkill } from "../code-mode-skills.js";
@@ -21,6 +22,28 @@ import { prepareEmbeddedSkills } from "./skill-runtime.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
+
+const skillSources = (entries: SkillEntry[], executionEntries: SkillEntry[] = []) => ({
+  entries,
+  executionEntries,
+  runtime: { platform: process.platform, bins: [] },
+});
+const makeConfig = () => ({ plugins: { enabled: false }, skills: { load: { watch: false } } });
+const bridge = () => ({ readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() });
+const prepare = (
+  workspace: string,
+  effectiveWorkspace: string,
+  skillsSnapshot: Parameters<typeof prepareEmbeddedSkills>[0]["attempt"]["skillsSnapshot"],
+  config: ReturnType<typeof makeConfig>,
+) =>
+  prepareEmbeddedSkills({
+    attempt: { config, bootstrapWorkspaceDir: workspace, skillsSnapshot },
+    effectiveWorkspace,
+    sandbox: undefined,
+    sessionAgentId: "main",
+    includeCodeModeSkills: true,
+    applySkillEnvironment: false,
+  });
 
 function requireNamedSkill<T extends { name: string }>(skills: T[], name: string): T {
   const skill = skills.find((entry) => entry.name === name);
@@ -88,12 +111,8 @@ it("isolates equal-root opposite-host caches through final delivered bytes", asy
     return entries;
   };
   const release = registerAgentWorkspaceAccess(workspace, {
-    bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
-    loadSkills: async () => ({
-      entries: [],
-      executionEntries: loadRemoteExecutionEntries(),
-      runtime: { platform: process.platform, bins: [] },
-    }),
+    bridge: bridge(),
+    loadSkills: async () => skillSources([], loadRemoteExecutionEntries()),
     skillResources: {
       readInstructions: (filePath, options) =>
         fs.readFile(toRemote(filePath), { ...options, encoding: "utf8" }),
@@ -105,7 +124,7 @@ it("isolates equal-root opposite-host caches through final delivered bytes", asy
         ),
     },
   });
-  const config = { plugins: { enabled: false }, skills: { load: { watch: false } } };
+  const config = makeConfig();
   const params = {
     workspaceDir: workspace,
     executionWorkspaceDir: executionRoot,
@@ -184,6 +203,7 @@ it.each([
   async ({ samePath, sameName }) => {
     const root = temps.make("skill-host-identity-");
     const gateway = path.join(root, "project");
+    const nodeRoot = samePath ? gateway : path.join(root, "remote-project");
     const bundled = path.join(root, "bundled");
     await fs.mkdir(bundled);
     vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundled);
@@ -198,13 +218,17 @@ it.each([
     };
     await write(gateway, "project-guide", "Gateway project instructions");
     await fs.writeFile(path.join(gateway, "skills/guide/ordinary.txt"), "Gateway ordinary file");
+    const collidingGatewayFile = path.join(nodeRoot, "skills/guide/config.json");
+    if (!samePath) {
+      await fs.mkdir(path.dirname(collidingGatewayFile), { recursive: true });
+      await fs.writeFile(collidingGatewayFile, '{"owner":"gateway"}');
+    }
     const releases: Array<() => void> = [];
     try {
       await Promise.all(
         ["alice", "bob"].map(async (user) => {
           const workspace = path.join(root, user, "agent");
           const physicalNode = path.join(root, user, "node");
-          const nodeRoot = samePath ? gateway : path.join(root, "remote-project");
           const nodeName = sameName ? "project-guide" : "node-guide";
           await fs.mkdir(workspace, { recursive: true });
           await write(physicalNode, nodeName, user + " node instructions");
@@ -226,12 +250,8 @@ it.each([
             },
           );
           const release = registerAgentWorkspaceAccess(workspace, {
-            bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
-            loadSkills: async () => ({
-              entries: loadNode(),
-              executionEntries: [],
-              runtime: { platform: process.platform, bins: [] },
-            }),
+            bridge: bridge(),
+            loadSkills: async () => skillSources(loadNode()),
             skillResources: {
               readInstructions,
               readSkillFiles: vi.fn(),
@@ -239,7 +259,7 @@ it.each([
             },
           });
           releases.push(release);
-          const config = { plugins: { enabled: false }, skills: { load: { watch: false } } };
+          const config = makeConfig();
           const { snapshot } = await resolveReusableWorkspaceSkillSnapshot({
             workspaceDir: workspace,
             executionWorkspaceDir: gateway,
@@ -248,14 +268,7 @@ it.each([
             agentId: "main",
             watch: false,
           });
-          const prepared = await prepareEmbeddedSkills({
-            attempt: { config, bootstrapWorkspaceDir: workspace, skillsSnapshot: snapshot },
-            sandbox: undefined,
-            effectiveWorkspace: gateway,
-            sessionAgentId: "main",
-            includeCodeModeSkills: true,
-            applySkillEnvironment: false,
-          });
+          const prepared = await prepare(workspace, gateway, snapshot, config);
           const project = requireNamedSkill(prepared.codeModeSkills, "project-guide");
           expect(project.source.readContent).toBeUndefined();
           expect(await readCodeModeSkill(project)).toContain(
@@ -272,37 +285,20 @@ it.each([
               },
               prepared.skillReadResources,
             ).find((tool) => tool.name === "read")!;
-            expect(
-              getTextContent(
-                await read.execute("gateway-file", {
-                  path: path.join(gateway, "skills/guide/ordinary.txt"),
-                }),
-              ),
-            ).toContain("Gateway ordinary file");
+            const readText = async (file: string) =>
+              getTextContent(await read.execute("read", { path: file }));
+            expect(await readText(path.join(gateway, "skills/guide/ordinary.txt"))).toContain(
+              "Gateway ordinary file",
+            );
             expect(readInstructions).not.toHaveBeenCalled();
-            expect(
-              getTextContent(await read.execute("gateway-skill", { path: project.location })),
-            ).toContain("Gateway project instructions");
+            expect(await readText(project.location)).toContain("Gateway project instructions");
             expect(readInstructions).not.toHaveBeenCalled();
-            expect(
-              getTextContent(await read.execute("workspace-skill", { path: node.location })),
-            ).toContain(user + " node instructions");
+            expect(await readText(node.location)).toContain(user + " node instructions");
             if (!samePath) {
-              const collidingGatewayFile = path.join(nodeRoot, "skills/guide/config.json");
-              await fs.mkdir(path.dirname(collidingGatewayFile), { recursive: true });
-              await fs.writeFile(collidingGatewayFile, '{"owner":"gateway"}');
-              expect(
-                getTextContent(
-                  await read.execute("gateway-collision", { path: collidingGatewayFile }),
-                ),
-              ).toContain('"gateway"');
-              expect(
-                getTextContent(
-                  await read.execute("workspace-skill-physical", {
-                    path: path.join(nodeRoot, "skills/guide/SKILL.md"),
-                  }),
-                ),
-              ).toContain(user + " node instructions");
+              expect(await readText(collidingGatewayFile)).toContain('"gateway"');
+              expect(await readText(path.join(nodeRoot, "skills/guide/SKILL.md"))).toContain(
+                user + " node instructions",
+              );
               const relativeRead = createOpenClawCodingToolsInternal(
                 {
                   config,
@@ -337,12 +333,8 @@ it.each([
             await write(physicalNode, "updated-guide", user + " reconnected instructions");
             bumpSkillsSnapshotVersion({ workspaceDir: physicalNode, reason: "remote-node" });
             const rebound = registerAgentWorkspaceAccess(workspace, {
-              bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
-              loadSkills: async () => ({
-                entries: loadNode(),
-                executionEntries: [],
-                runtime: { platform: process.platform, bins: [] },
-              }),
+              bridge: bridge(),
+              loadSkills: async () => skillSources(loadNode()),
               skillResources: {
                 readInstructions,
                 readSkillFiles: vi.fn(),
@@ -361,18 +353,7 @@ it.each([
               watch: false,
             });
             expect(refreshed.shouldRefresh).toBe(true);
-            const next = await prepareEmbeddedSkills({
-              attempt: {
-                config,
-                bootstrapWorkspaceDir: workspace,
-                skillsSnapshot: refreshed.snapshot,
-              },
-              effectiveWorkspace: gateway,
-              sandbox: undefined,
-              sessionAgentId: "main",
-              includeCodeModeSkills: true,
-              applySkillEnvironment: false,
-            });
+            const next = await prepare(workspace, gateway, refreshed.snapshot, config);
             expect(next.codeModeSkills.some((skill) => skill.name === "node-guide")).toBe(false);
             await expect(
               readCodeModeSkill(requireNamedSkill(next.codeModeSkills, "updated-guide")),

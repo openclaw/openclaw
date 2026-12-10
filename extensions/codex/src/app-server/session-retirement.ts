@@ -1,7 +1,8 @@
-import type {
-  AgentHarnessSessionDeletionMutation,
-  AgentHarnessSessionDeletionParams,
-  AgentHarness,
+import {
+  AgentHarnessPreflightError,
+  type AgentHarnessSessionDeletionMutation,
+  type AgentHarnessSessionDeletionParams,
+  type AgentHarness,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   wrapNativeSessionDeletionMutation,
@@ -19,6 +20,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   releaseCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { forgetCodexMcpAppThread } from "./mcp-app-session-preparation.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type {
   CodexAppServerBindingIdentity,
@@ -121,7 +123,7 @@ export async function withCodexAppServerSessionDeletion<T>(
           binding &&
           isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId)
         ) {
-          throw new Error(
+          throw new AgentHarnessPreflightError(
             "Cannot delete a session while its Codex thread is claimed by active work",
           );
         }
@@ -188,6 +190,7 @@ export async function retireCodexAppServerSessionGeneration(params: {
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
   mode: "reset" | "retire";
 }): Promise<CodexSessionGenerationRetirementResult> {
+  forgetCodexMcpAppThread(params.identity);
   const retireGeneration = () =>
     params.mode === "reset"
       ? params.bindingStore.resetSessionGeneration(params.identity)

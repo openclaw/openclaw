@@ -1,5 +1,5 @@
 // Bootstraps documented JavaScript entrypoints before the TypeScript loader is active.
-import { spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants as osConstants } from "node:os";
@@ -125,6 +125,9 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
       ? [
           path.join(SHIM_CHECKOUT_ROOT, "scripts/lib/vitest-worker-bootstrap.mts"),
           options.workerRun.descriptor.directory,
+          ...(options.workerRun.descriptor.preset && options.workerRun.descriptor.preset !== "full"
+            ? [`--worker-preset=${options.workerRun.descriptor.preset}`]
+            : []),
         ]
       : []),
     fileURLToPath(new URL(options.implementation, moduleUrl)),
@@ -165,15 +168,16 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     writeFailureTrailer(options.failureTool, exitCode);
     if (childSignal && !interrupted) {
       process.kill(process.pid, childSignal);
-      return;
+      return { interrupted };
     }
     process.exitCode = exitCode;
-    return;
+    return { interrupted };
   }
   const detached = options.detached ?? (process.platform !== "win32" && !process.stdin.isTTY);
   const forceKillDelayMs = options.forceKillDelayMs ?? DEFAULT_FORCE_KILL_DELAY_MS;
   let child = null;
   let forceKillTimer = null;
+  let interrupted = false;
   const signalHandlers = new Map();
   const cleanup = () => {
     if (forceKillTimer) {
@@ -189,6 +193,7 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
 
   for (const signal of FORWARDED_SIGNALS) {
     const handler = () => {
+      interrupted = true;
       signalChild(child, signal, detached);
       // A lifecycle-owning implementation must finish killing its own child groups.
       // A competing shim deadline can kill that owner and orphan those children.
@@ -206,7 +211,7 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
   process.on("exit", exitHandler);
 
   try {
-    child = spawn(nodeExecutable, commandArgs, {
+    child = childProcess.spawn(nodeExecutable, commandArgs, {
       cwd: process.cwd(),
       detached,
       env: process.env,
@@ -224,11 +229,12 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     if (result.signal) {
       writeFailureTrailer(options.failureTool, signalExitCode(result.signal));
       process.kill(process.pid, result.signal);
-      return;
+      return { interrupted };
     }
     const exitCode = result.code ?? options.failureExitCode ?? 1;
     writeFailureTrailer(options.failureTool, exitCode);
     process.exitCode = exitCode;
+    return { interrupted };
   } catch (error) {
     cleanup();
     if (options.workerRun) {
@@ -238,6 +244,7 @@ async function runCliShimProcess(moduleUrl, options, nodeArgs, onReady) {
     const exitCode = options.failureExitCode ?? 1;
     writeFailureTrailer(options.failureTool, exitCode);
     process.exitCode = exitCode;
+    return { interrupted };
   }
 }
 
@@ -245,35 +252,20 @@ async function runCliShimInner(moduleUrl, options, nodeArgs) {
   if (!options.workerRun) {
     return runCliShimProcess(moduleUrl, options, nodeArgs);
   }
-  // The forwarding shim owns its child's artifact loan until managed cleanup joins.
-  const completion = Promise.withResolvers();
-  /** @type {Promise<unknown> | undefined} */
-  let borrower;
-  try {
-    await runCliShimProcess(moduleUrl, options, nodeArgs, (child) => {
-      borrower = options.workerRun.borrow(child, completion.promise);
-    });
-    completion.resolve(process.exitCode ?? 0);
-  } catch (error) {
-    if (borrower) {
-      completion.reject(error);
-    }
-    throw error;
-  } finally {
-    if (borrower) {
-      await borrower;
-    }
-  }
+  return options.workerRun.withBorrower((onReady) =>
+    runCliShimProcess(moduleUrl, options, nodeArgs, onReady),
+  );
 }
 
 async function runCliShim(moduleUrl, options, nodeArgs) {
   try {
-    await runCliShimInner(moduleUrl, options, nodeArgs);
+    return await runCliShimInner(moduleUrl, options, nodeArgs);
   } catch (error) {
     console.error(error);
     const exitCode = options.failureExitCode ?? 1;
     writeFailureTrailer(options.failureTool, exitCode);
     process.exitCode = exitCode;
+    return { interrupted: false };
   }
 }
 
@@ -298,7 +290,7 @@ export async function runTsxCliShim(moduleUrl, options = {}) {
       console.error(error);
       writeFailureTrailer(options.failureTool, 1);
       process.exitCode = 1;
-      return;
+      return { interrupted: false };
     }
   }
   return runCliShim(moduleUrl, options, ["--import", new URL("../tsx.mjs", import.meta.url).href]);

@@ -1,5 +1,5 @@
 import type { ConversationsRepliesResponse, WebClient as SlackWebClient } from "@slack/web-api";
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -14,7 +14,6 @@ import {
   resolveSlackBlocksText,
   resolveSlackMessageText as resolveSharedSlackMessageText,
 } from "./block-text.js";
-import { pruneExpiredMapEntries } from "./lru-map-cache.js";
 import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 
 export type SlackThreadStarter = {
@@ -26,19 +25,12 @@ export type SlackThreadStarter = {
   attachments?: SlackAttachment[];
 };
 
-type SlackThreadStarterCacheEntry = {
-  value: SlackThreadStarter;
-  expiresAt: number;
-};
-
-const THREAD_STARTER_CACHE = new Map<string, SlackThreadStarterCacheEntry>();
-const THREAD_STARTER_CACHE_TTL_MS = 6 * 60 * 60_000;
-const THREAD_STARTER_CACHE_MAX = 2000;
-
-function evictThreadStarterCache(): void {
-  pruneExpiredMapEntries(THREAD_STARTER_CACHE, Date.now());
-  pruneMapToMaxSize(THREAD_STARTER_CACHE, THREAD_STARTER_CACHE_MAX);
-}
+const threadStarterCache = createStaleWhileRevalidateCache<SlackThreadStarter | null>({
+  maxEntries: 2000,
+  maxPending: Number.POSITIVE_INFINITY,
+  ttlMs: 6 * 60 * 60_000,
+  cacheable: (starter) => starter !== null,
+});
 
 function formatSlackFilePlaceholder(files: SlackFile[] | undefined): string {
   return `[attached: ${formatSlackFileReferenceList(files)}]`;
@@ -97,8 +89,9 @@ function resolveSlackMessageText(message: {
   blocks?: unknown[];
   attachments?: SlackAttachment[];
 }): string | undefined {
+  const primaryText = normalizeOptionalString(message.text);
   const messageText =
-    normalizeOptionalString(message.text) ??
+    primaryText ??
     resolveSlackAttachmentFallbackText(message.attachments) ??
     (message.attachments?.some(
       (attachment) =>
@@ -107,61 +100,80 @@ function resolveSlackMessageText(message: {
     )
       ? "[Slack media attachment]"
       : undefined);
+  const renderedText = resolveSharedSlackMessageText(
+    { text: messageText, blocks: message.blocks },
+    { preserveMessageTextWhitespace: true },
+  );
+  const forwardedText = primaryText
+    ? resolveSlackAttachmentFallbackText(
+        message.attachments?.filter((attachment) => attachment.is_share === true),
+      )
+    : undefined;
   return resolveSharedSlackMessageText(
-    { ...message, text: messageText },
+    {
+      text: [renderedText, forwardedText].filter(Boolean).join("\n"),
+      attachments: message.attachments,
+    },
     { preserveMessageTextWhitespace: true },
   );
 }
 
-export async function resolveSlackThreadStarter(params: {
+type SlackThreadStarterKey = {
   channelId: string;
   threadTs: string;
-  client: SlackWebClient;
   workspaceScope: { accountId: string; teamId: string };
-  refresh?: boolean;
-}): Promise<SlackThreadStarter | null> {
-  evictThreadStarterCache();
-  const cacheKey = JSON.stringify([
+};
+
+function threadStarterKey(params: SlackThreadStarterKey): string {
+  return JSON.stringify([
     params.workspaceScope.accountId,
     params.workspaceScope.teamId,
     params.channelId,
     params.threadTs,
   ]);
-  const cached = THREAD_STARTER_CACHE.get(cacheKey);
-  if (cached && !params.refresh) {
-    return cached.value;
-  }
-  if (params.refresh) {
-    THREAD_STARTER_CACHE.delete(cacheKey);
-  }
+}
+
+export function invalidateSlackThreadStarter(params: SlackThreadStarterKey): void {
+  threadStarterCache.delete(threadStarterKey(params));
+}
+
+export async function resolveSlackThreadStarter(
+  params: SlackThreadStarterKey & {
+    client: SlackWebClient;
+    refresh?: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<SlackThreadStarter | null> {
   try {
-    const response = await params.client.conversations.replies({
-      channel: params.channelId,
-      ts: params.threadTs,
-      limit: 1,
-      inclusive: true,
-    });
-    const message = response?.messages?.[0];
-    const text = message ? resolveSlackMessageText(message) : undefined;
-    const files = message?.files?.length ? message.files : undefined;
-    if (!message || (!text && !files)) {
-      return null;
-    }
-    const starter: SlackThreadStarter = {
-      text: text || formatSlackFilePlaceholder(files),
-      userId: message.user,
-      botId: message.bot_id,
-      ts: message.ts,
-      files,
-    };
-    THREAD_STARTER_CACHE.delete(cacheKey);
-    THREAD_STARTER_CACHE.set(cacheKey, {
-      value: starter,
-      expiresAt: Date.now() + THREAD_STARTER_CACHE_TTL_MS,
-    });
-    evictThreadStarterCache();
-    return starter;
+    const { value } = await threadStarterCache.read(
+      threadStarterKey(params),
+      async () => {
+        const response = await params.client.conversations.replies({
+          channel: params.channelId,
+          ts: params.threadTs,
+          limit: 1,
+          inclusive: true,
+        });
+        const message = response?.messages?.[0];
+        const text = message ? resolveSlackMessageText(message) : undefined;
+        const files = message?.files?.length ? message.files : undefined;
+        if (!message || (!text && !files)) {
+          return null;
+        }
+        return {
+          text: text || formatSlackFilePlaceholder(files),
+          userId: message.user,
+          botId: message.bot_id,
+          ts: message.ts,
+          files,
+          attachments: message.attachments,
+        };
+      },
+      { allowStale: false, refresh: params.refresh, signal: params.signal },
+    );
+    return value;
   } catch (err) {
+    params.signal?.throwIfAborted();
     logVerbose(
       `slack thread starter fetch failed channel=${params.channelId} ts=${params.threadTs}: ${formatErrorMessage(err)}`,
     );
@@ -254,8 +266,7 @@ export async function resolveSlackThreadHistory(params: {
         retained.splice(0, retained.length - maxMessages);
       }
 
-      const next = response.response_metadata?.next_cursor;
-      cursor = typeof next === "string" && next.trim().length > 0 ? next.trim() : undefined;
+      cursor = normalizeOptionalString(response.response_metadata?.next_cursor);
       if (response.has_more && !cursor) {
         params.onOmission?.("Slack returned an incomplete thread page without a cursor");
         return [];
@@ -336,5 +347,6 @@ export async function resolveSlackChannelHistory(params: {
       break;
     }
   }
-  return messages.slice(0, params.limit).toReversed();
+  // oxlint-disable-next-line unicorn/no-array-reverse -- slice creates a private array.
+  return messages.slice(0, params.limit).reverse();
 }

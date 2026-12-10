@@ -1,9 +1,7 @@
+import { readGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { assertContextEngineHostSupport } from "../../context-engine/host-compat.js";
-import {
-  joinDiagnosticContent,
-  truncateDiagnosticContent,
-} from "../../infra/diagnostic-content.js";
+import { truncateDiagnosticContent } from "../../infra/diagnostic-content.js";
 import {
   diagnosticErrorCategory,
   diagnosticErrorMessage,
@@ -22,33 +20,35 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import {
   normalizeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../agent-run-terminal-outcome.js";
-import {
-  resolveFinalAssistantRawText,
-  resolveFinalMessageRawText,
-} from "../embedded-agent-runner/run/helpers.js";
+import { resolveFinalMessageRawText } from "../embedded-agent-runner/run/helpers.js";
 import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/types.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { subscribeAgentCommentaryDiagnostics } from "./commentary-diagnostics.js";
 import { recordAgentHarnessPreflightOwner } from "./errors.js";
-import { applyAgentHarnessResultClassification } from "./result-classification.js";
-import { EmptySettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
+import {
+  EmptySettledTurnFinalizationError,
+  type PreparedSettledTurnFinalizationResult,
+} from "./settled-turn-finalization-outcome.js";
 import { assertSettledTurnFinalizationResult } from "./settled-turn-finalization-result.js";
+import { hasAgentHarnessThinkingLevel, isAgentHarnessV3 } from "./types.js";
 import type {
-  AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessAttemptParams,
-  AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessAttemptResult,
   AgentHarnessSettledTurnFinalizationAttemptParams,
   AgentHarnessSettledTurnFinalizationResult,
 } from "./types.js";
 
-type AgentHarnessLifecycleFinalizationOutcome =
-  | { outcome: "answered"; result: AgentHarnessSettledTurnFinalizationResult }
-  | { outcome: "empty"; result: AgentHarnessSettledTurnFinalizationResult };
+type AgentHarnessLifecycleFinalizationOutcome = {
+  outcome: "answered" | "empty";
+  result: PreparedSettledTurnFinalizationResult;
+};
 
 type AgentHarnessLifecyclePhase = DiagnosticHarnessRunErrorEvent["phase"];
 type AgentRunCompletion = {
@@ -66,7 +66,7 @@ function agentRunMessageContent(
 ): AgentRunMessageContent | undefined {
   const policy = resolveDiagnosticModelContentCapturePolicy(getRuntimeConfigSnapshot());
   const finalText = policy.outputMessages ? resolveFinalMessageRawText(assistant) : undefined;
-  const finalResponse = finalText ? joinDiagnosticContent([finalText]) : undefined;
+  const finalResponse = finalText ? truncateDiagnosticContent(finalText) : undefined;
   const userPrompt = policy.inputMessages && prompt ? truncateDiagnosticContent(prompt) : undefined;
   return userPrompt || finalResponse
     ? { ...(userPrompt ? { userPrompt } : {}), ...(finalResponse ? { finalResponse } : {}) }
@@ -74,8 +74,8 @@ function agentRunMessageContent(
 }
 
 function assertAgentHarnessContextEngineSupport(
-  harness: AgentHarness,
-  params: AgentHarnessAttemptParamsV2,
+  harness: AgentHarnessImplementation,
+  params: AgentHarnessAttemptParamsV3,
 ): void {
   if (!params.contextEngine || params.contextEngine.info.id === "legacy") {
     return;
@@ -92,8 +92,8 @@ function assertAgentHarnessContextEngineSupport(
 }
 
 function agentHarnessDiagnosticBase(
-  harness: AgentHarness,
-  params: AgentHarnessAttemptParams,
+  harness: AgentHarnessImplementation,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   trace?: DiagnosticTraceContext,
 ) {
   const diagnosticTrace = trace ?? getActiveDiagnosticTraceContext();
@@ -156,7 +156,10 @@ function normalizeAgentHarnessAttemptResult(
   return { ...canonicalWithAttemptProvenance, terminal };
 }
 
-function agentRunDiagnosticBase(params: AgentHarnessAttemptParams, trace: DiagnosticTraceContext) {
+function agentRunDiagnosticBase(
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
+  trace: DiagnosticTraceContext,
+) {
   const channel = params.messageChannel ?? params.messageProvider;
   return {
     runId: params.runId,
@@ -172,7 +175,7 @@ function agentRunDiagnosticBase(params: AgentHarnessAttemptParams, trace: Diagno
 }
 
 function emitAgentRunCompleted(
-  params: AgentHarnessAttemptParams,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   trace: DiagnosticTraceContext | undefined,
   startedAt: number,
   completion: AgentRunCompletion,
@@ -230,8 +233,8 @@ function withFallbackDiagnosticTrace(
 }
 
 function emitAgentHarnessRunCompleted(params: {
-  harness: AgentHarness;
-  attemptParams: AgentHarnessAttemptParams;
+  harness: AgentHarnessImplementation;
+  attemptParams: Omit<AgentHarnessAttemptParams, "thinkLevel">;
   result: EmbeddedRunAttemptResult;
   startedAt: number;
   trace?: DiagnosticTraceContext;
@@ -248,18 +251,10 @@ function emitAgentHarnessRunCompleted(params: {
   // forward the message so the error span shows more than a bare category.
   const errorMessage =
     outcome === "error" ? diagnosticErrorMessage(terminal.promptError) : undefined;
-  const contentPolicy = resolveDiagnosticModelContentCapturePolicy(getRuntimeConfigSnapshot());
-  const finalAssistantText = contentPolicy.outputMessages
-    ? resolveFinalMessageRawText(
-        result.currentAttemptAssistant ?? result.currentAttemptCompletedAssistant,
-      )
-    : undefined;
-  const finalResponse = finalAssistantText
-    ? joinDiagnosticContent([finalAssistantText])
-    : undefined;
-  const harnessContent: { userPrompt?: string; finalResponse?: string } | undefined = finalResponse
-    ? { finalResponse }
-    : undefined;
+  const harnessContent = agentRunMessageContent(
+    undefined,
+    result.currentAttemptAssistant ?? result.currentAttemptCompletedAssistant,
+  );
   emitTrustedDiagnosticEventWithPrivateData(
     {
       type: "harness.run.completed",
@@ -280,8 +275,8 @@ function emitAgentHarnessRunCompleted(params: {
 }
 
 function createAgentHarnessLifecycleDiagnostics(
-  harness: AgentHarness,
-  params: AgentHarnessAttemptParams,
+  harness: AgentHarnessImplementation,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   finalizing = false,
 ) {
   const startedAt = Date.now();
@@ -366,28 +361,69 @@ function createAgentHarnessLifecycleDiagnostics(
 }
 
 export async function runAgentHarnessLifecycleAttempt(
-  harness: AgentHarness,
-  params: AgentHarnessAttemptParamsV2,
-  execute: (params: AgentHarnessAttemptParamsV2) => Promise<AgentHarnessAttemptResult> = (
+  harness: AgentHarnessImplementation,
+  params: AgentHarnessAttemptParamsV3,
+  execute: (params: AgentHarnessAttemptParamsV3) => Promise<AgentHarnessAttemptResult> = (
     attemptParams,
-  ) => harness.runAttempt(attemptParams),
+  ) => {
+    if (isAgentHarnessV3(harness)) {
+      return harness.runAttempt(attemptParams);
+    }
+    if (hasAgentHarnessThinkingLevel(attemptParams)) {
+      return harness.runAttempt(attemptParams);
+    }
+    throw new Error("Legacy harness attempt requires a resolved thinking level.");
+  },
 ): Promise<EmbeddedRunAttemptResult> {
   let result: EmbeddedRunAttemptResult;
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params);
+  // Every harness attempt dispatches through here. Its declaration binds only this attempt:
+  // the first send latches it, and an attempt that never sent clears it when it ends.
+  const transcriptOwner =
+    params.userTurnTranscriptRecorder &&
+    getUserTurnTranscriptAdmissionOwner(params.userTurnTranscriptRecorder);
   try {
     assertAgentHarnessContextEngineSupport(harness, params);
+    transcriptOwner?.declarePromptProjection(harness.promptProjection ?? "external");
     diagnostics.startAgentRun();
     const runAndClassify = async () => {
       diagnostics.setPhase("send");
-      const rawResult = await execute(params);
+      const currentInboundContext = readGoalContinuationContext(params);
+      const rawResult = await execute(
+        currentInboundContext ? { ...params, currentInboundContext } : params,
+      );
       diagnostics.setPhase("resolve");
       // Classification happens inside the diagnostic phase so failures identify
       // whether they came from send or result resolution.
+      let classifiedResult: AgentHarnessAttemptResult;
+      if (!harness.classify) {
+        classifiedResult = { ...rawResult, agentHarnessId: harness.id };
+      } else {
+        // Reclassify from the raw result so retries or wrappers cannot preserve an
+        // obsolete classification from an earlier harness.
+        const {
+          agentHarnessResultClassification: _previousClassification,
+          ...resultWithoutPrevious
+        } = rawResult;
+        let classification;
+        if (isAgentHarnessV3(harness)) {
+          classification = harness.classify?.(resultWithoutPrevious, params);
+        } else if (hasAgentHarnessThinkingLevel(params)) {
+          classification = harness.classify(resultWithoutPrevious, params);
+        } else {
+          throw new Error("Legacy harness classification requires a resolved thinking level.");
+        }
+        classifiedResult = {
+          ...resultWithoutPrevious,
+          agentHarnessId: harness.id,
+          ...(classification && classification !== "ok"
+            ? { agentHarnessResultClassification: classification }
+            : {}),
+        };
+      }
       return copyCoreTtsAttemptResultProvenance(
         rawResult,
-        normalizeAgentHarnessAttemptResult(
-          applyAgentHarnessResultClassification(harness, rawResult, params),
-        ),
+        normalizeAgentHarnessAttemptResult(classifiedResult),
       );
     };
     result = await diagnostics.run(runAndClassify);
@@ -397,6 +433,7 @@ export async function runAgentHarnessLifecycleAttempt(
     throw error;
   } finally {
     diagnostics.unsubscribe();
+    transcriptOwner?.declarePromptProjection(undefined);
   }
 
   diagnostics.complete({
@@ -417,8 +454,8 @@ export async function runAgentHarnessLifecycleAttempt(
 }
 
 export async function runAgentHarnessLifecycleFinalization(
-  harness: AgentHarness,
-  params: AgentHarnessSettledTurnFinalizationAttemptParams<AgentHarnessAttemptParamsV2>,
+  harness: AgentHarnessImplementation,
+  params: AgentHarnessSettledTurnFinalizationAttemptParams<AgentHarnessAttemptParamsV3>,
   execute: () => Promise<AgentHarnessSettledTurnFinalizationResult>,
 ): Promise<AgentHarnessLifecycleFinalizationOutcome> {
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params, true);
@@ -455,15 +492,7 @@ export async function runAgentHarnessLifecycleFinalization(
       outcome: "completed",
       messageContent: agentRunMessageContent(params.prompt, result.result.assistant),
     });
-    const finalizationContentPolicy = resolveDiagnosticModelContentCapturePolicy(
-      getRuntimeConfigSnapshot(),
-    );
-    const finalizationVisibleText = finalizationContentPolicy.outputMessages
-      ? resolveFinalAssistantRawText(result.result.assistant)
-      : undefined;
-    const finalizationResponseText = finalizationVisibleText
-      ? joinDiagnosticContent([finalizationVisibleText])
-      : undefined;
+    const harnessContent = agentRunMessageContent(undefined, result.result.assistant);
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "harness.run.completed",
@@ -476,9 +505,7 @@ export async function runAgentHarnessLifecycleFinalization(
         outcome: "completed",
         itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
       },
-      finalizationResponseText
-        ? { harnessContent: { finalResponse: finalizationResponseText } }
-        : undefined,
+      harnessContent ? { harnessContent } : undefined,
     );
     return result;
   } catch (error) {

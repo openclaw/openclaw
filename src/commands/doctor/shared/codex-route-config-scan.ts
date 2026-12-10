@@ -90,9 +90,6 @@ function collectAgentModelRefs(params: {
   }
   collect("heartbeat.model", asMutableRecord(agent.heartbeat)?.model, true);
   collect("subagents.model", asMutableRecord(agent.subagents)?.model);
-  const compaction = asMutableRecord(agent.compaction);
-  collect("compaction.model", compaction?.model, true);
-  collect("compaction.memoryFlush.model", asMutableRecord(compaction?.memoryFlush)?.model, true);
   collectModelsMapRefs({
     ...params,
     path: `${params.path}.models`,

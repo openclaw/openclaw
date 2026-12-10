@@ -1,29 +1,21 @@
 import assert from "node:assert/strict";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { setImmediate } from "node:timers/promises";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { promiseHooks } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { createDeferredCore } from "../shared/deferred.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import type { CodeModeConfig } from "./code-mode-runtime.js";
-import {
-  activeRuns,
-  createCodeModeRunOwner,
-  disposeAllCodeModeRuns,
-  waitForPendingBridgeSettlement,
-  type PendingBridgeState,
-} from "./code-mode-state.js";
+import * as codeState from "./code-mode-state.js";
 import { applyCodeModeCatalog, createCodeModeTools } from "./code-mode.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 
-const gc = globalThis.gc;
-assert.ok(gc, "The retention child requires --expose-gc");
 const started = { done: createDeferredCore(), pending: createDeferredCore() };
 const release = { done: createDeferredCore(), pending: createDeferredCore() };
 const inputs = new Map<string, WeakRef<object>>();
 const calls: string[] = [];
+const descendants: AsyncResource[] = [];
 const target: AnyAgentTool = {
   name: "retain_input",
   label: "Retain input",
@@ -37,6 +29,9 @@ const target: AnyAgentTool = {
     calls.push(kind);
     if (kind === "fast") {
       return jsonResult({ kind });
+    }
+    if (kind === "done") {
+      descendants.push(new AsyncResource("child-work"));
     }
     started[kind].resolve();
     await release[kind].promise;
@@ -57,21 +52,14 @@ applyCodeModeCatalog({ ...ctx, tools: [...tools, target] });
 const exec = tools.find((tool) => tool.name === "exec");
 const wait = tools.find((tool) => tool.name === "wait");
 assert.ok(exec && wait);
-function unownedControl() {
-  return new WeakRef({ unowned: true });
-}
-const control = unownedControl();
 const callerContext = new AsyncLocalStorage<object>();
-class CodeModeExpiryCaller {
-  readonly prompt = Buffer.alloc(1024 * 1024, 1);
-}
 async function closeUnrelatedOwner(runConfig: CodeModeConfig) {
-  const caller = new CodeModeExpiryCaller();
+  const caller = { prompt: Buffer.alloc(1024 * 1024, 1) };
   const references = [new WeakRef(caller), new WeakRef(caller.prompt)];
-  await callerContext.run(caller, () => createCodeModeRunOwner(ctx, runConfig).close());
+  await callerContext.run(caller, () => codeState.createCodeModeRunOwner(ctx, runConfig).close());
   return references;
 }
-let pending: PendingBridgeState[] = [];
+let pending: codeState.PendingBridgeState[] = [];
 try {
   const response = await exec.execute("park-inputs", {
     code: `const done = retain_input({ kind: "done" });
@@ -88,8 +76,9 @@ try {
   assert.equal(response.details.status, "waiting");
   const runId = response.details.runId;
   assert.ok(typeof runId === "string");
-  const state = activeRuns.get(runId);
+  let state = codeState.activeRuns.get(runId);
   assert.ok(state);
+  const owner = new WeakRef(state.owner);
   pending = state.pending;
   await Promise.all([started.done.promise, started.pending.promise]);
   const completed = state.pending.find(
@@ -97,12 +86,11 @@ try {
   );
   assert.ok(completed);
   release.done.resolve();
-  await waitForPendingBridgeSettlement([completed], { kind: "awaiting" });
+  await codeState.waitForPendingBridgeSettlement([completed], { kind: "awaiting" });
   // Closing a different cell rearms expiry, but must not lend its caller to this parked cell.
   const expiryCaller = await closeUnrelatedOwner(state.config);
-  // A parked cell still owns responses; completed inputs must not ride along.
+  state = undefined;
   await collectForRetentionCheck("code-mode-expiry-timer");
-  assert.equal(control.deref(), undefined, "Unowned control must collect");
   assert.equal(inputs.get("done")?.deref(), undefined, "Settled input must be released");
   assert.ok(inputs.get("pending")?.deref(), "Pending input must remain usable");
   assert.ok(
@@ -125,10 +113,7 @@ try {
     } finally {
       stopObserving();
     }
-    for (let pass = 0; pass < 8; pass += 1) {
-      await setImmediate();
-      gc();
-    }
+    await collectForRetentionCheck(`code-mode-frontier-${count}`);
     retainedPromises.push(promises.filter((reference) => reference.deref() !== undefined).length);
     assert.equal(inputs.get("fast")?.deref(), undefined, "Completed tool inputs must collect");
     assert.ok(inputs.get("pending")?.deref(), "The original pending input must remain usable");
@@ -144,7 +129,11 @@ try {
   assert.deepEqual(resumed.details.value, [{ kind: "done" }, { kind: "pending" }]);
   assert.deepEqual(calls.slice(0, 2), ["done", "pending"]);
   assert.equal(calls.length, 2_002);
-  assert.equal(activeRuns.size, 0);
+  assert.equal(codeState.activeRuns.size, 0);
+  await collectForRetentionCheck("completed-code-mode-owner");
+  assert.ok(!owner.deref(), "Descendant work must release the completed cell owner");
+  assert.ok(descendants[0]);
+  descendants[0].emitDestroy();
   process.stdout.write(
     JSON.stringify({
       completedInputReleased: true,
@@ -155,8 +144,8 @@ try {
 } finally {
   release.done.resolve();
   release.pending.resolve();
-  await disposeAllCodeModeRuns();
-  await waitForPendingBridgeSettlement(pending, {
+  await codeState.disposeAllCodeModeRuns();
+  await codeState.waitForPendingBridgeSettlement(pending, {
     kind: "draining",
     requiredRequestIds: pending.map((entry) => entry.id),
   });

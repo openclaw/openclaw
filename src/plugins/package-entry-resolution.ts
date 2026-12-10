@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { matchRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -11,6 +12,7 @@ import {
 } from "./package-entrypoints.js";
 import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 type ExtensionEntryValidation = { ok: true; exists: boolean } | { ok: false; error: string };
 
@@ -98,6 +100,9 @@ async function validatePackageExtensionEntry(params: {
       rootPath: params.packageDir,
       boundaryLabel: "plugin package directory",
     });
+    if (isEmbeddedStandaloneModule(absolutePath)) {
+      return { ok: true, exists: true };
+    }
     if (!resolved.exists) {
       return params.requireExisting
         ? { ok: false, error: `${params.label} not found: ${params.entry}` }
@@ -446,4 +451,29 @@ export function resolvePackageRuntimeExtensions(params: {
     });
     return source ? [{ entryPath, source }] : [];
   });
+}
+
+/** Only package discovery supplies a runtime spelling; index and manual candidates keep their ID. */
+export type PackEntryIdHints = { idHint: string; runtimeIdHint?: string };
+
+export function preparePackEntryIds(
+  packageId: string,
+  extensions: readonly string[],
+  runtimeIds: Iterable<string>,
+) {
+  const declared = groupPluginRecords(extensions, (file) =>
+    path.win32.parse(file).name.toLowerCase(),
+  );
+  const released = groupPluginRecords(runtimeIds, (id) => id.toLowerCase());
+  return (entry: string, runtimeId: string): PackEntryIdHints => {
+    const name = path.win32.parse(entry).name;
+    const idHint = packageId + "/" + name;
+    // Keep the released ids when a declaration would take a sibling's name.
+    return extensions.length > 1 &&
+      declared.get(name.toLowerCase())?.length === 1 &&
+      released.get(runtimeId.toLowerCase())?.length === 1 &&
+      !released.has(idHint.toLowerCase())
+      ? { idHint, runtimeIdHint: runtimeId }
+      : { idHint: runtimeId };
+  };
 }

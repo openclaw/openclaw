@@ -12,10 +12,12 @@ import {
   mockedRunEmbeddedAttempt,
   mockedBuildEmbeddedRunPayloads,
   createOverflowRunParams,
-  resetSharedRunIntegrationHarnessMocks,
   useOpenAIPlatformAuthFixture,
 } from "./run.overflow-compaction.harness.js";
-import { loadSharedRunIntegrationHarness } from "./run.shared-integration-harness.test-support.js";
+import {
+  createFreshRunIntegrationState,
+  loadSharedRunIntegrationHarness,
+} from "./run.shared-integration-harness.test-support.js";
 
 let state: OpenClawTestState;
 let runEmbeddedAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
@@ -26,11 +28,7 @@ describe("sessions_yield orchestration", () => {
   });
 
   beforeEach(async () => {
-    resetSharedRunIntegrationHarnessMocks();
-    const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    state = await createOpenClawTestState({ label: "sessions-yield.orchestration" });
-    const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    state = await createFreshRunIntegrationState("sessions-yield.orchestration");
     mockedGlobalHookRunner.hasHooks.mockImplementation(() => false);
   });
 
@@ -48,7 +46,7 @@ describe("sessions_yield orchestration", () => {
       const registry = await import("../subagents/registry/subagent-registry.js");
       const { settleRequesterTurnAfterSessionSpawns } =
         await import("../subagents/registry/subagent-registry-requester-yield.js");
-      const { createReplyOperation } = await import("../../auto-reply/reply/reply-run-registry.js");
+      const { createReplyOperation } = await import("../../sessions/session-controller.js");
       const params = { ...createOverflowRunParams(state), runId: "yield-retry-parent" };
       const runs = new Map<string, SubagentRunRecord>();
       const persistOrThrow = vi.fn();
@@ -156,7 +154,6 @@ describe("sessions_yield orchestration", () => {
             requesterTurnRunId: undefined,
             requesterTurnYielded: undefined,
             requesterSettleWake: {
-              status: "pending",
               requesterYieldBatch: true,
               batchRunIds: [...runs.keys()].toSorted(),
             },
@@ -393,28 +390,32 @@ describe("sessions_yield orchestration", () => {
     });
   });
 
-  it("emits diagnostic payload when yieldDetected has no continuation evidence", async () => {
-    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
-      makeAttemptResult({
-        yieldDetected: true,
+  it("does not announce a scheduler-owned yield as the automation's reply", async () => {
+    const { createRequesterYieldCallback } = await import("../openclaw-tools.requester-yield.js");
+    const { createSessionsYieldTool } = await import("../tools/sessions-yield-tool.js");
+    const params = { ...createOverflowRunParams(state), runId: "scheduled-turn" };
+    mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
+      const onYield = vi.fn();
+      const tool = createSessionsYieldTool({
+        sessionId: params.sessionId,
+        claimYield: createRequesterYieldCallback({
+          requesterSessionKey: params.sessionKey,
+          requesterAgentId: params.agentId,
+          scheduledToolTargets: { placement: "in-session" },
+          claimYieldCompletion: () => true,
+        }),
+        onYield,
+      });
+      const handoff = await tool.execute("yield", {});
+      expect(handoff.details).toMatchObject({ status: "yielded" });
+      return makeAttemptResult({
+        yieldDetected: onYield.mock.calls.length > 0,
         assistantTexts: [],
-      }),
-    );
-
-    const result = await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      runId: "run-yield-no-continuation",
+      });
     });
 
-    // yieldDetected without any continuation source → diagnostic payload
-    expect(result.payloads).toHaveLength(1);
-    const diagnosticPayload = expectDefined(result.payloads![0], "diagnostic payload");
-    expect(diagnosticPayload.text).toBe(
-      "⚠️ Turn yielded without a continuation source. Send a message to resume.",
-    );
-    // stopReason is still end_turn (yield semantics preserved)
-    expect(result.meta.stopReason).toBe("end_turn");
-    // No pending tool calls
-    expect(result.meta.pendingToolCalls).toBeUndefined();
+    const result = await runEmbeddedAgent(params);
+    expect(result.meta).toMatchObject({ yielded: true, stopReason: "end_turn" });
+    expect(result.payloads).toBeUndefined();
   });
 });

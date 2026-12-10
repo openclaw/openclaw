@@ -1,26 +1,26 @@
-import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
-import {
-  classifyFailoverReason,
-  parseImageSizeError,
-  pickFallbackThinkingLevel,
-} from "../../embedded-agent-helpers.js";
+import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
+import { parseImageSizeError } from "../../embedded-agent-helpers/image-errors.js";
+import { pickFallbackThinkingLevel } from "../../embedded-agent-helpers/thinking.js";
 import {
   coerceToFailoverError,
   describeFailoverError,
   FailoverError,
   hasRecordedModelFallbackStop,
   isCliTerminalStopCode,
+  isNonProviderRuntimeCoordinationError,
   resolveFailoverStatus,
 } from "../../failover-error.js";
-import { classifyRateLimitWindow } from "../../failover/retry-evidence.js";
+import { classifyFailoverReason } from "../../failover/classify.js";
+import { classifyRateLimitWindow, readErrorRetrySignal } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
-import { isAgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
 import { log } from "../logger.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
@@ -30,12 +30,12 @@ import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import { createFailoverDecisionLogger } from "./failover-observation.js";
 import { mergeRetryFailoverReason, resolveRunFailoverDecision } from "./failover-policy.js";
 import type { EmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
-import type { prepareEmbeddedRunRuntime } from "./runtime-preparation.js";
+import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 
 type PromptFailureOutcome =
   | {
       action: "retry";
-      thinkLevel: ThinkLevel;
+      thinkLevel: ThinkLevel | undefined;
       authRetryPending: boolean;
       lastRetryFailoverReason: FailoverReason | null;
     }
@@ -72,7 +72,8 @@ export async function handleEmbeddedPromptFailure(input: {
   runtime: Pick<
     ReturnType<PreparedRuntime["snapshot"]>,
     "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport"
-  >;
+  > &
+    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking">>;
   terminal: Pick<
     ReturnType<typeof projectAgentRunAttemptTerminal>,
     "promptError" | "promptErrorSource" | "aborted" | "externalAbort" | "timedOutByRunBudget"
@@ -88,29 +89,17 @@ export async function handleEmbeddedPromptFailure(input: {
     | "transientRetryCount"
   >;
   // Profile rotation resets thinking inside the runtime; read it after advancing.
-  getThinkLevel: () => ThinkLevel;
+  getThinkLevel: () => ThinkLevel | undefined;
   traceAttempts: TraceAttempt[];
   previousRetryFailoverReason: FailoverReason | null;
   rateLimitRetriesExhausted?: number;
 }): Promise<PromptFailureOutcome> {
   const { runInput, preparedRuntime, normalizedAttempt, runtime, terminal } = input;
   if (
-    isAgentHarnessPreflightError(terminal.promptError) ||
+    isNonProviderRuntimeCoordinationError(terminal.promptError) ||
     hasRecordedModelFallbackStop(terminal.promptError)
   ) {
     throw terminal.promptError;
-  }
-  // Only the local precheck owns this recovery; provider text cannot request it.
-  if (
-    terminal.promptErrorSource === "precheck" &&
-    terminal.promptError instanceof CompactionReplayRefreshRequiredError
-  ) {
-    const text = new CompactionReplayRefreshRequiredError().message;
-    return completeBlockedPromptFailure(input, {
-      text,
-      errorKind: "compaction_replay_refresh_required",
-      errorMessage: text,
-    });
   }
   const promptAuthMode = runtime.lastProfileId
     ? preparedRuntime.attemptAuthProfileStore.profiles?.[runtime.lastProfileId]?.type
@@ -216,9 +205,12 @@ export async function handleEmbeddedPromptFailure(input: {
       provider: preparedRuntime.provider,
       model: preparedRuntime.modelId,
       result: promptFailoverReason === "timeout" ? "timeout" : decision,
+      ...(runInput.runParams.modelRun && failedProfileId
+        ? { authProfileIdHash: redactIdentifier(failedProfileId) }
+        : {}),
       ...(reason ? { reason } : {}),
       stage: "prompt",
-      ...(typeof status === "number" ? { status } : {}),
+      ...(status !== undefined ? { status } : {}),
     });
     logFailoverDecision(decision, {
       ...(decision === "fallback_model" ? { status } : {}),
@@ -257,6 +249,11 @@ export async function handleEmbeddedPromptFailure(input: {
           profileId: failedProfileId,
           reason: promptProfileFailureReason,
           modelId: preparedRuntime.modelId,
+          ...readErrorRetrySignal(
+            formatErrorMessage(terminal.promptError),
+            terminal.promptError,
+            promptErrorDetails.rawError ?? errorText,
+          ),
         })
         .catch((error: unknown) => {
           log.warn(`prompt profile failure mark failed: ${String(error)}`);
@@ -279,12 +276,13 @@ export async function handleEmbeddedPromptFailure(input: {
   if (markFailedProfilePromise) {
     await markFailedProfilePromise;
   }
-  const fallbackThinking = recordedTerminalStop
-    ? undefined
-    : pickFallbackThinkingLevel({
-        message: errorText,
-        attempted: preparedRuntime.attemptedThinking,
-      });
+  const fallbackThinking =
+    recordedTerminalStop || runtime.thinking?.kind === "native"
+      ? undefined
+      : pickFallbackThinkingLevel({
+          message: errorText,
+          attempted: preparedRuntime.attemptedThinking,
+        });
   if (fallbackThinking) {
     log.warn(
       `unsupported thinking level for ${preparedRuntime.provider}/${preparedRuntime.modelId}; retrying with ${fallbackThinking}`,
@@ -311,16 +309,19 @@ export async function handleEmbeddedPromptFailure(input: {
     const fallbackReason = failoverDecision.reason;
     const status = resolveFailoverStatus(fallbackReason, promptErrorDetails.code);
     recordFailoverDecision("fallback_model", fallbackReason, status);
-    throw (
+    throw withAgentTerminalSnapshot(
       retryExhaustionFailure ??
-      (normalizedPromptFailover?.reason === fallbackReason ? normalizedPromptFailover : null) ??
-      new FailoverError(errorText, {
-        ...failoverContext,
-        reason: fallbackReason,
-        provider: preparedRuntime.provider,
-        model: preparedRuntime.modelId,
-        status,
-      })
+        (normalizedPromptFailover?.reason === fallbackReason ? normalizedPromptFailover : null) ??
+        new FailoverError(errorText, {
+          ...failoverContext,
+          reason: fallbackReason,
+          provider: preparedRuntime.provider,
+          model: preparedRuntime.modelId,
+          status,
+        }),
+      terminalOutcome.status === "error" && terminal.promptErrorSource === "prompt"
+        ? normalizedAttempt.attempt.agentTerminal
+        : undefined,
     );
   }
   if (failoverDecision.action === "surface_error") {
@@ -336,7 +337,12 @@ export async function handleEmbeddedPromptFailure(input: {
       })
     );
   }
-  throw retryExhaustionFailure ?? toErrorObject(terminal.promptError, "Prompt failed");
+  throw withAgentTerminalSnapshot(
+    retryExhaustionFailure ?? toErrorObject(terminal.promptError, "Prompt failed"),
+    terminalOutcome.status === "error" && terminal.promptErrorSource === "prompt"
+      ? normalizedAttempt.attempt.agentTerminal
+      : undefined,
+  );
 }
 
 function resolveBlockedPromptResult(
@@ -345,10 +351,9 @@ function resolveBlockedPromptResult(
 ): PromptFailureOutcome | undefined {
   let text: string;
   let errorKind: "role_ordering" | "image_size";
-  if (/incorrect role information|roles must alternate/i.test(errorText)) {
-    text =
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(errorText);
+  if (roleOrderingError) {
+    text = roleOrderingError;
     errorKind = "role_ordering";
   } else {
     const imageSizeError = parseImageSizeError(errorText);
@@ -356,7 +361,7 @@ function resolveBlockedPromptResult(
       return undefined;
     }
     const maxMb = imageSizeError.maxMb;
-    const maxMbLabel = typeof maxMb === "number" && Number.isFinite(maxMb) ? `${maxMb}` : null;
+    const maxMbLabel = Number.isFinite(maxMb) ? `${maxMb}` : null;
     const maxBytesHint = maxMbLabel ? ` (max ${maxMbLabel}MB)` : "";
     text =
       `Image too large for the model${maxBytesHint}. ` +

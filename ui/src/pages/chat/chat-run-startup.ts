@@ -2,19 +2,33 @@ import type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/
 import type { WorkerEnvironmentStartStatus } from "../../../../packages/gateway-protocol/src/schema/environments.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
-import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
+import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 
-registerNewSessionSetupEnglish();
+registerChatComposerEnglish();
+
+registerNewSessionRuntimeEnglish();
 
 export type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
 
 export type ChatRunStartupState =
-  | { state: "status"; runId: string; phase: ChatRunStartupPhase; seq?: number }
+  | {
+      state: "status";
+      runId: string;
+      phase: ChatRunStartupPhase;
+      waitReason?: "response" | "slot";
+      seq?: number;
+    }
+  | {
+      state: "status";
+      runId: string;
+      phase: "answer" | "finishing";
+      seq?: number;
+    }
   | {
       state: "status";
       runId: string;
       phase: "retrying" | "fallback";
-      message: string;
       retryAt?: number;
       seq: number;
     }
@@ -36,16 +50,46 @@ export function reconcileChatRunStartup(
   }
   const current = host.chatRunStartup;
   if (current?.runId === next.runId) {
+    const nextIsStatus = next.state === "status";
+    const currentIsStatus = current.state === "status";
+    const isModelWaitTransition =
+      nextIsStatus &&
+      (next.phase === "waiting_for_model" ||
+        (next.phase === "starting_model" &&
+          currentIsStatus &&
+          current.phase === "waiting_for_model"));
+    // Keep unsequenced startup updates from reopening settled output.
     if (
-      (next.state === "status" && !isChatRunRecoveryStatus(next) && current.state === "activity") ||
+      currentIsStatus &&
+      next.seq === undefined &&
+      (current.phase === "finishing" ||
+        (current.phase === "answer" && (!nextIsStatus || next.phase !== "finishing")))
+    ) {
+      return;
+    }
+    if (
+      (nextIsStatus &&
+        next.phase !== "finishing" &&
+        next.phase !== "answer" &&
+        !isModelWaitTransition &&
+        !isChatRunRecoveryStatus(next) &&
+        (!currentIsStatus || current.phase === "answer")) ||
+      (currentIsStatus &&
+        current.phase === "starting_model" &&
+        nextIsStatus &&
+        isChatRunStartupPhase(next.phase) &&
+        next.phase !== "starting_model" &&
+        next.phase !== "waiting_for_model") ||
       (current.seq !== undefined &&
-        (next.seq === undefined ? next.state === "status" : next.seq <= current.seq))
+        (next.seq === undefined
+          ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
+          : next.seq <= current.seq))
     ) {
       return;
     }
     // Chat deltas use a different sequence; retain the agent sequence so an
     // older reconnect snapshot cannot resurrect an already-cleared retry.
-    if (next.state === "activity" && next.seq === undefined && current.seq !== undefined) {
+    if (next.seq === undefined && current.seq !== undefined) {
       host.chatRunStartup = { ...next, seq: current.seq };
       return;
     }
@@ -57,12 +101,14 @@ const STARTUP_LABEL_KEYS = {
   waiting_for_state: "chat.startupStatus.waitingForState",
   preparing_workspace: "chat.startupStatus.preparingWorkspace",
   naming_worktree: "chat.startupStatus.namingWorktree",
+  preparing_worktree_base: "chat.startupStatus.updatingRepository",
   creating_worktree: "chat.startupStatus.creatingWorktree",
   running_setup: "chat.startupStatus.runningSetup",
   provisioning_environment: "chat.startupStatus.provisioningEnvironment",
   preparing_context: "chat.startupStatus.preparingContext",
   memory_flushing: "chat.startupStatus.memoryFlushing",
   starting_model: "chat.startupStatus.startingModel",
+  waiting_for_model: "chat.startupStatus.waitingForLocalModel",
 } as const satisfies Record<ChatRunStartupPhase, Parameters<typeof t>[0]>;
 
 export function isChatRunStartupPhase(value: unknown): value is ChatRunStartupPhase {
@@ -83,6 +129,9 @@ export function chatStartupStatusLabel(
     if (startStatus.phase === "saving") {
       return t("chat.startupStatus.savingSnapshot");
     }
+    if (startStatus.startupPhase) {
+      return t(`chat.startupStatus.${startStatus.startupPhase}`);
+    }
     if (startStatus.mode === "snapshot") {
       return t("chat.startupStatus.startingFromSnapshot");
     }
@@ -91,6 +140,12 @@ export function chatStartupStatusLabel(
     }
   }
   if (run) {
+    if (run.phase === "waiting_for_model" && run.waitReason === "slot") {
+      return t("chat.startupStatus.waitingForModelSlot");
+    }
+    if (run.phase === "finishing" || run.phase === "answer") {
+      return undefined;
+    }
     if (run.phase === "retrying") {
       return t("chat.recovery.retrying");
     }
@@ -110,10 +165,8 @@ export function chatStartupStatusLabel(
       return t("chat.startupStatus.preparingWorkspace");
     case "starting":
       return t("newSession.starting");
-    case "active":
-    case "sending":
-      return t("chat.composer.sendingMessage");
     default:
+      // Ordinary send latency uses the same working indicator as an active turn.
       return undefined;
   }
 }

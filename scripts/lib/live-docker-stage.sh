@@ -3,6 +3,10 @@
 live_docker_stage_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$live_docker_stage_dir/frozen-target-compat.sh"
 unset live_docker_stage_dir
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export COREPACK_HOME="${COREPACK_HOME:-$XDG_CACHE_HOME/node/corepack}"
+export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-$XDG_CACHE_HOME/npm}"
+export npm_config_cache="$NPM_CONFIG_CACHE"
 
 openclaw_live_stage_workspace() {
   local dest_dir="${1:?destination directory required}"
@@ -307,6 +311,9 @@ openclaw_live_link_runtime_tree() {
     export OPENCLAW_BUNDLED_PLUGINS_DIR=/app/dist-runtime/extensions
   elif [ -d /app/dist/extensions ]; then
     export OPENCLAW_BUNDLED_PLUGINS_DIR=/app/dist/extensions
+  fi
+  if [ -f "$dest_dir/scripts/prepare-protocol-validators.mjs" ]; then
+    node "$dest_dir/scripts/prepare-protocol-validators.mjs"
   fi
 }
 

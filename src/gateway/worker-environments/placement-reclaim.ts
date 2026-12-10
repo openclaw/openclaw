@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { WorkerDispatchPlacement } from "./placement-dispatch-failure.js";
+import { settleRepositoryDiskGatewayMove } from "./placement-dispatch-pending-move.js";
 import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import type {
   WorkerPlacementReclaimBarriers,
@@ -19,6 +20,7 @@ import {
   createWorkerWorkspaceReconcileRequest,
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
+import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
   verifyReconciledWorkspaceFinal,
@@ -26,6 +28,7 @@ import {
 } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
+  adoptReclaimedWorkspaceHistory,
   createWorkspaceResultJournal,
   finalizeWorkspaceResultConflicts,
   resolvePriorWorkspaceResultConflict,
@@ -124,14 +127,9 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
         if (current.state === "reclaimed") {
           return current;
         }
-        if (workspace.kind === "device-folder") {
-          if (moveIntent || request.recoverToGateway) {
-            throw new Error(
-              "Device folders cannot move to the Gateway; reconnect the original device.",
-            );
-          }
+        const claimReclaim = () => {
           const claimId = `reclaim-${randomUUID()}`;
-          const claim = await placements.claimReclaimWorkspaceResult(
+          return placements.claimReclaimWorkspaceResult(
             {
               sessionId: current.sessionId,
               sessionKey: current.sessionKey,
@@ -143,6 +141,14 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
             undefined,
             reauthorize,
           );
+        };
+        if (workspace.kind === "device-folder") {
+          if (moveIntent || request.recoverToGateway) {
+            throw new Error(
+              "Device folders cannot move to the Gateway; reconnect the original device.",
+            );
+          }
+          const claim = await claimReclaim();
           reauthorize?.();
           await placements.acceptWorkspaceResult(claim);
           await placements.closeWorkerTurnToolState(claim);
@@ -161,26 +167,53 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
             .catch(() => undefined);
           return completed;
         }
+        if (workspace.kind === "repository" && workspace.repository.diskAuthority) {
+          if (moveIntent?.target.kind !== "gateway" || moveIntent.abandonSource) {
+            throw new Error(
+              "This repository disk requires an explicit Move to Gateway; the original disk is preserved",
+            );
+          }
+          const claim = await claimReclaim();
+          try {
+            const completed = await options.withPreparedRecovery(
+              current,
+              () => {
+                reauthorize?.();
+                if (!placements.validateWorkspaceResultClaim(claim)) {
+                  throw new Error("Repository disk move lost its durable result owner");
+                }
+              },
+              (recovery) =>
+                options.workspaceOperations.run(current.environmentId, () =>
+                  settleRepositoryDiskGatewayMove({
+                    deps: options,
+                    placement: current,
+                    turnClaim: claim,
+                    workspace: recovery.workspace,
+                    assertCurrent: recovery.assertCurrent,
+                  }),
+                ),
+            );
+            reportPlacementTransition(onTransition, completed);
+            return completed;
+          } catch (error) {
+            if (
+              !(error instanceof AcceptedWorkspacePublicationIndeterminateError) &&
+              (await findPendingWorkerWorkspaceResult(placements, claim))
+            ) {
+              await placements.handoffWorkspaceResultRecovery(claim);
+            }
+            throw error;
+          }
+        }
         const root = sessionWorkspaceRoot(workspace);
         const journalPlacement = { ...current };
-        const reclaimClaimId = `reclaim-${randomUUID()}`;
-        const reclaimClaim = await placements.claimReclaimWorkspaceResult(
-          {
-            sessionId: current.sessionId,
-            sessionKey: current.sessionKey,
-            agentId: current.agentId,
-            claimId: reclaimClaimId,
-            runId: reclaimClaimId,
-            owner: placementTurnOwner(current),
-          },
-          undefined,
-          reauthorize,
-        );
+        let preparedClaim: Awaited<ReturnType<typeof claimReclaim>> | undefined;
         return await options.withPreparedRecovery(
           current,
           () => {
             reauthorize?.();
-            if (!placements.validateWorkspaceResultClaim(reclaimClaim)) {
+            if (preparedClaim && !placements.validateWorkspaceResultClaim(preparedClaim)) {
               throw new Error("Cloud worker stop lost its durable result owner");
             }
           },
@@ -191,6 +224,8 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
             ) {
               throw new Error("Cloud worker stop workspace changed during preparation");
             }
+            const reclaimClaim = await claimReclaim();
+            preparedClaim = reclaimClaim;
             const reclaimResultRef = workerWorkspaceResultRef(reclaimClaim.claimId);
             const { adapter: journal, wasAccepted } = createWorkspaceResultJournal({
               placement: journalPlacement,
@@ -288,7 +323,10 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                     }
                   };
                   assertCurrent();
-                  const quiescence = await tunnel.quiesceWorkspace(current.remoteWorkspaceDir);
+                  const quiescence = await tunnel.quiesceWorkspace(
+                    current.remoteWorkspaceDir,
+                    assertCurrent,
+                  );
                   try {
                     assertCurrent();
                     const reconciliation = await tunnel.reconcileWorkspace(
@@ -333,7 +371,7 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                       current,
                     );
                     reauthorize?.();
-                    const finalized = await finalizeWorkspaceResultConflicts({
+                    const conflictRetained = await finalizeWorkspaceResultConflicts({
                       assertCurrent: recovery.assertCurrent,
                       placements,
                       turnClaim: reclaimClaim,
@@ -346,13 +384,18 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                       report: recovery.reportConflict,
                     });
                     reauthorize?.();
+                    await adoptReclaimedWorkspaceHistory({
+                      ...recovery,
+                      assertCurrent,
+                      stagedResultRef: recordedStagedResultRef,
+                    });
                     return await settleStagedWorkspaceResult({
                       assertCurrent: recovery.assertCurrent,
                       placements,
                       turnClaim: reclaimClaim,
                       workspace,
                       stagedResultRef: recordedStagedResultRef,
-                      conflictRetained: finalized.conflictRetained,
+                      conflictRetained,
                       beforeComplete: async () => {
                         assertCurrent();
                         if (
@@ -367,14 +410,15 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                             sessionKey: current.sessionKey,
                             agentId: current.agentId,
                             assertCurrent,
+                            quiescence,
                           });
                           assertCurrent();
                         }
-                        await environments.destroy(current.environmentId);
+                        await environments.reclaim(current.environmentId);
                       },
                       complete: async () => {
-                        // Destroy is the final privileged effect. Once it commits, durable placement
-                        // completion must finish even if caller authority closes during the await.
+                        // Session shutdown and cleanup acceptance are committed. Physical release
+                        // remains with the environment owner while placement completion settles.
                         const completed = await completeWorkerWorkspaceTeardown({
                           placements,
                           turnClaim: reclaimClaim,
@@ -399,15 +443,33 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
               if (reclaimed.state !== "local" && reclaimed.state !== "reclaimed") {
                 throw new Error("Cloud worker teardown produced a nonterminal placement");
               }
-              try {
-                await environments.stopTunnel(current.environmentId, current.activeOwnerEpoch);
-              } catch {
-                // Provider teardown is authoritative; local tunnel cleanup is best effort.
-              }
+              // reclaim already stopped the session transport before provider acceptance.
+              // Reentering its environment lock would wait for physical release again.
               return reclaimed;
-            } catch (error) {
-              if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
-                throw error;
+            } catch (failure) {
+              if (failure instanceof AcceptedWorkspacePublicationIndeterminateError) {
+                throw failure;
+              }
+              let error = failure;
+              if (error instanceof WorkerTunnelOwnerDisconnectedError) {
+                try {
+                  const outcome = await environments.recoverDisconnectedNode(
+                    current.environmentId,
+                    current.activeOwnerEpoch,
+                  );
+                  if (outcome) {
+                    error = new Error(
+                      outcome === "retired"
+                        ? "The cloud worker did not reconnect and its lease was retired. Send another message to continue from the last saved workspace."
+                        : "The cloud worker reconnected. Retry Stop cloud worker.",
+                    );
+                  }
+                } catch (cleanupError) {
+                  error = new Error(
+                    "Cloud worker cleanup is pending. Check provider connectivity and retry Stop cloud worker.",
+                    { cause: cleanupError },
+                  );
+                }
               }
               // An unstaged final-fence failure is retryable even after an unchanged
               // manifest commit; the journal remains authoritative for the next attempt.
@@ -419,8 +481,25 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                 placements,
                 reclaimClaim,
               );
-              if (pendingReclaimResult && pendingReclaimResult.workspaceAcceptedAtMs !== null) {
+              if (pendingReclaimResult) {
                 await placements.handoffWorkspaceResultRecovery(reclaimClaim);
+                const environment = environments.get(current.environmentId);
+                if (
+                  environment?.state === "failed" &&
+                  pendingReclaimResult.workspaceAcceptedAtMs === null &&
+                  pendingReclaimResult.stagedResultRef === null &&
+                  !(await hasWorkerWorkspaceResultRef({
+                    root,
+                    stagedResultRef: reclaimResultRef,
+                  })) &&
+                  !(await hasWorkerWorkspaceResultRef({
+                    root,
+                    stagedResultRef: preparedWorkerWorkspaceResultRef(reclaimResultRef),
+                  })) &&
+                  !(await placements.loadWorkspaceReconciliation(pendingReclaimResult))
+                ) {
+                  await placements.failWorkspaceResultAndReleaseTurn(pendingReclaimResult, error);
+                }
                 // The tracked sweep retries cleanup after this lifecycle/placement fence releases.
                 // Awaiting it here can join provisioning recovery queued behind our own fence.
               }

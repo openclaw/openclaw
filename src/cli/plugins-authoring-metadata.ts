@@ -1,10 +1,9 @@
+import path from "node:path";
 import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  filterStringEntries,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
+import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { ToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
+import { listBuiltRuntimeEntryCandidates } from "../plugins/package-entrypoints.js";
 import { resolvePackageExtensionEntries } from "../plugins/package-manifest.js";
 
 type JsonObject = Record<string, unknown>;
@@ -14,44 +13,10 @@ export function buildToolPluginManifest(params: {
   packageManifest: JsonObject;
   existingManifest?: JsonObject;
 }): JsonObject {
-  const toolMetadata = buildToolPluginToolMetadata(params.metadata, params.existingManifest);
-  const existingContracts = isRecord(params.existingManifest?.contracts)
-    ? params.existingManifest.contracts
+  const existingToolMetadata = isRecord(params.existingManifest?.toolMetadata)
+    ? params.existingManifest.toolMetadata
     : {};
-  const {
-    contracts: _existingContracts,
-    toolMetadata: _existingToolMetadata,
-    ...existingManifestFields
-  } = params.existingManifest ?? {};
-  const manifest: JsonObject = {
-    ...existingManifestFields,
-    id: params.metadata.id,
-    name: params.metadata.name,
-    description: params.metadata.description,
-    version:
-      typeof params.packageManifest.version === "string" ? params.packageManifest.version : "0.0.0",
-    configSchema: params.metadata.configSchema,
-    activation: params.metadata.activation,
-    contracts: {
-      ...existingContracts,
-      tools: params.metadata.tools.map((tool) => tool.name),
-    },
-    ...(toolMetadata ? { toolMetadata } : {}),
-  };
-  // Runtime schema options can contain undefined fields that the manifest writer drops.
-  const serialized = JSON.stringify(manifest);
-  // SAFETY: Serializing this assembled manifest preserves its outer JSON object shape.
-  return JSON.parse(serialized) as JsonObject;
-}
-
-function buildToolPluginToolMetadata(
-  metadata: ToolPluginMetadata,
-  existingManifest: JsonObject | undefined,
-): Record<string, unknown> | undefined {
-  const existingToolMetadata = isRecord(existingManifest?.toolMetadata)
-    ? existingManifest.toolMetadata
-    : {};
-  const nextEntries = metadata.tools
+  const nextEntries = params.metadata.tools
     .map((tool) => {
       const existingValue = existingToolMetadata[tool.name];
       const existing = isRecord(existingValue) ? { ...existingValue } : {};
@@ -63,7 +28,42 @@ function buildToolPluginToolMetadata(
       return [tool.name, existing] as const;
     })
     .filter(([, value]) => Object.keys(value).length > 0);
-  return nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
+  const toolMetadata = nextEntries.length > 0 ? Object.fromEntries(nextEntries) : undefined;
+  const existingContracts = isRecord(params.existingManifest?.contracts)
+    ? params.existingManifest.contracts
+    : {};
+  const {
+    contracts: _existingContracts,
+    toolMetadata: _existingToolMetadata,
+    ...existingManifestFields
+  } = params.existingManifest ?? {};
+  // Authors may order contracts.tools; it sets the order their always-loaded tools take the budget.
+  const toolNames = params.metadata.tools.map((tool) => tool.name);
+  const authoredToolNames = filterStringEntries(existingContracts.tools).filter((name) =>
+    toolNames.includes(name),
+  );
+  const manifest: JsonObject = {
+    ...existingManifestFields,
+    id: params.metadata.id,
+    name: params.metadata.name,
+    description: params.metadata.description,
+    version:
+      typeof params.packageManifest.version === "string" ? params.packageManifest.version : "0.0.0",
+    configSchema: params.metadata.configSchema,
+    activation: params.metadata.activation,
+    contracts: {
+      ...existingContracts,
+      tools: [
+        ...authoredToolNames,
+        ...toolNames.filter((name) => !authoredToolNames.includes(name)),
+      ],
+    },
+    ...(toolMetadata ? { toolMetadata } : {}),
+  };
+  // Runtime schema options can contain undefined fields that the manifest writer drops.
+  const serialized = JSON.stringify(manifest);
+  // SAFETY: Serializing this assembled manifest preserves its outer JSON object shape.
+  return JSON.parse(serialized) as JsonObject;
 }
 
 export function buildToolPluginPackageManifest(params: {
@@ -71,8 +71,42 @@ export function buildToolPluginPackageManifest(params: {
   entry: string;
 }): JsonObject {
   const openclaw = isRecord(params.packageManifest.openclaw) ? params.packageManifest.openclaw : {};
-  const existingExtensions = filterStringEntries(openclaw.extensions);
-  const extensions = uniqueStrings([...existingExtensions, params.entry]);
+  const extensions = filterStringEntries(openclaw.extensions);
+  const selected = path.posix.normalize(params.entry);
+  const matchesSelected = (entry: string) => path.posix.normalize(entry) === selected;
+  const runtimeExtensions = Array.isArray(openclaw.runtimeExtensions)
+    ? openclaw.runtimeExtensions
+    : [];
+  let index = extensions.findIndex(matchesSelected);
+  if (index < 0) {
+    index = runtimeExtensions.findIndex(
+      (entry) => typeof entry === "string" && matchesSelected(entry),
+    );
+  }
+  if (index < 0) {
+    // Reverse selection follows runtime candidate precedence, not declaration order.
+    for (const candidate of listBuiltRuntimeEntryCandidates(params.entry)) {
+      index = extensions.findIndex(
+        (entry) => path.posix.normalize(entry) === path.posix.normalize(candidate),
+      );
+      if (index >= 0) {
+        break;
+      }
+    }
+  }
+  if (index < 0) {
+    // Explicit positional mappings override inferred output paths for source entries.
+    index = extensions.findIndex(
+      (entry, entryIndex) =>
+        !runtimeExtensions[entryIndex] &&
+        listBuiltRuntimeEntryCandidates(entry).some(matchesSelected),
+    );
+  }
+  if (index < 0) {
+    extensions.push(params.entry);
+  } else {
+    extensions[index] = params.entry;
+  }
   return {
     ...params.packageManifest,
     openclaw: {

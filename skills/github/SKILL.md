@@ -44,7 +44,7 @@ gh pr diff 55 --repo owner/repo
 gh pr create --repo owner/repo --title "feat: title" --body-file /tmp/pr.md
 ```
 
-When creating or refreshing a PR body, append this final footer only when the Runtime line supplies `sessionUrl=<exact-url>`. Replace `<sessionUrl>` with that URL verbatim; do not construct or modify it. Omit the footer when `sessionUrl` is absent. Preserve any publication marker before exactly one footer, and keep the footer final:
+When creating or refreshing a PR body, append this final footer only when the Runtime line supplies `sessionUrl=<exact-url>`. Replace `<sessionUrl>` with that URL verbatim; do not construct or modify it. `sessionUrl` is supplied only for an explicitly public session. Omit the footer when it is absent; never substitute a private chat URL or enable sharing to obtain one. Preserve any publication marker before exactly one footer, and keep the footer final:
 
 ```text
 ---
@@ -73,8 +73,9 @@ gh api -H 'X-Octopool-Require: merge-async-v1' \
 ```
 
 Keep the Octopool guard header first after `api`. Protected older wrappers reject
-it before they can rewrite merge authority; use an Octopool build containing
-[the async guard](https://github.com/openclaw/octopool/pull/231) if it is refused.
+it before rewriting or sending a request. If the header is refused, upgrade the
+Octopool CLI to a build that supports the
+[async merge guard](https://github.com/openclaw/octopool/blob/main/docs/cli.md#outbound-string-rewrite-protection).
 The supported wrapper preserves SHA/method/action/bypass and only rewrites commit
 text. Native `gh` can pass the header through. Do not remove it, disable policy,
 or select a raw binary to work around a rejection.
@@ -128,6 +129,46 @@ gh run view <run-id> --repo owner/repo --json status,conclusion,headSha,url
 gh run view <run-id> --repo owner/repo --log-failed
 gh run rerun <run-id> --repo owner/repo --failed
 ```
+
+### Wait for CI
+
+Run the waiter below as a single background `exec` (`background: true`, `timeoutSeconds` above the expected CI time). If only waiting remains, follow the running result: end the turn for an exit wake, or collect it as directed. Do not start a second waiter for the same checks. Polling loops and one-shot automations cost a model turn per check.
+
+Pin the commit you pushed. A waiter that reads the PR head live can see the old head as settled right after a push and exit at once; `gh pr checks --watch` has this race.
+
+```bash
+# Exit 0: every check passed. 1: a check failed. 11: the PR head moved. 12: no check ran.
+# 2: GitHub API reads failed 5 times in a row.
+pr=55 repo=owner/repo sha=$(git rev-parse HEAD) # the exact commit you pushed
+seen=0 n=0 e=0
+while :; do
+  head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)
+  if [ "$head" = "$sha" ]; then
+    seen=1
+    if ! runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs" \
+      --jq '.check_runs[] | "\(.status) \(.conclusion) \(.name)"') ||
+      ! st=$(gh api "repos/$repo/commits/$sha/status" --jq 'select(.total_count > 0) | .state'); then
+      e=$((e + 1)); [ "$e" -ge 5 ] && { echo "API-ERROR $sha"; exit 2; }
+      n=$((n + 1)); sleep 30; continue
+    fi
+    e=0
+    bad=$(printf '%s\n' "$runs" | grep -E '^completed (failure|timed_out|action_required|startup_failure) ')
+    [ -n "$bad" ] && { echo "FAIL $sha"; echo "$bad"; exit 1; }
+    case "$st" in failure | error) echo "FAIL $sha commit status: $st"; exit 1 ;; esac
+    if [ "$st" != pending ] && { [ -z "$runs" ] ||
+      ! printf '%s\n' "$runs" | grep -Eqv '^completed (success|skipped|neutral|cancelled) '; }; then
+      { [ "$st" = success ] || printf '%s\n' "$runs" | grep -q '^completed success '; } &&
+        { echo "PASS $sha"; exit 0; }
+      [ "$n" -ge 4 ] && { echo "NO-RUN $sha"; exit 12; }
+    fi
+  elif [ -n "$head" ] && { [ "$seen" = 1 ] || [ "$n" -ge 4 ]; }; then
+    echo "HEAD-MOVED expected=$sha actual=$head"; exit 11
+  fi
+  n=$((n + 1)); sleep 30
+done
+```
+
+The loop gives GitHub about 2 minutes to show the new head. It waits on queued, running and `stale` runs, and ignores cancelled runs, because concurrency groups cancel superseded runs. It also reads commit statuses, which some aggregate gates use. It exits 12 when no run succeeded, for example when every run was skipped or none started, because draft PRs skip CI. For one known run, `gh run watch <run-id> --repo owner/repo --exit-status` exits non-zero when the run fails.
 
 ## API
 

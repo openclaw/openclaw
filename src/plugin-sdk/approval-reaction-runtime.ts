@@ -13,7 +13,6 @@ import {
 } from "../infra/exec-approval-reply.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
-import type { createChannelApprovalAuth } from "./approval-auth-helpers.js";
 import type {
   ApprovalResolveResult,
   resolveApprovalOverGateway,
@@ -23,6 +22,7 @@ import {
   buildApprovalPendingReplyPayload,
   buildPluginApprovalPendingReplyPayload,
 } from "./approval-renderers.js";
+import type { ChannelApprovalCapability } from "./channel-contract.js";
 import { isApprovalNotFoundError } from "./error-runtime.js";
 import type { ReplyPayload } from "./reply-payload.js";
 export { shouldSuppressLocalNativeExecApprovalPrompt } from "./approval-native-helpers.js";
@@ -35,6 +35,8 @@ export {
   readApprovalReactionPresentationBinding,
   type ApprovalReactionDeliveryBinding,
 } from "./approval-reaction-binding.js";
+/** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
+export { readApprovalReactionDeliveryMetadata } from "./approval-reaction-binding.js";
 
 type KeyedStore<TValue> = {
   register(key: string, value: TValue, opts?: { ttlMs?: number }): Promise<void>;
@@ -118,9 +120,11 @@ export async function settleApprovalReaction(params: {
     senderId: string;
   };
   approvers: readonly string[];
-  authorizeActorAction: ReturnType<
-    typeof createChannelApprovalAuth
-  >["approvalAuth"]["authorizeActorAction"];
+  authorizeActorAction: (
+    input: Parameters<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>[0],
+  ) =>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>
+    | ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorActionAsync"]>>;
   loadResolver: () => Promise<typeof resolveApprovalOverGateway>;
   clearTarget: () => void | Promise<void>;
   onResolved: (result: ApprovalResolveResult) => void;
@@ -135,7 +139,7 @@ export async function settleApprovalReaction(params: {
     );
     return "denied";
   }
-  if (!params.authorizeActorAction({ ...request, action: "approve" }).authorized) {
+  if (!(await params.authorizeActorAction({ ...request, action: "approve" })).authorized) {
     logVerboseMessage?.(`${channel}: approval reaction denied id=${approvalId} sender=${senderId}`);
     return "denied";
   }
@@ -349,7 +353,7 @@ function buildApprovalReactionPromptText(params: {
   const allowedDecisions = listDecisionActions(view.actions);
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
-    // Bold headers and field labels (#85954). Channels that render markdown
+    // Bold headers and field labels. Channels that render markdown
     // translate these into native styling — iMessage into attributed-body
     // ranges — and channels that downgrade drop the markers cleanly.
     const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
@@ -576,7 +580,7 @@ export function buildApprovalReactionPendingContent(params: {
 /**
  * Prompt copy for channels whose native controls (Apple Messages polls, inline
  * buttons) own the decision surface. Same bold headers and labels as the
- * reaction prompt (#85954) minus the tapback hint, which would advertise a
+ * reaction prompt minus the tapback hint, which would advertise a
  * second, redundant control path next to the native one.
  */
 export function buildApprovalNativeControlsPromptText(params: {

@@ -1,7 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "../../packages/gateway-protocol/src/schema/worker-protocol-constants.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
+import { touchBoundedSet } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { withPluginHostCleanupTimeout } from "./host-hook-cleanup-timeout.js";
@@ -22,11 +23,7 @@ import type { PluginRegistry } from "./registry-types.js";
 type PluginRunContextNamespaces = Map<string, PluginJsonValue>;
 type PluginRunContextByPlugin = Map<string, PluginRunContextNamespaces>;
 type PluginRunContexts = Map<string, PluginRunContextByPlugin>;
-type PluginRunContextCleanup = {
-  source: PluginRunContexts;
-  contexts: PluginRunContexts;
-  owners: ReadonlySet<PluginRunContextNamespaces>;
-};
+
 type PluginAgentEventSubscriptionContext = Parameters<
   PluginAgentEventSubscriptionRegistration["handle"]
 >[1];
@@ -62,26 +59,8 @@ function getPluginHostRuntimeState(): PluginHostRuntimeState {
   }));
 }
 
-const runContextCleanup = resolveGlobalSingleton(
-  Symbol.for("openclaw.pluginRunContextCleanup"),
-  () => new AsyncLocalStorage<PluginRunContextCleanup>(),
-);
-
-function getPluginRunContexts(): PluginRunContexts {
-  return runContextCleanup.getStore()?.contexts ?? getPluginHostRuntimeState().runContextByRunId;
-}
-
 function rememberBoundedRunId(runIds: Set<string>, runId: string): void {
-  runIds.delete(runId);
-  runIds.add(runId);
-
-  while (runIds.size > TRACKED_RUN_IDS_MAX) {
-    const oldest = runIds.values().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    runIds.delete(oldest);
-  }
+  touchBoundedSet(runIds, runId, TRACKED_RUN_IDS_MAX);
 }
 
 function trackAgentEventHandler(runId: string, pending: Promise<void>): void {
@@ -157,11 +136,10 @@ export function setPluginRunContext(params: {
   if (params.patch.value === undefined || !isPluginJsonValue(params.patch.value)) {
     return false;
   }
-  const contexts = getPluginRunContexts();
+  const contexts = getPluginHostRuntimeState().runContextByRunId;
   const byPlugin = contexts.get(runId) ?? new Map<string, PluginRunContextNamespaces>();
   contexts.set(runId, byPlugin);
-  // A new write owns its namespace map, even when it repeats the same value.
-  const namespaces = new Map(byPlugin.get(params.pluginId));
+  const namespaces = byPlugin.get(params.pluginId) ?? new Map<string, PluginJsonValue>();
   byPlugin.set(params.pluginId, namespaces);
   namespaces.set(namespace, structuredClone(params.patch.value));
   return true;
@@ -177,7 +155,8 @@ export function getPluginRunContext(params: {
   if (!runId || !namespace) {
     return undefined;
   }
-  const value = getPluginRunContexts().get(runId)?.get(params.pluginId)?.get(namespace);
+  const contexts = getPluginHostRuntimeState().runContextByRunId;
+  const value = contexts.get(runId)?.get(params.pluginId)?.get(namespace);
   return value === undefined ? undefined : structuredClone(value);
 }
 
@@ -187,50 +166,16 @@ type PluginRunContextSelection = {
   namespace?: string;
 };
 
-function capturePluginRunContextCleanup(): PluginRunContextCleanup {
-  const current = runContextCleanup.getStore();
-  if (current) {
-    return current;
-  }
-  const source = getPluginRunContexts();
-  return {
-    source,
-    contexts: new Map(Array.from(source, ([runId, byPlugin]) => [runId, new Map(byPlugin)])),
-    owners: new Set(
-      Array.from(source.values()).flatMap((byPlugin) => Array.from(byPlugin.values())),
-    ),
-  };
-}
-
-/** Capture before publication or drains can replace the retiring namespace bindings. */
+/** Retained for the public test-runtime cleanup-scope option. */
 export function preparePluginRunContextCleanup(): <T>(run: () => T) => T {
-  const scope = capturePluginRunContextCleanup();
-  return (run) => runContextCleanup.run(scope, run);
-}
-
-/** Cleanup owns a private view across awaits; later serving writes keep their own bindings. */
-export function withPluginRunContextCleanup<T>(
-  params: PluginRunContextSelection,
-  run: (clear: () => void) => T,
-): T {
-  const scope = capturePluginRunContextCleanup();
-  return runContextCleanup.run(scope, () =>
-    run(() => clearPluginRunContextState(params, scope.owners, scope.source)),
-  );
+  return (run) => run();
 }
 
 export function clearPluginRunContext(params: PluginRunContextSelection): void {
-  clearPluginRunContextState(params);
-}
-
-function clearPluginRunContextState(
-  params: PluginRunContextSelection,
-  owners?: ReadonlySet<PluginRunContextNamespaces>,
-  contexts = getPluginRunContexts(),
-): void {
   // Empty namespaces select all entries; set/get cannot address an empty key.
   const namespaceFilter = normalizePluginHostHookId(params.namespace) || undefined;
   const state = getPluginHostRuntimeState();
+  const contexts = state.runContextByRunId;
   const runIds = params.runId ? [params.runId] : [...contexts.keys()];
   for (const runId of runIds) {
     const byPlugin = contexts.get(runId);
@@ -239,14 +184,12 @@ function clearPluginRunContextState(
     }
     const pluginIds = params.pluginId ? [params.pluginId] : [...byPlugin.keys()];
     for (const pluginId of pluginIds) {
-      let namespaces = byPlugin.get(pluginId);
-      if (!namespaces || (owners && !owners.has(namespaces))) {
+      const namespaces = byPlugin.get(pluginId);
+      if (!namespaces) {
         continue;
       }
       if (namespaceFilter !== undefined) {
-        namespaces = new Map(namespaces);
         namespaces.delete(namespaceFilter);
-        byPlugin.set(pluginId, namespaces);
       }
       if (namespaceFilter === undefined || namespaces.size === 0) {
         byPlugin.delete(pluginId);
@@ -256,12 +199,7 @@ function clearPluginRunContextState(
       contexts.delete(runId);
     }
   }
-  if (
-    contexts === state.runContextByRunId &&
-    params.runId &&
-    !params.pluginId &&
-    namespaceFilter === undefined
-  ) {
+  if (params.runId && !params.pluginId && namespaceFilter === undefined) {
     state.pendingAgentEventHandlersByRunId.delete(params.runId);
   }
 }
@@ -281,6 +219,20 @@ function logAgentEventSubscriptionFailure(
   );
 }
 
+function fitsAgentEventMetadataString(event: AgentEventPayload, key: string, value: string) {
+  if (value.length <= 256) {
+    return true;
+  }
+  // Keep the exact call ID accepted by the worker wire. All other metadata keeps its UTF-16 limit.
+  return (
+    event.stream === "exec_audit" &&
+    key === "toolCallId" &&
+    !Object.hasOwn(event.data, "pluginId") &&
+    value.length <= 2 * WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH &&
+    Array.from(value).length <= WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH
+  );
+}
+
 function snapshotAgentEventMetadata(event: AgentEventPayload): AgentEventPayload {
   const data: Record<string, unknown> = {};
   for (const key of Object.keys(event.data)) {
@@ -293,12 +245,12 @@ function snapshotAgentEventMetadata(event: AgentEventPayload): AgentEventPayload
       value === null ||
       typeof value === "number" ||
       typeof value === "boolean" ||
-      (typeof value === "string" && value.length <= 256)
+      (typeof value === "string" && fitsAgentEventMetadataString(event, key, value))
     ) {
-      Object.defineProperty(data, key, { value, enumerable: true });
+      Object.defineProperty(data, key, { ...descriptor, configurable: true, writable: true });
     }
   }
-  return structuredClone({ ...event, data });
+  return { ...event, data, ...(event.preamble && { preamble: { ...event.preamble } }) };
 }
 
 export function dispatchPluginAgentEventSubscriptions(params: {
@@ -307,10 +259,11 @@ export function dispatchPluginAgentEventSubscriptions(params: {
   isLive: () => boolean;
 }): void {
   const subscriptions = params.registry?.agentEventSubscriptions ?? [];
+  const { stream } = params.event;
   const isTerminalEvent = isTerminalAgentRunEvent(params.event);
   for (const registration of subscriptions) {
     const streams = registration.subscription.streams;
-    if (streams && streams.length > 0 && !streams.includes(params.event.stream)) {
+    if ((stream === "exec_audit" || streams?.length) && !streams?.includes(stream)) {
       continue;
     }
     const phases = registration.subscription.phases;
@@ -425,12 +378,8 @@ export function publishPluginSessionSchedulerJobs(registry: PluginRegistry): voi
     if (registration.generation !== undefined) {
       continue;
     }
+    registration.generation = state.nextSchedulerJobGeneration;
     registerPluginSessionSchedulerJob({ ...registration, ownerRegistry: registry });
-    registration.generation = getPluginSessionSchedulerJobGeneration({
-      pluginId: registration.pluginId,
-      jobId: registration.job.id,
-      sessionKey: registration.job.sessionKey,
-    });
   }
 }
 
@@ -456,22 +405,6 @@ export function deletePluginSessionSchedulerJob(params: {
   if (jobs.size === 0) {
     state.schedulerJobsByPlugin.delete(params.pluginId);
   }
-}
-
-function getPluginSessionSchedulerJobGeneration(params: {
-  pluginId: string;
-  jobId: string;
-  sessionKey?: string;
-}): number | undefined {
-  const state = getPluginHostRuntimeState();
-  const record = state.schedulerJobsByPlugin.get(params.pluginId)?.get(params.jobId);
-  if (!record) {
-    return undefined;
-  }
-  if (params.sessionKey && record.job.sessionKey !== params.sessionKey) {
-    return undefined;
-  }
-  return record.generation;
 }
 
 export function makePluginSessionSchedulerJobKey(pluginId: string, jobId: string): string {
@@ -550,13 +483,13 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
       if (params.sessionKey && sessionKey !== params.sessionKey) {
         continue;
       }
-      const liveGeneration = getPluginSessionSchedulerJobGeneration({
-        pluginId: record.pluginId,
-        jobId,
-        sessionKey,
-      });
+      const liveRecord = state.schedulerJobsByPlugin.get(record.pluginId)?.get(jobId);
       // Unpublished candidates have no generation and must never clean a live predecessor.
-      if (record.generation === undefined || liveGeneration === undefined) {
+      if (
+        record.generation === undefined ||
+        !liveRecord ||
+        liveRecord.job.sessionKey !== sessionKey
+      ) {
         continue;
       }
       const preserveJob = params.preserveJobIds?.has(jobId) ?? false;
@@ -568,7 +501,7 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
         // newer-generation registration that took over this jobId.
         continue;
       }
-      if (liveGeneration === record.generation) {
+      if (liveRecord.generation === record.generation) {
         registryRecordKeys.add(schedulerJobKey(record.pluginId, jobId, sessionKey));
       }
       // A newer generation may already own this id. The old cleanup callback can
@@ -622,15 +555,11 @@ export async function cleanupPluginSessionSchedulerJobs(params: {
   return failures;
 }
 
-export function clearPluginHostRuntimeState(params?: { pluginId?: string; runId?: string }): void {
-  clearPluginRunContext(params ?? {});
-  if (params?.pluginId) {
-    getPluginHostRuntimeState().schedulerJobsByPlugin.delete(params.pluginId);
-  } else if (!params?.runId) {
-    const state = getPluginHostRuntimeState();
-    state.schedulerJobsByPlugin.clear();
-    state.pendingAgentEventHandlersByRunId.clear();
-    state.closedRunIds.clear();
-    state.terminalEventCleanupExpiredRunIds.clear();
-  }
+export function clearPluginHostRuntimeState(): void {
+  clearPluginRunContext({});
+  const state = getPluginHostRuntimeState();
+  state.schedulerJobsByPlugin.clear();
+  state.pendingAgentEventHandlersByRunId.clear();
+  state.closedRunIds.clear();
+  state.terminalEventCleanupExpiredRunIds.clear();
 }

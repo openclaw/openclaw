@@ -1,3 +1,5 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
+
 /** Max bytes for an entire JSON body synthesized into SSE frames. Prevents OOM
  *  when a hostile streaming endpoint returns a never-ending JSON response
  *  without Content-Length. */
@@ -8,21 +10,17 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 
 /** Max decoded characters buffered while waiting for the next SSE event boundary. */
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
+const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
+const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
+const SSE_READABLE_DATA_FIELD = /(?:^|[\r\n])data:[^\S\r\n]*\S/u;
 
 export function hasReadableSseData(block: string): boolean {
-  return block
-    .split(/\r\n|\n|\r/)
-    .some((line) => line.startsWith("data:") && line.slice("data:".length).trim().length > 0);
+  return SSE_READABLE_DATA_FIELD.test(block);
 }
 
-export function findSseEventBoundary(
-  buffer: string,
-  startIndex = 0,
-): { index: number; length: number } | undefined {
-  const delimiter = /\r\n\r\n|\n\n|\r\r/g;
-  delimiter.lastIndex = startIndex;
-  const match = delimiter.exec(buffer);
-  return match ? { index: match.index, length: match[0].length } : undefined;
+export function findSseEventEnd(buffer: string, startIndex = 0): number {
+  SSE_EVENT_DELIMITER.lastIndex = startIndex;
+  return SSE_EVENT_DELIMITER.test(buffer) ? SSE_EVENT_DELIMITER.lastIndex : -1;
 }
 
 export async function cancelReaderBestEffort(
@@ -77,7 +75,7 @@ function capNonOkResponseBodyLazily(response: Response, maxBytes: number): Respo
 
 export function prepareOpenAISdkSseResponse(
   response: Response,
-  options: { sanitize: boolean; synthesizeJsonAsSse: boolean; onSseComment?: () => void },
+  options: ModelFetchOptions & { sanitize: boolean; synthesizeJsonAsSse: boolean },
 ): Response {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.body) {
@@ -95,7 +93,7 @@ export function prepareOpenAISdkSseResponse(
     return response;
   }
 
-  const decoder = new TextDecoder();
+  const decoder = options.sanitize ? new TextDecoder() : undefined;
   const encoder = new TextEncoder();
   const reader = response.body.getReader();
   let buffer = "";
@@ -103,29 +101,41 @@ export function prepareOpenAISdkSseResponse(
   let totalBytes = 0;
   // Undefined means the next character starts a line.
   let commentLine: boolean | undefined;
+  let bomBytes = 0;
 
   const enqueueSanitized = (controller: ReadableStreamDefaultController<Uint8Array>): boolean => {
-    for (;;) {
-      const boundary = findSseEventBoundary(buffer, scanOffset);
-      if (!boundary) {
-        // A delimiter can straddle chunks; only its last three characters need revisiting.
-        scanOffset = Math.max(0, buffer.length - 3);
-        if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
-          throw new Error(
-            `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
-          );
-        }
-        return false;
+    let consumed = 0;
+    let batch = "";
+    // Batch only the complete events already buffered from the upstream read.
+    while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
+      const end = findSseEventEnd(buffer, scanOffset);
+      if (end === -1) {
+        break;
       }
-      const block = buffer.slice(0, boundary.index + boundary.length);
-      buffer = buffer.slice(boundary.index + boundary.length);
-      scanOffset = 0;
+      if (batch && end > SSE_SANITIZE_BATCH_MAX_CHARS) {
+        break;
+      }
+      const block = buffer.slice(consumed, end);
+      scanOffset = consumed = end;
       // OpenAI's SDK tries to JSON.parse event-only or blank-data SSE messages.
       if (hasReadableSseData(block)) {
-        controller.enqueue(encoder.encode(block));
-        return true;
+        batch += block;
       }
     }
+    buffer = buffer.slice(consumed);
+    if (batch) {
+      scanOffset = 0;
+      controller.enqueue(encoder.encode(batch));
+      return true;
+    }
+    // A delimiter can straddle chunks; only its last three characters need revisiting.
+    scanOffset = Math.max(0, buffer.length - 3);
+    if (buffer.length > SSE_SANITIZE_BUFFER_MAX_CHARS) {
+      throw new Error(
+        `SSE response exceeded max buffer size (${SSE_SANITIZE_BUFFER_MAX_CHARS} chars) without event boundary`,
+      );
+    }
+    return false;
   };
 
   const body = new ReadableStream<Uint8Array>({
@@ -137,11 +147,14 @@ export function prepareOpenAISdkSseResponse(
           }
           const chunk = await reader.read();
           if (chunk.done) {
-            buffer += decoder.decode();
+            buffer += decoder?.decode() ?? "";
             if (synthesizeJson) {
-              const data = buffer.trim();
-              if (data) {
-                controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+              const json = buffer.trim();
+              if (json) {
+                const data = options.formatJsonSseData?.(json) ?? json;
+                // SSE consumers join data fields, not unprefixed JSON lines.
+                const fields = data.replace(/\r\n|\r|\n/g, "\ndata: ");
+                controller.enqueue(encoder.encode(`data: ${fields}\n\n`));
               }
               controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             } else if (options.sanitize && hasReadableSseData(buffer)) {
@@ -159,18 +172,47 @@ export function prepareOpenAISdkSseResponse(
               );
             }
           }
-          const text = decoder.decode(chunk.value, { stream: true });
           // Observe complete comment lines even without event separators. Keep only
           // line state, so an unbounded comment cannot grow observer memory.
           if (isSse && options.onSseComment) {
-            for (const char of text) {
-              if (char === "\n" || char === "\r") {
-                if (commentLine) {
-                  options.onSseComment();
+            // ASCII delimiters cannot occur inside UTF-8 characters. Scan bytes so
+            // observing heartbeats does not decode the entire response before the SDK.
+            let carriageReturn = chunk.value.indexOf(13);
+            let lineFeed = chunk.value.indexOf(10);
+            for (let index = 0; index < chunk.value.length;) {
+              const code = chunk.value[index];
+              // Match TextDecoder's removal of one leading, possibly split UTF-8 BOM.
+              if (bomBytes < 3) {
+                if (code === (bomBytes === 0 ? 0xef : bomBytes === 1 ? 0xbb : 0xbf)) {
+                  bomBytes++;
+                  index++;
+                  continue;
                 }
-                commentLine = undefined;
-              } else {
-                commentLine ??= char === ":";
+                if (bomBytes > 0) {
+                  commentLine = false;
+                }
+                bomBytes = 3;
+              }
+              commentLine ??= code === 58;
+              const end =
+                carriageReturn < 0
+                  ? lineFeed
+                  : lineFeed < 0
+                    ? carriageReturn
+                    : Math.min(carriageReturn, lineFeed);
+              if (end < 0) {
+                break;
+              }
+              if (commentLine) {
+                options.onSseComment();
+              }
+              commentLine = undefined;
+              index = end + 1;
+              if (end === carriageReturn) {
+                carriageReturn = chunk.value.indexOf(13, index);
+              }
+              if (end === lineFeed) {
+                lineFeed = chunk.value.indexOf(10, index);
               }
             }
           }
@@ -178,10 +220,11 @@ export function prepareOpenAISdkSseResponse(
             controller.enqueue(chunk.value);
             return;
           }
-          buffer += text;
+          buffer += decoder?.decode(chunk.value, { stream: true }) ?? "";
         }
       } catch (error) {
-        await cancelReaderBestEffort(reader, error);
+        // An unread response clone can keep tee cancellation pending indefinitely.
+        void cancelReaderBestEffort(reader, error);
         controller.error(error);
       }
     },

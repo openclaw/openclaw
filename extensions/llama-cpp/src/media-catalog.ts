@@ -1,12 +1,9 @@
 import { formatLlamaCppMemory, type LlamaCppHardware } from "./hardware.js";
-import { LLAMA_SERVER_BUILD } from "./llama-server-assets.js";
 import { resolveLlamaCppDiskBudget, resolveLlamaCppMemoryBudget } from "./model-catalog.js";
 
 const GIB = 1024 ** 3;
 
 export type LlamaCppMediaArtifact = {
-  repository: string;
-  revision: string;
   filename: string;
   source: string;
   fileName: string;
@@ -38,8 +35,6 @@ function artifact(
   expectedSha256: string,
 ): LlamaCppMediaArtifact {
   return {
-    repository,
-    revision,
     filename,
     source: `hf:${repository}/${filename}#${revision}`,
     fileName: `hf_${repository.replaceAll("/", "_")}_${revision}_${filename}`,
@@ -54,7 +49,7 @@ const GLM_OCR_REVISION = "65a42de1148dbed2297e922b5dbc7d9b70c36578";
 const SMOL_VLM2_REPOSITORY = "ggml-org/SmolVLM2-2.2B-Instruct-GGUF";
 const SMOL_VLM2_REVISION = "1bc3c9f74ceafd4c8d4411cc9cf188bba3798f91";
 
-// Pinned b10809 supports these GLM4V and Idefics3 projectors; every selected pair
+// The pinned runtime supports these GLM4V and Idefics3 projectors; every selected pair
 // still needs real inference verification on the Gateway before activation.
 // Memory includes both GGUFs, KV/compute buffers and bounded image encoding. The
 // router must load one model at a time; these budgets do not permit co-residency.
@@ -148,11 +143,6 @@ export function recommendLlamaCppMedia(
     kind: "unavailable",
     reason,
   });
-  if (LLAMA_SERVER_BUILD !== 10_809) {
-    return unavailable(
-      `Local media requires verified llama.cpp build 10809; available build is ${String(LLAMA_SERVER_BUILD)}. Use another image provider until these recipes are verified with the new runtime.`,
-    );
-  }
   const memoryBudgetBytes = resolveLlamaCppMemoryBudget(hardware, "cpu");
   const rejections: string[] = [];
   for (const recipe of LLAMA_CPP_MEDIA_RECIPES) {

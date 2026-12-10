@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { buildManifestBuiltInModelSuppressionResolver } from "../../../plugins/manifest-model-suppression.js";
 import type { ModelRefRepair, ModelRetirementScope } from "./retired-model-ref-repair.types.js";
 
-export type SuccessorGuardOwner = {
+type SuccessorGuardOwner = {
   suppression(
     config?: OpenClawConfig,
   ): ReturnType<typeof buildManifestBuiltInModelSuppressionResolver>;
@@ -25,7 +25,7 @@ export type SuccessorGuardOwner = {
 };
 
 // Validates a declared retirement successor against the same owner context
-// before Doctor migrates saved references onto it (#156155). Only an
+// before Doctor migrates saved references onto it. Only an
 // explicitly retired or definitively unsupported successor blocks the
 // migration; missing evidence is not proof.
 export function resolveSuccessorModelRepair(params: {

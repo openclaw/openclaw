@@ -8,20 +8,37 @@ import { listConfiguredSessionStoreAgentIds } from "./targets-configured-agents.
 /** Discover configured and retired stores in the existing read worker. */
 export async function resolveAllAgentSessionStoreTargetsAsync(
   cfg: OpenClawConfig,
-  options: { env?: NodeJS.ProcessEnv; registeredDatabases?: SessionStoreRegistryRead } = {},
-): Promise<SessionStoreTarget[]> {
+  options: {
+    env?: NodeJS.ProcessEnv;
+    registeredDatabases?: SessionStoreRegistryRead;
+    excludeAgentIds?: ReadonlySet<string>;
+    excludeDatabasePaths?: ReadonlySet<string>;
+    assertCurrent?: () => void;
+  } = {},
+): Promise<Readonly<SessionStoreTarget>[]> {
+  const exclusions =
+    options.excludeAgentIds?.size || options.excludeDatabasePaths?.size
+      ? {
+          agentIds: options.excludeAgentIds,
+          databasePaths: options.excludeDatabasePaths,
+        }
+      : undefined;
   const request = prepareSessionStoreTargetInventory(
     cfg,
     listConfiguredSessionStoreAgentIds(cfg),
     options.env,
     "recovery",
+    "write",
+    exclusions,
   );
   return prepareSessionStoreTargetInventoryRead(
     request,
     undefined,
     options.registeredDatabases,
-  ).withRead(async (inventory) =>
-    inventory.agents.flatMap(({ result }) => (result.available ? result.targets : [])),
+  ).withRead(
+    async (inventory) =>
+      inventory.agents.flatMap(({ result }) => (result.available ? result.targets : [])),
+    options.assertCurrent,
   );
 }
 
@@ -45,9 +62,8 @@ export async function listKnownSessionStoreAgentIdsAsync(
 export async function resolveExistingAgentSessionStoreTargetsAsync(
   cfg: OpenClawConfig,
   agentId: string,
-  options: { env?: NodeJS.ProcessEnv; excludeStorePath?: string } = {},
-): Promise<SessionStoreTarget[]> {
-  const request = prepareSessionStoreTargetInventory(cfg, [agentId], options.env);
+): Promise<readonly Readonly<SessionStoreTarget>[]> {
+  const request = prepareSessionStoreTargetInventory(cfg, [agentId]);
   return prepareSessionStoreTargetInventoryRead(request).withRead(async (inventory) => {
     const selected = inventory.agents[0];
     if (
@@ -59,8 +75,6 @@ export async function resolveExistingAgentSessionStoreTargetsAsync(
     if (!selected.result.available) {
       throw new Error(`Session store discovery failed (${selected.result.reason})`);
     }
-    return selected.result.targets.filter(
-      (target) => target.storePath !== options.excludeStorePath,
-    );
+    return selected.result.targets;
   });
 }

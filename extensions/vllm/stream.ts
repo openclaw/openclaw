@@ -10,6 +10,7 @@ import {
   createPayloadPatchStreamWrapper,
   setQwenChatTemplateThinking,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { wrapVllmPriorityStream } from "./priority.js";
 import {
   isVllmNemotronThinkingModel,
@@ -62,14 +63,8 @@ function setChatTemplateDefaults(
   payload: Record<string, unknown>,
   defaults: Record<string, unknown>,
 ): void {
-  const existing = payload.chat_template_kwargs;
-  payload.chat_template_kwargs =
-    existing && typeof existing === "object" && !Array.isArray(existing)
-      ? {
-          ...defaults,
-          ...(existing as Record<string, unknown>),
-        }
-      : defaults;
+  const existing = asOptionalRecord(payload.chat_template_kwargs);
+  payload.chat_template_kwargs = existing ? { ...defaults, ...existing } : defaults;
 }
 
 export function createVllmQwenThinkingWrapper(params: {
@@ -80,11 +75,11 @@ export function createVllmQwenThinkingWrapper(params: {
   return createPayloadPatchStreamWrapper(
     params.baseStreamFn,
     ({ payload: payloadObj, model, options }) => {
-      if (!isCompletionsModel(model) || !(model.reasoning ?? true)) {
+      if (!isCompletionsModel(model) || !model.reasoning) {
         return;
       }
       const reasoning = resolveOpenAIRequestReasoning(
-        { ...model, reasoning: model.reasoning ?? true },
+        model,
         options?.reasoning ?? params.thinkingLevel,
       );
       const enableThinking = reasoning.thinkingEnabled ?? true;
@@ -142,11 +137,15 @@ export function wrapVllmProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         ) {
           const reasoning = resolveOpenAIRequestReasoning(model, level);
           const enabled = reasoning.thinkingEnabled ?? true;
-          // vLLM enables DeepSeek if either template flag is true.
+          const effort = reasoning.effort;
+          // vLLM enables DeepSeek if either template flag is true. The template takes an
+          // integer 1-100 or a named tier, while effort maps carry strings.
           setChatTemplateDefaults(payload, {
             thinking: enabled,
             enable_thinking: enabled,
-            ...(enabled && reasoning.effort ? { reasoning_effort: reasoning.effort } : {}),
+            ...(enabled && effort
+              ? { reasoning_effort: /^(?:[1-9]\d?|100)$/.test(effort) ? Number(effort) : effort }
+              : {}),
           });
           delete payload.thinking;
           delete payload.reasoning_effort;

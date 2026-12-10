@@ -3,7 +3,7 @@ import type { FsListDirResult } from "../../../../packages/gateway-protocol/src/
 import { hasOperatorAdminAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { listSelectableAgents } from "../../lib/agents/display.ts";
+import { findSelectableAgent, listSelectableAgents } from "../../lib/agents/display.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import * as catalog from "./catalog-target.ts";
@@ -25,7 +25,7 @@ import {
   restoreDraftPlacePreferences,
   resolveDraftPlacePreferenceSelection,
 } from "./draft-place-restore.ts";
-import { DraftRepositoryController } from "./draft-repository-state.ts";
+import { DraftRepositoryStateOwner } from "./draft-repository-state.ts";
 import type { PendingPlacementPlace } from "./draft-session-placement.ts";
 import { DraftSuggestedCloudProfile } from "./draft-suggested-cloud-profile.ts";
 import {
@@ -34,7 +34,6 @@ import {
   selectDraftCloudProfile,
   selectDraftWorktree,
 } from "./draft-target-actions.ts";
-import { DraftTerminalHostState } from "./draft-terminal-host-state.ts";
 import { DraftRestoredFolderValidation } from "./folder-validation.ts";
 import { newSessionSearch } from "./location.ts";
 import { NewSessionModelControl } from "./model-control.ts";
@@ -49,33 +48,44 @@ import type { DraftRemoteProject } from "./project-chip.ts";
 registerNewSessionSetupEnglish();
 
 export class DraftPlaceState {
-  private readonly terminalHost = new DraftTerminalHostState();
+  private terminalHostIdValue = "gateway:local";
+  private terminalHostInitialized = false;
 
   get terminalHostId(): string {
-    return this.terminalHost.hostId;
+    return this.terminalHostIdValue;
   }
 
   get terminalOnNode(): boolean {
-    return this.terminalHost.onNode;
+    return this.terminalHostIdValue.startsWith("node:");
   }
 
   selectTerminalHost(hostId: string) {
-    this.terminalHost.select(hostId, this.read().submitting, () => {
-      this.folderValidation.cancel();
-      this.browser.clearProjectSelection();
-      this.repositoryState.reset();
-      this.folderValue = this.terminalOnNode ? "" : this.workspacePath();
-      this.selection.folderSelectedByUser = true;
-      if (!this.terminalOnNode) {
-        this.repositoryState.load();
-      }
-      this.callbacks.requestUpdate();
-    });
+    if (this.read().submitting) {
+      return;
+    }
+    this.terminalHostInitialized = true;
+    if (hostId === this.terminalHostIdValue) {
+      return;
+    }
+    this.terminalHostIdValue = hostId;
+    this.folderValidation.cancel();
+    this.browser.clearProjectSelection();
+    this.repositoryState.reset();
+    this.folderValue = this.terminalOnNode ? "" : this.workspacePath();
+    this.selection.folderSelectedByUser = true;
+    if (!this.terminalOnNode) {
+      this.repositoryState.load();
+    }
+    this.callbacks.changed();
   }
 
   synchronizeTerminalHosts() {
-    this.terminalHost.synchronize(this.read().data?.terminalHosts, (hostId) =>
-      this.selectTerminalHost(hostId),
+    const hosts = this.read().data?.terminalHosts;
+    if (this.terminalHostInitialized || !hosts?.length) {
+      return;
+    }
+    this.selectTerminalHost(
+      hosts.find((host) => host.hostId === this.terminalHostIdValue)?.hostId ?? hosts[0]!.hostId,
     );
   }
   readonly suggestedCloudProfile: DraftSuggestedCloudProfile;
@@ -103,31 +113,20 @@ export class DraftPlaceState {
     return canUseDeviceFolder(this.deviceId, this.devices());
   }
 
-  selectDeviceFolder() {
+  selectDeviceFolder(path: string) {
     selectDraftDeviceFolder(this.targetActions(), () => {
-      this.deviceFolderValue = "";
+      this.deviceFolderValue = path;
     });
   }
 
-  setDeviceFolderPath(path: string) {
-    if (
-      this.deviceFolderValue === null ||
-      this.read().submitting ||
-      this.read().pendingPlacementSessionKey
-    ) {
-      return;
-    }
-    this.deviceFolderValue = path;
-    this.callbacks.requestUpdate();
-  }
   readonly cloudMachines = new DraftCloudMachineState();
-  private agentsHydratedValue = false;
+  agentsHydrated = false;
   private agentSelectedByUser = false;
   private routeModelIntentActive = true;
 
   private readonly selection = createDraftPlaceRestoreState();
   readonly modelControl: NewSessionModelControl;
-  private readonly repositoryState: DraftRepositoryController;
+  readonly repositoryState: DraftRepositoryStateOwner;
   private readonly folderValidation: DraftRestoredFolderValidation;
 
   constructor(
@@ -145,7 +144,7 @@ export class DraftPlaceState {
         isAdmin: this.isAdmin(),
       }),
       {
-        onApprovedRootsChange: callbacks.requestUpdate,
+        onApprovedRootsChange: callbacks.changed,
         onVerified: () => {
           this.callbacks.onClearError(t("newSession.browserLoadFailed"));
           this.repositoryState.load();
@@ -160,7 +159,7 @@ export class DraftPlaceState {
         onFailed: () => this.callbacks.onError(t("newSession.browserLoadFailed")),
       },
     );
-    this.repositoryState = new DraftRepositoryController(
+    this.repositoryState = new DraftRepositoryStateOwner(
       () => ({
         agentId: this.agentIdValue,
         agents: this.agents(),
@@ -170,18 +169,18 @@ export class DraftPlaceState {
         folder: this.folderValue,
         workspace: this.workspacePath(),
         workspaceGit: this.selectedAgent()?.workspaceGit === true,
-        gateway: this.read().context?.gateway.snapshot,
+        gateway: this.read().context?.gateway,
       }),
       {
-        requestUpdate: callbacks.requestUpdate,
+        changed: callbacks.changed,
         persistPreference: (patch) => this.persistPreference(patch),
         capturePreferenceConsumption: (owner, expected) =>
           this.gateway.capturePreferenceConsumption(owner.agentId, owner.workspace, expected),
       },
     );
     this.modelControl = new NewSessionModelControl(
-      callbacks.requestUpdate,
-      (selection) => this.persistPreference(selection),
+      callbacks.changed,
+      (selection) => void this.gateway.persistModelPreference(this.agentIdValue, selection),
       (catalogId) =>
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
@@ -219,7 +218,7 @@ export class DraftPlaceState {
       this.suggestedCloudProfile.cancel();
       this.browser.close();
       this.callbacks.onError(null);
-      this.callbacks.requestUpdate();
+      this.callbacks.changed();
     }
   }
 
@@ -232,12 +231,16 @@ export class DraftPlaceState {
     );
   }
 
+  get currentCheckoutUnavailableReason(): string | undefined {
+    return this.repositoryState.currentCheckoutUnavailableReason;
+  }
+
   get checkoutVisible(): boolean {
     return (
       !this.deviceFolder &&
+      !this.hostedEnvironment &&
       !this.freshWorkspace &&
-      this.repository.kind !== "direct" &&
-      (this.worktreeAvailable() || this.worktree)
+      this.repositoryState.checkoutVisible(Boolean(this.browser.projectId))
     );
   }
 
@@ -300,10 +303,6 @@ export class DraftPlaceState {
       : this.cloudMachines.selection(this.selection.cloudProfileId, this.gateway.cloudProfiles);
   }
 
-  get agentsHydrated(): boolean {
-    return this.agentsHydratedValue;
-  }
-
   preferenceSelection(): NewSessionPreference {
     return resolveDraftPlacePreferenceSelection(
       this.selection,
@@ -311,6 +310,16 @@ export class DraftPlaceState {
       this.repositoryState,
       this.workspacePath(),
       this.folderValue,
+    );
+  }
+
+  get savedProjectLookupFailed(): boolean {
+    const { preferredProjectRestore, preferredRemoteProjectRestore } = this.selection;
+    return (
+      Boolean(preferredProjectRestore || preferredRemoteProjectRestore) &&
+      !this.browser.projectsReady &&
+      !this.browser.projectsLoading &&
+      this.browser.projectCatalogError != null
     );
   }
 
@@ -327,19 +336,14 @@ export class DraftPlaceState {
     );
   }
 
-  canAdoptGroupDefaults(): boolean {
-    return canAdoptDraftPlaceDefaults(this.selection, this.repositoryState);
-  }
-
   adoptGroupDefaults() {
-    if (this.read().data?.groupStatus !== "resolved" || !this.canAdoptGroupDefaults()) {
+    if (
+      this.read().data?.groupStatus !== "resolved" ||
+      !canAdoptDraftPlaceDefaults(this.selection, this.repositoryState)
+    ) {
       return;
     }
     this.adoptAgentDefaults({ preserveSelectedAgent: true });
-  }
-
-  setAgentsHydrated(value: boolean) {
-    this.agentsHydratedValue = value;
   }
 
   agents() {
@@ -347,8 +351,8 @@ export class DraftPlaceState {
   }
 
   selectedAgent() {
-    const agentId = normalizeAgentId(this.agentIdValue);
-    return this.agents().find((agent) => normalizeAgentId(agent.id) === agentId);
+    const agents = this.read().context?.agents.state.agentsList?.agents ?? [];
+    return findSelectableAgent(agents, this.agentIdValue);
   }
 
   devicePlacementRuntime() {
@@ -398,7 +402,10 @@ export class DraftPlaceState {
       return false;
     }
     if (this.browser.projectId || this.browser.remoteProject) {
-      return !this.browser.remoteProject && !this.browser.selectedProject();
+      return (
+        !this.browser.remoteProject &&
+        (!this.browser.selectedProject() || this.repositoryState.checkoutSubmissionBlocked)
+      );
     }
     // Free-typed paths still reach sessions.create so the Gateway can return
     // the authoritative missing-scope error instead of the UI dead-ending.
@@ -422,7 +429,7 @@ export class DraftPlaceState {
     }
     // Node directories belong to the native host, never Gateway preferences or Git discovery.
     if (catalog.isTarget(snapshot.data) && this.terminalOnNode) {
-      this.callbacks.requestUpdate();
+      this.callbacks.changed();
       return;
     }
     const preference = this.agentIdValue ? this.gateway.readPreference(this.agentIdValue) : null;
@@ -473,7 +480,7 @@ export class DraftPlaceState {
       this.folderValidation.cancel();
       this.repositoryState.synchronize();
     }
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   private resetPlaceSelection() {
@@ -486,7 +493,8 @@ export class DraftPlaceState {
 
   resetDraft() {
     this.routeModelIntentActive = true;
-    this.terminalHost.reset();
+    this.terminalHostIdValue = "gateway:local";
+    this.terminalHostInitialized = false;
     this.agentSelectedByUser = false;
     this.folderValue = "";
     this.browser.clearProjectSelection();
@@ -494,28 +502,26 @@ export class DraftPlaceState {
     this.browser.resetProjectSearch();
     this.modelControl.reset();
     this.cloudMachines.clear();
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   invalidateGatewayDiscovery(resetHostSelection: boolean) {
     this.suggestedCloudProfile.cancel();
     this.repositoryState.invalidate();
-    this.agentsHydratedValue = false;
+    this.agentsHydrated = false;
     this.modelControl.invalidate(resetHostSelection);
     this.browser.close();
     this.folderValidation.reset();
     this.browser.resetProjectSearch();
     this.browser.resetProjects(resetHostSelection);
-    if (!resetHostSelection) {
-      this.callbacks.requestUpdate();
-      return;
+    if (resetHostSelection) {
+      this.agentIdValue = "";
+      this.agentSelectedByUser = false;
+      this.folderValue = "";
+      this.resetPlaceSelection();
+      this.cloudMachines.clear();
     }
-    this.agentIdValue = "";
-    this.agentSelectedByUser = false;
-    this.folderValue = "";
-    this.resetPlaceSelection();
-    this.cloudMachines.clear();
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   applyPendingPlacement(params: PendingPlacementPlace) {
@@ -538,13 +544,13 @@ export class DraftPlaceState {
       this.repositoryState.setDetail("baseRef", params.repository.ref ?? "", false);
       this.repositoryState.load();
     }
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   clearCloudProfile() {
     this.selection.cloudProfileId = "";
     this.browser.close();
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   clearProjectSelection() {
@@ -559,7 +565,7 @@ export class DraftPlaceState {
       defaultRepositoryOptOut: true,
     });
     this.repositoryState.load();
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   selectAgentId(agentId: string) {
@@ -599,11 +605,11 @@ export class DraftPlaceState {
     this.selection.folderSelectedByUser = true;
     markDraftPlaceProjectChoice(this.selection, true);
     if (catalog.isTarget(snapshot.data) && this.terminalOnNode) {
-      this.callbacks.requestUpdate();
+      this.callbacks.changed();
       return;
     }
     this.repositoryState.selectWorktree(false);
-    if (this.agentsHydratedValue) {
+    if (this.agentsHydrated) {
       this.persistPreference({
         folder: this.folderValue,
         projectId: "",
@@ -640,7 +646,7 @@ export class DraftPlaceState {
       freshWorkspace: true,
     });
     this.browser.close();
-    this.callbacks.requestUpdate();
+    this.callbacks.changed();
   }
 
   selectProjectId(projectId: string) {
@@ -648,7 +654,7 @@ export class DraftPlaceState {
     if (!project) {
       return;
     }
-    this.selectProject({ kind: "local", id: project.id });
+    this.selectProject({ kind: "local", project });
   }
 
   selectRemoteProject(project: DraftRemoteProject) {
@@ -668,9 +674,9 @@ export class DraftPlaceState {
     this.callbacks.onError(null);
     this.selection.folderSelectedByUser = false;
     markDraftPlaceProjectChoice(this.selection, false);
-    this.repositoryState.selectWorktree(false);
+    this.repositoryState.clearDetails(true);
     this.persistPreference({
-      projectId: selection.kind === "local" ? selection.id : "",
+      projectId: selection.kind === "local" ? selection.project.id : "",
       remoteProject: selection.kind === "remote" ? selection.project : null,
       defaultRepositoryOptOut: false,
       ...(selection.kind === "local" ? { where: resolveNewSessionWhere(this) } : {}),
@@ -724,7 +730,7 @@ export class DraftPlaceState {
   }
 
   captureSubmittedWorktreeName(
-    params: Parameters<DraftRepositoryController["captureSubmittedName"]>[0],
+    params: Parameters<DraftRepositoryStateOwner["captureSubmittedName"]>[0],
     agentId: string,
     recovered = false,
   ) {
@@ -744,7 +750,7 @@ export class DraftPlaceState {
       repositoryState: this.repositoryState,
       isAdmin: () => this.isAdmin(),
       persistPreference: (patch) => this.persistPreference(patch),
-      requestUpdate: this.callbacks.requestUpdate,
+      changed: this.callbacks.changed,
       requiredPlacement: this.requiredPlacement,
       loadConfiguredDefaults: (configuredDefaults) => {
         this.modelControl.load(
@@ -759,10 +765,15 @@ export class DraftPlaceState {
         );
       },
     });
+    this.repositoryState.synchronizeProjectCheckout();
   }
 
+  /** Gateway-host fs.listDir needs operator.write; outside agent workspaces it needs admin. */
   browseAvailable(): boolean {
-    return this.gateway.connected && (this.isAdmin() || Boolean(this.workspacePath()));
+    return (
+      this.gateway.connected &&
+      (this.isAdmin() || (this.canWrite() && Boolean(this.workspacePath())))
+    );
   }
 
   worktreeAvailable(): boolean {

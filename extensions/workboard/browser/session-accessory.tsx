@@ -56,7 +56,20 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
             throw new Error("Invalid Workboard session response");
           }
           if (payload.unchanged !== true) {
-            cards = normalizeCardsPayload(payload).cards;
+            const page = normalizeCardsPayload(payload);
+            const nextCards = page.cards;
+            let after = page.nextCursor;
+            while (after) {
+              const next = normalizeCardsPayload(
+                await host.request("workboard.cards.list", { sessionKey: key, after }),
+              );
+              if (load !== token) {
+                return;
+              }
+              nextCards.push(...next.cards);
+              after = next.nextCursor;
+            }
+            cards = nextCards;
           }
           const receipt = isRecord(payload.revision) ? payload.revision : {};
           cardsRevision = normalizeWorkboardChange({
@@ -105,13 +118,14 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
             : null;
         return current && isActiveWorkboardCard(current) ? current : null;
       });
-      const target = () => workboardPageTarget(workboardCardBoardId(card()!));
+      const target = (linked: WorkboardCard) =>
+        workboardPageTarget(workboardCardBoardId(linked), linked.id);
       return (
         <Show when={card()}>
           {(current) => (
             <a
               class="workboard-session-chip"
-              href={host.navigation.pageHref(target())}
+              href={host.navigation.pageHref(target(current()))}
               aria-label={`${current().title} — ${t(`workboard.status.${current().status}`)}`}
               onClick={(event: MouseEvent) => {
                 if (
@@ -145,7 +159,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
                 ) {
                   host.agents.setScope(null);
                 }
-                host.navigation.openPage(workboardPageTarget(workboardCardBoardId(activeCard)));
+                host.navigation.openPage(target(activeCard));
               }}
             >
               {icons.kanban}

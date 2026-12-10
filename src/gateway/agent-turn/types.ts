@@ -2,7 +2,8 @@ import type { AgentRunTerminalDeliverySnapshot } from "../../agents/agent-run-te
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
-import type { ChatAbortControllerEntry } from "../chat-abort.js";
+import type { ModelOutputDeltaKind } from "../../agents/model-run-output-observers.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -18,9 +19,10 @@ export type AgentTurnFrame = readonly [
 export type AgentTurnIo = {
   emitAcceptance: (acceptance: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
   /** Publishes the exact controller before asynchronous runtime preparation. */
-  emitStartOwner?: (runId: string, entry: ChatAbortControllerEntry) => void;
+  emitStartOwner?: (runId: string, entry: RpcSourceRef) => void;
   /** Internal lifecycle observer; public transports do not expose this callback. */
   emitExecutionStarted?: () => void;
+  emitModelOutput?: (kind: ModelOutputDeltaKind) => void;
   emitFinal: (final: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => void;
 };
 
@@ -44,8 +46,6 @@ export type AgentTurnContext = Pick<
   | "broadcast"
   | "broadcastToConnIds"
   | "cancelRunBoundApprovals"
-  | "chatAbortControllers"
-  | "chatQueuedTurns"
   | "chatRunState"
   | "dedupe"
   | "deps"
@@ -53,6 +53,7 @@ export type AgentTurnContext = Pick<
   | "getSessionEventSubscriberConnIds"
   | "loadGatewayModelCatalog"
   | "loadGatewayModelCatalogSnapshot"
+  | "loadReplyDispatchRuntime"
   | "logGateway"
   | "nodeSendToSession"
   | "removeChatRun"
@@ -67,6 +68,8 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   pendingError?: boolean;
   terminalDelivery?: AgentRunTerminalDeliverySnapshot;
   terminalReceipt?: AgentRunTerminalReceipt;
+  /** Final payloads of an `ok` run, from its published result; agent.wait returns them. */
+  payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 

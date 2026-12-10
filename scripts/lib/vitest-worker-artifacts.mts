@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { observeVitestWork } from "./vitest-work-progress.mts";
 import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
 
 export type VitestWorkerManifest = {
@@ -43,48 +44,84 @@ export async function verifyVitestWorkerArtifacts(
   directory: string,
   manifest?: VitestWorkerManifest,
   // Keep the PR wrapper's call shape; byte-identical timestamp changes are best effort.
-  _options: { inputsChangedAfter?: number } = {},
+  options: { inputsChangedAfter?: number; onVerified?: () => void } = {},
 ) {
   const completed: VitestWorkerManifest =
     manifest ??
     JSON.parse(await fs.promises.readFile(path.join(directory, "manifest.json"), "utf8"));
-  const groups = [
-    {
-      files: completed.inputs,
-      root: undefined,
-      changed: "Source changed during compiled subprocess invocation",
-    },
-    {
-      files: completed.outputs,
-      root: path.join(directory, "dist"),
-      changed: "Compiled subprocess artifact changed",
-    },
-  ];
-  const batchSize = 32;
-  let firstBatch = true;
-  for (const { files, root: baseDir, changed } of groups) {
-    const entries = Object.entries(files);
-    for (let offset = 0; offset < entries.length; offset += batchSize) {
-      // Ready reads can drain as microtasks without giving signals an event-loop turn.
-      if (!firstBatch) {
-        await nextTurn();
-      }
-      firstBatch = false;
-      // Native batches keep pre-install planning dependency-free and signals responsive.
-      // Drain every started read before rejection: the owner may delete files next.
-      const settled = await Promise.allSettled(
-        entries.slice(offset, offset + batchSize).map(async ([name, expected]) => {
+  await verifyVitestWorkerInputs(completed, options.onVerified);
+  await verifyVitestWorkerOutputs(directory, completed, options.onVerified);
+}
+
+export async function verifyVitestWorkerInputs(
+  manifest: VitestWorkerManifest,
+  onVerified?: () => void,
+) {
+  await verifyArtifactFiles(
+    manifest.inputs,
+    undefined,
+    "Source changed during compiled subprocess invocation",
+    onVerified,
+  );
+}
+
+export async function verifyVitestWorkerOutputs(
+  directory: string,
+  manifest: VitestWorkerManifest,
+  onVerified?: () => void,
+) {
+  await verifyArtifactFiles(
+    manifest.outputs,
+    path.join(directory, "dist"),
+    "Compiled subprocess artifact changed",
+    onVerified,
+  );
+}
+
+async function verifyArtifactFiles(
+  files: Record<string, string>,
+  baseDir: string | undefined,
+  changed: string,
+  onVerified?: () => void,
+) {
+  const concurrency = 32;
+  const entries = Object.entries(files);
+  let next = 0;
+  let stopped = false;
+  // Refill each reader independently: a large or slow file must not stall its peers.
+  // Drain every started read before rejection: the owner may delete files next.
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+      try {
+        for (;;) {
+          if (stopped) {
+            return;
+          }
+          const index = next++;
+          const entry = entries[index];
+          if (!entry) {
+            return;
+          }
+          const [name, expected] = entry;
           const filename = baseDir ? path.join(baseDir, name) : name;
           if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
             throw new Error(`${changed}: ${name}`);
           }
-        }),
-      );
-      const failed = settled.find((result) => result.status === "rejected");
-      if (failed?.status === "rejected") {
-        throw failed.reason;
+          onVerified?.();
+          // Ready reads can drain as microtasks without giving signals a turn.
+          if ((index + 1) % concurrency === 0) {
+            await nextTurn();
+          }
+        }
+      } catch (error) {
+        stopped = true;
+        throw error;
       }
-    }
+    }),
+  );
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed?.status === "rejected") {
+    throw failed.reason;
   }
 }
 
@@ -103,7 +140,10 @@ export function isVitestWorkerDeclaration(id: string): boolean {
 }
 
 /** One finite request over the already-owned Node IPC channel; never a path/build request. */
-export function requestVitestWorkerArtifacts(signal?: AbortSignal): Promise<void> {
+export function requestVitestWorkerArtifacts(
+  signal?: AbortSignal,
+  onProgress?: () => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!process.send || !process.connected) {
       reject(new Error("Compiled subprocess owner IPC is unavailable"));
@@ -122,7 +162,9 @@ export function requestVitestWorkerArtifacts(signal?: AbortSignal): Promise<void
     };
     const onAbort = () => finish(new Error("Compiled subprocess preparation request canceled"));
     const onDisconnect = () => finish(new Error("Compiled subprocess owner disconnected"));
+    const progress = onProgress && observeVitestWork(onProgress);
     const onMessage = (message: unknown) => {
+      progress?.(message);
       if (
         message &&
         typeof message === "object" &&

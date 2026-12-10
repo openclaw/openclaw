@@ -1,12 +1,13 @@
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import {
-  assertTransactionUsable,
   runSqliteImmediateTransactionSync,
   runSqliteWorkerTransactionSync,
 } from "../../infra/sqlite-transaction.js";
+import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
 import type {
   SqliteWorkerBackend,
   SqliteWorkerCommand,
@@ -20,10 +21,12 @@ import {
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
+import type { TranscriptIndexProgress } from "./session-transcript-index-maintenance.js";
 import {
-  isSessionTranscriptIndexStatusClean,
-  maintainSessionTranscriptIndexStatus,
-} from "./session-transcript-index-status.worker.js";
+  isSessionTranscriptIndexReady,
+  publishSessionTranscriptIndexReady,
+} from "./session-transcript-index-readiness.js";
+import { maintainSessionTranscriptIndexStatus } from "./session-transcript-index-status.worker.js";
 import {
   appendPreparedSessionTranscriptProjectionChunkInTransaction,
   claimPreparedSessionTranscriptProjectionInTransaction,
@@ -55,9 +58,15 @@ export type TranscriptProjectionRebuildOperations = {
   };
 };
 
+type ProjectionStatus = ReturnType<typeof maintainSessionTranscriptIndexStatus>;
+
 export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebuildOperations & {
-  preflight: { input: undefined; output: ReturnType<typeof maintainSessionTranscriptIndexStatus> };
-  sweep: { input: undefined; output: ReturnType<typeof maintainSessionTranscriptIndexStatus> };
+  preflight: {
+    input: undefined;
+    output: TranscriptIndexProgress & { hasPending: boolean };
+  };
+  listPendingSessions: { input: undefined; output: ProjectionStatus };
+  sweep: { input: undefined; output: ProjectionStatus };
 };
 
 export type ProjectionPublisher = Pick<
@@ -78,9 +87,21 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
   function execute(
     command: SqliteWorkerCommand<TranscriptProjectionPublicationOperations>,
   ): TranscriptProjectionPublicationOperations[keyof TranscriptProjectionPublicationOperations]["output"] {
-    if (command.type === "preflight" || command.type === "sweep") {
-      if (isSessionTranscriptIndexStatusClean(db)) {
-        return { sessionIds: [], hasMore: false, traversalComplete: true };
+    backend.assertOpen();
+    if (
+      command.type === "preflight" ||
+      command.type === "listPendingSessions" ||
+      command.type === "sweep"
+    ) {
+      const statusReply = (status: ProjectionStatus) => {
+        if (command.type !== "preflight") {
+          return status;
+        }
+        const { sessionIds, ...progress } = status;
+        return { ...progress, hasPending: sessionIds.length > 0 };
+      };
+      if (isSessionTranscriptIndexReady(context.databasePath)) {
+        return statusReply({ sessionIds: [], hasMore: false, traversalComplete: true });
       }
       // Derived maintenance has no prepared row or publication facts. Admit the whole
       // bounded effect, then reread rows without waiting for the host under a write lock.
@@ -88,25 +109,32 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
       context.admit("commit");
       let entered = false;
       try {
-        return runWithSqliteBusyTimeout(db, 0, () =>
+        const run = () =>
           runSqliteImmediateTransactionSync(
             db,
             () => {
               entered = true;
-              return maintainSessionTranscriptIndexStatus(db);
+              return maintainSessionTranscriptIndexStatus(db, command.type === "preflight");
             },
             {
-              operationLabel: `sessions.transcript-index.${command.type}`,
+              operationLabel:
+                command.type === "sweep"
+                  ? "sessions.transcript-index.sweep"
+                  : "sessions.transcript-index.preflight",
               beginLockFailureReporting: "suppress",
             },
-          ),
-        );
+          );
+        const status = isPostgresSqlConnection(db) ? run() : runWithSqliteBusyTimeout(db, 0, run);
+        if (!status.hasMore && status.sessionIds.length === 0) {
+          publishSessionTranscriptIndexReady(db, context.databasePath);
+        }
+        return statusReply(status);
       } catch (error) {
         if (entered || !isSqliteLockError(error)) {
           throw error;
         }
         // The existing drain yields and obtains fresh grants on its next attempt.
-        return { sessionIds: [], hasMore: true, traversalComplete: false };
+        return statusReply({ sessionIds: [], hasMore: true, traversalComplete: false });
       }
     }
     return withSqlitePostCommitPublications(db, () =>
@@ -152,7 +180,6 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
               };
             }
           }
-          throw new Error("Unknown transcript projection publication operation");
         },
         {
           operationLabel: `sessions.transcript-index.${command.type}`,
@@ -162,14 +189,11 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
       ),
     );
   }
-  return {
+  const backend = bindSqliteWorkerDatabase<TranscriptProjectionPublicationOperations>(db, {
     execute,
-    assertSettled() {
-      assertTransactionUsable(db);
-      if (db.isTransaction) {
-        throw new Error("Transcript projection publication did not settle");
-      }
-    },
-    close() {},
+  });
+  return {
+    ...backend,
+    execute,
   } satisfies SqliteWorkerBackend<TranscriptProjectionPublicationOperations>;
 }

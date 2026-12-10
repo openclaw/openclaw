@@ -14,8 +14,14 @@ import type {
   TaskSuggestion,
   TaskSuggestionsAcceptResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { ChatHistoryParams } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionInfoDefaults } from "./tui-session-info.js";
-import type { SessionInfo } from "./tui-types.js";
+import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
+
+export type TuiHistoryRequest = Pick<
+  ChatHistoryParams,
+  "sessionKey" | "agentId" | "limit" | "inputRunIds"
+>;
 
 export type ChatSendOptions = {
   sessionKey: string;
@@ -91,32 +97,7 @@ export type TuiSessionList = {
   limitApplied?: number;
   hasMore?: boolean;
   defaults?: SessionInfoDefaults;
-  sessions: Array<
-    Omit<SessionInfo, "effectiveResponseUsage"> & {
-      key: string;
-      sessionId?: string;
-      archived?: boolean;
-      incognito?: boolean;
-      sendPolicy?: string;
-      label?: string;
-      provider?: string;
-      groupChannel?: string;
-      space?: string;
-      subject?: string;
-      chatType?: string;
-      origin?: {
-        label?: string;
-        provider?: string;
-        surface?: string;
-      };
-      lastChannel?: string;
-      lastProvider?: string;
-      lastTo?: string;
-      lastAccountId?: string;
-      derivedTitle?: string;
-      lastMessagePreview?: string;
-    }
-  >;
+  sessions: TuiSessionRow[];
 };
 
 export type TuiSessionDescription = {
@@ -160,6 +141,12 @@ export type TuiSessionCreateOptions = {
   succeedsParent?: boolean;
 };
 
+export type TuiRequestScope = {
+  sessionKey: string;
+  agentId?: string;
+  runId?: string;
+};
+
 export type TuiModelCatalogScope = {
   agentId?: string;
   sessionKey?: string;
@@ -179,6 +166,7 @@ export type TuiBackend = {
   onGap?: (info: { expected: number; received: number }) => void;
   start: () => void;
   stop: () => void | Promise<void>;
+  cancelPendingRequests?: (scope: TuiRequestScope) => void;
   subscribeSessionEvents?: () => Promise<unknown>;
   sendChat: (opts: ChatSendOptions) => Promise<TuiChatSendResult>;
   /** runId optional: omit for session-scoped abort (queued turns then active). */
@@ -187,7 +175,16 @@ export type TuiBackend = {
     agentId?: string;
     runId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[] }>;
-  loadHistory: (opts: { sessionKey: string; agentId?: string; limit?: number }) => Promise<unknown>;
+  /**
+   * Whole-session Stop (`/stop`): also ends earlier turns' subagents and side runs. A caller
+   * who may not manage the session gets the turn-scoped Stop with `turnOnly`. Absent when the
+   * backend has no session-wide Stop.
+   */
+  abortSession?: (opts: {
+    sessionKey: string;
+    agentId?: string;
+  }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[]; turnOnly?: true }>;
+  loadHistory: (opts: TuiHistoryRequest) => Promise<unknown>;
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (
@@ -195,7 +192,10 @@ export type TuiBackend = {
   ) => Promise<TuiSessionDescription>;
   listAgents: () => Promise<TuiAgentsList>;
   patchSession: (opts: SessionsPatchParams) => Promise<SessionsPatchResult>;
-  createSession: (opts: TuiSessionCreateOptions) => Promise<TuiSessionMutationResult>;
+  createSession: (
+    opts: TuiSessionCreateOptions,
+    requestScope?: TuiRequestScope,
+  ) => Promise<TuiSessionMutationResult>;
   resetSession: (
     key: string,
     reason?: "new" | "reset",

@@ -1,7 +1,9 @@
-import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
+import type {
+  buildChannelInboundEventContext,
+  ChannelInboundTurnPlan,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { TelegramBotDeps } from "./bot-deps.js";
 import type { TelegramBotInfo } from "./bot-info.js";
 import type { TelegramTransport } from "./fetch.js";
 
@@ -11,7 +13,7 @@ export type TelegramBotOptions = {
   /** Agent that owns account-scoped Telegram runtime state. */
   ownerAgentId?: string;
   runtime?: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   /** Instance-bound reply dispatcher prepared by the owning plugin runtime. */
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
   requireMention?: boolean;
@@ -40,5 +42,4 @@ export type TelegramBotOptions = {
   };
   /** Pre-resolved Telegram transport to reuse across bot instances. If not provided, creates a new one. */
   telegramTransport?: TelegramTransport;
-  telegramDeps?: TelegramBotDeps;
 };

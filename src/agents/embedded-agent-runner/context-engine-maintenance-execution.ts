@@ -5,17 +5,25 @@ import {
   resolveSessionTranscriptRuntimeTarget,
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
-import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
+import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
+import {
+  resolveContextEngineOwnerPluginId,
+  runScheduledContextEngineMaintenance,
+} from "../../context-engine/registry.js";
 import type {
   ContextEngine,
   ContextEngineMaintenanceResult,
   ContextEngineRuntimeContext,
 } from "../../context-engine/types.js";
-import { SessionManager } from "../sessions/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { resolveContextEngineCapabilities } from "./context-engine-capabilities.js";
 import type { ContextEngineMaintenanceParams } from "./context-engine-maintenance.types.js";
 import { log } from "./logger.js";
+import {
+  attachCompactionAccountingRecorder,
+  readCompactionAccountingRecorder,
+} from "./run/compaction-accounting-bridge.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 
 function buildContextEngineMaintenanceRuntimeContext(
@@ -23,7 +31,8 @@ function buildContextEngineMaintenanceRuntimeContext(
     allowDeferredCompactionExecution?: boolean;
   },
 ): ContextEngineRuntimeContext {
-  return {
+  const { abortSignal, assertActive } = params;
+  const runtimeContext = {
     ...params.runtimeContext,
     ...resolveContextEngineCapabilities({
       config: params.config,
@@ -32,11 +41,12 @@ function buildContextEngineMaintenanceRuntimeContext(
       authProfileId: normalizeOptionalString(params.runtimeContext?.authProfileId),
       contextEnginePluginId: resolveContextEngineOwnerPluginId(params.contextEngine),
       purpose: `context-engine.${params.reason}.maintenance`,
+      abortSignal: params.abortSignal,
     }),
     ...(params.sessionTarget ? { sessionTarget: params.sessionTarget } : {}),
     ...(params.allowDeferredCompactionExecution ? { allowDeferredCompactionExecution: true } : {}),
     rewriteTranscriptEntries: async (request) => {
-      params.assertActive?.();
+      assertActive?.();
       const runtimeAgentId = params.sessionTarget?.agentId ?? params.agentId;
       const runtimeSessionKey = normalizeOptionalString(
         params.sessionTarget?.sessionKey ?? params.sessionKey,
@@ -63,13 +73,22 @@ function buildContextEngineMaintenanceRuntimeContext(
           });
           const { restoreSessionColdTranscript } =
             await import("../../config/sessions/session-cold-storage.js");
-          await restoreSessionColdTranscript({ ...runtimeTarget });
-          sessionManager = await SessionManager.openAsync(runtimeTarget);
+          await restoreSessionColdTranscript(
+            runtimeTarget,
+            assertActive,
+            undefined,
+            undefined,
+            abortSignal,
+          );
+          const target = runtimeTarget;
+          sessionManager = await withSessionTranscriptHydrationCaller("maintenance", () =>
+            SessionManager.openAsync(target, undefined, undefined, abortSignal),
+          );
         }
         const manager = sessionManager;
         return await withSessionManagerWrite(manager, () => {
-          params.abortSignal?.throwIfAborted();
-          params.assertActive?.();
+          abortSignal?.throwIfAborted();
+          assertActive?.();
           return rewriteTranscriptEntriesInSessionManager({
             sessionManager: manager,
             replacements: request.replacements,
@@ -84,7 +103,12 @@ function buildContextEngineMaintenanceRuntimeContext(
       }
       return result;
     },
-  };
+  } satisfies ContextEngineRuntimeContext;
+  const source = readCompactionAccountingRecorder(params.runtimeContext);
+  if (source) {
+    attachCompactionAccountingRecorder(runtimeContext, source);
+  }
+  return runtimeContext;
 }
 
 export async function executeContextEngineMaintenance(
@@ -98,7 +122,7 @@ export async function executeContextEngineMaintenance(
   }
   params.abortSignal?.throwIfAborted();
   params.assertActive?.();
-  const result = await params.contextEngine.maintain({
+  const input = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     sessionTarget: params.sessionTarget,
@@ -112,8 +136,11 @@ export async function executeContextEngineMaintenance(
       allowDeferredCompactionExecution: params.executionMode === "background",
     }),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-  });
-  if (result.changed) {
+  };
+  const result = await (params.executionMode === "background"
+    ? runScheduledContextEngineMaintenance(params.contextEngine, input)
+    : params.contextEngine.maintain(input));
+  if (result?.changed) {
     log.info(
       `[context-engine] maintenance(${params.reason}) changed transcript ` +
         `rewrittenEntries=${result.rewrittenEntries} bytesFreed=${result.bytesFreed} ` +

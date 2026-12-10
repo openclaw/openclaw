@@ -10,18 +10,20 @@ import {
   DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
-import { resolveSessionStorePathCore } from "../../../config/sessions.js";
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../../routing/session-key.js";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { readDelegatedToolPolicy, type DelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
 } from "../../inherited-tool-deny.js";
+import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import {
   asSessionCapabilityLookup,
@@ -37,7 +39,7 @@ export type {
   SessionCapabilityStore,
 } from "./subagent-session-store.js";
 
-export type SubagentSessionRole = "main" | "orchestrator" | "leaf";
+type SubagentSessionRole = "main" | "orchestrator" | "leaf";
 type SubagentControlScope = "children" | "none";
 
 type PersistedSubagentToolPolicyEnvelope = {
@@ -73,16 +75,12 @@ function isDashboardSessionKey(sessionKey: string): boolean {
 }
 
 function isSameAgentSessionStore(leftSessionKey: string, rightSessionKey: string): boolean {
-  const leftAgentId = normalizeOptionalLowercaseString(
-    parseAgentSessionKey(leftSessionKey)?.agentId,
-  );
-  const rightAgentId = normalizeOptionalLowercaseString(
-    parseAgentSessionKey(rightSessionKey)?.agentId,
-  );
+  const leftAgentId = parseAgentSessionKey(leftSessionKey)?.agentId;
+  const rightAgentId = parseAgentSessionKey(rightSessionKey)?.agentId;
   return Boolean(leftAgentId) && leftAgentId === rightAgentId;
 }
 
-function resolveSessionCapabilityEntry(params: {
+export function resolveSessionCapabilityEntry(params: {
   sessionKey: string;
   cfg?: OpenClawConfig;
   store?: SessionCapabilityStore;
@@ -161,8 +159,6 @@ export function resolveSubagentCapabilities(params: { depth: number; maxSpawnDep
     depth,
     role,
     controlScope,
-    canSpawn: role === "main" || role === "orchestrator",
-    canControlChildren: controlScope === "children",
   };
 }
 
@@ -262,6 +258,39 @@ export function isSubagentEnvelopeSession(
   });
 }
 
+/** Visible spawns are interactive sessions; a dashboard key alone grants nothing. */
+export function isVisibleSpawnedSession(
+  sessionKey: string,
+  opts?: {
+    cfg?: OpenClawConfig;
+    store?: SessionCapabilityStore;
+    entry?: SessionCapabilityEntry;
+  },
+): boolean {
+  if (!isDashboardSessionKey(sessionKey)) {
+    return false;
+  }
+  const entry =
+    opts?.entry ??
+    resolveSessionCapabilityEntry({ sessionKey, cfg: opts?.cfg, store: opts?.store });
+  return (
+    entry?.createdVia === "spawn" &&
+    isStoredSubagentEnvelopeSession({ sessionKey, cfg: opts?.cfg, store: opts?.store, entry })
+  );
+}
+
+export function visibleParentInputProvenance(
+  sourceSessionKey: string | undefined,
+  targetSessionKey: string,
+  entry: SessionCapabilityEntry | undefined,
+): Pick<InputProvenance, "sourceRelation"> {
+  return sourceSessionKey &&
+    entry?.spawnedBy === sourceSessionKey &&
+    isVisibleSpawnedSession(targetSessionKey, { entry })
+    ? { sourceRelation: "parent" }
+    : {};
+}
+
 /**
  * Resolve a persisted child envelope that is strong enough to carry authority.
  * Session-key shape alone is useful for fail-closed subagent restrictions, but
@@ -273,6 +302,12 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    directCompletion?: {
+      sourceSessionKey: string;
+      sourceSessionId?: string;
+      oneShotSourceRevision?: string;
+      targetSessionKey: string;
+    };
   },
   visited = new Set<string>(),
 ): PersistedSubagentToolPolicyEnvelope | undefined {
@@ -292,16 +327,51 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     entry.spawnDepth >= 1;
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
-  if (
-    !entry ||
-    !spawnedBy ||
-    entry.inheritedToolPolicyVersion !== 1 ||
-    !isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry }) ||
-    (!hasSpawnDepth && role === undefined && controlScope === undefined)
-  ) {
+  if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
     return undefined;
   }
   const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
+  const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
+  if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
+    // An unrestricted one-shot ACP child records a direct parent, not a subagent role.
+    // Only the exact consumed completion receipt can use that edge to replay the parent's cap.
+    const receipt = opts?.directCompletion;
+    if (
+      classified ||
+      entry.spawnDepth !== undefined ||
+      entry.subagentRole !== undefined ||
+      entry.subagentControlScope !== undefined ||
+      !isAcpSessionKey(normalizedSessionKey) ||
+      entry.createdVia !== "spawn" ||
+      entry.inheritedToolPolicySource !== undefined ||
+      entry.delegatedToolPolicy !== undefined ||
+      ![entry.inheritedToolAllow, entry.inheritedToolDeny].every(
+        (list) =>
+          list === undefined ||
+          (Array.isArray(list) &&
+            list.length > 0 &&
+            list.every((name) => typeof name === "string" && name.trim())),
+      ) ||
+      receipt?.sourceSessionKey !== normalizedSessionKey ||
+      !receipt.sourceSessionId ||
+      !receipt.oneShotSourceRevision ||
+      typeof entry.sessionId !== "string" ||
+      typeof entry.lifecycleRevision !== "string" ||
+      !matchesSubagentChildSessionIdentity(
+        {
+          childSessionIdentity: {
+            sessionId: receipt.sourceSessionId,
+            lifecycleRevision: receipt.oneShotSourceRevision,
+          },
+        },
+        { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+      ) ||
+      receipt.targetSessionKey !== spawnedBy ||
+      completionOwnerSessionKey !== spawnedBy
+    ) {
+      return undefined;
+    }
+  }
   let delegatedToolPolicy = readDelegatedToolPolicy(entry.delegatedToolPolicy);
   if (delegatedToolPolicy) {
     const targetAgentId = delegatedToolPolicy.targetAgentId;
@@ -315,7 +385,7 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
       (!direct &&
         (parent?.delegatedToolPolicy?.requesterSessionKey !==
           delegatedToolPolicy.requesterSessionKey ||
-          parent?.delegatedToolPolicy?.targetAgentId !== targetAgentId))
+          parent.delegatedToolPolicy?.targetAgentId !== targetAgentId))
     ) {
       delegatedToolPolicy = undefined;
     }
@@ -328,7 +398,7 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     inheritedToolDeny: normalizeInheritedToolDenylist(entry.inheritedToolDeny),
     delegatedToolPolicy,
     ...(entry.inheritedToolPolicySource === "sender"
-      ? { inheritedToolPolicySource: "sender" as const }
+      ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
       : {}),
   };
 }

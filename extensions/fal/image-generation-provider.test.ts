@@ -2,6 +2,7 @@ import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generatio
 import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 
 const { fetchWithSsrFGuardMock } = vi.hoisted(() => ({
   fetchWithSsrFGuardMock: vi.fn(),
@@ -311,6 +312,36 @@ describe("fal image-generation provider", () => {
     expect(result.images.map((image) => image.buffer.toString())).toEqual(["first", "second"]);
   });
 
+  it.each([
+    ["application/json", '{"error":"quota exceeded"}'],
+    ["application/problem+json", '{"title":"unavailable"}'],
+    ["text/html", "<html>Sign in</html>"],
+    ["image/png", ""],
+  ])("rejects invalid generated image downloads (%s, %j)", async (contentType, body) => {
+    const release = vi.fn(async () => {});
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+      .mockResolvedValueOnce({
+        response: new Response(body, { headers: { "content-type": contentType } }),
+        release,
+      });
+
+    await expect(provider.generateImage(defaultRequest)).rejects.toThrow(
+      "fal generated image download: malformed image response",
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the image/png fallback for downloads without a content type", async () => {
+    const buffer = Buffer.from("png-data");
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+      .mockResolvedValueOnce({ response: new Response(buffer), release: vi.fn(async () => {}) });
+
+    const result = await provider.generateImage(defaultRequest);
+    expect(result.images).toEqual([{ buffer, mimeType: "image/png", fileName: "image-1.png" }]);
+  });
+
   it("releases a timed-out generated image download", async () => {
     const releaseDownload = vi.fn(async () => {});
     fetchWithSsrFGuardMock
@@ -334,19 +365,18 @@ describe("fal image-generation provider", () => {
     expect(releaseDownload).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects generated image downloads that exceed the configured media cap", async () => {
+  it("keeps generated image downloads above the configured media cap", async () => {
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(
         releasedJson({ images: [{ url: "https://v3.fal.media/files/example/generated.png" }] }),
       )
-      .mockResolvedValueOnce(releasedImage(Buffer.from("too-large")));
+      .mockResolvedValueOnce(releasedImage(Buffer.from("over-cap")));
 
-    await expect(
-      provider.generateImage({
-        ...defaultRequest,
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-      }),
-    ).rejects.toThrow("fal generated image download exceeds 1 bytes");
+    const result = await provider.generateImage({
+      ...defaultRequest,
+      cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
+    });
+    expect(result.images[0]?.buffer.toString()).toBe("over-cap");
   });
 
   it("wraps wrong-shape successful fal image responses", async () => {
@@ -362,16 +392,79 @@ describe("fal image-generation provider", () => {
   it("uses image-to-image endpoint and data-uri input for edits", async () => {
     await expectImageRequest(
       {
-        resolution: "2K",
         inputImages: [sourceImage("source-image", "image/jpeg", "source.jpg")],
       },
       "https://fal.run/fal-ai/flux/dev/image-to-image",
       {
-        image_size: { width: 2048, height: 2048 },
         image_url: `data:image/jpeg;base64,${Buffer.from("source-image").toString("base64")}`,
       },
     );
   });
+
+  it.each(["fal-ai/flux/dev", "fal-ai/flux/dev/image-to-image"])(
+    "rejects explicit geometry through the real image runtime for %s edits",
+    async (model) => {
+      for (const geometry of [
+        { size: "1024x1024" },
+        { aspectRatio: "16:9" },
+        { resolution: "2K" as const },
+      ]) {
+        await expect(
+          generateImage(
+            {
+              cfg: {},
+              prompt: "edit",
+              modelOverride: `fal/${model}`,
+              autoProviderFallback: false,
+              inputImages: [sourceImage("source")],
+              ...geometry,
+            },
+            { getProvider: () => provider, listProviders: () => [provider] },
+          ),
+        ).rejects.toThrow("does not support size, aspectRatio, or resolution overrides");
+      }
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not turn inferred FLUX edit resolution into upstream geometry", async () => {
+    fetchWithSsrFGuardMock
+      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data")));
+    await generateImage(
+      {
+        cfg: {},
+        prompt: "edit",
+        modelOverride: "fal/fal-ai/flux/dev",
+        inferredResolution: "4K",
+        inputImages: [sourceImage("source")],
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expectFalJsonPost({
+      url: "https://fal.run/fal-ai/flux/dev/image-to-image",
+      body: {
+        prompt: "edit",
+        num_images: 1,
+        output_format: "png",
+        image_url: `data:image/png;base64,${Buffer.from("source").toString("base64")}`,
+      },
+    });
+  });
+
+  it.each([{ size: "auto" }, { resolution: "2K" as const }, { aspectRatio: "16:9" }])(
+    "rejects direct FLUX edit geometry %j before I/O",
+    async (geometry) => {
+      await expect(
+        provider.generateImage({
+          ...defaultRequest,
+          inputImages: [sourceImage("source")],
+          ...geometry,
+        }),
+      ).rejects.toThrow("does not support size, aspectRatio, or resolution overrides");
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("routes 10 GPT Image 2 references through /edit with image_urls", async () => {
     const inputImages = Array.from({ length: 10 }, (_, index) =>
@@ -695,7 +788,7 @@ describe("fal image-generation provider", () => {
     {
       name: "aspect ratio for Flux edit",
       request: { aspectRatio: "16:9", inputImages: [sourceImage("one")] },
-      error: "does not support aspectRatio overrides",
+      error: "does not support size, aspectRatio, or resolution overrides",
     },
     {
       name: "fal-ai/nano-banana edits above its reference limit",
@@ -745,16 +838,12 @@ describe("fal image-generation provider", () => {
 
     await provider.generateImage({
       ...defaultRequest,
-      cfg: {
-        models: {
-          providers: {
-            fal: {
-              baseUrl: "http://relay.internal:8080",
-              models: [],
-            },
-          },
+      cfg: createModelProviderConfig({
+        fal: {
+          baseUrl: "http://relay.internal:8080",
+          models: [],
         },
-      },
+      }),
     });
 
     expectFalJsonPost({

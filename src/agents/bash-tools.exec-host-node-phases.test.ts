@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
+import {
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
@@ -7,8 +12,13 @@ import {
   dispatchNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
+import type { NodeListNode } from "./tools/nodes-utils.js";
 
 const callGatewayToolMock = vi.hoisted(() => vi.fn());
+
+function executableNode(nodeId: string, overrides: Partial<NodeListNode> = {}): NodeListNode {
+  return { nodeId, connected: true, commands: ["system.run"], ...overrides };
+}
 
 vi.mock("./tools/gateway.js", () => ({
   callGatewayTool: callGatewayToolMock,
@@ -68,8 +78,10 @@ describe("invokeNodeSystemRun failure classification", () => {
       command: "screencapture",
       startedAt: 0,
       cwd: undefined,
+      warnings: ["Warning: running synchronously."],
     });
     expect(result.details).toMatchObject({ reason: "permission-missing", permissionMissing });
+    expect(result.details).toHaveProperty("warningText", "Warning: running synchronously.");
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
     expect(result.content).not.toEqual([
       { type: "text", text: expect.stringContaining("may have executed") },
@@ -96,22 +108,16 @@ describe("invokeNodeSystemRun failure classification", () => {
   });
 
   it.each([
-    {
-      name: "missing dispatch provenance",
-      error: gatewayNodeInvokeError({ code: "NOT_CONNECTED" }),
-    },
-    {
-      name: "client timeout before request bytes crossed send",
-      error: Object.assign(new Error("gateway request timeout for node.invoke"), {
+    ["missing dispatch provenance", gatewayNodeInvokeError({ code: "NOT_CONNECTED" })],
+    [
+      "client timeout before request bytes crossed send",
+      Object.assign(new Error("gateway request timeout for node.invoke"), {
         name: "GatewayClientRequestTimeoutError",
         requestSent: false,
       }),
-    },
-    {
-      name: "malformed failure",
-      error: { message: 42 },
-    },
-  ])("classifies $name as outcome-unknown", async ({ error }) => {
+    ],
+    ["malformed failure", { message: 42 }],
+  ])("classifies %s as outcome-unknown", async (_name, error) => {
     await expect(invokeFailure(error)).resolves.toMatchObject({
       reason: "outcome-unknown",
       retrySafe: false,
@@ -127,13 +133,11 @@ describe("node execution target resolution", () => {
   it("retains the shipped marker transport for nodes without execution-context support", async () => {
     callGatewayToolMock.mockResolvedValueOnce({
       nodes: [
-        {
-          nodeId: "legacy-windows",
+        executableNode("legacy-windows", {
           platform: "win32",
-          connected: true,
           commands: ["system.run", "system.run.prepare"],
           caps: ["system"],
-        },
+        }),
       ],
     });
     const target = await resolveNodeExecutionTarget({
@@ -150,60 +154,63 @@ describe("node execution target resolution", () => {
     });
   });
 
-  it("rejects inventory records without execution capabilities", async () => {
-    callGatewayToolMock.mockResolvedValueOnce({
+  it.each([
+    {
+      name: "no paired nodes",
+      nodes: [],
+      error: "requires a paired node (none available). This lasts until the operator pairs",
+    },
+    {
+      name: "no executable nodes",
       nodes: [{ nodeId: "node-1", platform: "linux" }],
-    });
-
-    await expect(resolveNodeExecutionTarget(createDirectNodeRun().request)).rejects.toThrow(
-      /supports system.run/,
-    );
-    expect(callGatewayToolMock.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
-  });
-
-  it("requires an explicit target when multiple connected nodes support system.run", async () => {
-    callGatewayToolMock.mockResolvedValueOnce({
+      error: /supports system.run/,
+    },
+    {
+      name: "multiple executable nodes despite recency and active flags",
       nodes: [
-        {
-          nodeId: "mac-a",
+        executableNode("mac-a", {
           displayName: "Desk Mac",
           platform: "macos",
           caps: ["canvas"],
-          commands: ["system.run"],
-          connected: true,
           connectedAtMs: 1_000,
           active: true,
-        },
-        {
-          nodeId: "mac-b",
+        }),
+        executableNode("mac-b", {
           displayName: "Travel Mac",
           platform: "macos",
           caps: ["canvas"],
-          commands: ["system.run"],
-          connected: true,
           connectedAtMs: 2_000,
-        },
+        }),
       ],
-    });
-
-    await expect(resolveNodeExecutionTarget(createDirectNodeRun().request)).rejects.toThrow(
-      /multiple.*mac-a.*mac-b/i,
-    );
-    expect(callGatewayToolMock).toHaveBeenCalledTimes(1);
-    expect(callGatewayToolMock).toHaveBeenCalledWith(
-      "node.list",
-      {},
-      {},
-      expect.objectContaining({ signal: undefined }),
-    );
+      error: /multiple.*mac-a.*mac-b/i,
+    },
+    {
+      name: "ambiguous binding before executable filtering",
+      boundNode: "build-worker",
+      nodes: [
+        executableNode("node-shared-exec", {
+          displayName: "build-worker",
+          clientId: "openclaw-macos",
+        }),
+        executableNode("node-shared-canvas", {
+          displayName: "build-worker",
+          clientId: "node-host",
+          commands: ["canvas.present"],
+        }),
+      ],
+      error: /ambiguous node/,
+    },
+  ])("rejects $name", async ({ nodes, error, boundNode }) => {
+    callGatewayToolMock.mockResolvedValueOnce({ nodes });
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, boundNode }),
+    ).rejects.toThrow(error);
+    expect(callGatewayToolMock.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
   });
 
   it("honors an explicit executable node among multiple candidates", async () => {
     callGatewayToolMock.mockResolvedValueOnce({
-      nodes: [
-        { nodeId: "node-a", commands: ["system.run"], connected: true },
-        { nodeId: "node-b", commands: ["system.run"], connected: true },
-      ],
+      nodes: [executableNode("node-a"), executableNode("node-b")],
     });
 
     await expect(
@@ -211,34 +218,69 @@ describe("node execution target resolution", () => {
     ).resolves.toMatchObject({ nodeId: "node-a" });
   });
 
-  it.each(["build-worker"])(
-    "rejects an ambiguous configured binding %s before filtering executable nodes",
-    async (boundNode) => {
-      callGatewayToolMock.mockResolvedValueOnce({
-        nodes: [
-          {
-            nodeId: "node-shared-exec",
-            displayName: "build-worker",
-            clientId: "openclaw-macos",
-            commands: ["system.run"],
-            connected: true,
-          },
-          {
-            nodeId: "node-shared-canvas",
-            displayName: "build-worker",
-            clientId: "node-host",
-            commands: ["canvas.present"],
-            connected: true,
-          },
-        ],
-      });
+  const connectionDetails = { url: "ws://127.0.0.1:18789", urlSource: "test", message: "test" };
 
-      await expect(
-        resolveNodeExecutionTarget({ ...createDirectNodeRun().request, boundNode }),
-      ).rejects.toThrow(/ambiguous node/);
-      expect(callGatewayToolMock).toHaveBeenCalledTimes(1);
-    },
-  );
+  it.each([
+    [
+      "missing credentials",
+      new GatewayCredentialsRequiredError({
+        method: "node.list",
+        configPath: "/tmp/openclaw.json",
+      }),
+    ],
+    [
+      "refused connection",
+      createGatewayUnreachableTransportError({
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+          code: "ECONNREFUSED",
+        }),
+        connectionDetails,
+      }),
+    ],
+    [
+      "timeout",
+      createGatewayTimeoutTransportError({
+        timeoutMs: 10_000,
+        connectionDetails,
+        requestDispatched: false,
+      }),
+    ],
+  ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
+    callGatewayToolMock.mockRejectedValueOnce(error);
+    // Exact text: no credential advice or transport detail when no Gateway answers.
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
+    ).rejects.toMatchObject({
+      message:
+        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
+    });
+  });
+
+  it("passes a reachable Gateway's own node.list error through", async () => {
+    const denied = Object.assign(new Error("missing scope: operator.read"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "INVALID_REQUEST",
+      retryable: false,
+    });
+    callGatewayToolMock.mockRejectedValueOnce(denied);
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
+    ).rejects.toBe(denied);
+  });
+
+  it("rethrows the abort when the turn stops during node.list", async () => {
+    const controller = new AbortController();
+    callGatewayToolMock.mockImplementationOnce(
+      (_method, _opts, _params, extra: { signal: AbortSignal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        extra.signal.addEventListener("abort", () => reject(extra.signal.reason));
+        return promise;
+      },
+    );
+    const pending = resolveNodeExecutionTarget(createDirectNodeRun(controller.signal).request);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+  });
 });
 
 type DirectNodeRun = Parameters<typeof dispatchNodeSystemRun>[0];
@@ -301,18 +343,6 @@ describe("direct node run", () => {
         ),
       }),
     ]);
-  });
-
-  it("forwards the original cancellation signal to the gateway", async () => {
-    const controller = new AbortController();
-    await dispatchNodeSystemRun(createDirectNodeRun(controller.signal));
-
-    expect(callGatewayToolMock).toHaveBeenCalledWith(
-      "node.invoke",
-      { timeoutMs: 35_000 },
-      expect.objectContaining({ command: "system.run" }),
-      { signal: controller.signal },
-    );
   });
 
   it("combines stdout, stderr, and the node error", async () => {

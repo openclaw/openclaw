@@ -3,20 +3,14 @@ import {
   readSessionRuntimeOwnershipAsync,
   SessionRuntimeOwnershipChanged,
 } from "../agents/harness/session-runtime-ownership.js";
+import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readSessionActorRowFacts } from "../config/sessions/session-actor-replica.js";
-import { captureCanonicalSessionReaderContinuation } from "../config/sessions/session-canonical-key.js";
-import {
-  assertSessionStoreReadCandidate,
-  captureSessionStoreReadCandidate,
-} from "../config/sessions/session-store-read-candidates.js";
-import { projectionLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { capturePluginStateReadDependencies } from "../plugin-state/plugin-state-publication.js";
-import { normalizeAgentId } from "../routing/session-key.js";
-import { retainOpenClawAgentDatabaseReadCandidates } from "../state/openclaw-agent-db.js";
-import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
@@ -28,19 +22,24 @@ import {
   type RetainedSessionRowDatabaseFacts,
   type PreparedSessionRowDatabaseFacts,
   type Row,
+  type SessionRowStore,
 } from "./session-row-projection-record.js";
 import { prepareSessionRowSharedFacts } from "./session-row-projection-shared-facts.js";
+import { owesSessionRowTranscriptFacts } from "./session-row-transcript-preview.js";
 
-/** Retain each selected store until its prepared facts have entered the resident row owner. */
+/** Worker read owners retain each physical source through current row-facts installation. */
 export async function withSessionRowDatabaseFacts(
   owner: {
     rows: ReadonlyMap<string, Row>;
-    dirty: ReadonlySet<string>;
+    stores: ReadonlyMap<string, SessionRowStore>;
+    dirty: Set<string>;
     isActive: () => boolean;
     prepareRegistryFacts: () => Promise<void> | undefined;
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     selected?: ReadonlySet<string>;
+    /** Exact display reads derive transcript facts the durable cache misses. */
+    transcript?: boolean;
   },
   consume: {
     refreshPending: (ids: readonly string[]) => boolean;
@@ -67,7 +66,8 @@ export async function withSessionRowDatabaseFacts(
     if (
       facts &&
       isPreparedSessionRowDatabaseFacts(facts) &&
-      canRetainSessionRowRuntimeOwnership(facts)
+      canRetainSessionRowRuntimeOwnership(facts) &&
+      !(owner.transcript && owesSessionRowTranscriptFacts(facts))
     ) {
       retained.set(id, facts);
     }
@@ -79,6 +79,7 @@ export async function withSessionRowDatabaseFacts(
   }
   const rows = ids.flatMap((id) => owner.rows.get(id) ?? []);
   const rowRevisions = new Map(rows.map((row) => [identity(row), row.databaseFactsRevision]));
+  const rowEntries = new Map(rows.map((row) => [identity(row), row.storedEntry]));
   const env = owner.env;
   const shared = captureOpenClawStateReadWorkerContext({
     env,
@@ -87,80 +88,55 @@ export async function withSessionRowDatabaseFacts(
   const groups = new Map<
     string,
     {
-      database: { agentId: string; path: string; env: NodeJS.ProcessEnv };
-      candidate: ReturnType<typeof captureSessionStoreReadCandidate>;
+      database: {
+        agentId: string;
+        path: string;
+        requestedPaths: string[];
+        env: NodeJS.ProcessEnv;
+      };
       rows: Row[];
     }
   >();
   const actorFacts = new Map<string, RetainedSessionRowDatabaseFacts>();
   for (const row of rows) {
-    const agentId = normalizeAgentId(row.storeTarget.agentId);
-    const pathname = resolveOpenClawAgentSqlitePath({
-      agentId,
-      path: row.storeTarget.storePath,
-      env,
-    });
-    const key = JSON.stringify([agentId, pathname]);
+    const { agentId, storePath } = row.storeTarget;
+    const key = JSON.stringify([agentId, storePath]);
     let group = groups.get(key);
     if (!group) {
-      const candidate = captureSessionStoreReadCandidate(pathname);
+      const source = expectDefined(owner.stores.get(storePath), "admitted session row store");
       group = {
-        database: { agentId, path: candidate.physicalPath, env },
-        candidate,
+        database: { agentId, path: source.filename, requestedPaths: [storePath], env },
         rows: [],
       };
       groups.set(key, group);
     }
-    if (!row.retainedDatabaseFacts) {
+    // Retained publications keep shared facets but a display read may still owe transcript facts.
+    const previous = row.retainedDatabaseFacts;
+    if (!previous || (owner.transcript && owesSessionRowTranscriptFacts(previous))) {
       const facts = readSessionActorRowFacts({
         path: group.database.path,
         sessionKey: row.key,
       });
-      if (facts) {
+      if (
+        facts &&
+        (owner.transcript
+          ? !owesSessionRowTranscriptFacts(facts)
+          : facts.transcriptHasMessages !== undefined)
+      ) {
         actorFacts.set(identity(row), facts);
       } else {
+        // Entry-only actor receipts do not cover history. Prepare those required
+        // row facts here rather than publishing them later as enrichment.
         group.rows.push(row);
       }
     }
   }
-  const selected = [...groups.values()];
-  const readGroups = selected.filter((group) => group.rows.length > 0);
-  const native = retainOpenClawAgentDatabaseReadCandidates(
-    selected.flatMap(({ candidate }) => [
-      candidate,
-      { ...candidate, path: candidate.physicalPath },
-    ]),
-    env,
-  );
-  const continuations: Array<{
-    agentId: string;
-    path: string;
-    owner: NonNullable<ReturnType<typeof captureCanonicalSessionReaderContinuation>>;
-  }> = [];
-  const assertCurrent = () => {
-    for (const { candidate } of selected) {
-      assertSessionStoreReadCandidate(candidate.path, [candidate]);
-    }
-    for (const continuation of continuations) {
-      continuation.owner.assertCurrent();
-    }
-  };
+  const readGroups = [...groups.values()].filter((group) => group.rows.length > 0);
   const ownershipReads = new Map<
     string,
     Awaited<ReturnType<typeof capturePluginStateReadDependencies>>
   >();
   try {
-    for (const database of native.databases) {
-      const continuation = captureCanonicalSessionReaderContinuation(database);
-      if (continuation) {
-        continuations.push({
-          agentId: database.agentId,
-          path: captureSessionStoreReadCandidate(database.path).physicalPath,
-          owner: continuation,
-        });
-      }
-    }
-    assertCurrent();
     await withSessionHistoryWorkerDatabases(
       readGroups.map(({ database }) => database),
       async (owners) => {
@@ -187,15 +163,11 @@ export async function withSessionRowDatabaseFacts(
         // Finish each accepted read before releasing any captured database owner on failure.
         for (const [index, group] of readGroups.entries()) {
           const databaseOwner = expectDefined(owners[index], "captured session row database");
-          const continuation = continuations.find(
-            (item) => item.agentId === group.database.agentId && item.path === group.database.path,
-          )?.owner;
           const reply = await databaseOwner.readRowFacts({
             env,
             sessionKeys: [...new Set(group.rows.map((row) => row.key))],
-            continuation: continuation?.receipt,
+            ...(owner.transcript ? { transcript: true as const } : {}),
           });
-          continuation?.assertCurrent();
           const byKey = new Map(reply.rows.map((row) => [row.sessionKey, row]));
           for (const row of group.rows) {
             const prepared = byKey.get(row.key);
@@ -206,38 +178,32 @@ export async function withSessionRowDatabaseFacts(
         }
         const sharedRead = prepareSessionRowSharedFacts({ rows, facts, env, shared });
         if (sharedRead) {
-          sharedRead.accept(await sharedRead.reply);
+          await sharedRead.accept(await sharedRead.reply);
         }
         for (const row of rows) {
           const prepared = facts.get(identity(row));
           if (prepared && prepared.runtimeOwnership === undefined) {
-            for (let attempt = 0; attempt < 2; attempt++) {
-              try {
-                const ownership = await capturePluginStateReadDependencies(() =>
-                  readSessionRuntimeOwnershipAsync({
-                    config: owner.cfg,
-                    agentId: row.agentId,
-                    sessionKey: row.key,
-                    storePath: row.storeTarget.storePath,
-                    sessionEntry: prepared.entry,
-                    readPreparedPreviousSessionId: () => prepared.entry?.previousSessionId,
-                    assertCurrent,
-                  }),
-                );
-                ownershipReads.set(identity(row), ownership);
-                prepared.runtimeOwnership = ownership.value ?? null;
-                prepared.runtimeOwnershipDependencies = ownership.dependencies;
-                delete prepared.runtimeOwnershipRetryPending;
-                break;
-              } catch (error) {
-                if (!(error instanceof SessionRuntimeOwnershipChanged)) {
-                  throw error;
-                }
-                // Serve this row degraded, then retry it at the next foreground selection.
-                prepared.runtimeOwnership = null;
-                prepared.runtimeOwnershipDependencies = [];
-                prepared.runtimeOwnershipRetryPending = true;
+            try {
+              const ownership = await capturePluginStateReadDependencies(() =>
+                readSessionRuntimeOwnershipAsync({
+                  config: owner.cfg,
+                  agentId: row.agentId,
+                  sessionKey: row.key,
+                  storePath: row.storeTarget.storePath,
+                  sessionEntry: prepared.entry,
+                  readPreparedPreviousSessionId: () => prepared.entry?.previousSessionId,
+                }),
+              );
+              ownershipReads.set(identity(row), ownership);
+              prepared.runtimeOwnership = ownership.value ?? null;
+              prepared.runtimeOwnershipDependencies = ownership.dependencies;
+            } catch (error) {
+              if (!(error instanceof SessionRuntimeOwnershipChanged)) {
+                throw error;
               }
+              // Descriptive ownership may be absent until this row's next invalidation.
+              prepared.runtimeOwnership = null;
+              prepared.runtimeOwnershipDependencies = [];
             }
           }
         }
@@ -254,33 +220,61 @@ export async function withSessionRowDatabaseFacts(
           databaseOwner.assertCurrent();
         }
         sharedRead?.assertCurrent();
-        assertCurrent();
         if (owner.isActive()) {
-          const currentIds = rows
-            .filter(
-              (row) =>
-                (owner.dirty.has(identity(row)) ||
-                  (owner.selected?.has(identity(row)) &&
-                    isColdArchivedSessionRow(owner.rows.get(identity(row)) ?? row))) &&
-                isCurrentGeneration(row, owner.rows.get(identity(row))) &&
-                owner.rows.get(identity(row))?.databaseFactsRevision ===
-                  rowRevisions.get(identity(row)) &&
-                (ownershipReads.get(identity(row))?.isCurrent() ?? true),
-            )
-            .map(identity);
+          const currentIds: string[] = [];
+          const republished: string[] = [];
+          for (const row of rows) {
+            const id = identity(row);
+            const live = owner.rows.get(id);
+            if (
+              !live ||
+              !(
+                owner.dirty.has(id) ||
+                (owner.selected?.has(id) && isColdArchivedSessionRow(live))
+              ) ||
+              !isCurrentGeneration(row, live) ||
+              !(ownershipReads.get(id)?.isCurrent() ?? true)
+            ) {
+              continue;
+            }
+            if (live.databaseFactsRevision !== rowRevisions.get(id)) {
+              // A publication during the read wins with its committed entry. This request still
+              // serves the facets the read derived for the same session and runtime owner, but
+              // they are not retained: facets such as the transcript preview may have changed
+              // meanwhile, so the next request reads again. Without a published entry
+              // (uncertain facts), the row stays dirty for the next read.
+              const read = preparedFacts.get(id);
+              const entry = live.storedEntry;
+              if (
+                !read ||
+                !entry ||
+                entry === rowEntries.get(id) ||
+                !hasSameSessionRowFactsOwner(read.entry, entry) ||
+                // As at publication: a summary needs the watermark its read prepared.
+                (readSessionActivitySummary(entry) && !read.activitySummaryWatermark)
+              ) {
+                continue;
+              }
+              preparedFacts.set(id, { ...read, entry });
+              republished.push(id);
+            }
+            currentIds.push(id);
+          }
           consume.accept(currentIds, preparedFacts);
-          assertCurrent();
+          for (const id of republished) {
+            const live = owner.rows.get(id);
+            if (live && !live.pendingDatabaseFacts) {
+              live.retainedDatabaseFacts = undefined;
+              owner.dirty.add(id);
+            }
+          }
         }
       },
-      projectionLane,
+      sessionStoreLane,
     );
   } finally {
     for (const ownership of ownershipReads.values()) {
       ownership.release();
     }
-    for (const continuation of continuations.toReversed()) {
-      continuation.owner.release();
-    }
-    native.release();
   }
 }

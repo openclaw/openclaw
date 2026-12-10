@@ -39,6 +39,7 @@ import {
   canonicalMigrationFilePath,
   assertSafeSessionSqliteMigrationDirectory,
   type SessionSqliteMigrationMove,
+  type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
   readLegacyPrimaryTranscriptIdentity,
@@ -83,6 +84,7 @@ export function collectHistoricalArchiveSources(params: {
   const result: HistoricalArchiveSources = new Map();
   const inventory = collectRecoveryInventory(params);
   const claims = new Map<string, RecoveryArtifactReference[][]>();
+  const completedArchives = new Map<SessionSqliteMigrationTargetManifest, Set<string>>();
   for (const refs of inventory.references.values()) {
     if (refs.some((ref) => !ref.trusted || ref.consumedByRestore)) {
       continue;
@@ -126,18 +128,26 @@ export function collectHistoricalArchiveSources(params: {
         identity.size,
         identity.sha256,
       ]);
-      claims.set(key, [...(claims.get(key) ?? []), refs]);
+      const group = claims.get(key) ?? [];
+      group.push(refs);
+      claims.set(key, group);
     }
     if (refs.some((ref) => ref.move.artifact?.disposal.state !== "retained")) {
       continue;
     }
     // An acknowledged import stays acknowledged after explicit user deletion. Never resurrect it.
     if (
-      refs.some(
-        ({ target, move }) =>
-          move.artifact?.reason === HISTORICAL_IMPORT_REASON &&
-          target.completedMoves.some((completed) => completed.archivePath === move.archivePath),
-      )
+      refs.some(({ target, move }) => {
+        if (move.artifact?.reason !== HISTORICAL_IMPORT_REASON) {
+          return false;
+        }
+        let paths = completedArchives.get(target);
+        if (!paths) {
+          paths = new Set(target.completedMoves.map((completed) => completed.archivePath));
+          completedArchives.set(target, paths);
+        }
+        return paths.has(move.archivePath);
+      })
     ) {
       continue;
     }
@@ -179,16 +189,21 @@ function readArchivedSessionOwnership(
           "Archived session registry no longer matches its migration receipt (file metadata or contents changed).",
         );
       }
-      records.push(
-        ...readLegacySessionRecords(target, ownershipIssues, { sourcePath: move.archivePath }),
-      );
+      for (const record of readLegacySessionRecords(target, ownershipIssues, {
+        sourcePath: move.archivePath,
+      })) {
+        records.push(record);
+      }
       if (
-        ownershipIssues.length ||
+        !ownershipIssues.every(isSessionSqliteMigrationWarning) ||
         !sameMigrationArtifact(readMigrationArtifactIdentity(move.archivePath), identity)
       ) {
         throw new Error(
           "Archived session registry changed during verification or contains invalid entries.",
         );
+      }
+      for (const issue of ownershipIssues) {
+        issues.push(issue);
       }
     } catch (error) {
       verified = false;
@@ -298,6 +313,12 @@ async function discoverLegacyHistoricalTranscripts(params: {
       if (!sameMigrationArtifact(identity, readMigrationArtifactIdentity(source.path))) {
         throw new Error("Primary transcript changed during discovery");
       }
+      if (primary.sessionId !== primary.filenameId) {
+        params.issues.push({
+          code: "transcript_filename_mismatch",
+          message: `${source.originalPath}: Header session ID ${primary.sessionId} differs from filename ID ${primary.filenameId}; using the header identity and preserving the original.`,
+        });
+      }
       if (
         params.records.some(
           (record) =>
@@ -360,7 +381,7 @@ async function discoverLegacyHistoricalTranscripts(params: {
     if (records.length > 1 && !identicalArchives) {
       params.issues.push({
         code: "historical_transcript_deferred",
-        message: `${sessionId}: multiple primary files claim this identity; originals retained without importing`,
+        message: `${sessionId}: multiple primary files claim this identity; originals retained without importing: ${records.map((record) => record.historical!.originalPath).join(", ")}`,
       });
     } else {
       discovered.push(first);

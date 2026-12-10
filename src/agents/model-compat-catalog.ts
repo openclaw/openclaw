@@ -1,7 +1,6 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
-import type { ModelCompatConfig } from "../config/types.models.js";
 
-type ModelTransportRoute = {
+export type ModelTransportRoute = {
   api?: unknown;
   baseUrl?: unknown;
 };
@@ -67,19 +66,4 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
-}
-
-/** Capabilities belong to the catalog route; config owns them only for a different/custom route. */
-export function resolveCatalogOwnedModelCompat(params: {
-  catalogRoute?: ModelTransportRoute;
-  catalogCompat?: ModelCompatConfig;
-  configuredRoute?: ModelTransportRoute;
-  configuredCompat?: ModelCompatConfig;
-}): ModelCompatConfig | undefined {
-  if (!params.catalogRoute) {
-    return params.configuredCompat;
-  }
-  return modelTransportRoutesMatch(params.catalogRoute, params.configuredRoute ?? {})
-    ? params.catalogCompat
-    : params.configuredCompat;
 }

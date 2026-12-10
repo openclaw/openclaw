@@ -10,7 +10,6 @@ import {
   upsertAuthProfileWithLockOrThrow,
 } from "../agents/auth-profiles/profiles.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
-import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -22,9 +21,9 @@ import {
 } from "../config/types.secrets.js";
 import { safeRealpathSync } from "../infra/boundary-path.js";
 import type { OAuthCredentials } from "../llm/oauth.js";
-import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
+import { resolveDefaultProviderEnvVar } from "./provider-auth-ref.js";
 import type { SecretInputMode } from "./provider-auth-types.js";
 import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
@@ -47,11 +46,7 @@ function buildEnvSecretRef(id: string): SecretRef {
 }
 
 function resolveProviderDefaultEnvSecretRef(provider: string, config?: OpenClawConfig): SecretRef {
-  const envVars = getProviderEnvVarsCore(provider, {
-    ...(config ? { config } : {}),
-    includeUntrustedWorkspacePlugins: false,
-  });
-  const envVar = envVars?.find((candidate) => candidate.trim().length > 0);
+  const envVar = resolveDefaultProviderEnvVar(provider, config);
   if (!envVar) {
     throw new Error(
       `Provider "${provider}" does not have a default env var mapping for secret-input-mode=ref.`,
@@ -108,7 +103,7 @@ export function buildApiKeyCredential(
   };
 }
 
-/** @deprecated Use upsertApiKeyProfileAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Use upsertApiKeyProfileAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function upsertApiKeyProfile(params: {
   provider: string;
   input: SecretInput;
@@ -153,6 +148,7 @@ export async function upsertApiKeyProfileAsync(
   return profileId;
 }
 
+/** Records a profile in config. Auth order is the user's setting: saving a credential never writes it. */
 export function applyAuthProfileConfig(
   cfg: OpenClawConfig,
   params: {
@@ -161,74 +157,28 @@ export function applyAuthProfileConfig(
     mode: "api_key" | "aws-sdk" | "oauth" | "token";
     email?: string;
     displayName?: string;
+    /**
+     * @deprecated Ignored: saving a credential never writes the auth order. Kept for one
+     * release so that older plugins still compile.
+     */
     preferProfileFirst?: boolean;
   },
 ): OpenClawConfig {
-  const profiles = {
-    ...cfg.auth?.profiles,
-    [params.profileId]: {
-      provider: params.provider,
-      mode: params.mode,
-      ...(params.email ? { email: params.email } : {}),
-      ...(params.displayName ? { displayName: params.displayName } : {}),
+  return {
+    ...cfg,
+    auth: {
+      ...cfg.auth,
+      profiles: {
+        ...cfg.auth?.profiles,
+        [params.profileId]: {
+          provider: params.provider,
+          mode: params.mode,
+          ...(params.email ? { email: params.email } : {}),
+          ...(params.displayName ? { displayName: params.displayName } : {}),
+        },
+      },
     },
   };
-
-  const next = { ...cfg, auth: { ...cfg.auth, profiles } };
-  const configuredProfiles = Object.entries(cfg.auth?.profiles ?? {});
-  const orderEntries = Object.entries(cfg.auth?.order ?? {});
-  const preferProfileFirst = params.preferProfileFirst ?? true;
-  // Aliases only affect ordering. A config-only profile insertion must not
-  // discover plugins (and open their state database) when order cannot change.
-  if (
-    orderEntries.length === 0 &&
-    (!preferProfileFirst ||
-      !configuredProfiles.some(
-        ([profileId, profile]) => profileId !== params.profileId && profile.mode !== params.mode,
-      ))
-  ) {
-    return next;
-  }
-
-  const normalizedProvider = resolveProviderIdForAuth(params.provider, {
-    config: cfg,
-    storedCredential: true,
-  });
-  const matchesProvider = (provider: string, storedCredential = false) =>
-    resolveProviderIdForAuth(provider, { config: cfg, storedCredential }) === normalizedProvider;
-  const matchingOrderEntries = orderEntries.filter(([provider]) => matchesProvider(provider));
-  let providerOrder: string[] | undefined;
-  if (matchingOrderEntries.length > 0) {
-    const existingOrder = uniqueStrings(matchingOrderEntries.flatMap(([, order]) => order));
-    providerOrder = preferProfileFirst
-      ? [params.profileId, ...existingOrder.filter((profileId) => profileId !== params.profileId)]
-      : existingOrder.includes(params.profileId)
-        ? existingOrder
-        : [...existingOrder, params.profileId];
-  } else if (preferProfileFirst) {
-    const peers = configuredProfiles.filter(([, profile]) =>
-      matchesProvider(profile.provider, true),
-    );
-    if (
-      peers.some(
-        ([profileId, profile]) => profileId !== params.profileId && profile.mode !== params.mode,
-      )
-    ) {
-      providerOrder = [
-        params.profileId,
-        ...peers
-          .map(([profileId]) => profileId)
-          .filter((profileId) => profileId !== params.profileId),
-      ];
-    }
-  }
-  if (providerOrder) {
-    next.auth.order = {
-      ...Object.fromEntries(orderEntries.filter(([provider]) => !matchesProvider(provider))),
-      [normalizedProvider]: providerOrder,
-    };
-  }
-  return next;
 }
 
 /** Returns true when config still names a removed auth profile. */
