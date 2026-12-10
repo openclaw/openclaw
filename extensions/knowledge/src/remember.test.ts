@@ -158,6 +158,45 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(checkpoint).toContain("agent:main:quiet");
 });
 
+it("reads legacy checkpoint parts and rolls over without editing a full checkpoint", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const through = 1_800_000_000_000;
+  const legacy = { sessionKey: "agent:main:legacy-part", updatedAt: through - 1 };
+  const full = "x".repeat(23_950);
+  for (const [part, body] of [
+    [title, full],
+    [
+      title + " · Part 2",
+      `- ${legacy.sessionKey} — ${new Date(legacy.updatedAt).toISOString()}\n${full.slice(0, 10_000)}`,
+    ],
+  ] as const) {
+    const saved = await f.service.save_page(
+      { title: part, body, type: "note", requestId: randomUUID() },
+      f.owner,
+    );
+    expect(saved.state).toBe("published");
+  }
+  const sources = [{ sessionKey: "agent:main:new-window", updatedAt: through }, legacy];
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [sources[0]!.sessionKey],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
+  const result = await f.service.finish_conversation(
+    { sessionKey: sources[0]!.sessionKey, through, lessons: [] },
+    f.owner,
+  );
+  expect(result.state).toBe("published");
+  expect((await f.record(result.items![0]!.id)).record!.title).toBe(title + " · Part 3");
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [],
+    covered: [
+      { ...sources[0], through },
+      { ...legacy, through: legacy.updatedAt },
+    ],
+  });
+});
+
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
   const f = await fixture();
   const project = await f.page("Garden Pilot", { aliases: ["pilot"] });
