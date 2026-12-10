@@ -1,5 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
+import { registerAgentHarness } from "./harness/registry.js";
 import {
   resolveManualCompactionCliTarget,
   resolvePersistedSessionRuntimeId,
@@ -50,6 +57,19 @@ it.each([
   expect(resolveSessionRuntimeOverrideForProvider({ provider, entry })).toBe(expected);
 });
 
+it.each([
+  ["anthropic", undefined],
+  ["acp-antigravity", "acp-antigravity"],
+])("routes an ACP picker override for %s", (provider, expected) => {
+  expect(
+    resolveSessionRuntimeOverrideForProvider({
+      provider,
+      entry: { agentRuntimeOverride: "acp-antigravity" },
+      cfg: { plugins: { entries: { acpx: { enabled: true } } } },
+    }),
+  ).toBe(expected);
+});
+
 describe("resolveManualCompactionCliTarget", () => {
   const compact = (
     entry: Parameters<typeof resolveManualCompactionCliTarget>[0]["entry"],
@@ -78,6 +98,30 @@ describe("resolveManualCompactionCliTarget", () => {
       ...(explicit ? { agentRuntimeOverride: "claude-cli" } : {}),
     };
     expect(compact(entry, explicit ? "anthropic" : "claude-cli", cfg)).toEqual(nativeTarget);
+  });
+
+  it("compacts on the selected provider without reusing a historical ACP runtime", () => {
+    const snapshot = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    const runtime = "acp-antigravity";
+    registerAgentHarness(
+      {
+        id: runtime,
+        label: runtime,
+        supports: ({ provider }) =>
+          provider === runtime
+            ? { supported: true }
+            : { supported: false, reason: "other provider" },
+        runAttempt: async () => {
+          throw new Error("not dispatched");
+        },
+      },
+      { ownerPluginId: "acpx" },
+    );
+    const entry = { agentHarnessId: runtime };
+    expect(compact(entry, "anthropic").agentHarnessId).toBeUndefined();
+    expect(compact(entry, runtime).agentHarnessId).toBe(runtime);
   });
 
   it("does not choose between multiple compatible native bindings", () => {

@@ -6,7 +6,7 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { emitInternalRunUsageDiagnostic } from "../../agents/internal-run-usage.js";
-import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import {
   resolveAgentIdFromSessionKey,
   resolveFreshSessionTotalTokens,
@@ -287,6 +287,7 @@ export async function runMemoryFlushIfNeeded(
       sourceSessionKey: params.sessionKey,
       sourceSessionId: entry?.sessionId,
     });
+    const pinnedHarnessId = resolveSessionPinnedHarnessId(entry);
     const flushExecution = await runEmbeddedAgentEntry({
       preparedRunAdmission,
       modelResolve: {
@@ -313,12 +314,11 @@ export async function runMemoryFlushIfNeeded(
         workspaceDir: params.followupRun.run.workspaceDir,
         sessionKey: sourcePolicySessionKey,
         preparation: { kind: "direct" },
-        resolveRuntimeOverride: (provider) =>
-          resolveSessionRuntimeOverrideForProvider({
-            provider,
-            entry,
-            cfg: params.cfg,
-          }),
+        resolveRuntimeOverride: (provider) => {
+          const compatible = (runtime?: string) =>
+            resolveCompatibleAgentRuntimeForProvider({ provider, runtime, cfg: params.cfg });
+          return compatible(pinnedHarnessId) ?? compatible(entry.agentRuntimeOverride);
+        },
       },
       behavior: { kind: "maintenance" },
       sessionOverride: { kind: "preserve" },
@@ -359,7 +359,7 @@ export async function runMemoryFlushIfNeeded(
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
-          agentHarnessId: resolveSessionPinnedHarnessId(entry),
+          agentHarnessId: sessionRuntimeOverride === pinnedHarnessId ? pinnedHarnessId : undefined,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           sandboxSessionKey: sourcePolicySessionKey,
           memoryAudience: flushMemoryAudience,

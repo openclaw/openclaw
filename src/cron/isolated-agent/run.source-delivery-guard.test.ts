@@ -6,6 +6,8 @@ import {
   getAgentRunContext,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -99,7 +101,10 @@ describe("cron source delivery policy", () => {
     expect(result.deliveryError).toBeUndefined();
   });
 
-  it("honors an explicit OpenClaw runtime override during cron execution", async () => {
+  it.each([
+    ["openclaw", "openclaw"],
+    ["acp-antigravity", undefined],
+  ] as const)("runs on OpenAI with session override %s", async (override, expected) => {
     harness.resolveConfiguredModelRefMock.mockReturnValue({
       provider: "openai",
       model: "gpt-5.6-luna",
@@ -107,25 +112,42 @@ describe("cron source delivery policy", () => {
     harness.resolveCronSessionMock.mockReturnValue(
       harness.makeCronSession({
         sessionEntry: harness.makeCronSessionEntry({
-          agentRuntimeOverride: "openclaw",
-          agentHarnessId: "codex",
+          agentRuntimeOverride: override,
+          agentHarnessId: "acp-antigravity",
         }),
       }),
     );
-    const result = await runTurn(
-      { payload: { kind: "agentTurn", message: "run an Ultra task", thinking: "ultra" } },
-      {
-        agents: {
-          defaults: { models: { "openai/gpt-5.6-luna": { agentRuntime: { id: "codex" } } } },
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "acpx",
+      source: "runtime",
+      harness: {
+        id: "acp-antigravity",
+        label: "ACP",
+        supports: ({ provider }) => ({ supported: provider === "acp-antigravity" }),
+        runAttempt: async () => {
+          throw new Error("unexpected ACP dispatch");
         },
       },
+    });
+    harness.preparedRunPluginRegistryMock.mockReturnValue(registry);
+    const result = await withPluginRuntimeRegistryScope(registry, () =>
+      runTurn(
+        { payload: { kind: "agentTurn", message: "run an Ultra task", thinking: "ultra" } },
+        {
+          plugins: { entries: { acpx: { enabled: true } } },
+          agents: {
+            defaults: { models: { "openai/gpt-5.6-luna": { agentRuntime: { id: "codex" } } } },
+          },
+        },
+      ),
     );
     expect(result.status).toBe("ok");
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
       provider: "openai",
       model: "gpt-5.6-luna",
       thinkLevel: "ultra",
-      agentHarnessRuntimeOverride: "openclaw",
+      agentHarnessRuntimeOverride: expected,
     });
     expect(harness.runEmbeddedAgentMock.mock.calls[0]?.[0]).not.toHaveProperty("agentHarnessId");
   });

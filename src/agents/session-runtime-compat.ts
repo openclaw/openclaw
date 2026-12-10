@@ -67,20 +67,22 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   if (runtime === "codex") {
     return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
-  if (getRegisteredAgentHarness(runtime)) {
-    return runtime;
+  const runtimeForOwner = (owner?: string) =>
+    owner === "acpx" && provider && provider !== runtime ? undefined : runtime;
+  const registered = getRegisteredAgentHarness(runtime);
+  if (registered) {
+    return runtimeForOwner(registered.ownerPluginId);
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
     loadManifestMetadataSnapshot({ config: params.cfg });
-  if (
-    snapshot.plugins.some(
-      (plugin) =>
-        plugin.activation?.onAgentHarnesses?.includes(runtime) &&
-        isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
-    )
-  ) {
-    return runtime;
+  const owner = snapshot.plugins.find(
+    (plugin) =>
+      plugin.activation?.onAgentHarnesses?.includes(runtime) &&
+      isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
+  );
+  if (owner) {
+    return runtimeForOwner(owner.id);
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }

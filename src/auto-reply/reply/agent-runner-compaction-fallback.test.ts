@@ -181,6 +181,7 @@ it("answers after compaction without repeating it next turn", async () => {
       await replaceSessionEntry(scope, {
         sessionId,
         updatedAt: Date.now(),
+        agentRuntimeOverride: "acp-antigravity",
         totalTokens: 560_000,
         totalTokensFresh: true,
         totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,

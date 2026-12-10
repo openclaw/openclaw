@@ -233,6 +233,30 @@ describe("runMemoryFlushIfNeeded", () => {
     clearMemoryPluginState();
   });
 
+  it.each([undefined, "openclaw"])(
+    "does not send the parent ACP pin to a private flush (override: %s)",
+    async (override) => {
+      const entry = createFlushSessionEntry({
+        agentHarnessId: "acp-antigravity",
+        modelSelectionLocked: true,
+        agentRuntimeOverride: override,
+      });
+      await writeTestSessionStore(path.join(rootDir, "sessions.json"), "main", entry);
+      const result = await runDefaultMemoryFlush(entry, { compactionPending: true });
+      expect(result.outcome).toBe("completed");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "anthropic",
+          agentHarnessId: undefined,
+          agentHarnessRuntimeOverride: override,
+        }),
+      );
+      expect(loadMainSessionEntry(path.join(rootDir, "sessions.json")).agentHarnessId).toBe(
+        "acp-antigravity",
+      );
+    },
+  );
+
   it.each([false, true])(
     "reuses private memory state across fallback (overflow=%s)",
     async (recovery) => {
