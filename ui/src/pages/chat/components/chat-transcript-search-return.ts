@@ -36,7 +36,6 @@ export class TranscriptSearchReturn {
     }
   }
 
-  /** Track the source history boundary and the reader to restore after filtering. */
   project(
     messageKeys: ReadonlyMap<string, string>,
     source: TranscriptProjectionSource | undefined,
@@ -53,7 +52,6 @@ export class TranscriptSearchReturn {
     this.#searchPlacement = null;
     let position = this.#searchReturn;
     if (typeof position === "string" || (!position && projection && !previous?.empty)) {
-      // Resolve a picked message against the outgoing rows, after its rail jump has landed.
       position = this.#searchReturn =
         !position &&
         following &&
@@ -82,7 +80,6 @@ export class TranscriptSearchReturn {
     }
   }
 
-  /** Whether the next projection inserts history before the committed first message. */
   get hasPrepend(): boolean {
     return Boolean(
       this.firstMessageKey &&
@@ -99,7 +96,6 @@ export class TranscriptSearchReturn {
     this.firstSourceMessage = this.#source?.messages[0];
   }
 
-  /** An explicit message jump or Latest replaces the pre-search reader. */
   setSearchReturn(entryId?: string): void {
     if (this.#source?.search) {
       this.tablePans?.clear();
@@ -118,7 +114,6 @@ export class TranscriptSearchReturn {
     this.#searchPlacement = null;
   }
 
-  /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
     this.tablePans = undefined;
@@ -130,7 +125,6 @@ export class TranscriptSearchReturn {
     this.#committedMessageRows = new Map();
   }
 
-  /** Capture a retained message before history or regrouping changes its row. */
   #capture(
     scrollElement: HTMLDivElement | null,
     next: ReadonlySet<string> | ReadonlyMap<string, string>,
@@ -140,9 +134,6 @@ export class TranscriptSearchReturn {
       return null;
     }
     const viewport = scrollElement.getBoundingClientRect();
-    // Only rendered, retained bubbles can anchor the reader; overscan above the
-    // viewport and messages removed by the new projection are not candidates.
-    // Prepended refs register after retained ones; choose by DOM order, not insertion order.
     let first: HTMLElement | undefined;
     let anchor: ReaderPlace | null = null;
     for (const bubble of this.messageElements.values()) {
