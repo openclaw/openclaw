@@ -353,13 +353,18 @@ extension EnvironmentValues {
 /// through the environment, so a health flip or a source-context refresh updates those leaves and
 /// never changes a row's inputs. Equal per owner: the getters read observable state when a leaf
 /// calls them from its body, so each leaf observes only what it reads.
+typealias ChatImageDisplay = @MainActor @Sendable (
+    String,
+    OpenClawChatImageVariant,
+    @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async -> Bool
+
 struct ChatGatewayResources: Equatable {
     let owner: ObjectIdentifier
     /// Media artifacts and widget resources resolve only over a healthy connection.
     let isResolverReady: @MainActor () -> Bool
     /// The source context while it allows favicon fetches; favicon loads restart when it changes.
     let faviconContext: @MainActor () -> OpenClawChatSourceContext?
-    let loadFavicon: @MainActor @Sendable (String) async -> Data?
+    let loadFavicon: @MainActor @Sendable (String) async -> CGImage?
     let resolveWidgetResource: @MainActor @Sendable (
         String,
         OpenClawChatWidgetResource?) async -> OpenClawChatWidgetResource?
@@ -369,6 +374,8 @@ struct ChatGatewayResources: Equatable {
         OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
 
     var loadImageThumbnail: @MainActor @Sendable (String) async throws -> OpenClawChatMediaData? = { _ in nil }
+
+    var displayImage: ChatImageDisplay?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.owner == rhs.owner
@@ -1078,7 +1085,8 @@ extension ChatMessageBubble {
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
         ChatMessagePhotoStack(album: album)
-            .id(album.pages.map(\.item.artifactId))
+            .id(album.pages.map(\.previewID))
+            .id(self.inlineWidgetScope)
     }
 
     private func sentVideo(in attachments: [OpenClawChatMessageContent], at index: Int) -> OpenClawPendingAttachment? {

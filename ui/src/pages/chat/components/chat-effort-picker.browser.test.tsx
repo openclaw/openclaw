@@ -192,6 +192,50 @@ describe("effort selection", () => {
     await expect.poll(() => document.activeElement).toBe(trigger);
   });
 
+  it("returns focus on trigger close only when the picker owns it", async () => {
+    await fixture(["low", "medium", "high"], "medium", true, undefined, false);
+    const composer = host!;
+    const details = composer.querySelector("details")!;
+    const trigger = summary();
+    const before = document.createElement("textarea");
+    const after = document.createElement("button");
+    after.textContent = "Next action";
+    composer.prepend(before);
+    composer.append(after);
+    const preserveFocus = (event: MouseEvent | PointerEvent) =>
+      focusComposerFromChrome(event, true, before);
+    const lifetime = new AbortController();
+    for (const event of ["pointerdown", "mousedown"] as const) {
+      composer.addEventListener(event, preserveFocus, { signal: lifetime.signal });
+    }
+    onTestFinished(() => lifetime.abort());
+    const toggle = () => page.elementLocator(trigger).click();
+    const tab =
+      navigator.platform.includes("Mac") &&
+      navigator.userAgent.includes("AppleWebKit") &&
+      !navigator.userAgent.includes("Chrome")
+        ? "{Alt>}{Tab}{/Alt}"
+        : "{Tab}";
+
+    before.focus();
+    await toggle();
+    await expect.poll(() => details.open).toBe(true);
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(before);
+
+    await userEvent.keyboard(tab + "{Enter}");
+    const range = () => composer.querySelector<HTMLInputElement>("input[type=range]");
+    await expect.poll(() => range()?.checkVisibility()).toBe(true);
+    await userEvent.keyboard(tab);
+    await expect.poll(() => document.activeElement).toBe(range());
+    await toggle();
+    await expect.poll(() => details.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.keyboard(tab);
+    expect(document.activeElement).toBe(after);
+  });
+
   it("keeps inherited speed selectable, accessible, and limited to entitled choices", async () => {
     await speedFixture(speedState(false));
     expect(summary().textContent?.trim()).toBe("High");
