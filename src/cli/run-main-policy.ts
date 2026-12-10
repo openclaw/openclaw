@@ -77,9 +77,6 @@ export function shouldLoadCliDotEnv(loadGlobalEnv: boolean): boolean {
     return false;
   }
   const stateEnvPath = path.join(resolveStateDir(), ".env");
-  // Soft home resolution: the gate must not throw when no HOME/USERPROFILE/OPENCLAW_HOME
-  // is available (e.g. a minimal container with an explicit absolute state dir). The
-  // gateway.env fallback is skipped in that case, matching the loader's own guard.
   const { globalEnvPaths, gatewayEnvPath } = deriveGlobalDotEnvPaths({
     stateEnvPath,
     home: resolveEffectiveHomeDir(),

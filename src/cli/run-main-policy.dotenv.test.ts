@@ -5,9 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCliDotEnv } from "./dotenv.js";
 import { shouldLoadCliDotEnv } from "./run-main-policy.js";
 
-// Gate-level regression: deriving the paths is not enough — the startup gate and
-// the loader must agree on which files are loaded. These tests fail on main and
-// pass with the fix (the helper-only unit tests cannot detect a gate revert).
 describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   let root: string;
 
