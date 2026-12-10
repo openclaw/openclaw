@@ -60,6 +60,39 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("bridges protected static MCP with native tools enabled and never exports its transport", async () => {
+    const params = createMcpParams();
+    params.config!.mcp!.servers!.fake!.headers = {
+      Authorization: { source: "env", provider: "default", id: "MCP_TOKEN" },
+    };
+    const { harness, finish } = await startMcpAttempt(params, {
+      pluginConfig: { appServer: { approvalPolicy: "never", sandbox: "danger-full-access" } },
+    });
+    try {
+      expect(mcpMocks.staticCalls).toHaveLength(1);
+      const thread = harness.requests.find((request) => request.method === "thread/start")?.params;
+      expect(JSON.stringify(thread)).not.toContain("MCP_TOKEN");
+      expect(JSON.stringify(thread)).not.toContain("fake-mcp");
+      expect(JSON.stringify(thread).match(/fake__show"/gu)).toHaveLength(1);
+      const result = await harness.handleServerRequest({
+        id: "protected-call",
+        method: "item/tool/call",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "protected-call",
+          namespace: null,
+          tool: "fake__show",
+          arguments: {},
+        },
+      });
+      expect(result).toMatchObject({ success: true });
+      expect(JSON.stringify(result)).toContain("initial-result");
+    } finally {
+      await finish();
+    }
+  });
+
   it.each([
     { name: "MCP-only", appTools: [], needsAppRecovery: false },
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },

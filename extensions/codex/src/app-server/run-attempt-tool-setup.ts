@@ -8,6 +8,7 @@ import {
 import {
   captureFinalCodexCronCreatorToolAllowlist,
   formatMcpCodexApprovalRemedy,
+  loadCodexMcpApprovalConfigForRun,
   materializeStaticMcpToolsForHarnessRun,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
@@ -456,7 +457,12 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             sessionKey: params.sessionKey,
             agentId: sessionAgentId,
             reservedToolNames,
-            projectedMcpServers: bundleMcpThreadConfig.configPatch?.mcp_servers,
+            projectedMcpServers: await loadCodexMcpApprovalConfigForRun({
+              workspaceDir: effectiveWorkspace,
+              cfg: params.config,
+              toolOverrides: codexMcpToolOverrides,
+              agentId: sessionAgentId,
+            }),
             ...(configuredMcpSurface === "transient"
               ? {
                   requestInteractiveCodexApproval: (approval) =>

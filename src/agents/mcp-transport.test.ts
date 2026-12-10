@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sealSecretSentinel } from "../secrets/sentinel.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
@@ -90,6 +91,54 @@ describe("resolveMcpTransport", () => {
     streamableTransportConstructorMock.mockClear();
     sseTransportConstructorMock.mockClear();
   });
+
+  it("refuses an unresolved active header reference before constructing a transport", () => {
+    expect(() =>
+      resolveHttp({
+        headers: { Authorization: { source: "env", provider: "default", id: "MCP_TEST_TOKEN" } },
+      }),
+    ).toThrow("MCP header SecretRefs must be prepared");
+    expect(streamableTransportConstructorMock).not.toHaveBeenCalled();
+  });
+
+  it("does not require a static Authorization reference replaced by OAuth", () => {
+    expect(() =>
+      resolveHttp({
+        auth: "oauth",
+        headers: { AUTHORIZATION: { source: "env", provider: "default", id: "MCP_TEST_TOKEN" } },
+      }),
+    ).not.toThrow();
+    expect(streamableTransportConstructorMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["sse", "streamable-http"] as const)(
+    "keeps %s SDK configuration opaque while delivering real header bytes",
+    async (transport) => {
+      const sentinel = sealSecretSentinel("Bearer synthetic-sdk-token", {
+        label: "transport-test",
+      });
+      runtimeFetchMock.mockResolvedValue(new Response("ok"));
+      resolveMcpTransport("probe", {
+        url: resourceUrl,
+        transport,
+        headers: { Authorization: sentinel },
+      });
+      const options =
+        transport === "sse"
+          ? sseTransportConstructorMock.mock.calls.at(-1)?.[1]
+          : latestStreamableTransportOptions();
+      expect(JSON.stringify(options)).not.toContain("synthetic-sdk-token");
+      const fetch =
+        transport === "sse"
+          ? (options as SseTransportOptions).eventSourceInit?.fetch
+          : (options as StreamableTransportOptions).fetch;
+      const response = await fetch?.(resourceUrl, { headers: { authorization: sentinel } });
+      await response?.text();
+      expect(new Headers(runtimeFetchCall(0)[1]?.headers).get("authorization")).toBe(
+        "Bearer synthetic-sdk-token",
+      );
+    },
+  );
 
   it("scrubs custom headers when streamable HTTP follows a cross-origin redirect", async () => {
     runtimeFetchMock

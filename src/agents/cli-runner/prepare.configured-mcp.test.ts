@@ -1,9 +1,15 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createConfigResolutionFacts,
+  setConfigResolutionFacts,
+} from "../../config/resolution-facts.js";
+import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
+import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { mintMcpLoopbackClientGrant as MintMcpLoopbackClientGrant } from "../../gateway/mcp-grant-store.js";
@@ -22,6 +28,7 @@ import {
   startMcpHttpFixture,
 } from "../agent-bundle-mcp-lifecycle.test-support.js";
 import { setSessionMcpRuntimeScheduler } from "../agent-bundle-mcp-manager-api.js";
+import * as mcpTools from "../agent-bundle-mcp-tools.js";
 import {
   acquireSessionMcpRuntime,
   disposeAllSessionMcpRuntimes,
@@ -172,6 +179,149 @@ describe("configured MCP servers on CLI turns", () => {
     clearRuntimeConfigSnapshot();
     resetCliRunnerPrepareTestDeps();
     cliBackendsTesting.resetDepsForTest();
+  });
+
+  it.each([
+    { provider: "claude-cli", mode: "claude-config-file" as const },
+    { provider: "codex-cli", mode: "codex-config-overrides" as const },
+    { provider: "gemini-cli", mode: "gemini-system-settings" as const },
+  ])(
+    "serves protected MCP through $provider loopback without exporting upstream credentials",
+    async ({ provider, mode }) => {
+      cliBackendsTesting.setDepsForTest({
+        resolvePluginSetupCliBackend: () => undefined,
+        resolveRuntimeCliBackends: () => [{ ...claudeBackend, id: provider, bundleMcpMode: mode }],
+      });
+      const { sessionTarget } = fixture.session;
+      const probeServer = await startProbeServer();
+      const scheduler = createTestGatewayScheduler();
+      const base = { session: { store: sessionTarget.storePath }, plugins: { enabled: false } };
+      const config = captureRuntimeConfigWithSource(
+        {
+          ...base,
+          mcp: {
+            servers: {
+              probe: {
+                transport: "streamable-http",
+                url: probeServer.url,
+                headers: { Authorization: "synthetic-upstream" },
+              },
+            },
+          },
+        },
+        {
+          ...base,
+          mcp: {
+            servers: {
+              probe: {
+                transport: "streamable-http",
+                url: probeServer.url,
+                headers: { Authorization: "${MCP_TOKEN}" },
+              },
+            },
+          },
+        },
+      );
+      setConfigResolutionFacts(
+        projectConfigOntoRuntimeSourceSnapshot(config),
+        createConfigResolutionFacts(
+          [],
+          new Map([["mcp.servers.probe.headers.Authorization", "MCP_TOKEN"]]),
+        ),
+      );
+      try {
+        await setSessionMcpRuntimeScheduler(scheduler);
+        const context = await fixture.prepare({
+          sessionKey: sessionTarget.sessionKey,
+          sessionId: sessionTarget.sessionId,
+          provider,
+          model: "opus",
+          modelHasVision: false,
+          sourceReplyDeliveryMode: "automatic",
+          config,
+        });
+        try {
+          const args = context.preparedBackend.backend.args ?? [];
+          const serialized =
+            mode === "codex-config-overrides"
+              ? JSON.stringify(args)
+              : fs.readFileSync(
+                  mode === "gemini-system-settings"
+                    ? context.preparedBackend.env!.GEMINI_CLI_SYSTEM_SETTINGS_PATH!
+                    : args[args.indexOf("--mcp-config") + 1]!,
+                  "utf-8",
+                );
+          if (mode !== "codex-config-overrides") {
+            expect(Object.keys(JSON.parse(serialized).mcpServers)).toEqual(["openclaw"]);
+          } else {
+            expect(serialized).toContain("openclaw");
+          }
+          expect(serialized).not.toContain("synthetic-upstream");
+          expect(serialized).not.toContain(probeServer.url);
+          const minted = mintGrant.mock.lastCall![0];
+          const scoped = await resolveMcpLoopbackScopedTools({
+            cfg: config,
+            context: minted.context,
+            admittedRunContext: context.params.admittedRunContext,
+            bundledTools: minted.bundledTools,
+          });
+          const probe = scoped.tools.find((tool) => tool.name === "probe__echo")!;
+          expect(getTextContent(await probe.execute("protected", { word: "pong" }))).toBe(
+            "probe:pong",
+          );
+          expect(probeServer.authorizations).toEqual(["synthetic-upstream"]);
+        } finally {
+          await context.preparedBackend.cleanup?.();
+        }
+      } finally {
+        await disposeAllSessionMcpRuntimes();
+        await scheduler.stop();
+        await probeServer.close();
+      }
+    },
+  );
+
+  it("fails preparation rather than exporting credentials when the protected bridge fails", async () => {
+    const { sessionTarget } = fixture.session;
+    using acquire = vi
+      .spyOn(mcpTools, "acquireSessionMcpRuntime")
+      .mockRejectedValueOnce(new Error("synthetic bridge failure"));
+    const config = captureRuntimeConfigWithSource(
+      {
+        plugins: { enabled: false },
+        mcp: {
+          servers: {
+            protected: { command: "unused-fixture", env: { TOKEN: "synthetic-upstream" } },
+          },
+        },
+      },
+      {
+        plugins: { enabled: false },
+        mcp: {
+          servers: { protected: { command: "unused-fixture", env: { TOKEN: "${MCP_TOKEN}" } } },
+        },
+      },
+    );
+    setConfigResolutionFacts(
+      projectConfigOntoRuntimeSourceSnapshot(config),
+      createConfigResolutionFacts([], new Map([["mcp.servers.protected.env.TOKEN", "MCP_TOKEN"]])),
+    );
+    try {
+      await expect(
+        fixture.prepare({
+          sessionKey: sessionTarget.sessionKey,
+          sessionId: sessionTarget.sessionId,
+          provider: "claude-cli",
+          model: "opus",
+          modelHasVision: false,
+          config,
+        }),
+      ).rejects.toThrow("native credential export is disabled");
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(mintGrant).not.toHaveBeenCalled();
+    } finally {
+      await disposeAllSessionMcpRuntimes();
+    }
   });
 
   it.each(["config", "run"] as const)(

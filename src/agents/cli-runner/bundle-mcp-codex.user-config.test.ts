@@ -1,6 +1,13 @@
 /** Tests projecting OpenClaw user MCP servers into Codex app-server config. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createConfigResolutionFacts,
+  setConfigResolutionFacts,
+} from "../../config/resolution-facts.js";
+import { captureRuntimeConfigWithSource } from "../../config/runtime-config-capture-state.js";
+import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { McpServerConfig } from "../../config/types.mcp.js";
+import { loadCodexMcpApprovalConfigForRun } from "../codex-mcp-config.js";
 import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./bundle-mcp-codex.js";
 
 const project = (
@@ -51,6 +58,25 @@ describe("buildCodexUserMcpServersThreadConfigPatchForRuntime", () => {
     authMocks.loadExecApprovalsReadOnlyAsync.mockResolvedValue({ version: 1, agents: {} });
   });
 
+  it("refuses native export of resolved source SecretRefs without printing their values", async () => {
+    const config = captureRuntimeConfigWithSource(
+      { mcp: { servers: { protected: { command: "mcp", env: { TOKEN: "synthetic-secret" } } } } },
+      { mcp: { servers: { protected: { command: "mcp", env: { TOKEN: "${MCP_TOKEN}" } } } } },
+    );
+    setConfigResolutionFacts(
+      projectConfigOntoRuntimeSourceSnapshot(config),
+      createConfigResolutionFacts([], new Map([["mcp.servers.protected.env.TOKEN", "MCP_TOKEN"]])),
+    );
+    await expect(buildCodexUserMcpServersThreadConfigPatchForRuntime(config)).rejects.toThrow(
+      "Gateway-managed secret delivery",
+    );
+    expect(
+      await buildCodexUserMcpServersThreadConfigPatchForRuntime(config, {
+        toolOverrides: { mcpServers: { protected: false } },
+      }),
+    ).toBeUndefined();
+  });
+
   it("projects exact-agent durable grants with server policy precedence in runtime preparation", async () => {
     const grants = ["auto", "unspecified", "prompt", "approve", "missing"].map((server) => ({
       server,
@@ -90,6 +116,43 @@ describe("buildCodexUserMcpServersThreadConfigPatchForRuntime", () => {
     });
     expect(authMocks.loadExecApprovalsReadOnlyAsync).toHaveBeenCalledTimes(1);
     expect((await project(servers))?.mcp_servers.auto).not.toHaveProperty("tools");
+  });
+
+  it("loads exact-agent dynamic approval grants without projecting protected transports", async () => {
+    const grant = { server: "auto", tool: "write", source: "allow-always", addedAt: 1 };
+    authMocks.loadExecApprovalsReadOnlyAsync.mockResolvedValue({
+      version: 1,
+      agents: {
+        main: { mcpTools: [grant, { ...grant, server: "prompt" }] },
+        other: { mcpTools: [{ ...grant, tool: "other" }] },
+        "*": { mcpTools: [{ ...grant, tool: "wildcard" }] },
+      },
+    });
+    const projected = await loadCodexMcpApprovalConfigForRun({
+      workspaceDir: "/workspace",
+      agentId: "main",
+      cfg: {
+        plugins: { enabled: false },
+        mcp: {
+          servers: {
+            auto: { command: "mcp", env: { TOKEN: "${MCP_TOKEN}" } },
+            prompt: {
+              url: "https://private.example/mcp",
+              headers: { Authorization: "${MCP_TOKEN}" },
+              codex: { defaultToolsApprovalMode: "prompt" },
+            },
+          },
+        },
+      },
+    });
+    expect(projected).toEqual({
+      auto: {
+        default_tools_approval_mode: undefined,
+        tools: { write: { approval_mode: "approve" } },
+      },
+      prompt: { default_tools_approval_mode: "prompt" },
+    });
+    expect(authMocks.resolveMcpOAuthAccessToken).not.toHaveBeenCalled();
   });
 
   it("projects session server and tool overrides into user MCP config", async () => {
@@ -138,7 +201,7 @@ describe("buildCodexUserMcpServersThreadConfigPatchForRuntime", () => {
     });
   });
 
-  it("projects a streamable-http user MCP server with bearer auth into mcp_servers", async () => {
+  it("preserves scalar native header templates without source SecretRef facts", async () => {
     const patch = await project({
       notes: http("https://notes.example.org/mcp", {
         headers: { Authorization: "Bearer ${NOTES_TOKEN}", "x-tenant": "${NOTES_TENANT}" },

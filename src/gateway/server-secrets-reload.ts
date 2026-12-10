@@ -1,4 +1,5 @@
 // Owns serialized secrets snapshot replacement and dependent runtime lifecycle recovery.
+import { reloadSessionMcpRuntimes } from "../agents/agent-bundle-mcp-tools.js";
 import {
   getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
@@ -42,7 +43,7 @@ type ReloadChannelTarget = {
 type SecretsReloadPublication = {
   publishedSnapshotRevision: number;
   generationOwnership: SharedGatewaySessionGenerationOwnership;
-  modelPublication: Promise<void>;
+  runtimePublication: Promise<void>;
   isCurrent: () => boolean;
 };
 
@@ -64,6 +65,7 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
   const manager = params.channelManager;
   const capturePublication = (
     generationOwnership: SharedGatewaySessionGenerationOwnership,
+    previousConfig: OpenClawConfig,
   ): SecretsReloadPublication => {
     const publishedSnapshotRevision = getActiveSecretsRuntimeSnapshotRevisionState();
     const runtimeConfig = getRuntimeConfigSnapshot();
@@ -74,16 +76,18 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
       getActiveSecretsRuntimeSnapshotRevisionState() === publishedSnapshotRevision &&
       getRuntimeConfigSnapshot() === runtimeConfig &&
       params.sharedGatewaySessionGenerationState.owns(generationOwnership);
-    // This publisher retires captured model config synchronously at the secrets commit edge.
-    // Observe rejection immediately: activation may throw before the normal tail can await it.
-    const modelPublication = refreshModelRuntimeAfterHotReload({
-      config: runtimeConfig,
-      agentIds: undefined,
-      pluginMetadataSnapshot: undefined,
-      isPublicationCurrent: isCurrent,
-    });
-    void modelPublication.catch(() => undefined);
-    return { publishedSnapshotRevision, generationOwnership, modelPublication, isCurrent };
+    const plan = buildGatewayReloadPlan(diffConfigPaths(previousConfig, runtimeConfig));
+    const runtimePublication = Promise.all([
+      refreshModelRuntimeAfterHotReload({
+        config: runtimeConfig,
+        agentIds: undefined,
+        pluginMetadataSnapshot: undefined,
+        isPublicationCurrent: isCurrent,
+      }),
+      plan.disposeMcpRuntimes ? reloadSessionMcpRuntimes({ cfg: runtimeConfig }) : undefined,
+    ]).then(() => undefined);
+    void runtimePublication.catch(() => undefined);
+    return { publishedSnapshotRevision, generationOwnership, runtimePublication, isCurrent };
   };
   let reloadInFlight: Promise<ReloadSecretsResult> | null = null;
   const runExclusiveReload = (
@@ -183,7 +187,7 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
               });
             }
             transaction = {
-              ...capturePublication(generationOwnership),
+              ...capturePublication(generationOwnership, previousSnapshot.config),
               previousSnapshot,
               previousRuntimeSourceConfig,
               previousGeneration,
@@ -218,7 +222,7 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
         }
 
         const { prepared, plan, credentialOwners, generationOwnership, isCurrent } = transaction;
-        await transaction.modelPublication;
+        await transaction.runtimePublication;
         assertGenerationOwned();
         const targets: ReloadChannelTarget[] = [...plan.restartChannels].map((channel) => ({
           channel,
@@ -368,14 +372,15 @@ export function createGatewaySecretsReloader(params: GatewaySecretsReloaderParam
                   // not the predecessor snapshot. A newer config publication still fences this tail.
                   restoration = capturePublication(
                     params.sharedGatewaySessionGenerationState.capture(),
+                    failedTransaction.prepared.config,
                   );
                 },
                 runtimeSourceConfig: failedTransaction.previousRuntimeSourceConfig,
               },
             );
-            await restoration?.modelPublication;
+            await restoration?.runtimePublication;
           } catch {
-            params.logChannels.info("failed to restore model runtime after secrets reload");
+            params.logChannels.info("failed to restore dependent runtimes after secrets reload");
           }
         }
         // Generation fences snapshot rollback, never exact-account liveness recovery.

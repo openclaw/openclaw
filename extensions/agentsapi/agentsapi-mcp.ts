@@ -1,6 +1,8 @@
 import type { AgentToolParam } from "openai/resources/beta/agents/agents";
 import {
+  assertMcpServerNativeExportable,
   decodeHeaderEnvPlaceholder,
+  resolveMcpSecretRefServerNames,
   embeddedAgentLog,
   formatErrorMessage,
   loadAgentHarnessMcpConfig,
@@ -15,6 +17,9 @@ import {
 export async function buildAgentsApiMcpTools(
   params: Pick<AgentHarnessAttemptParamsV2, "workspaceDir" | "config" | "toolOverrides">,
 ): Promise<AgentToolParam.AgentToolConfigParamMcp[]> {
+  const protectedServerNames = new Set(
+    resolveMcpSecretRefServerNames(params.config, params.toolOverrides),
+  );
   const loaded = await loadAgentHarnessMcpConfig({
     workspaceDir: params.workspaceDir,
     cfg: params.config,
@@ -29,6 +34,17 @@ export async function buildAgentsApiMcpTools(
   return Object.entries(loaded.config.mcpServers)
     .toSorted(([left], [right]) => left.localeCompare(right))
     .flatMap(([name, server]) => {
+      if (protectedServerNames.has(name)) {
+        return skipUnsupportedServer(
+          name,
+          "SecretRef-backed MCP requires Gateway-managed secret delivery, which Agents API forwarding does not support; use a Gateway-mediated harness",
+        );
+      }
+      try {
+        assertMcpServerNativeExportable(name, server);
+      } catch (error) {
+        return skipUnsupportedServer(name, formatErrorMessage(error));
+      }
       const transport = normalizeLowercaseStringOrEmpty(server.transport) || "sse";
       // Command-bearing definitions belong to the deferred executor stdio path.
       if (server.command || transport === "stdio") {
@@ -70,6 +86,7 @@ export async function buildAgentsApiMcpTools(
       let headers: Record<string, string> | undefined;
       try {
         headers = resolveHeaders(name, server.headers);
+        assertMcpServerNativeExportable(name, { headers });
       } catch (error) {
         return skipUnsupportedServer(name, formatErrorMessage(error));
       }

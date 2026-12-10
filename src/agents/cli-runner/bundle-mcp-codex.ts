@@ -24,6 +24,7 @@ import {
 import { shouldCreateBundleMcpRuntimeForAttempt } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "../mcp-auth-profile.js";
 import { partitionMcpServersByConnectionScope } from "../mcp-connection-resolver.js";
+import { resolveMcpSecretRefServerNames } from "../mcp-secretref-config.js";
 import { applyPreparedNativeMcpPolicy, prepareNativeMcpPolicy } from "../native-mcp-policy.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
@@ -105,6 +106,7 @@ function selectCodexProjectableMcpServers(
   options: CodexUserMcpServersProjectionOptions | undefined,
 ): BundleMcpConfig["mcpServers"] {
   const userServers = cfg?.mcp?.servers ?? {};
+  const protectedServerNames = new Set(resolveMcpSecretRefServerNames(cfg, options?.toolOverrides));
   // Fail-closed: requester-scoped servers never enter harness-native MCP config.
   const { staticServers } = partitionMcpServersByConnectionScope(userServers);
   return Object.fromEntries(
@@ -115,6 +117,16 @@ function selectCodexProjectableMcpServers(
         (serverOverride === true || server.enabled !== false) &&
         isCodexMcpServerAllowedForAgent(server, options);
       if (!allowed) {
+        return false;
+      }
+      if (protectedServerNames.has(serverName)) {
+        const error = new Error(
+          `MCP server ${serverName} requires Gateway-managed secret delivery; native MCP App/fork projection is not supported. Use its Gateway-mediated tool in a chat turn.`,
+        );
+        if (!options?.onServerUnavailable) {
+          throw error;
+        }
+        options.onServerUnavailable(serverName, error);
         return false;
       }
       // Remote app servers cannot receive OpenClaw-managed bearer credentials.

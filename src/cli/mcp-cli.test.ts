@@ -6,6 +6,7 @@ import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { setConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { readMcpHeaderSecretValue } from "../secrets/mcp-secret-values.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
@@ -24,6 +25,10 @@ import {
 } from "./mcp-cli.test-harness.js";
 import { writeProbeMcpServer } from "./mcp-cli.test-support.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
+
+const callGateway = vi.hoisted(() => vi.fn());
+// mock-isolation: Explicit probe fixtures replace external Gateway RPC only.
+vi.mock("../gateway/call.js", () => ({ callGateway }));
 
 const afterConfigRead = vi.hoisted(() => ({
   once: undefined as (() => Promise<void>) | undefined,
@@ -172,6 +177,7 @@ let restoreHome: () => Promise<void>;
 
 beforeEach(async () => {
   resetMcpCliTestState();
+  callGateway.mockReset();
   const env = await createTempHomeEnv("openclaw-cli-mcp-home-");
   restoreHome = env.restore;
   home = env.home;
@@ -948,4 +954,102 @@ it("reports directories and continues past them on PATH", async () => {
       { name: "path-dir-then-file", ok: true, issues: [] },
     ],
   });
+});
+
+it.each([
+  ["probe", "docs", "--json"],
+  ["doctor", "docs", "--probe", "--json"],
+  ["configure", "docs", "--probe"],
+])("resolves only the selected server before mcp %s launches", async (...args) => {
+  const ref = { source: "env", provider: "default", id: "MCP_SELECTED_HEADER" };
+  const raw = "Bearer ${OPAQUE_CREDENTIAL_BYTES}";
+  await writeMcpServers({
+    docs: { url: "https://mcp.example.test", headers: { Authorization: ref } },
+    unrelated: {
+      url: "https://unrelated.example.test",
+      headers: {
+        Authorization: { ...ref, id: "MCP_UNRELATED_HEADER" },
+      },
+    },
+  });
+  callGateway.mockResolvedValue({
+    assignments: [
+      {
+        path: "mcp.servers.docs.headers.Authorization",
+        pathSegments: ["mcp", "servers", "docs", "headers", "Authorization"],
+        value: raw,
+      },
+    ],
+    diagnostics: [],
+  });
+  const observed: unknown[] = [];
+  setCreateSessionMcpRuntimeOverride((params) => {
+    observed.push(params.cfg?.mcp?.servers);
+    expect(readMcpHeaderSecretValue(params.cfg?.mcp?.servers?.docs?.headers?.Authorization)).toBe(
+      raw,
+    );
+    return probeRuntime(params, "secret-probe", async () =>
+      catalog({
+        docs: { serverName: "docs", launchSummary: "synthetic HTTP", toolCount: 0 },
+      }),
+    );
+  });
+  await mcp(...args);
+  expect(observed).toHaveLength(1);
+  expect(observed[0]).not.toHaveProperty("unrelated");
+  expect(callGateway).toHaveBeenCalledWith(
+    expect.objectContaining({
+      params: expect.objectContaining({
+        allowedPaths: ["mcp.servers.docs.headers.Authorization"],
+      }),
+    }),
+  );
+  expect(
+    JSON.parse(await fs.readFile(configPath, "utf8")).mcp.servers.docs.headers.Authorization,
+  ).toEqual(ref);
+});
+
+it("keeps MCP read-only inspection and scalar add probes out of secret providers", async () => {
+  await writeMcpServers({
+    docs: {
+      url: "https://mcp.example.test",
+      headers: {
+        Authorization: { source: "exec", provider: "offline", id: "MCP_HEADER" },
+      },
+    },
+  });
+  for (const args of [["list"], ["show", "docs"], ["doctor", "docs"]]) {
+    await mcp(...args, "--json");
+  }
+  setCreateSessionMcpRuntimeOverride((params) =>
+    probeRuntime(params, "scalar-add", async () =>
+      catalog({
+        added: { serverName: "added", launchSummary: "synthetic HTTP", toolCount: 0 },
+      }),
+    ),
+  );
+  await mcp("add", "added", "--url", "https://added.example.test", "--header", "X-Region=us-west");
+  expect(callGateway).not.toHaveBeenCalled();
+  expect(logOutput()).not.toContain("secret ref is configured on an inactive surface");
+});
+
+it("does not launch MCP runtime when the selected header cannot be resolved", async () => {
+  vi.stubEnv("MCP_UNAVAILABLE_HEADER", undefined);
+  await writeMcpServers({
+    docs: {
+      url: "https://mcp.example.test",
+      headers: {
+        Authorization: { source: "env", provider: "default", id: "MCP_UNAVAILABLE_HEADER" },
+      },
+    },
+  });
+  callGateway.mockRejectedValue(new Error("Gateway unavailable"));
+  const launch = vi.fn<Parameters<typeof setCreateSessionMcpRuntimeOverride>[0]>(() => {
+    throw new Error("must not launch unresolved credentials");
+  });
+  setCreateSessionMcpRuntimeOverride(launch);
+  await expect(mcp("probe", "docs", "--json")).rejects.toThrow(
+    "mcp.servers.docs.headers.Authorization is unresolved",
+  );
+  expect(launch).not.toHaveBeenCalled();
 });

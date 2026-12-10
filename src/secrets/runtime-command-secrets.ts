@@ -1,7 +1,12 @@
 /** Resolves command-scoped secrets, including web provider override credentials. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
+import {
+  cloneConfigWithResolutionFacts,
+  copyConfigResolutionFactsExcept,
+  getConfigResolutionFacts,
+  resolveConfigSecretRef,
+} from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry.js";
@@ -9,6 +14,7 @@ import {
   analyzeCommandSecretAssignmentsFromSnapshot,
   type CommandSecretAssignment,
 } from "./command-config.js";
+import { isMcpHeaderSecretPath, sealMcpHeaderSecretValue } from "./mcp-secret-values.js";
 import { setPathExistingStrict } from "./path-utils.js";
 import { resolveSecretRefValue } from "./resolve.js";
 import { createResolverContext } from "./runtime-shared.js";
@@ -149,7 +155,21 @@ async function resolveForcedActiveCommandSecretTargets(params: {
     if (!activePaths.has(target.path)) {
       continue;
     }
-    const ref = parseSecretRef(target.refValue, defaults) ?? parseSecretRef(target.value, defaults);
+    if (
+      isMcpHeaderSecretPath(target.pathSegments) &&
+      typeof target.value === "string" &&
+      getConfigResolutionFacts(params.sourceConfig) === null
+    ) {
+      continue;
+    }
+    const ref =
+      parseSecretRef(target.refValue, defaults) ??
+      resolveConfigSecretRef({
+        config: params.sourceConfig,
+        path: target.path,
+        value: target.value,
+        defaults,
+      });
     if (!ref) {
       continue;
     }
@@ -167,7 +187,12 @@ async function resolveForcedActiveCommandSecretTargets(params: {
             ? `${target.path} resolved to a non-string or empty value.`
             : `${target.path} resolved to an unsupported value type.`,
       });
-      setPathExistingStrict(params.resolvedConfig, target.pathSegments, resolved);
+      setPathExistingStrict(
+        params.resolvedConfig,
+        target.pathSegments,
+        sealMcpHeaderSecretValue({ pathSegments: target.pathSegments, value: resolved }),
+      );
+      copyConfigResolutionFactsExcept(params.resolvedConfig, params.resolvedConfig, [target.path]);
     } catch {
       // Leave unresolved; the CLI can still attempt local fallback for incomplete gateway snapshots.
     }
@@ -215,7 +240,9 @@ async function resolveCommandSecretsFromSnapshot(
     params.providerOverrides,
   );
   const resolvedConfig = applyProviderOverridesToConfig(
-    activeSnapshot.config,
+    params.forcedActivePaths?.size || params.optionalActivePaths?.size
+      ? cloneConfigWithResolutionFacts(activeSnapshot.config)
+      : activeSnapshot.config,
     params.providerOverrides,
   );
   const context = hasOverrides

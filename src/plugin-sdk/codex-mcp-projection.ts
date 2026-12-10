@@ -19,7 +19,11 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 export { pinExecToolTarget };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";
-export { loadCodexBundleMcpApprovalConfig } from "../agents/codex-mcp-config.js";
+export {
+  loadCodexBundleMcpApprovalConfig,
+  loadCodexMcpApprovalConfigForRun,
+} from "../agents/codex-mcp-config.js";
+export { resolveMcpSecretRefServerNames } from "../agents/mcp-secretref-config.js";
 export {
   formatMcpCodexApprovalRemedy,
   requiresMcpCodexToolApproval,

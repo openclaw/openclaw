@@ -41,6 +41,7 @@ export async function resolveAgentRuntimeConfig(
     ) ||
     hasNestedSecretRef(loadedRaw.tts) ||
     hasNestedSecretRef(loadedRaw.skills?.entries) ||
+    hasNestedSecretRef(loadedRaw.mcp?.servers) ||
     hasNestedSecretRef(loadedRaw.tools?.web?.search) ||
     Object.values(loadedRaw.plugins?.entries ?? {}).some((entry) =>
       hasNestedSecretRef({

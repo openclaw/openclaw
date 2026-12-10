@@ -202,6 +202,39 @@ describe("agentCommand runtime config", () => {
     expect(setRuntimeConfigSnapshotMock).not.toHaveBeenCalled();
   });
 
+  it("resolves an MCP-only config before a standalone agent run", async () => {
+    const loadedConfig = mockConfig({
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test",
+            headers: { Authorization: secretRef("MCP_HEADER") },
+          },
+        },
+      },
+    });
+    getActiveSecretsRuntimeConfigSnapshotMock.mockReturnValue(null);
+    readConfigFileSnapshotForWriteMock.mockResolvedValue({
+      snapshot: { valid: true, resolved: loadedConfig },
+      writeOptions: {},
+    });
+    const resolvedConfig: OpenClawConfig = {
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test",
+            headers: { Authorization: "prepared-mcp-header" },
+          },
+        },
+      },
+    };
+    resolveSecretsWith(resolvedConfig);
+    expect(await resolveAgentRuntimeConfig(runtime)).toBe(resolvedConfig);
+    expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledWith(
+      expect.objectContaining({ assignmentConfig: resolvedConfig }),
+    );
+  });
+
   it("sets runtime snapshots from source config before embedded agent run", async () => {
     const loadedConfig = mockConfig({ models: modelConfig(secretRef("OPENAI_API_KEY")) });
     const sourceConfig = structuredClone(loadedConfig);

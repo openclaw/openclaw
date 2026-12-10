@@ -15,6 +15,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { resolveMcpSecretRefServerNames } from "../mcp-secretref-config.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { cliBackendLog } from "./log.js";
 import type { resolveCliNativeMcpPolicy } from "./prepare-mcp.js";
@@ -46,7 +47,12 @@ export async function prepareCliLoopbackBundleMcp(params: {
   runtimeToolsAllow?: string[];
 }): Promise<CliLoopbackBundleMcp | undefined> {
   const { run } = params;
+  const requiresSecretRefBridge =
+    resolveMcpSecretRefServerNames(params.config, run.toolOverrides).length > 0;
   if (!run.sessionId) {
+    if (requiresSecretRefBridge) {
+      throw new Error("SecretRef-backed MCP requires a session-bound Gateway loopback bridge.");
+    }
     return undefined;
   }
   const configuredServers = loadSessionMcpConfig({
@@ -159,6 +165,12 @@ export async function prepareCliLoopbackBundleMcp(params: {
       }
     }
   } catch (error) {
+    if (requiresSecretRefBridge) {
+      throw new Error(
+        "SecretRef-backed MCP could not prepare its Gateway loopback bridge; native credential export is disabled.",
+        { cause: error },
+      );
+    }
     cliBackendLog.warn(`configured MCP servers unavailable for this CLI run: ${String(error)}`);
     return undefined;
   }

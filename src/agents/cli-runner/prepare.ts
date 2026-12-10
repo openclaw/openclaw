@@ -89,6 +89,7 @@ import {
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
 import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
+import { resolveMcpSecretRefServerNames } from "../mcp-secretref-config.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
@@ -704,6 +705,17 @@ async function prepareCliRunContextWithinReadFence(
   const canUseGatewayTools = !nodeClaudePlacement && !skipsTurnPrefix && !systemAgentMcpConfig;
   const bundleMcpEnabled =
     canUseGatewayTools && backendResolved.bundleMcp && params.disableTools !== true;
+  if (
+    !bundleMcpEnabled &&
+    !systemAgentMcpConfig &&
+    !skipsTurnPrefix &&
+    params.disableTools !== true &&
+    resolveMcpSecretRefServerNames(runConfig, params.toolOverrides).length > 0
+  ) {
+    throw new Error(
+      "SecretRef-backed MCP requires Gateway-managed secret delivery; this CLI placement cannot use the Gateway loopback bridge.",
+    );
+  }
   const mcpLoopbackRuntime = bundleMcpEnabled
     ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
     : undefined;

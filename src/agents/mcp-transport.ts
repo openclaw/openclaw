@@ -9,8 +9,11 @@ import type {
   SSEClientTransportOptions,
   FetchLike,
 } from "@modelcontextprotocol/client";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isSecretRef } from "../config/types.secrets.js";
 import { logDebug } from "../logger.js";
+import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpAuthProfileId, withMcpAuthProfileBearer } from "./mcp-auth-profile.js";
 import {
@@ -100,7 +103,13 @@ export function resolveMcpTransport(
     beforeRequest?: () => void;
   },
 ): ResolvedMcpTransport | null {
-  const resolved = resolveMcpTransportConfig(serverName, rawServer);
+  const rawHeaders = isRecord(rawServer) && isRecord(rawServer.headers) ? rawServer.headers : {};
+  const unresolvedHeaders = Object.entries(rawHeaders).filter(([, value]) => isSecretRef(value));
+  const resolved = resolveMcpTransportConfig(
+    serverName,
+    rawServer,
+    unresolvedHeaders.length > 0 ? { logWarnings: false } : undefined,
+  );
   if (!resolved) {
     return null;
   }
@@ -126,6 +135,15 @@ export function resolveMcpTransport(
     };
   }
   const authProfileId = resolveMcpAuthProfileId(rawServer);
+  if (
+    unresolvedHeaders.some(
+      ([name]) =>
+        name.toLowerCase() !== "authorization" || !(resolved.auth === "oauth" || authProfileId),
+    )
+  ) {
+    assertSecretOwnerAvailable("capability", `mcp:${serverName}`);
+    throw new Error("MCP header SecretRefs must be prepared before creating a transport.");
+  }
   const requesterScope = options?.requesterScope;
   let oauthIdentity;
   if (resolved.oauth?.identity === "per-requester") {
@@ -152,6 +170,7 @@ export function resolveMcpTransport(
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
+    observeSecretHeader: errorRedactor.observeSecretHeader,
   });
   const resourceFetch = withSameOriginMcpHttpHeaders({
     fetchFn: baseFetch,

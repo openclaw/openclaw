@@ -8,6 +8,7 @@ import {
   normalizeBundleMcpServerConfig,
   normalizeMcpStringRecord,
 } from "../bundle-mcp-adapter.js";
+import { assertMcpServerNativeExportable } from "../mcp-secretref-config.js";
 import { withOpenClawMcpCaptureHeader, writeTemporaryBundleMcpJson } from "./bundle-mcp-runtime.js";
 
 const GEMINI_MCP_SERVER_FIELDS = { strings: ["type"], booleans: ["trust"] } as const;
@@ -58,6 +59,7 @@ export async function writeGeminiSystemSettings(
   const base = await readGeminiBaseSettings(inheritedEnv);
   const mcpServers = Object.fromEntries(
     Object.entries(mergedConfig.mcpServers).flatMap(([name, server]) => {
+      assertMcpServerNativeExportable(name, server);
       const deniedTools =
         mcpToolsDeny && Object.hasOwn(mcpToolsDeny, name) ? mcpToolsDeny[name] : undefined;
       const next = normalizeBundleMcpServerConfig(server, GEMINI_MCP_SERVER_FIELDS);
@@ -75,6 +77,7 @@ export async function writeGeminiSystemSettings(
           }),
         );
       }
+      assertMcpServerNativeExportable(name, next);
       const toolFilter = isRecord(server.toolFilter) ? server.toolFilter : {};
       const included = filterStringEntries(toolFilter.include);
       if (included.length > 0) {

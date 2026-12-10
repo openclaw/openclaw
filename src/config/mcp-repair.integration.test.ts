@@ -9,7 +9,7 @@ import { startNodeHostMcpManager } from "../node-host/mcp.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createConfigIO } from "./io.js";
 import type { OpenClawConfig } from "./types.js";
-import type { McpServerConfig } from "./types.mcp.js";
+import type { NodeHostMcpServerConfigInput } from "./zod-schema.mcp-server.js";
 
 const fixtureDirs: string[] = [];
 afterEach(async () => {
@@ -36,7 +36,7 @@ it.each(["mcp", "nodeHost"] as const)(
         observe: false,
         pluginValidation: "core-only",
       });
-      const wrap = (server: McpServerConfig, legacy = false): OpenClawConfig => {
+      const wrap = (server: NodeHostMcpServerConfigInput, legacy = false): OpenClawConfig => {
         const mcp = {
           servers: {
             docs: legacy ? { ...server, disabled: true, connectTimeout: 3, timeout: 12 } : server,
@@ -48,7 +48,7 @@ it.each(["mcp", "nodeHost"] as const)(
           ...(owner === "mcp" ? { mcp } : { nodeHost: { mcp } }),
         };
       };
-      async function doctor(server: McpServerConfig) {
+      async function doctor(server: NodeHostMcpServerConfigInput) {
         const raw = wrap(server, true);
         await state.writeConfig(raw);
         expect((await io.readConfigFileSnapshot()).valid).toBe(false);
@@ -83,6 +83,7 @@ it.each(["mcp", "nodeHost"] as const)(
         ...launch,
         args: [serverPath, "shared"],
         env: { MODE: "test" },
+        headers: undefined,
         cwd: fixture.params.workspaceDir,
         requestTimeoutMs: 5000,
         toolFilter: { include: ["probe"] },
