@@ -26,6 +26,7 @@ import {
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import {
+  importClaimOccurrence,
   memoryImportDateCorrection,
   type CheckedMemorySource,
   type LanceDbMemorySource,
@@ -418,7 +419,10 @@ export function createKnowledgeService(
         }
         const claims = outcomes?.filter((item): item is MemoryImportClaim => item.kind !== "skip");
         const learning = claims?.length
-          ? { items: claims, excerpt: fromRow ? undefined : suppliedPassage }
+          ? {
+              items: fromRow ? claims : claims.map((claim) => importClaimOccurrence(claim)),
+              excerpt: fromRow ? undefined : suppliedPassage,
+            }
           : undefined;
         const reviewReason = (
           decision && "noDurableFacts" in decision && decision.noDurableFacts
@@ -578,12 +582,11 @@ export function createKnowledgeService(
                     const { category } = row;
                     attribution = lanceDbImportAttribution(path, category, createdAt);
                     items = items.map((item) => ({
-                      ...item,
+                      ...importClaimOccurrence(item, createdAt),
                       kind:
                         category === "fact" || category === "preference" || category === "decision"
                           ? category
                           : item.kind,
-                      occurred_at: item.occurred_at ?? createdAt,
                     }));
                   }
                   const saved = await runtime.client.call("remember", access, {

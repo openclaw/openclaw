@@ -106,7 +106,8 @@ checks.
   Doctor migration. Workspace files can still be imported when the reader is unavailable.
   Each imported claim cites its saved row and supporting passage. Facts, preferences and
   decisions keep their kinds. Other rows use a kind supported by their text. An explicit
-  event date takes precedence over the row’s creation time. Long IDs and categories may
+  event date takes precedence over the row’s creation time. If the Scribe supplies an invalid
+  date, the claim is saved undated and any time of day stays in its text. Long IDs and categories may
   appear as SHA-256 digests in citations. The original ID, importance score and embedding
   vector stay in LanceDB.
 - **Learn from Notion** reads Notion pages, read-only, through the

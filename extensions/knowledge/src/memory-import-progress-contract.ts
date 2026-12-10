@@ -1,6 +1,8 @@
 import { ArrayOptions, ObjectOptions, Type, type Static } from "typebox";
 import { Check } from "typebox/value";
+import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { RememberInput } from "./remember-contract.js";
+import { validSourceDate } from "./temporal.js";
 
 const workspacePathPattern = "^(?:MEMORY\\.md|DREAMS\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md)$";
 const MemoryImportPath = Type.String({ pattern: workspacePathPattern });
@@ -70,6 +72,15 @@ const retiredRow = Type.Optional(Type.Null());
 const passageNumber = Type.String({ pattern: "^#[1-9][0-9]*$" });
 const claim = items.items;
 export type MemoryImportClaim = Static<typeof claim>;
+export function importClaimOccurrence(
+  { occurred_at, ...claim }: MemoryImportClaim,
+  savedAt?: string,
+): MemoryImportClaim {
+  const date = occurred_at ?? savedAt;
+  return date && (validSourceDate(date) || isOccurrencePeriod(date))
+    ? { ...claim, occurred_at: date }
+    : claim;
+}
 const occurrenceDateHint =
   "Use the source’s stated year, year and month, calendar date or offset timestamp. Omit this field if the source gives no calendar date. Keep any time of day in the claim text.";
 const timestampHint =
@@ -96,10 +107,9 @@ export function memoryImportDateCorrection(
   outcomes: readonly MemoryImportItem[],
 ): string | undefined {
   for (const [index, item] of outcomes.entries()) {
-    for (const field of ["occurred_at", "valid_from", "expires_at"] as const) {
+    for (const field of ["valid_from", "expires_at"] as const) {
       if (item[field] !== undefined && !Check(claim.properties[field], item[field])) {
-        const hint = field === "occurred_at" ? occurrenceDateHint : timestampHint;
-        return `Check result.items[${index}].${field}. ${hint} Retry the same source with its supporting passage.`;
+        return `Check result.items[${index}].${field}. ${timestampHint} Retry the same source with its supporting passage.`;
       }
     }
   }

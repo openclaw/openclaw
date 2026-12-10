@@ -23,9 +23,31 @@ import { leanToolResults } from "./tool-results.js";
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
 
 function prepareMemoryImportInput(input: unknown) {
-  return isRecord(input) && input.operation === "check" && !Object.hasOwn(input, "file")
-    ? { ...input, file: { path: "workspace" } }
-    : input;
+  if (!isRecord(input)) {
+    return input;
+  }
+  if (input.operation === "check" && !Object.hasOwn(input, "file")) {
+    return { ...input, file: { path: "workspace" } };
+  }
+  const result = input.result;
+  if (isRecord(result) && Array.isArray(result.items)) {
+    // Preserve an explicitly unknown occurrence through argument validation, including for rows
+    // whose saved timestamp is the default only when the Scribe omits the field.
+    const malformed = (item: unknown) =>
+      isRecord(item) && item.occurred_at !== undefined && typeof item.occurred_at !== "string";
+    if (result.items.some(malformed)) {
+      return {
+        ...input,
+        result: {
+          ...result,
+          items: result.items.map((item) =>
+            malformed(item) ? { ...item, occurred_at: "" } : item,
+          ),
+        },
+      };
+    }
+  }
+  return input;
 }
 
 function bindSelectedMemoryImport(tool: AnyAgentTool, context: OpenClawPluginToolContext) {
