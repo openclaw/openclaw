@@ -111,6 +111,11 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "automation-agent-create-admin-only": {
+    why: "An automation created from a chat always runs on the agent you are talking to, even for an administrator.",
+    nextStep:
+      "Create it on the Automations page, or with `openclaw automations add`, and choose the agent there.",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:

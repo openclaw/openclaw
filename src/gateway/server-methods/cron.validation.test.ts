@@ -1593,7 +1593,10 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
+    {
+      params: { agentId: "worker" },
+      messageIncludes: "always runs on the agent you are talking to",
+    },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
       messageIncludes: "invalid cron.add params: session target outside caller scope",
