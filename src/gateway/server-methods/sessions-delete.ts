@@ -81,7 +81,10 @@ type DeleteGatewaySessionResult =
   | { ok: true; result: SessionsDeleteResult }
   | { ok: false; error: ErrorShape };
 
-/** Shared lifecycle owner for operator deletion and automatic Incognito expiry. */
+/**
+ * Shared lifecycle owner for operator deletion, automatic Incognito expiry, and
+ * rollback of unstarted spawn children.
+ */
 export async function deleteGatewaySession(
   options: DeleteGatewaySessionOptions,
 ): Promise<DeleteGatewaySessionResult> {

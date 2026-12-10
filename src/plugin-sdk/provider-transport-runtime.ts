@@ -21,7 +21,9 @@ export {
 } from "@openclaw/ai/internal/shared";
 export {
   buildGoogleGenerationConfig,
+  buildGooglePerUserQuotaRequest,
   buildGoogleSimpleThinking,
+  readGooglePlanErrorCode,
 } from "@openclaw/ai/internal/google";
 export {
   applyProviderPayloadHook,

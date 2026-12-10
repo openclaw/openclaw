@@ -50,7 +50,7 @@ export type ChatSubagentsPanelDesktopProps = {
   nextPageViews: readonly ChildView[];
   canShowEmpty: boolean;
   formatCount: (count: number) => string;
-  pageNotice: JSX.Element;
+  pageNotice: (scrollPort: () => HTMLDivElement) => JSX.Element;
   moreLabel: (view: ChildView) => string;
   loadingMore: boolean;
   onLoadMore: (view: ChildView) => Promise<void>;
@@ -470,7 +470,7 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
             )}
           </For>
         </Show>
-        {props.pageNotice}
+        {props.pageNotice(() => content)}
         <For each={["working", "finished"] as const}>
           {(view) => (
             <Show

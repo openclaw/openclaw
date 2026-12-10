@@ -22,6 +22,7 @@ import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "./server-runtime-subscriptions.test-support.js";
@@ -56,12 +57,12 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
   const sessionKey = "agent:main:publication";
   params.sessionEventSubscribers.subscribe("viewer");
   let now = 0;
-  const sent: string[] = [];
   const monitor = createMainThreadStallMonitor(() => now);
-  params.broadcastToConnIds = (event) => {
+  const viewer = createBroadcastPeer("viewer", true);
+  viewer.client.socket.recordEventSent = () => {
     now += 300;
-    sent.push(event);
   };
+  params.broadcastToConnIds = broadcastFor([viewer]).broadcastToConnIds;
   const subscriptions = startGatewayEventSubscriptions(params);
   try {
     emitSessionLifecycleEvent({ sessionKey, agentId: "main", reason: "delete" });
@@ -71,7 +72,10 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
       message: { role: "user", content: "Synthetic message" },
     });
     await subscriptions.agentUnsub();
-    expect(sent.toSorted()).toEqual(["session.message", "sessions.changed"]);
+    expect(viewer.frames.map(({ event }) => event).toSorted()).toEqual([
+      "session.message",
+      "sessions.changed",
+    ]);
     expect(monitor.drain().stalls.map(({ task, taskMs }) => [task, taskMs])).toEqual([
       ["gateway:session-event:publish", 300],
       ["gateway:session-event:publish", 300],

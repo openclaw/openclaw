@@ -40,6 +40,11 @@ import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import {
+  formatSchemaMigrationFailure,
+  SCHEMA_RECOVERY,
+} from "../infra/schema-migration-diagnostics.js";
+import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
 import {
   autoMigrateLegacyState,
@@ -468,27 +473,37 @@ export async function upgradeStateDirectory(params: {
                   async (lease) => {
                     for (const target of agents) {
                       lease.assertOwned();
-                      using database = openNodeSqliteDatabase(target.path);
-                      if (target.engine === "postgres") {
-                        const engine = openAgentEngineStore(
-                          database,
-                          target.agentId!,
-                          target.path,
-                          true,
-                        );
-                        if (engine !== database) {
-                          engine.close();
+                      try {
+                        using database = openNodeSqliteDatabase(target.path);
+                        if (target.engine === "postgres") {
+                          const engine = openAgentEngineStore(
+                            database,
+                            target.agentId!,
+                            target.path,
+                            true,
+                          );
+                          if (engine !== database) {
+                            engine.close();
+                          }
+                        } else {
+                          runSqliteIntegrityOperationSync(
+                            ensureOpenClawAgentDatabaseSchemaSteps(database, {
+                              agentId: target.agentId!,
+                              path: target.path,
+                              env,
+                              register: true,
+                              versionMigrationOnly: true,
+                              onMigrationWarning: (warning) => log.warn(warning),
+                            }),
+                          );
                         }
-                      } else {
-                        runSqliteIntegrityOperationSync(
-                          ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                            agentId: target.agentId!,
-                            path: target.path,
-                            env,
-                            register: true,
-                            versionMigrationOnly: true,
-                            onMigrationWarning: (warning) => log.warn(warning),
-                          }),
+                      } catch (error) {
+                        if (sqliteErrorCode(error) === undefined) {
+                          throw error;
+                        }
+                        throw new Error(
+                          `${formatSchemaMigrationFailure("Failed migrating agent database schema", target.path, error)} ${SCHEMA_RECOVERY}`,
+                          { cause: error },
                         );
                       }
                       log.info(`Migrated ${target.path} in place from schema ${target.version}.`);

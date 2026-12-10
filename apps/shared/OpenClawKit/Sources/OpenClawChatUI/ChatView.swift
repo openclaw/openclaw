@@ -527,7 +527,10 @@ extension OpenClawChatView {
         let isWaitingForTranscript = self.showsCleanLoadingPlaceholder(hasVisibleContent: hasVisibleContent)
         return ZStack {
             self.messageListScrollContent(transcript: transcript)
-                .chatTranscriptReveal(isWaiting: isWaitingForTranscript)
+                .chatTranscriptReveal(
+                    isWaiting: isWaitingForTranscript,
+                    session: self.viewModel.currentSessionTarget,
+                    isCached: self.viewModel.isShowingCachedTranscript)
                 .accessibilityIdentifier("chat-transcript")
                 #if !os(macOS)
                 .scrollDismissesKeyboard(.interactively)
@@ -995,6 +998,18 @@ extension OpenClawChatView {
                 return try await viewModel.transport.loadImageThumbnail(
                     sessionKey: viewModel.sessionKey,
                     artifactId: id)
+            },
+            displayImage: { [weak viewModel] id, variant, receive in
+                guard let viewModel, let transport = viewModel.transport as? any OpenClawChatImageTransport,
+                      OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) || OpenClawChatInboundMedia
+                          .canonicalSource(id) != nil else { return false }
+                let sessionKey = viewModel.sessionKey
+                await transport
+                    .displayImage(sessionKey: sessionKey, artifactID: id, variant: variant) { [weak viewModel] update in
+                        guard viewModel?.sessionKey == sessionKey, !Task.isCancelled else { return }
+                        await receive(update)
+                    }
+                return true
             })
     }
 
