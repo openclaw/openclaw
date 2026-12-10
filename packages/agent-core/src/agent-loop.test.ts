@@ -1,3 +1,4 @@
+import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 // Agent Core tests cover agent loop behavior.
 import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
@@ -10,6 +11,7 @@ import {
   collectEvents,
   config,
   createTurnSequenceStream,
+  finishMessageStream,
   makeAssistantMessage,
   makeCall,
   makeTool,
@@ -990,6 +992,7 @@ describe("agentLoop tool termination", () => {
 });
 
 describe("steering waiting before a parallel batch", () => {
+  const names = ["first", "second", "third"];
   const steer = { role: "user" as const, content: "wait", timestamp: 2 };
   const systemUpdate = {
     role: "custom" as const,
@@ -998,27 +1001,45 @@ describe("steering waiting before a parallel batch", () => {
     display: false,
     timestamp: 2,
   };
+  // The second call starting before the first ends shows the batch ran in parallel.
+  const parallelStart = ["first:start", "second:start"];
+  const expectedResults = (ran: string[]) =>
+    names.map((id) =>
+      ran.includes(id)
+        ? { toolCallId: id, isError: false }
+        : {
+            toolCallId: id,
+            isError: true,
+            details: { status: "skipped", deniedReason: "steering" },
+          },
+    );
+
+  function trackedTools(log: string[]) {
+    return names.map((name) => ({
+      ...makeTool(name),
+      execute: async () => {
+        log.push(`${name}:start`);
+        await Promise.resolve();
+        log.push(`${name}:end`);
+        return { content: [{ type: "text" as const, text: `${name} result` }], details: {} };
+      },
+    }));
+  }
 
   it.each([
-    { when: "during the model response", input: steer, executed: ["first"], last: steer },
-    {
-      when: "after the batch launched",
-      input: steer,
-      executed: ["first", "second", "third"],
-      last: steer,
-    },
+    { when: "during the model response", input: steer, ran: ["first"], last: steer },
+    { when: "after the batch launched", input: steer, ran: names, last: steer },
     {
       // Context-only updates never preempt a plan; they ride along with the next request.
       when: "as a system update only",
       input: systemUpdate,
-      executed: ["first", "second", "third"],
+      ran: names,
       last: { role: "toolResult", toolCallId: "third" },
     },
-  ])("runs the right calls when input arrives $when", async ({ when, input, executed, last }) => {
-    const ran: string[] = [];
-    const names = ["first", "second", "third"];
+  ])("runs the right calls when input arrives $when", async ({ when, input, ran, last }) => {
+    const log: string[] = [];
     const steerDuringTool = when === "after the batch launched";
-    const tools = names.map((name) => makeTool(name, ran));
+    const tools = trackedTools(log);
     const requests: Message[][] = [];
     const { agent } = captureAgent(tools, {
       streamFn: createTurnSequenceStream(
@@ -1041,20 +1062,50 @@ describe("steering waiting before a parallel batch", () => {
     }
     await agent.prompt("read three files");
 
-    expect(ran).toEqual(executed);
-    const ranSet = new Set(executed);
+    // A waiting steer runs the plan sequentially: only the first call, alone.
+    expect(log.slice(0, 2)).toEqual(
+      ran.length === 1 ? ["first:start", "first:end"] : parallelStart,
+    );
     expect(requests).toHaveLength(2);
     expect(requests[1]?.filter((message) => message.role === "toolResult")).toMatchObject(
-      names.map((id) =>
-        ranSet.has(id)
-          ? { toolCallId: id, isError: false }
-          : {
-              toolCallId: id,
-              isError: true,
-              details: { status: "skipped", deniedReason: "steering" },
-            },
-      ),
+      expectedResults(ran),
     );
     expect(requests[1]?.at(-1)).toMatchObject(last);
+  });
+
+  it.each([
+    { name: "alone", queued: [] },
+    { name: "with a later queued steer", queued: [steer] },
+  ])("keeps a plan parallel after a live response took the steer $name", async ({ queued }) => {
+    const log: string[] = [];
+    const live = { role: "user" as const, content: "seen live", timestamp: 1 };
+    const turns = [names.map((name) => makeCall(name)), [{ type: "text" as const, text: "ok" }]];
+    const { agent } = captureAgent(trackedTools(log), {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        const content = turns.shift() ?? [];
+        queueMicrotask(async () => {
+          if (content.length === names.length) {
+            options?.onActiveResponse?.({
+              steer: async () => true,
+              needsContinuation: () => false,
+            });
+            agent.steer(live);
+            // Let the live forwarder reserve its one batch before later input arrives.
+            await Promise.resolve();
+            await Promise.resolve();
+            queued.forEach((message) => agent.steer(message));
+          }
+          finishMessageStream(stream, makeAssistantMessage(content));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.slice(0, 2)).toEqual(parallelStart);
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
   });
 });

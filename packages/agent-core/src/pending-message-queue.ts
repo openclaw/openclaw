@@ -80,6 +80,17 @@ export class PendingMessageQueue {
     return this.messages.some(matches) || this.inFlight.some(matches);
   }
 
+  /** Whether the next drain would deliver input that no live response has already taken. */
+  hasUndeliveredInput(): boolean {
+    const input = (message: AgentMessage) =>
+      !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+    const next = this.messages.find(input);
+    return (
+      (next !== undefined && !this.submitted.has(next)) ||
+      this.inFlight.some((message) => input(message) && !this.submitted.has(message))
+    );
+  }
+
   drain(): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;

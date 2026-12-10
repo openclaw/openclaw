@@ -510,8 +510,7 @@ export class Agent {
       drainSteeringMessages,
       {
         peek: () => this.steeringQueue.peek(),
-        hasPendingInput: () =>
-          this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message)),
+        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),

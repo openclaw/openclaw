@@ -32,6 +32,7 @@ export type StreamFn = LlmStreamFn;
  *
  * - "sequential": prepare, execute, and finalize each call before the next; steering can skip the tail after one call starts.
  * - "parallel": prepare calls sequentially, then execute allowed tools concurrently without steering skips.
+ *   If undelivered steering is already waiting at launch, the batch runs as "sequential" instead.
  *   `tool_execution_end` is emitted in tool completion order after each tool is finalized,
  *   while tool-result message artifacts are emitted later in assistant source order.
  */
