@@ -337,7 +337,7 @@
   align-items: center;
 }
 
-.workspace-desktop__session-scroll--grid > .workspace-desktop__item--actions {
+.workspace-desktop__item--actions.chat-image-frame {
   align-items: flex-start;
 }
 
