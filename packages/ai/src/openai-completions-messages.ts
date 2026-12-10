@@ -216,8 +216,7 @@ export function convertMessages(
         }
         const opaque = readReasoningOpaqueSignature(replaySignature);
         if (opaque) {
-          (assistantMsg as typeof assistantMsg & { reasoning_opaque?: string }).reasoning_opaque =
-            opaque.reasoning_opaque;
+          Object.assign(assistantMsg, { reasoning_opaque: opaque.reasoning_opaque });
         }
         if (nonEmptyThinkingBlocks.length > 0) {
           let signature = opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
