@@ -14,7 +14,12 @@ import {
   publicKeyRawBase64UrlFromPem,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
-import { revokeDeviceToken } from "../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import {
+  revokeDeviceToken,
+  rotateDeviceToken,
+  verifyDeviceToken,
+} from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -52,6 +57,7 @@ import {
   openWs,
   waitForWsClose,
 } from "./server.auth.test-helpers.js";
+import * as deviceTokenPreparation from "./server/ws-connection/connect-device-tokens.js";
 import {
   connectReq,
   createGatewaySuiteHarness,
@@ -388,6 +394,78 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
       release.resolve();
       PRINCIPALS[OPERATOR_KEY] = original;
       spy.mockRestore();
+    }
+  });
+
+  test("a tokenless member connect preserves a successor credential", async () => {
+    const identityPath = makeIdentityPath(`tokenless-successor-${randomUUID()}.sqlite`);
+    const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+    const deviceId = identity.deviceId;
+    const scopes = ["operator.sessions.read"];
+    const request = await requestDevicePairing({
+      deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "operator",
+      scopes,
+      clientId: CONTROL_UI_CLIENT.id,
+      clientMode: CONTROL_UI_CLIENT.mode,
+      platform: CONTROL_UI_CLIENT.platform,
+    });
+    await approveDevicePairing(request.request.requestId, { callerScopes: ["operator.admin"] });
+    const original = expectDefined(
+      (await getPairedDevice(deviceId))?.tokens?.operator,
+      "original operator token",
+    );
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const createPreparation = deviceTokenPreparation.createGatewayConnectDeviceTokenPreparation;
+    using preparation = vi
+      .spyOn(deviceTokenPreparation, "createGatewayConnectDeviceTokenPreparation")
+      .mockImplementation((...args) => {
+        const prepare = createPreparation(...args);
+        if (args[1].device?.id !== deviceId) {
+          return prepare;
+        }
+        return async (...params) => {
+          entered.resolve();
+          await release.promise;
+          return prepare(...params);
+        };
+      });
+    const pending = connectTunnel(VIEWER_KEY, { identityPath, scopes });
+    let connected: Awaited<typeof pending> | undefined;
+    try {
+      await entered.promise;
+      const rotated = await rotateDeviceToken({ deviceId, role: "operator" });
+      expect(rotated.ok).toBe(true);
+      if (!rotated.ok) {
+        throw new Error("Expected the successor credential to be issued");
+      }
+      release.resolve();
+      connected = await pending;
+      expect(connected.res.ok, JSON.stringify(connected.res.error)).toBe(true);
+      expect(helloAuth(connected.res)?.deviceToken).toBeUndefined();
+      expect(rotated.entry.token).not.toBe(original.token);
+      expect(
+        await verifyDeviceToken({
+          deviceId,
+          role: "operator",
+          scopes,
+          token: deviceAuthTokenForWire(original),
+        }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await verifyDeviceToken({
+          deviceId,
+          role: "operator",
+          scopes,
+          token: deviceAuthTokenForWire(rotated.entry),
+        }),
+      ).toMatchObject({ ok: true });
+    } finally {
+      release.resolve();
+      connected ??= await pending;
+      connected.ws.close();
     }
   });
 
