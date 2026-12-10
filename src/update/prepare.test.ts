@@ -402,7 +402,8 @@ process.exit(result.status ?? 1);
         path.join(packedRoot, "production.mjs"),
         `import fs from 'node:fs'; import runtime from 'fixture-runtime';
          if (process.env.OPENCLAW_UPDATE_IN_PROGRESS) process.exit(7);
-         if (${runtime === "node"} && (!process.noDeprecation || process.env.npm_config_registry !== 'https://fixture.invalid/')) throw Error('Operator settings lost');
+         if (${runtime === "node"} && !process.noDeprecation) throw Error('Node setting lost');
+         if (${runtime === "node"} && process.env.npm_config_registry !== 'https://fixture.invalid/') throw Error('Fixture registry lost');
          fs.writeFileSync(${JSON.stringify(installed)}, runtime);`,
       );
       const archive = path.join(root, "openclaw.tgz");
@@ -465,7 +466,7 @@ if (args[0] === 'pack') {
           SystemRoot: process.env.SystemRoot,
           OPENCLAW_UPDATE_IN_PROGRESS: "1",
           NODE_OPTIONS: "--no-deprecation",
-          PREFIX: root,
+          npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
         },
