@@ -34,26 +34,28 @@ export function createSessionRowRelationReads(owner: {
   preparedContext: () => SessionRowReadView["state"]["rowContext"] | undefined;
   lookup: (query: records.Lookup) => records.Row | undefined;
   config: () => records.Inputs["cfg"];
-  rowContext: () => SessionRowReadView["state"]["rowContext"];
   rows: ReadonlyMap<string, records.Row>;
   byParent: ReadonlyMap<string, Set<string>>;
   dirty: ReadonlySet<string>;
   referenced: (reference: string) => records.Row | undefined;
-  membership: {
-    readonly needsPreparation: boolean;
-    ready: (storePath: string, key: string) => boolean;
-  };
   readEntry: (row: records.Row) => records.Row["storedEntry"];
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
 }) {
   return {
-    *pendingLinkedRows(this: void, targets: readonly records.Lookup[]) {
-      if (!owner.dirty.size && !owner.membership.needsPreparation) {
+    *pendingLinkedRows(
+      this: void,
+      targets: readonly records.Lookup[],
+      context: SessionRowReadView["state"]["rowContext"],
+      membership: {
+        readonly needsPreparation: boolean;
+        ready: (storePath: string, key: string) => boolean;
+      },
+    ) {
+      if (!owner.dirty.size && !membership.needsPreparation) {
         return;
       }
       const pendingChildren = new Map<records.Row, records.Row[]>();
       const cfg = owner.config();
-      const context = owner.rowContext();
       for (const id of owner.dirty) {
         const row = owner.rows.get(id);
         const entry = row?.sharingEntry;
@@ -94,7 +96,7 @@ export function createSessionRowRelationReads(owner: {
           const storePath = child.storeTarget.storePath;
           if (
             records.hasPendingSessionRowMetadata(child) ||
-            !owner.membership.ready(storePath, child.key)
+            !membership.ready(storePath, child.key)
           ) {
             yield { agentId: child.agentId, key: child.key, storePath };
           }
