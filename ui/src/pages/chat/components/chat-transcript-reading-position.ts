@@ -218,7 +218,9 @@ export class TranscriptReadingPosition {
     const top = element.getBoundingClientRect().top;
     const { virtualizer } = this.host;
     const unanchored =
-      !this.anchor || !this.ownsReader || this.resolve(this.anchor, element) === null;
+      !this.anchor ||
+      !this.ownsReader ||
+      Math.abs(this.logicalOffset(element) - this.anchor.logical) >= 2 * element.clientHeight;
     const rows = [...virtualizer.elementsCache.values()]
       .filter(
         (row) =>
