@@ -32,12 +32,14 @@ const prefix = path.join(root, "npm");
 const state = path.join(root, "state");
 let packageRoot = path.join(prefix, "lib/node_modules/openclaw");
 let cli = path.join(packageRoot, "openclaw.mjs");
+const token = randomUUID();
 const env = {
   ...process.env,
   ...(runtimeNetwork ? {} : { HOME: root }),
   OPENCLAW_HOME: root,
   OPENCLAW_STATE_DIR: state,
   OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+  OPENCLAW_GATEWAY_TOKEN: token,
   OPENCLAW_SKIP_PROVIDERS: "1",
   OPENCLAW_SKIP_CHANNELS: "1",
   OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
@@ -63,7 +65,6 @@ const json = (text) => {
 const installedBuild = () =>
   JSON.parse(readFileSync(path.join(packageRoot, "dist/build-info.json"), "utf8"));
 const get = (key) => json(output(["config", "get", key, "--json"]));
-const token = randomUUID();
 let port;
 let gateway;
 let listener;
