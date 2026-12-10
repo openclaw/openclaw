@@ -183,15 +183,18 @@ function removeManagedDraft(section: string): string {
     return section;
   }
   const draftPath = text(lines[marker]!).slice(`${CATALOG_DRAFT_MARKER}: `.length);
-  const written = new Set(
-    LLAMA_CPP_MODEL_RECIPES.flatMap(({ draft }) =>
-      draft && draftPath
-        ? Object.entries(draftSettings(draft, draftPath)).map(([key, value]) => `${key} = ${value}`)
-        : [],
-    ),
+  const blocks = LLAMA_CPP_MODEL_RECIPES.flatMap(({ draft }) =>
+    draft && draftPath
+      ? [Object.entries(draftSettings(draft, draftPath)).map(([key, value]) => `${key} = ${value}`)]
+      : [],
   );
+  const end = marker + 1 + Math.max(0, ...blocks.map((block) => block.length));
+  const written = new Set(blocks.flat());
   return lines
-    .filter((line, index) => index < marker || (index > marker && !written.has(text(line))))
+    .filter(
+      (line, index) =>
+        index < marker || index >= end || (index > marker && !written.has(text(line))),
+    )
     .join("");
 }
 

@@ -51,6 +51,24 @@ describe("WizardSession", () => {
     expect(confirmed).toBe(answer === true);
   });
 
+  test("a select answer must be one of its offered choices", async () => {
+    let chosen: boolean | undefined;
+    const session = new WizardSession(async (prompter) => {
+      chosen = await prompter.select({
+        message: "Speed-up?",
+        options: [
+          { value: false, label: "Leave it off" },
+          { value: true, label: "Turn it on" },
+        ],
+      });
+    });
+    const step = await nextStep(session);
+    expect(await session.answer(step.id, "true")).toBeDefined();
+    await session.answer(step.id, false);
+    await session.whenSettled();
+    expect(chosen).toBe(false);
+  });
+
   test.each([
     ["select", undefined, true],
     ["multiselect", undefined, true],

@@ -169,10 +169,17 @@ it.each([
       expect(question.message).toContain(
         `The speed-up model is ${wasOn ? "on" : "off"}. With it, Muse Glimmer 30B (Q4_K_M) replies faster and runs on the NVIDIA graphics card instead of the CPU (${scenario === "cached" || wasOn ? "0.81" : "2.46"} GB download, uses up to 23 GiB graphics card memory).`,
       );
-      expect(question.options).toEqual([
-        { value: true, label: wasOn ? "Keep it on" : "Turn it on" },
-        { value: false, label: wasOn ? "Turn it off" : "Leave it off" },
-      ]);
+      expect(question.options).toEqual(
+        wasOn
+          ? [
+              { value: true, label: "Keep it on" },
+              { value: false, label: "Turn it off" },
+            ]
+          : [
+              { value: false, label: "Leave it off" },
+              { value: true, label: "Turn it on" },
+            ],
+      );
     }
     expect(preset.includes("spec-type = draft-dflash2")).toBe(enabled);
     expect(preset.includes("n-gpu-layers = all")).toBe(enabled);

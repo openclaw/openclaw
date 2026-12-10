@@ -387,9 +387,11 @@ differently from the model running alone.
 This is the only place to turn it on or off: run managed setup again and pick
 the other choice. In the Control UI, choose **Set up model** for the managed
 local server, which stays available while the managed llama.cpp server is
-installed. Running it again there does not change the model your agent uses.
-The current choice is selected first. Both choices take effect when setup
-finishes, without a manual restart, and the previous server, with its memory,
+installed. Running it again there, including to repair an install whose model
+file is gone, does not change the model your agent uses. Setup tests the model
+before saving, so a runtime that cannot load it is not saved. The current choice
+is listed first. Both choices take effect when setup finishes, without a manual
+restart, and the previous server, with its memory,
 stops by itself after 10 idle minutes. Setup keeps your own edits to the managed
 preset and removes only the lines it wrote; a line you changed counts as yours.
 Turning it off keeps the downloaded files, so turning it back on does not

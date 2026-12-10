@@ -135,18 +135,23 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
     },
 
     async select<T>(params: WizardSelectParams<T>): Promise<T> {
-      const res = await prompt({
-        type: "select",
-        message: params.message,
-        options: params.options.map((opt) => ({
-          value: opt.value,
-          label: opt.label,
-          hint: opt.hint,
-        })),
-        initialValue: params.initialValue,
-        executor: "client",
-      });
-      return res as T;
+      const offered = (answer: unknown) =>
+        params.options.find((opt) => JSON.stringify(opt.value) === JSON.stringify(answer));
+      const res = await session.awaitAnswer(
+        createStep({
+          type: "select",
+          message: params.message,
+          options: params.options.map((opt) => ({
+            value: opt.value,
+            label: opt.label,
+            hint: opt.hint,
+          })),
+          initialValue: params.initialValue,
+          executor: "client",
+        }),
+        (answer) => (offered(answer) ? undefined : "wizard: choose one of the offered options"),
+      );
+      return offered(res)!.value;
     },
 
     async multiselect<T>(params: WizardMultiSelectParams<T>): Promise<T[]> {
@@ -165,6 +170,7 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
     },
 
     async text(params: Parameters<WizardPrompter["text"]>[0]): Promise<string> {
+      const { validate } = params;
       const res = await session.awaitAnswer(
         createStep({
           type: "text",
@@ -174,7 +180,7 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
           sensitive: params.sensitive,
           executor: "client",
         }),
-        params.validate,
+        validate ? (value) => validate(String(value)) : undefined,
         params.signal,
       );
       return normalizeTextAnswer(res) ?? "";
@@ -240,7 +246,7 @@ export class WizardSession {
     {
       deferred: Deferred<unknown>;
       text: boolean;
-      validate?: (value: string) => string | undefined;
+      validate?: (value: unknown) => string | undefined;
     }
   >();
   private status: WizardSessionStatus = "running";
@@ -365,7 +371,7 @@ export class WizardSession {
     if (pending.text && normalizedValue === undefined) {
       return "wizard: text answer must be a scalar value";
     }
-    const validationError = pending.validate?.(normalizedValue as string) ?? undefined;
+    const validationError = pending.validate?.(normalizedValue) ?? undefined;
     if (validationError) {
       return validationError;
     }
@@ -593,7 +599,7 @@ export class WizardSession {
 
   async awaitAnswer(
     step: WizardStep,
-    validate?: (value: string) => string | undefined,
+    validate?: (value: unknown) => string | undefined,
     signal?: AbortSignal,
   ): Promise<unknown> {
     if (this.status !== "running") {

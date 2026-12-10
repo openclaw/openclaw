@@ -5,12 +5,7 @@ import type {
 } from "../../api/types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { FirstRunSetup } from "./first-run-setup.ts";
-import {
-  candidateActivation,
-  findPreparedModelCandidate,
-  preparedModelActivation,
-  type ModelSetupPrepareOption,
-} from "./prepare-options.ts";
+import { preparedModelActivation, type ModelSetupPrepareOption } from "./prepare-options.ts";
 import {
   activationTargetId,
   mapActivationResult,
@@ -70,19 +65,7 @@ export async function completeModelSetupWizard(
     firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
     return;
   }
-  if (
-    prepareOption &&
-    state.pageState.phase === "ready" &&
-    findPreparedModelCandidate(state.pageState.result, prepareOption.id)
-  ) {
-    if (!(await detect())) {
-      wizard.fail(t("modelSetup.errors.requestFailed"));
-      return;
-    }
-    wizard.close();
-    return;
-  }
-  let activation: ReturnType<typeof candidateActivation> | undefined;
+  let activation: ReturnType<typeof preparedModelActivation> | undefined;
   if (prepareOption && preparedModelRef) {
     activation = preparedModelActivation(prepareOption, preparedModelRef);
   } else {
@@ -93,12 +76,6 @@ export async function completeModelSetupWizard(
     }
     if (prepareOption) {
       state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
-      const candidate = findPreparedModelCandidate(result, prepareOption.id);
-      if (!candidate) {
-        wizard.fail(t("modelSetup.prepare.providerNotReady", { provider: prepareOption.label }));
-        return;
-      }
-      activation = candidateActivation(candidate);
     }
   }
   wizard.close();

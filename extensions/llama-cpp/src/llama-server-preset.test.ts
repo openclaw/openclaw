@@ -61,7 +61,7 @@ it.each([
   expect(preset.slice(preset.indexOf(EMBEDDING))).toBe(initial.slice(initial.indexOf(EMBEDDING)));
 });
 
-it("removes or keeps the managed companion it wrote after the model key becomes m", () => {
+it("removes or keeps only the managed companion lines it wrote after the model key becomes m", () => {
   const draft = LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft)!.draft!;
   const chatModel = {
     mode: "configure" as const,
@@ -79,6 +79,11 @@ it("removes or keeps the managed companion it wrote after the model key becomes 
   expect(removeManagedLlamaCppDraft(edited, "chat")).not.toMatch(
     /spec-|n-gpu-layers|OpenClaw managed draft companion/u,
   );
+  const userLine = edited.replace(
+    "n-gpu-layers = all\n",
+    "n-gpu-layers = all\nn-gpu-layers = all\n",
+  );
+  expect(removeManagedLlamaCppDraft(userLine, "chat")).toMatch(/^n-gpu-layers = all$/mu);
   const kept = buildLlamaServerPreset(edited, {
     chatModel: { ...chatModel, draft: { recipe: draft } },
   });
