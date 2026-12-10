@@ -35,7 +35,7 @@ export function renderFallbackIndicatorSolid(status: FallbackStatus | null | und
       : null,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(speed === undefined ? " • " : " · ");
   const message =
     phase === "cleared"
       ? t("chat.composer.fallbackCleared", { model: status.selected })
