@@ -1,4 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -56,31 +58,58 @@ printf '%s\\n' "$CRON_REQUESTER_IMAGE" >"$UNIT_ROOT/owned"
   },
 );
 
-it("rejects a different archive before invoking the updater identity owner", () => {
-  const root = tempDirs.make("cron-requester-archive-");
-  const archive = path.join(root, "candidate.tgz");
-  writeFileSync(archive, "different archive");
-  const result = runProcess(
-    process.execPath,
-    [
-      "scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs",
-      "candidate",
-      path.join(root, "package"),
-      archive,
-    ],
-    {
-      ...process.env,
-      OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
-      OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
-      OPENCLAW_STATE_DIR: path.join(root, "state"),
-      OPENCLAW_CONFIG_PATH: path.join(root, "state/config.json"),
-      OPENCLAW_DOCKER_E2E_SELECTED_SHA: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
-    },
-    10_000,
-  );
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("Required archive SHA-256 differs");
-});
+it.skipIf(process.platform === "win32").each([true, false])(
+  "validates the selected candidate through the package owner (matching source: %s)",
+  (matching) => {
+    const root = tempDirs.make("cron-requester-archive-");
+    const packageRoot = path.join(root, "package");
+    const archive = path.join(root, "candidate.tgz");
+    const commit = "a".repeat(40);
+    const version = "2026.12.10";
+    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version }),
+    );
+    writeFileSync(path.join(packageRoot, "openclaw.mjs"), "export {};\n");
+    writeFileSync(
+      path.join(packageRoot, "dist/build-info.json"),
+      JSON.stringify({ version, commit }),
+    );
+    execFileSync("tar", ["-czf", archive, "-C", root, "package"]);
+    const result = runProcess(
+      process.execPath,
+      [
+        "scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs",
+        "candidate",
+        packageRoot,
+        archive,
+      ],
+      {
+        ...process.env,
+        OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT: root,
+        OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+        OPENCLAW_STATE_DIR: path.join(root, "state"),
+        OPENCLAW_CONFIG_PATH: path.join(root, "state/config.json"),
+        OPENCLAW_DOCKER_E2E_SELECTED_SHA: matching ? commit : "b".repeat(40),
+      },
+      10_000,
+    );
+    if (!matching) {
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("Candidate build commit must equal the selected source SHA");
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    expect(
+      JSON.parse(readFileSync(path.join(root, "candidate-package-identity.json"), "utf8")),
+    ).toMatchObject({
+      sha256: createHash("sha256").update(readFileSync(archive)).digest("hex"),
+      version,
+      buildInfo: { version, commit },
+    });
+  },
+);
 
 it.skipIf(process.platform === "win32").each([
   ["2026.11.5", "success", "0"],

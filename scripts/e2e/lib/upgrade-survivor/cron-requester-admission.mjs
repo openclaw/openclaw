@@ -24,10 +24,6 @@ const principal = "cron-requester@example.test";
 const createMarker = "CRON-REQUESTER-CREATE";
 const effectMarker = "CRON-REQUESTER-EFFECT";
 const ownerRefusal = "I did not run gateway. It needs the Gateway owner's authority";
-const candidate = {
-  commit: "dfd1af4f47939828f9d7ea9cd48bf8777d4580a4",
-  sha256: "7166dbb353766846f0003440d16d1bf99846a951b86f7e67fce3a4341fa8b52e",
-};
 const published = {
   "2026.11.5": {
     commit: "e13cf15ece9bbd969b7362927c315362c90c97ff",
@@ -85,7 +81,7 @@ function boundedScopes(actual, ceiling = scopes) {
     actual.every((scope) => ceiling.includes(scope)),
     "Requester exceeded its scope ceiling",
   );
-  return actual.toSorted();
+  return actual.toSorted((left, right) => left.localeCompare(right));
 }
 async function connect(packageRoot) {
   const WebSocket = createRequire(path.join(packageRoot, "package.json"))("ws");
@@ -230,71 +226,75 @@ function sourceReceipt(job, expectedProfile, granted) {
 async function serve(p) {
   const observation = { producerResults: [], requests: 0, effects: 0, authorityResults: [] };
   const save = () => writeJson(p.service, observation);
-  const model = http.createServer(async (req, res) => {
-    observation.requests++;
-    save();
-    try {
-      const chunks = [];
-      let bytes = 0;
-      for await (const chunk of req) {
-        bytes += chunk.length;
-        assert(bytes <= 4 * 1024 * 1024);
-        chunks.push(chunk);
-      }
-      const messages = JSON.parse(Buffer.concat(chunks).toString()).messages;
-      const content = (value) =>
-        Array.isArray(value) ? value.map((item) => item.text ?? "").join(" ") : (value ?? "");
-      const last = messages.findLastIndex((message) => message.role === "user");
-      assert(last >= 0);
-      let first = last;
-      while (first > 0 && messages[first - 1].role === "user") {
-        first--;
-      }
-      const prompt = messages
-        .slice(first, last + 1)
-        .map((m) => content(m.content))
-        .join("\n");
-      const results = messages
-        .slice(last + 1)
-        .filter((m) => m.role === "tool")
-        .map((m) => content(m.content));
-      const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((m) => JSON.parse(m[1]));
-      if (prompt.includes(createMarker)) {
-        observation.producerResults = results;
-      }
-      if (prompt.includes(effectMarker)) {
-        observation.effects++;
-        if (results.length === 2) {
-          observation.authorityResults.push({
-            request: observation.requests,
-            requesterAdmitted: Array.isArray(JSON.parse(results[0]).projects),
-            ownerDenied: results[1].includes(ownerRefusal),
-          });
-        }
-      }
+  const model = http.createServer((req, res) => {
+    void (async () => {
+      observation.requests++;
       save();
-      const next = requested[results.length];
-      const delta = next
-        ? {
-            role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: `call_${results.length}`,
-                type: "function",
-                function: { name: next.name, arguments: JSON.stringify(next.arguments) },
-              },
-            ],
+      try {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          assert(bytes <= 4 * 1024 * 1024);
+          chunks.push(chunk);
+        }
+        const messages = JSON.parse(Buffer.concat(chunks).toString()).messages;
+        const content = (value) =>
+          Array.isArray(value) ? value.map((item) => item.text ?? "").join(" ") : (value ?? "");
+        const last = messages.findLastIndex((message) => message.role === "user");
+        assert(last >= 0);
+        let first = last;
+        while (first > 0 && messages[first - 1].role === "user") {
+          first--;
+        }
+        const prompt = messages
+          .slice(first, last + 1)
+          .map((m) => content(m.content))
+          .join("\n");
+        const results = messages
+          .slice(last + 1)
+          .filter((m) => m.role === "tool")
+          .map((m) => content(m.content));
+        const requested = [...prompt.matchAll(/^TOOL:(\{.*\})\s*$/gmu)].map((m) =>
+          JSON.parse(m[1]),
+        );
+        if (prompt.includes(createMarker)) {
+          observation.producerResults = results;
+        }
+        if (prompt.includes(effectMarker)) {
+          observation.effects++;
+          if (results.length === 2) {
+            observation.authorityResults.push({
+              request: observation.requests,
+              requesterAdmitted: Array.isArray(JSON.parse(results[0]).projects),
+              ownerDenied: results[1].includes(ownerRefusal),
+            });
           }
-        : { role: "assistant", content: "done" };
-      const chunk = (value, finish) =>
-        `data: ${JSON.stringify({ id: "cron-requester", object: "chat.completion.chunk", choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end(chunk(delta, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n");
-    } catch {
-      res.writeHead(500);
-      res.end("Synthetic model request failed");
-    }
+        }
+        save();
+        const next = requested[results.length];
+        const delta = next
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `call_${results.length}`,
+                  type: "function",
+                  function: { name: next.name, arguments: JSON.stringify(next.arguments) },
+                },
+              ],
+            }
+          : { role: "assistant", content: "done" };
+        const chunk = (value, finish) =>
+          `data: ${JSON.stringify({ id: "cron-requester", object: "chat.completion.chunk", choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(chunk(delta, null) + chunk({}, next ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+      } catch {
+        res.writeHead(500);
+        res.end("Synthetic model request failed");
+      }
+    })();
   });
   const proxy = http.createServer((req, res) => {
     const forward = http.request(
@@ -319,7 +319,9 @@ async function serve(p) {
   proxy.on("upgrade", (req, socket, head) => {
     const upstream = net.connect(18789, "127.0.0.1", () => {
       const lines = Object.entries({ ...req.headers, ...headers() }).flatMap(([key, value]) =>
-        value === undefined ? [] : [`${key}: ${value}`],
+        value === undefined
+          ? []
+          : (Array.isArray(value) ? value : [value]).map((entry) => `${key}: ${entry}`),
       );
       upstream.write(
         `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n${lines.join("\r\n")}\r\n\r\n`,
@@ -421,9 +423,7 @@ async function verifyArchive(archive, expected) {
   }
   assert.equal(digest.digest("hex"), expected, "Required archive SHA-256 differs");
 }
-async function verifyCandidate(root, archive) {
-  await verifyArchive(archive, candidate.sha256);
-  assert.equal(process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA, candidate.commit);
+function verifyCandidate(root, archive) {
   execFileSync(
     process.execPath,
     [
@@ -699,7 +699,7 @@ async function main() {
   } else if (mode === "archive") {
     process.stdout.write(await publishedArchive(p, root));
   } else if (mode === "candidate") {
-    await verifyCandidate(root, version);
+    verifyCandidate(root, version);
   } else if (mode === "seed") {
     await seed(p, root);
   } else if (mode === "normalized") {
