@@ -56,6 +56,11 @@ export function withPluginCliAcceptedCallOwner<T>(
   return state.cli.run(owner, run);
 }
 
+/** Capture the registered CLI issuer, never an admitted call or requester grant. */
+export function getPluginCliAcceptedCallOwner() {
+  return state.cli.getStore();
+}
+
 /** Production-private official-plugin adapter; only an existing host service/CLI lease issues it. */
 export async function resolvePluginServiceAcceptedCallWork(
   serviceId: string,

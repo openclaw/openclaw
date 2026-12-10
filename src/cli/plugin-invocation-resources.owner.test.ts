@@ -8,6 +8,7 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { getRegisteredAgentHarness, registerAgentHarness } from "../agents/harness/registry.js";
 import type { AgentHarness } from "../agents/harness/types.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { registerPluginCliCommandsFromValidatedConfig } from "../plugins/cli.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
@@ -31,6 +32,8 @@ import {
 } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import { CliPluginInvocationResources } from "./plugin-invocation-resources.js";
 import { registerCommandGroups } from "./program/register-command-groups.js";
@@ -46,14 +49,14 @@ const fixtureCleanups: Array<() => void> = [];
 const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
 let sequence = 0;
 
-function withInvocation(
-  run: (resources: CliPluginInvocationResources, cleanup: CliHarnessCleanup) => Promise<void>,
+function withInvocation<T>(
+  run: (resources: CliPluginInvocationResources, cleanup: CliHarnessCleanup) => Promise<T>,
 ) {
   return withCliProcessScope(() =>
     withCliCommandCleanup(false, async (cleanup) => {
       const resources = getCliPluginInvocationResources()!;
       try {
-        await run(resources, cleanup!);
+        return await run(resources, cleanup!);
       } finally {
         await resources.release();
       }
@@ -219,6 +222,150 @@ afterEach(() => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
+it("keeps standalone voice terminal commands in their real registered CLI state owner", async () => {
+  const port = await acquireTestPortBlock({ offsets: [0, 1] });
+  const state = await createOpenClawTestState({
+    label: "voice-terminal-cli",
+    layout: "state-only",
+  });
+  const config: OpenClawConfig = {
+    gateway: {
+      mode: "local",
+      port: port.port + 1,
+      auth: { mode: "token", token: "voice-cli-fixture" },
+    },
+    agents: { entries: { main: {} } },
+    plugins: {
+      allow: ["voice-call"],
+      entries: {
+        "voice-call": {
+          enabled: true,
+          config: {
+            enabled: true,
+            provider: "mock",
+            fromNumber: "+15550001111",
+            serve: { bind: "127.0.0.1", port: port.port },
+            reports: { enabled: false },
+          },
+        },
+      },
+    },
+  };
+  await state.writeConfig(config);
+  try {
+    await withEnvAsync(
+      {
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: path.resolve("extensions"),
+        OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      },
+      async () => {
+        const run = async (args: string[], selected = config) => {
+          await state.writeConfig(selected);
+          clearRuntimeConfigSnapshot();
+          return withInvocation(async () => {
+            const program = new Command();
+            await registerPluginCliCommandsFromValidatedConfig(program, process.env, undefined, {
+              mode: "eager",
+              primary: "voicecall",
+            });
+            expect(program.commands.some((command) => command.name() === "voicecall")).toBe(true);
+            const before = new Set(process.listeners("SIGTERM"));
+            const exitCode = process.exitCode;
+            const printed = createDeferredCore<Record<string, unknown>>();
+            const stdout = vi.spyOn(process.stdout, "write").mockImplementation(((
+              chunk: unknown,
+            ) => {
+              try {
+                const value: unknown = JSON.parse(String(chunk));
+                if (
+                  value &&
+                  typeof value === "object" &&
+                  ("callId" in value || "success" in value)
+                ) {
+                  printed.resolve(value as Record<string, unknown>);
+                }
+              } catch {
+                /* Runtime log lines are not the CLI result. */
+              }
+              return true;
+            }) as typeof process.stdout.write);
+            const operation = program.parseAsync(["node", "fixture", "voicecall", ...args]);
+            void operation.catch(printed.reject);
+            try {
+              const result = await printed.promise;
+              // Signal only this command's new lifetime listener, not the test process.
+              const listeners = process.listeners("SIGTERM").filter((fn) => !before.has(fn));
+              expect(listeners).toHaveLength(1);
+              listeners[0]!("SIGTERM");
+              await operation;
+              return result;
+            } finally {
+              for (const listener of process.listeners("SIGTERM")) {
+                if (!before.has(listener)) {
+                  listener("SIGTERM");
+                }
+              }
+              await operation.catch(() => {});
+              stdout.mockRestore();
+              process.exitCode = exitCode;
+            }
+          });
+        };
+        for (const args of [
+          ["dtmf", "--call-id", "missing", "--digits", "12#"],
+          ["end", "--call-id", "missing"],
+        ]) {
+          await expect(run(args)).rejects.toThrow("Call not found");
+        }
+        const created = await run([
+          "call",
+          "--to",
+          "+15550002222",
+          "--message",
+          "hello",
+          "--mode",
+          "notify",
+        ]);
+        expect(created.callId).toEqual(expect.any(String));
+        const callId = String(created.callId);
+        expect(await run(["dtmf", "--call-id", callId, "--digits", "12#"])).toMatchObject({
+          success: true,
+        });
+        await expect(
+          run(["continue", "--call-id", "missing", "--message", "hello"]),
+        ).rejects.toThrow("no recoverable requester custody");
+        await withEnvAsync(
+          {
+            OPENCLAW_GATEWAY_URL: `ws://127.0.0.1:${port.port + 1}`,
+            OPENCLAW_GATEWAY_TOKEN: "voice-cli-fixture",
+          },
+          () => expect(run(["end", "--call-id", callId])).rejects.toThrow("Gateway connection"),
+        );
+        await withEnvAsync(
+          {
+            OPENCLAW_GATEWAY_URL: `ws://127.0.0.1:${port.port + 1}`,
+            OPENCLAW_GATEWAY_TOKEN: undefined,
+            OPENCLAW_GATEWAY_PASSWORD: undefined,
+          },
+          () =>
+            expect(run(["end", "--call-id", callId])).rejects.toThrow(
+              "Gateway requires credentials",
+            ),
+        );
+        // The two refused Gateway routes must leave the real call available for terminal control.
+        expect(await run(["dtmf", "--call-id", callId, "--digits", "3"])).toMatchObject({
+          success: true,
+        });
+        expect(await run(["end", "--call-id", callId])).toMatchObject({ success: true });
+      },
+    );
+  } finally {
+    await state.cleanup();
+    await port.release();
+  }
+}, 180_000);
+
 it("joins the shipped eager registrar's real promise before releasing its native resource", async () => {
   const fixture = nativeFixture();
   await withInvocation(async (resources) => {
@@ -367,7 +514,6 @@ it("seals acquisition before physical disposal even inside retained cleanup", as
 
 it("retains CLI SDK providers through their actual local Gateway context", async () => {
   const { withLocalGatewayRequestScope } = await import("../gateway/local-request-context.js");
-  const { createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
   const state = await createOpenClawTestState({ label: "cli-sdk-local-context" });
   const fixture = nativeFixture({ sdkProvider: true });
   const foreign = new LegacyPluginSdkResourceHost();

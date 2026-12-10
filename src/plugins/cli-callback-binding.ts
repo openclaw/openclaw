@@ -6,6 +6,10 @@ import {
   getPluginServiceSchedulerBinding,
   withPluginServiceSchedulerBinding,
 } from "./service-scheduler-binding.js";
+import {
+  getPluginCliAcceptedCallOwner,
+  withPluginCliAcceptedCallOwner,
+} from "./service-session-work.accepted-call-binding.js";
 
 // These mark native objects whose public registration methods have been adapted,
 // not runtime owners. Each callback resolves its owner from the existing invocation.
@@ -18,9 +22,12 @@ function bindCallback<T>(value: T): T {
     return value;
   }
   const scheduler = getPluginServiceSchedulerBinding();
+  const acceptedCalls = getPluginCliAcceptedCallOwner();
   const bound = function (this: unknown, ...args: unknown[]) {
     return withPluginServiceSchedulerBinding(scheduler, () =>
-      instance.run(() => Reflect.apply(value, this, args)),
+      withPluginCliAcceptedCallOwner(acceptedCalls, () =>
+        instance.run(() => Reflect.apply(value, this, args)),
+      ),
     );
   };
   // CLI callbacks receive native Commander objects and parser-produced data, not plugin views.

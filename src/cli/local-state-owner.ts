@@ -19,19 +19,25 @@ import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existe
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-const localOwnerScope = new AsyncLocalStorage<{
+type LocalOwnerScope = {
   method: string;
   assertCurrent: () => void;
+  assertOwnerCurrent: () => void;
   holdsOfflineTarget?: (databasePath: string, configPath: string) => boolean;
   invocation: object;
   signal: AbortSignal;
-}>();
-const localOwnerAdmissions = new WeakMap<
-  object,
-  { signal: AbortSignal; assertCurrent: () => void }
->();
+};
+// Dynamically loaded plugins and core consumers share the same physical-state issuer.
+const { scope: localOwnerScope, admissions: localOwnerAdmissions } = resolveGlobalSingleton(
+  Symbol.for("openclaw.localStateOwnerAdmission"),
+  () => ({
+    scope: new AsyncLocalStorage<LocalOwnerScope>(),
+    admissions: new WeakMap<object, { signal: AbortSignal; assertCurrent: () => void }>(),
+  }),
+);
 
 /** Internal admission owner check; copied invocation fields cannot issue a host grant. */
 export function readLocalStateOwnerInvocation(invocation: object) {
@@ -174,7 +180,9 @@ export async function runWithLocalStateOwner<T>(params: {
   signal?: AbortSignal;
 }): Promise<T> {
   const parent = localOwnerScope.getStore();
-  parent?.assertCurrent();
+  // A nested command gets a fresh invocation, including during resource cleanup.
+  // It may reuse physical custody, never the enclosing invocation's expired grant.
+  parent?.assertOwnerCurrent();
   const databasePortRecovery = params.databasePortRecovery
     ? { ...params.databasePortRecovery }
     : undefined;
@@ -274,6 +282,7 @@ export async function runWithLocalStateOwner<T>(params: {
     try {
       const scope = {
         method: params.method,
+        assertOwnerCurrent: assertCurrent,
         assertCurrent: () => {
           if (!active) {
             throw new Error("Local state invocation has ended");

@@ -554,6 +554,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/voice-call/doctor-contract-api.test.ts",
   "extensions/voice-call/src/call-delivery-runtime.test.ts",
   "extensions/voice-call/src/call-delivery.test.ts",
+  "extensions/voice-call/src/cli.test.ts",
   "extensions/voice-call/src/command-service.test.ts",
   "extensions/voice-call/src/manager.async-store.test.ts",
   "extensions/voice-call/src/manager.notify.test.ts",

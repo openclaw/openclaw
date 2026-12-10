@@ -4,7 +4,8 @@ import path from "node:path";
 import { Command } from "commander";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 const callGatewayFromCliMock = vi.hoisted(() => vi.fn());
 const findCallInStoreMock = vi.hoisted(() => vi.fn());
 const loadActiveCallsFromStoreMock = vi.hoisted(() => vi.fn());
@@ -30,8 +31,11 @@ vi.mock("./webhook/tailscale.js", async (importOriginal) => ({
   setupTailscaleExposureRoutes: tailscaleMocks.setup,
 }));
 
+import { createVoiceCallLocalAcceptedWorkForTest } from "./accepted-call-work.test-support.js";
 import { registerVoiceCallCli } from "./cli.js";
 import { createVoiceCallBaseConfig } from "./test-fixtures.js";
+
+let cliInvocation: Awaited<ReturnType<typeof createVoiceCallLocalAcceptedWorkForTest>>;
 
 function captureStdout(onOutput?: (output: string) => void) {
   let output = "";
@@ -44,7 +48,7 @@ function captureStdout(onOutput?: (output: string) => void) {
 }
 
 function runCli(program: Command, args: string[]) {
-  return program.parseAsync(["voicecall", ...args], { from: "user" });
+  return cliInvocation.run(() => program.parseAsync(["voicecall", ...args], { from: "user" }));
 }
 
 function commandArgs(command: string, options: Record<string, string>) {
@@ -82,6 +86,18 @@ function gatewayRequestError(message: string, credentials = false): Error {
 }
 
 describe("voice-call CLI status fallback", () => {
+  beforeEach(async () => {
+    const state = await createOpenClawTestState({
+      label: "voice-cli-lifetime",
+      layout: "state-only",
+    });
+    onTestFinished(() => state.cleanup());
+    cliInvocation = await createVoiceCallLocalAcceptedWorkForTest(
+      { agents: { entries: { main: {} } } },
+      state,
+    );
+  });
+
   afterEach(() => {
     callGatewayFromCliMock.mockReset();
     findCallInStoreMock.mockReset();
@@ -176,6 +192,8 @@ describe("voice-call CLI status fallback", () => {
   });
 
   it.each(["printed", "creation", "operation", "poll"])("joins interrupted %s", async (phase) => {
+    // Terminal control exercises the shared runtime lifetime without inventing a
+    // placement receipt. The core registered-CLI suite covers actual call creation.
     const signal = phase === "printed" ? "SIGTERM" : "SIGINT";
     const originalListeners = new Set(process.listeners(signal));
     const originalExitCode = process.exitCode;
@@ -191,20 +209,20 @@ describe("voice-call CLI status fallback", () => {
       stopping.resolve();
       await stopped.promise;
     });
-    const initiateCall = vi.fn(async () => {
+    const endCall = vi.fn(async () => {
       if (phase === "operation") {
         await pause();
       }
-      return { success: true, callId: "call-owned" };
+      return { success: true };
     });
     const ensureRuntime = async () => {
       if (phase === "creation") {
         await pause();
       }
-      return { config: { toNumber: "+15550001234" }, manager: { initiateCall }, stop } as never;
+      return { config: {}, manager: { endCall }, stop } as never;
     };
     const capturer = captureStdout((output) => {
-      if (phase === "printed" && output.includes("call-owned")) {
+      if (phase === "printed" && output.includes('"success": true')) {
         ready.resolve();
       }
     });
@@ -216,11 +234,14 @@ describe("voice-call CLI status fallback", () => {
         return { status: "pending" };
       });
     }
-    const args = phase === "poll" ? continueArgs : ["call", "--message", "hello"];
+    const args = phase === "poll" ? continueArgs : ["end", "--call-id", "call-owned"];
     const completed = vi.fn();
     const outcome = runCli(buildProgram({}, ensureRuntime), args).then(
       completed,
-      (error: unknown) => error,
+      (error: unknown) => {
+        ready.reject(error);
+        return error;
+      },
     );
     const handlers = () => process.listeners(signal).filter((fn) => !originalListeners.has(fn));
     try {
@@ -236,7 +257,7 @@ describe("voice-call CLI status fallback", () => {
         expect(stop).not.toHaveBeenCalled();
       } else {
         if (phase === "printed") {
-          expect(JSON.parse(capturer())).toEqual({ callId: "call-owned" });
+          expect(JSON.parse(capturer())).toEqual({ success: true });
           handlers()[0]?.(signal);
         } else {
           expect(stop).not.toHaveBeenCalled();
@@ -249,10 +270,10 @@ describe("voice-call CLI status fallback", () => {
         expect(stop).toHaveBeenCalledOnce();
         if (phase === "creation") {
           expect(result).toMatchObject({ message: "Voice call command interrupted by SIGINT" });
-          expect(initiateCall).not.toHaveBeenCalled();
+          expect(endCall).not.toHaveBeenCalled();
         } else {
           expect(result).toBeUndefined();
-          expect(initiateCall).toHaveBeenCalledOnce();
+          expect(endCall).toHaveBeenCalledOnce();
         }
       }
       expect(process.listeners(signal)).toEqual([...originalListeners]);
@@ -275,7 +296,7 @@ describe("voice-call CLI status fallback", () => {
       throw Object.assign(new Error("listen failed"), { code: "EADDRINUSE" });
     });
     const program = buildProgram({ serve: { port: 3334 } }, ensureRuntime);
-    await expect(runCli(program, ["call", "--message", "hello"])).rejects.toThrow(
+    await expect(runCli(program, ["end", "--call-id", "call-owned"])).rejects.toThrow(
       "Voice-call webhook port 3334 is already in use. A running Gateway probably already serves it",
     );
   });

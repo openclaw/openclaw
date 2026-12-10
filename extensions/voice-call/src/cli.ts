@@ -258,7 +258,7 @@ export function registerVoiceCallCli(params: {
       createRuntime,
       (ensureRuntime) => runGatewayManagerCommand({ config, ensureRuntime, ...command }),
       false,
-      Boolean(command.acceptedCallId),
+      true,
     );
 
   root
