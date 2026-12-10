@@ -115,7 +115,7 @@ describe("overlap and blanking share one fence policy", () => {
     const visited = new Set<number>();
     const counted = new Proxy(lines, {
       get(target, property, receiver) {
-        if (typeof property === "string" && /^\\d+$/.test(property)) {
+        if (typeof property === "string" && /^\d+$/.test(property)) {
           visited.add(Number(property));
         }
         return Reflect.get(target, property, receiver);

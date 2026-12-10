@@ -77,8 +77,7 @@ export function prepareMemoryIndexChunks({
   const indexingContent =
     source === "memory" ? stripMemoryAnnotationCarriers(visibleContent) : content;
   // All chunks share one source snapshot; splitting per chunk makes indexing quadratic.
-  const sourceLines =
-    source === "memory" ? visibleContent.replace(/\r\n/gu, "\n").split("\n") : [];
+  const sourceLines = source === "memory" ? visibleContent.replace(/\r\n/gu, "\n").split("\n") : [];
   const chunkOptions = { ...chunking, perEntry };
   // Bound heading-only runs. A heading can still join its body up to the provider input limit.
   const maxMergedChunkEstimatedChars = Math.max(32, chunking.tokens * 4);
